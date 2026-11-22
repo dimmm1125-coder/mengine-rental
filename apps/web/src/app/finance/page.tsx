@@ -91,13 +91,16 @@ function FinanceContent() {
   const searchParams = useSearchParams();
   const queryClient = useQueryClient();
 
-  const urlTab = (searchParams.get('tab') || 'bills') as 'bills' | 'flows' | 'payouts' | 'wallets';
-  const [tab, setTab] = useState<'bills' | 'flows' | 'payouts' | 'wallets'>(urlTab);
+  const urlTab = (searchParams.get('tab') || 'bills') as 'bills' | 'flows' | 'arrears' | 'plan' | 'payouts' | 'wallets';
+  const [tab, setTab] = useState<'bills' | 'flows' | 'arrears' | 'plan' | 'payouts' | 'wallets'>(urlTab);
   useEffect(() => {
     setTab(urlTab);
   }, [urlTab]);
 
   const [quickFilter, setQuickFilter] = useState<BillQuickFilter>('ALL');
+  const [billViewMode, setBillViewMode] = useState<'summary' | 'items'>('summary');
+  const [arrearsCounterparty, setArrearsCounterparty] = useState<string>('');
+  const [planHousingFilter, setPlanHousingFilter] = useState<string>('');
   const [selectedBillIds, setSelectedBillIds] = useState<string[]>([]);
   const [billDetailId, setBillDetailId] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -229,14 +232,97 @@ function FinanceContent() {
       ).data,
   });
 
+  const { data: billItemsData } = useQuery({
+    queryKey: ['finance-bill-items', profile?.companyId, quickFilter],
+    enabled: Boolean(profile && tab === 'bills' && billViewMode === 'items'),
+    queryFn: async () =>
+      (
+        await apiRequest<
+          Array<{
+            id: string;
+            billId: string;
+            billCode: string;
+            billItemCode: string;
+            subjectName: string;
+            tradeDirection: string;
+            counterpartyName: string;
+            propertyAddressSnapshot: string | null;
+            billTerm: string | null;
+            itemTradeDate: string;
+            amount: string;
+            realAmount: string;
+            billStatus: string;
+            costBearingParty: string;
+          }>
+        >('/api/v1/finance/bill-items?pageSize=100')
+      ).data,
+  });
+
+  const { data: arrearsData } = useQuery({
+    queryKey: ['finance-arrears', profile?.companyId, arrearsCounterparty],
+    enabled: Boolean(profile && tab === 'arrears'),
+    queryFn: async () =>
+      (
+        await apiRequest<{
+          summary: {
+            totalCount: number;
+            arrearageMoney: string;
+            realPayMoney: string;
+            restTotalMoney: string;
+            overdueBuckets: { d1_3: number; d4_7: number; d8_15: number; d15plus: number };
+          };
+          items: Array<BillRow & { counterpartyType: string }>;
+        }>(`/api/v1/finance/arrears${arrearsCounterparty ? `?counterpartyType=${arrearsCounterparty}` : ''}`)
+      ).data,
+  });
+
+  const { data: planData } = useQuery({
+    queryKey: ['finance-plan', profile?.companyId, planHousingFilter],
+    enabled: Boolean(profile && tab === 'plan'),
+    queryFn: async () =>
+      (
+        await apiRequest<
+          Array<{
+            month: string;
+            receivableTotal: string;
+            payableTotal: string;
+            settledReceivable: string;
+            settledPayable: string;
+            openReceivable: string;
+            openPayable: string;
+            netPlanned: string;
+            billCount: number;
+          }>
+        >(`/api/v1/finance/plan${planHousingFilter ? `?hasHousing=${planHousingFilter}` : ''}`)
+      ).data,
+  });
+
   const refreshFinance = async () => {
     await queryClient.invalidateQueries({ queryKey: ['finance-bills'] });
+    await queryClient.invalidateQueries({ queryKey: ['finance-bill-items'] });
+    await queryClient.invalidateQueries({ queryKey: ['finance-arrears'] });
+    await queryClient.invalidateQueries({ queryKey: ['finance-plan'] });
     await queryClient.invalidateQueries({ queryKey: ['finance-bill-detail'] });
     await queryClient.invalidateQueries({ queryKey: ['finance-flows'] });
     await queryClient.invalidateQueries({ queryKey: ['finance-payouts'] });
     await queryClient.invalidateQueries({ queryKey: ['finance-payout-summary'] });
     await queryClient.invalidateQueries({ queryKey: ['finance-invoices'] });
     await queryClient.invalidateQueries({ queryKey: ['audit-alerts'] });
+  };
+
+  const handleBatchRemind = async () => {
+    if (selectedBillIds.length === 0) return;
+    setErrorMsg(null);
+    try {
+      const res = await apiRequest<{ remindedCount: number }>('/api/v1/finance/bills/batch-remind', {
+        method: 'POST',
+        body: { billIds: selectedBillIds, channel: 'SMS' },
+      });
+      setSelectedBillIds([]);
+      setStatusNotice(`已向 ${res.data.remindedCount} 笔未结账单发送短信/微信催收提醒并写入审计日志`);
+    } catch (err) {
+      setErrorMsg((err as Error).message);
+    }
   };
 
   const switchTab = (next: typeof tab) => {
@@ -426,6 +512,16 @@ function FinanceContent() {
             </p>
           </div>
           <div className="flex flex-wrap gap-2">
+            {tab === 'bills' && selectedBillIds.length > 0 && (
+              <button
+                type="button"
+                onClick={() => void handleBatchRemind()}
+                className="mw-btn-secondary inline-flex h-[36px] items-center gap-1.5 px-3 text-[12px] font-medium"
+              >
+                <Send className="h-3.5 w-3.5 text-[#245ce5]" />
+                批量催收 ({selectedBillIds.length})
+              </button>
+            )}
             {tab === 'bills' && hasPermission(AUTH_CODES.FINANCE_BILL_SETTLE) && selectedBillIds.length > 0 && (
               <button
                 type="button"
@@ -471,24 +567,47 @@ function FinanceContent() {
 
         {/* Sub-Tabs + QFT 9-state bill bar */}
         <div className="mw-card space-y-3 p-3.5">
-          <div className="flex flex-wrap gap-1.5 rounded-[10px] border border-[#dce4ec] bg-[#f3f6fa] p-0.5 text-[12px] font-medium w-fit">
-            {[
-              { id: 'bills', label: '日常账目与账单' },
-              { id: 'flows', label: '实收付流水 (四级审核)' },
-              { id: 'payouts', label: '四段代付清算' },
-              { id: 'wallets', label: '商户钱包与开票' },
-            ].map((t) => (
-              <button
-                key={t.id}
-                type="button"
-                onClick={() => switchTab(t.id as typeof tab)}
-                className={`rounded-[8px] px-3.5 py-1.5 whitespace-nowrap ${
-                  tab === t.id ? 'bg-white text-[#245ce5] shadow-xs font-semibold' : 'text-[#526077]'
-                }`}
-              >
-                {t.label}
-              </button>
-            ))}
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap gap-1 rounded-[10px] border border-[#dce4ec] bg-[#f3f6fa] p-0.5 text-[12px] font-medium">
+              {[
+                { id: 'bills', label: '日常账目' },
+                { id: 'flows', label: '实收付流水' },
+                { id: 'arrears', label: '欠款统计' },
+                { id: 'plan', label: '收支计划' },
+                { id: 'payouts', label: '代付管理' },
+                { id: 'wallets', label: '开票与钱包' },
+              ].map((t) => (
+                <button
+                  key={t.id}
+                  type="button"
+                  onClick={() => switchTab(t.id as typeof tab)}
+                  className={`rounded-[8px] px-3 py-1.5 whitespace-nowrap ${
+                    tab === t.id ? 'bg-white text-[#245ce5] shadow-xs font-semibold' : 'text-[#526077]'
+                  }`}
+                >
+                  {t.label}
+                </button>
+              ))}
+            </div>
+
+            {tab === 'bills' && (
+              <div className="flex rounded-[8px] border border-[#dce4ec] bg-[#f3f6fa] p-0.5 text-[11px] font-medium">
+                <button
+                  type="button"
+                  onClick={() => setBillViewMode('summary')}
+                  className={`rounded-[6px] px-2.5 py-1 ${billViewMode === 'summary' ? 'bg-white text-[#245ce5] font-semibold shadow-xs' : 'text-[#526077]'}`}
+                >
+                  汇总模式 (账单)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setBillViewMode('items')}
+                  className={`rounded-[6px] px-2.5 py-1 ${billViewMode === 'items' ? 'bg-white text-[#245ce5] font-semibold shadow-xs' : 'text-[#526077]'}`}
+                >
+                  明细模式 (科目子项)
+                </button>
+              </div>
+            )}
           </div>
 
           {tab === 'bills' && (
@@ -532,8 +651,8 @@ function FinanceContent() {
           </div>
         )}
 
-        {/* TAB 1: BILLS */}
-        {tab === 'bills' && (
+        {/* TAB 1: BILLS (SUMMARY VS ITEMS) */}
+        {tab === 'bills' && billViewMode === 'summary' && (
           <div className="mw-card overflow-x-auto">
             <table className="w-full text-left text-[12px]">
               <thead className="border-b border-[#dce4ec] bg-[#f8fbff] text-[12px] font-semibold text-[#596b7d]">
@@ -641,6 +760,192 @@ function FinanceContent() {
                 })}
               </tbody>
             </table>
+          </div>
+        )}
+
+        {/* TAB 1B: BILL ITEMS FLATTENED MODE */}
+        {tab === 'bills' && billViewMode === 'items' && (
+          <div className="mw-card overflow-x-auto">
+            <table className="w-full text-left text-[12px]">
+              <thead className="border-b border-[#dce4ec] bg-[#f8fbff] font-semibold text-[#596b7d]">
+                <tr>
+                  <th className="whitespace-nowrap px-2.5 py-2.5">子项编号 / 账单</th>
+                  <th className="whitespace-nowrap px-2.5 py-2.5">费用科目</th>
+                  <th className="whitespace-nowrap px-2.5 py-2.5">房源 / 交易对象</th>
+                  <th className="whitespace-nowrap px-2.5 py-2.5">应收付日</th>
+                  <th className="whitespace-nowrap px-2.5 py-2.5">明细金额</th>
+                  <th className="whitespace-nowrap px-2.5 py-2.5">状态 / 承担方</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#f3f6fa]">
+                {(billItemsData || []).map((it) => {
+                  const badge = BILL_STATUS_BADGES[it.billStatus] || BILL_STATUS_BADGES.PENDING;
+                  return (
+                    <tr key={it.id} className="hover:bg-[#f8fbff]">
+                      <td className="whitespace-nowrap px-2.5 py-2.5">
+                        <div className="font-mono font-semibold text-[#191b2e]">{it.billItemCode}</div>
+                        <button type="button" onClick={() => setBillDetailId(it.billId)} className="font-mono text-[11px] text-[#245ce5] hover:underline">
+                          {it.billCode}
+                        </button>
+                      </td>
+                      <td className="whitespace-nowrap px-2.5 py-2.5 font-medium text-[#191b2e]">{it.subjectName}</td>
+                      <td className="px-2.5 py-2.5">
+                        <div className="max-w-[200px] truncate text-[#191b2e]">{it.propertyAddressSnapshot || '综合账目'}</div>
+                        <div className="text-[11px] text-[#647189]">{it.counterpartyName}</div>
+                      </td>
+                      <td className="whitespace-nowrap px-2.5 py-2.5 font-mono text-[#4f5368] tabular-nums">{it.itemTradeDate}</td>
+                      <td className="whitespace-nowrap px-2.5 py-2.5 font-mono tabular-nums">
+                        <div className="font-semibold text-[#191b2e]">¥{it.amount}</div>
+                        <div className="text-[11px] text-[#647189]">已核销 ¥{it.realAmount}</div>
+                      </td>
+                      <td className="whitespace-nowrap px-2.5 py-2.5">
+                        <span className={badge.className}>{badge.label}</span>
+                        <div className="mt-0.5 text-[11px] text-[#8b8fa3]">承担方：{it.costBearingParty}</div>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+
+        {/* TAB 3B: ARREARS STATISTICS */}
+        {tab === 'arrears' && (
+          <div className="space-y-4">
+            <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+              <div className="mw-card p-4">
+                <div className="text-[11px] text-[#647189]">未结欠款笔数</div>
+                <div className="mt-1 text-[22px] font-semibold text-[#191b2e] tabular-nums">{arrearsData?.summary.totalCount ?? 0} 笔</div>
+              </div>
+              <div className="mw-card p-4">
+                <div className="text-[11px] text-[#647189]">账面应收总额</div>
+                <div className="mt-1 font-mono text-[20px] font-semibold text-[#191b2e] tabular-nums">¥{arrearsData?.summary.arrearageMoney ?? '0.00'}</div>
+              </div>
+              <div className="mw-card p-4">
+                <div className="text-[11px] text-[#647189]">已补缴金额</div>
+                <div className="mt-1 font-mono text-[20px] font-semibold text-[#216c54] tabular-nums">¥{arrearsData?.summary.realPayMoney ?? '0.00'}</div>
+              </div>
+              <div className="mw-card border-[#f3c9cb] p-4">
+                <div className="text-[11px] text-[#a43e42]">剩余未收净欠款</div>
+                <div className="mt-1 font-mono text-[20px] font-semibold text-[#a43e42] tabular-nums">¥{arrearsData?.summary.restTotalMoney ?? '0.00'}</div>
+              </div>
+            </div>
+
+            <div className="mw-card flex flex-wrap items-center justify-between gap-3 p-3.5 text-[12px]">
+              <div className="flex flex-wrap gap-2">
+                <span className="rounded-full border border-[#f3d9a8] bg-[#fef7ec] px-2.5 py-0.5 text-[#9a5b10]">1-3天: {arrearsData?.summary.overdueBuckets.d1_3 ?? 0}</span>
+                <span className="rounded-full border border-[#f3d9a8] bg-[#fef7ec] px-2.5 py-0.5 text-[#9a5b10]">4-7天: {arrearsData?.summary.overdueBuckets.d4_7 ?? 0}</span>
+                <span className="rounded-full border border-[#f3c9cb] bg-[#fff6f5] px-2.5 py-0.5 text-[#a43e42]">8-15天: {arrearsData?.summary.overdueBuckets.d8_15 ?? 0}</span>
+                <span className="rounded-full border border-[#f3c9cb] bg-[#fff6f5] px-2.5 py-0.5 text-[#a43e42]">15天以上: {arrearsData?.summary.overdueBuckets.d15plus ?? 0}</span>
+              </div>
+              <select
+                value={arrearsCounterparty}
+                onChange={(e) => setArrearsCounterparty(e.target.value)}
+                className="h-[34px] rounded-[8px] border border-[#dce4ec] bg-white px-2.5 text-[12px]"
+              >
+                <option value="">全部欠款人身份</option>
+                <option value="TENANT">仅租客欠款</option>
+                <option value="LANDLORD">仅房东欠款</option>
+              </select>
+            </div>
+
+            <div className="mw-card overflow-x-auto">
+              <table className="w-full text-left text-[12px]">
+                <thead className="border-b border-[#dce4ec] bg-[#f8fbff] font-semibold text-[#596b7d]">
+                  <tr>
+                    <th className="whitespace-nowrap px-3 py-2.5">账单编号</th>
+                    <th className="whitespace-nowrap px-3 py-2.5">房源 / 欠款人</th>
+                    <th className="whitespace-nowrap px-3 py-2.5">应收日 / 逾期</th>
+                    <th className="whitespace-nowrap px-3 py-2.5">剩余欠款</th>
+                    <th className="whitespace-nowrap px-3 py-2.5">操作</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#f3f6fa]">
+                  {(arrearsData?.items || []).map((b) => (
+                    <tr key={b.id} className="hover:bg-[#f8fbff]">
+                      <td className="whitespace-nowrap px-3 py-2.5 font-mono font-semibold text-[#245ce5]">{b.billCode}</td>
+                      <td className="px-3 py-2.5">
+                        <div className="font-medium text-[#191b2e]">{b.counterpartyName} ({b.counterpartyType === 'TENANT' ? '租客' : '房东/其他'})</div>
+                        <div className="text-[11px] text-[#647189]">{b.propertyAddressSnapshot}</div>
+                      </td>
+                      <td className="whitespace-nowrap px-3 py-2.5 text-[#4f5368]">
+                        {b.tradeDate} {b.isOverdue && <span className="ml-1 font-semibold text-[#a43e42]">逾期 {b.overdueDays} 天</span>}
+                      </td>
+                      <td className="whitespace-nowrap px-3 py-2.5 font-mono font-semibold text-[#a43e42] tabular-nums">¥{b.debtAmount}</td>
+                      <td className="whitespace-nowrap px-3 py-2.5">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSettleTarget(b);
+                            setSettleAmount(b.debtAmount);
+                          }}
+                          className="mw-btn-primary px-2.5 py-1 text-[11px]"
+                        >
+                          立即补缴平账
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
+
+        {/* TAB 3C: INCOME & EXPENDITURE MONTHLY PLAN */}
+        {tab === 'plan' && (
+          <div className="space-y-4">
+            <div className="mw-card flex items-center justify-between p-3.5 text-[12px]">
+              <span className="font-semibold text-[#191b2e]">月度收支现金流计划汇总</span>
+              <div className="flex rounded-[8px] border border-[#dce4ec] bg-[#f3f6fa] p-0.5">
+                {[
+                  { k: '', label: '全部计划' },
+                  { k: 'true', label: '房源关联计划' },
+                  { k: 'false', label: '无房源收支' },
+                ].map((opt) => (
+                  <button
+                    key={opt.k}
+                    type="button"
+                    onClick={() => setPlanHousingFilter(opt.k)}
+                    className={`rounded-[6px] px-2.5 py-1 ${planHousingFilter === opt.k ? 'bg-white text-[#245ce5] font-semibold shadow-xs' : 'text-[#526077]'}`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="mw-card overflow-x-auto">
+              <table className="w-full text-left text-[12px]">
+                <thead className="border-b border-[#dce4ec] bg-[#f8fbff] font-semibold text-[#596b7d]">
+                  <tr>
+                    <th className="whitespace-nowrap px-3 py-2.5">账期月份</th>
+                    <th className="whitespace-nowrap px-3 py-2.5">计划应收总额</th>
+                    <th className="whitespace-nowrap px-3 py-2.5">已收 / 未收</th>
+                    <th className="whitespace-nowrap px-3 py-2.5">计划应付总额</th>
+                    <th className="whitespace-nowrap px-3 py-2.5">已付 / 未付</th>
+                    <th className="whitespace-nowrap px-3 py-2.5">当期净现金流预算</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#f3f6fa]">
+                  {(planData || []).map((m) => (
+                    <tr key={m.month} className="hover:bg-[#f8fbff]">
+                      <td className="whitespace-nowrap px-3 py-2.5 font-mono font-semibold text-[#191b2e]">
+                        {m.month} <span className="text-[11px] font-normal text-[#8b8fa3]">({m.billCount}笔)</span>
+                      </td>
+                      <td className="whitespace-nowrap px-3 py-2.5 font-mono text-[#216c54] tabular-nums">¥{m.receivableTotal}</td>
+                      <td className="whitespace-nowrap px-3 py-2.5 font-mono text-[#4f5368] tabular-nums">¥{m.settledReceivable} / ¥{m.openReceivable}</td>
+                      <td className="whitespace-nowrap px-3 py-2.5 font-mono text-[#9a5b10] tabular-nums">¥{m.payableTotal}</td>
+                      <td className="whitespace-nowrap px-3 py-2.5 font-mono text-[#4f5368] tabular-nums">¥{m.settledPayable} / ¥{m.openPayable}</td>
+                      <td className={`whitespace-nowrap px-3 py-2.5 font-mono font-semibold tabular-nums ${Number(m.netPlanned) >= 0 ? 'text-[#245ce5]' : 'text-[#a43e42]'}`}>
+                        ¥{m.netPlanned}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
           </div>
         )}
 

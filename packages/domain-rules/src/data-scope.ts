@@ -133,6 +133,12 @@ export function evaluateRoomAvailableActions(room: RoomActionInput, authCodes: s
     if (has(AUTH_CODES.CONTRACT_TREATY_CREATE)) actions.push('renew');
   }
 
+  if (has(AUTH_CODES.LEASE_HOUSING_VIEW)) {
+    actions.push('delivery_assets');
+  }
+  if (has(AUTH_CODES.WORKORDER_REPAIR_MANAGE)) {
+    actions.push('repair', 'clean');
+  }
   if (has(AUTH_CODES.LEASE_ROOM_STATE_CHANGE)) {
     actions.push('dirty_room', 'config_room', 'freeze_room');
   }

@@ -3,7 +3,7 @@
 import React, { Suspense, useEffect, useState } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Plus, Save, UserMinus } from 'lucide-react';
+import { Plus, RotateCcw, Save, ShieldAlert, Trash2, UserMinus } from 'lucide-react';
 import { AUTH_CODES, type VisibleRangePolicyDto } from '@mengine/contracts';
 import { AppShell } from '@/components/app-shell';
 import { useAuth } from '@/components/auth-provider';
@@ -74,17 +74,48 @@ const VISIBILITY_FLAG_LABELS: Array<{ key: keyof VisibleRangePolicyDto; label: s
   { key: 'otherStoreRoomIsFreeze', label: '查看跨店冻结房源', group: 'CROSS' },
 ];
 
+type SettingsTab =
+  | 'stores'
+  | 'rbac'
+  | 'dict'
+  | 'contract'
+  | 'payment'
+  | 'rules'
+  | 'blacklist'
+  | 'recycle'
+  | 'quotas';
+
+function normalizeSettingsTab(raw: string | null): SettingsTab {
+  if (!raw || raw === 'org' || raw === 'stores') return 'stores';
+  if (
+    raw === 'rbac' ||
+    raw === 'dict' ||
+    raw === 'contract' ||
+    raw === 'payment' ||
+    raw === 'rules' ||
+    raw === 'blacklist' ||
+    raw === 'recycle' ||
+    raw === 'quotas'
+  ) {
+    return raw;
+  }
+  return 'stores';
+}
+
 function SettingsContent() {
   const { profile, hasPermission } = useAuth();
   const router = useRouter();
   const searchParams = useSearchParams();
   const queryClient = useQueryClient();
 
-  const urlTab = (searchParams.get('tab') || 'org') as 'org' | 'rbac' | 'rules' | 'dict' | 'quotas';
-  const [tab, setTab] = useState<'org' | 'rbac' | 'rules' | 'dict' | 'quotas'>(urlTab);
+  const urlTab = normalizeSettingsTab(searchParams.get('tab'));
+  const [tab, setTab] = useState<SettingsTab>(urlTab);
   useEffect(() => {
     setTab(urlTab);
   }, [urlTab]);
+
+  const [blkForm, setBlkForm] = useState({ personName: '', phone: '', idNumber: '', reason: '' });
+  const [caForm, setCaForm] = useState({ legalSubjectId: '', providerCode: 'HUIQIANYUE' as 'HUIQIANYUE' | 'BESTSIGN' | 'INTERNAL_SEAL', externalAccountId: '' });
 
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [resignTarget, setResignTarget] = useState<MemberRow | null>(null);
@@ -116,20 +147,110 @@ function SettingsContent() {
 
   const { data: orgTree } = useQuery({
     queryKey: ['org-tree', profile?.companyId],
-    enabled: Boolean(profile && tab === 'org'),
+    enabled: Boolean(profile && tab === 'stores'),
     queryFn: async () => (await apiRequest<OrgNode[]>('/api/v1/org/tree')).data,
   });
 
   const { data: members } = useQuery({
     queryKey: ['org-members', profile?.companyId],
-    enabled: Boolean(profile && tab === 'org' && hasPermission(AUTH_CODES.SYSTEM_ORG_MANAGE)),
+    enabled: Boolean(profile && tab === 'stores' && hasPermission(AUTH_CODES.SYSTEM_ORG_MANAGE)),
     queryFn: async () => (await apiRequest<MemberRow[]>('/api/v1/org/members?pageSize=50')).data,
   });
 
   const { data: stores } = useQuery({
     queryKey: ['stores', profile?.companyId],
-    enabled: Boolean(profile && onboardOpen && hasPermission(AUTH_CODES.SYSTEM_ORG_MANAGE)),
-    queryFn: async () => (await apiRequest<{ id: string; storeName: string }[]>('/api/v1/org/stores')).data,
+    enabled: Boolean(profile && (tab === 'stores' || onboardOpen) && hasPermission(AUTH_CODES.SYSTEM_ORG_MANAGE)),
+    queryFn: async () =>
+      (
+        await apiRequest<{
+          id: string;
+          storeName: string;
+          cityName: string;
+          storeCode: string;
+          isHeadquarters: boolean;
+          staffCount: number;
+          totalRooms: number;
+          vacantRooms: number;
+        }[]>('/api/v1/org/stores')
+      ).data,
+  });
+
+  const { data: caChannels } = useQuery({
+    queryKey: ['ca-channels', profile?.companyId],
+    enabled: Boolean(profile && tab === 'contract'),
+    queryFn: async () =>
+      (
+        await apiRequest<
+          Array<{
+            id: string;
+            providerCode: string;
+            externalAccountId: string | null;
+            enterpriseStatus: string;
+            isActive: boolean;
+            legalSubject?: { subjectName: string };
+          }>
+        >('/api/v1/contract-channels')
+      ).data,
+  });
+
+  const { data: legalSubjects } = useQuery({
+    queryKey: ['legal-subjects', profile?.companyId],
+    enabled: Boolean(profile && tab === 'contract'),
+    queryFn: async () => (await apiRequest<Array<{ id: string; subjectName: string; legalPersonName: string | null }>>('/api/v1/legal-subjects')).data,
+  });
+
+  const { data: walletsList } = useQuery({
+    queryKey: ['settings-wallets', profile?.companyId],
+    enabled: Boolean(profile && tab === 'payment' && hasPermission(AUTH_CODES.FINANCE_PAYOUT_MANAGE)),
+    queryFn: async () =>
+      (
+        await apiRequest<
+          Array<{
+            id: string;
+            walletName: string;
+            motherMerchantNo: string | null;
+            sonMerchantNo: string | null;
+            ableBalance: string;
+            freezeBalance: string;
+            settlingAbleBalance: string;
+            settlingFreezeBalance: string;
+            channelFeeRate?: string;
+            isLedgerEnabled: boolean;
+          }>
+        >('/api/v1/finance/wallets')
+      ).data,
+  });
+
+  const { data: blacklistRows } = useQuery({
+    queryKey: ['tenant-blacklist', profile?.companyId],
+    enabled: Boolean(profile && tab === 'blacklist'),
+    queryFn: async () =>
+      (
+        await apiRequest<Array<{ id: string; personName: string; phoneMasked: string; idType: string; reason: string; createdAt: string }>>(
+          '/api/v1/contracts/blacklist',
+        )
+      ).data,
+  });
+
+  const { data: recycleHousings } = useQuery({
+    queryKey: ['recycle-housings', profile?.companyId],
+    enabled: Boolean(profile && tab === 'recycle'),
+    queryFn: async () =>
+      (
+        await apiRequest<
+          Array<{
+            id: string;
+            houseCode: string;
+            businessType: string;
+            storeName: string;
+            communityName: string;
+            doorNumber: string;
+            roomCount: number;
+            ownerFloorPrice: string | null;
+            deletedAt: string | null;
+          }>
+        >('/api/v1/recycle-bin/housings')
+      ).data,
   });
 
   const { data: positions } = useQuery({
@@ -189,7 +310,46 @@ function SettingsContent() {
       (await apiRequest<{ id: string; quotaType: string; totalPurchased: number; usedAmount: number }[]>('/api/v1/tenant/quotas')).data,
   });
 
-  const switchTab = (next: typeof tab) => {
+  const handleAddBlacklist = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setStatusMsg(null);
+    await apiRequest('/api/v1/contracts/blacklist', { method: 'POST', body: blkForm });
+    setBlkForm({ personName: '', phone: '', idNumber: '', reason: '' });
+    setStatusMsg('已将该租客写入企业风控黑名单，后续签署租约将强制拦截');
+    await queryClient.invalidateQueries({ queryKey: ['tenant-blacklist'] });
+  };
+
+  const handleRemoveBlacklist = async (id: string) => {
+    setStatusMsg(null);
+    await apiRequest(`/api/v1/contracts/blacklist/${id}`, { method: 'DELETE' });
+    setStatusMsg('已从企业黑名单移除');
+    await queryClient.invalidateQueries({ queryKey: ['tenant-blacklist'] });
+  };
+
+  const handleRestoreHousing = async (housingId: string) => {
+    setStatusMsg(null);
+    await apiRequest(`/api/v1/recycle-bin/housings/${housingId}/restore`, { method: 'POST' });
+    setStatusMsg('房源及下属房间已从回收站恢复并重新启用');
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: ['recycle-housings'] }),
+      queryClient.invalidateQueries({ queryKey: ['rooms'] }),
+    ]);
+  };
+
+  const handleAddCaChannel = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const subjId = caForm.legalSubjectId || legalSubjects?.[0]?.id;
+    if (!subjId) return;
+    await apiRequest('/api/v1/contract-channels', {
+      method: 'POST',
+      body: { ...caForm, legalSubjectId: subjId, applicableStoreIds: [], noCaSignEnabled: false },
+    });
+    setCaForm({ legalSubjectId: '', providerCode: 'HUIQIANYUE', externalAccountId: '' });
+    setStatusMsg('已新增电子签章通道授权配置');
+    await queryClient.invalidateQueries({ queryKey: ['ca-channels'] });
+  };
+
+  const switchTab = (next: SettingsTab) => {
     setStatusMsg(null);
     setTab(next);
     router.replace(`/settings?tab=${next}`);
@@ -317,7 +477,7 @@ function SettingsContent() {
               门店员工混合组织树 · 职位功能码 + 字段脱敏 + 16 维房态可见范围 · 3 级配置继承与 7 大字典体系
             </p>
           </div>
-          {tab === 'org' && hasPermission(AUTH_CODES.SYSTEM_ORG_MANAGE) && (
+          {tab === 'stores' && hasPermission(AUTH_CODES.SYSTEM_ORG_MANAGE) && (
             <button
               type="button"
               onClick={() => setOnboardOpen(true)}
@@ -329,19 +489,23 @@ function SettingsContent() {
           )}
         </div>
 
-        <div className="mw-card flex flex-wrap gap-1.5 p-2 text-[12px] font-medium">
+        <div className="mw-card flex flex-wrap gap-1 p-2 text-[12px] font-medium">
           {[
-            { id: 'org', label: '组织与离职交接' },
-            { id: 'rbac', label: '职位权限与 16 维可见范围' },
-            { id: 'rules', label: '三级规则继承链' },
-            { id: 'dict', label: '7 大系统字典树' },
-            { id: 'quotas', label: 'SaaS 配额账本' },
+            { id: 'stores', label: '店面设置' },
+            { id: 'rbac', label: '员工授权' },
+            { id: 'dict', label: '字典设置' },
+            { id: 'contract', label: '合同设置' },
+            { id: 'payment', label: '支付设置' },
+            { id: 'rules', label: '业态默认规则' },
+            { id: 'blacklist', label: '租客黑名单' },
+            { id: 'recycle', label: '房源回收站' },
+            { id: 'quotas', label: '账号配额' },
           ].map((t) => (
             <button
               key={t.id}
               type="button"
-              onClick={() => switchTab(t.id as typeof tab)}
-              className={`rounded-[8px] px-3.5 py-1.5 whitespace-nowrap ${
+              onClick={() => switchTab(t.id as SettingsTab)}
+              className={`rounded-[8px] px-3 py-1.5 whitespace-nowrap ${
                 tab === t.id ? 'bg-[#e4eeff] text-[#185bb1] font-semibold' : 'text-[#526077] hover:bg-[#f3f6fa]'
               }`}
             >
@@ -356,9 +520,27 @@ function SettingsContent() {
           </div>
         )}
 
-        {/* TAB 1: ORG TREE & RESIGN */}
-        {tab === 'org' && (
-          <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+        {/* TAB 1: STORES, ORG TREE & RESIGN */}
+        {tab === 'stores' && (
+          <div className="space-y-4">
+            <div className="grid grid-cols-1 gap-3 md:grid-cols-2 lg:grid-cols-3">
+              {stores?.map((s) => (
+                <div key={s.id} className="mw-card p-4 text-[12px]">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[14px] font-semibold text-[#191b2e]">{s.storeName}</span>
+                    {s.isHeadquarters && (
+                      <span className="rounded-full bg-[#e4eeff] px-2 py-0.5 text-[10px] font-medium text-[#185bb1]">总部直营</span>
+                    )}
+                  </div>
+                  <div className="mt-1 text-[#647189]">{s.cityName} · {s.storeCode}</div>
+                  <div className="mt-2.5 flex justify-between border-t border-[#f3f6fa] pt-2 text-[#4f5368] tabular-nums">
+                    <span>在岗 {s.staffCount} 人</span>
+                    <span>管辖 {s.totalRooms} 间 (可租 {s.vacantRooms})</span>
+                  </div>
+                </div>
+              ))}
+            </div>
+            <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
             <div className="mw-card p-5">
               <h3 className="mb-3 text-[15px] font-semibold text-[#191b2e]">混合递归组织树 (城市 → 门店 → 分组 → 在职员工)</h3>
               {orgTree ? renderTree(orgTree) : <div className="text-[12px] text-[#8b8fa3]">加载组织树...</div>}
@@ -390,6 +572,7 @@ function SettingsContent() {
                 ))}
               </div>
             </div>
+          </div>
           </div>
         )}
 
@@ -634,6 +817,170 @@ function SettingsContent() {
                 </div>
               );
             })}
+          </div>
+        )}
+
+        {/* TAB 6: CONTRACT CA CHANNELS & LEGAL SUBJECTS */}
+        {tab === 'contract' && (
+          <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+            <div className="mw-card p-5">
+              <h3 className="mb-3 text-[15px] font-semibold text-[#191b2e]">企业签约法人主体</h3>
+              <div className="space-y-2">
+                {legalSubjects?.map((ls) => (
+                  <div key={ls.id} className="rounded-[10px] border border-[#dce4ec] bg-[#f8fbff] p-3 text-[12px]">
+                    <div className="font-semibold text-[#191b2e]">{ls.subjectName}</div>
+                    <div className="mt-0.5 text-[#647189]">法人：{ls.legalPersonName || '企业示范法人'}</div>
+                  </div>
+                ))}
+              </div>
+              <form onSubmit={(e) => void handleAddCaChannel(e)} className="mt-4 space-y-2.5 rounded-[10px] border border-[#dce4ec] p-3.5 text-[12px]">
+                <div className="font-semibold text-[#191b2e]">新增 CA 电子签章通道</div>
+                <select value={caForm.providerCode} onChange={(e) => setCaForm({ ...caForm, providerCode: e.target.value as typeof caForm.providerCode })} className="h-[36px] w-full rounded border border-[#dce4ec] px-2.5">
+                  <option value="HUIQIANYUE">慧签约 (HUIQIANYUE)</option>
+                  <option value="BESTSIGN">上上签 (BESTSIGN)</option>
+                  <option value="INTERNAL_SEAL">内部电子签章</option>
+                </select>
+                <input placeholder="通道企业 AccountId" value={caForm.externalAccountId} onChange={(e) => setCaForm({ ...caForm, externalAccountId: e.target.value })} className="h-[36px] w-full rounded border border-[#dce4ec] px-2.5" />
+                <button type="submit" className="mw-btn-primary px-3.5 py-1.5 text-[12px]">新增绑定通道</button>
+              </form>
+            </div>
+            <div className="mw-card p-5">
+              <h3 className="mb-3 text-[15px] font-semibold text-[#191b2e]">已授权电子签通道矩阵</h3>
+              <div className="space-y-2.5">
+                {caChannels?.map((ch) => (
+                  <div key={ch.id} className="flex items-center justify-between rounded-[10px] border border-[#dce4ec] bg-[#f8fbff] p-3 text-[12px]">
+                    <div>
+                      <div className="font-semibold text-[#191b2e]">{ch.providerCode} · {ch.legalSubject?.subjectName}</div>
+                      <div className="font-mono text-[11px] text-[#647189]">账号：{ch.externalAccountId || '默认通道'}</div>
+                    </div>
+                    <span className={`rounded-full px-2.5 py-0.5 text-[11px] font-medium ${ch.isActive ? 'bg-[#edf8f2] text-[#216c54]' : 'bg-[#f3f6fa] text-[#8b8fa3]'}`}>
+                      {ch.isActive ? '已认证启用' : '备用停用'}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* TAB 7: PAYMENT & MERCHANT WALLETS */}
+        {tab === 'payment' && (
+          <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+            {walletsList?.map((w) => (
+              <div key={w.id} className="mw-card p-5 text-[13px]">
+                <div className="flex items-center justify-between">
+                  <span className="font-semibold text-[#191b2e]">{w.walletName}</span>
+                  <span className="rounded-full bg-[#e4eeff] px-2.5 py-0.5 text-[11px] font-medium text-[#185bb1]">
+                    {w.isLedgerEnabled ? '多主体分账已启用' : '直连收银台'}
+                  </span>
+                </div>
+                <div className="mt-1 font-mono text-[11px] text-[#647189]">
+                  母商户：{w.motherMerchantNo || '未配置'} · 子商户：{w.sonMerchantNo || '未配置'}
+                </div>
+                <div className="mt-3 grid grid-cols-3 gap-2 rounded-[10px] border border-[#dce4ec] bg-[#f8fbff] p-3 text-[12px]">
+                  <div>
+                    <div className="text-[#8b8fa3]">总余额</div>
+                    <div className="font-mono font-semibold text-[#191b2e]">
+                      ¥{(Number(w.ableBalance || 0) + Number(w.freezeBalance || 0)).toFixed(2)}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-[#8b8fa3]">可用余额</div>
+                    <div className="font-mono font-semibold text-[#216c54]">¥{w.ableBalance ?? '0.00'}</div>
+                  </div>
+                  <div>
+                    <div className="text-[#8b8fa3]">冻结余额</div>
+                    <div className="font-mono font-semibold text-[#9a5b10]">¥{w.freezeBalance ?? '0.00'}</div>
+                  </div>
+                </div>
+                <div className="mt-2 font-mono text-[11px] text-[#647189]">
+                  在途可用：¥{w.settlingAbleBalance ?? '0.00'} · 在途冻结：¥{w.settlingFreezeBalance ?? '0.00'}
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+
+        {/* TAB 8: TENANT BLACKLIST */}
+        {tab === 'blacklist' && (
+          <div className="space-y-4">
+            <form onSubmit={(e) => void handleAddBlacklist(e)} className="mw-card grid grid-cols-1 gap-3 p-4 md:grid-cols-5">
+              <input required placeholder="人员姓名" value={blkForm.personName} onChange={(e) => setBlkForm({ ...blkForm, personName: e.target.value })} className="h-[36px] rounded-[8px] border border-[#dce4ec] px-2.5 text-[12px]" />
+              <input required placeholder="手机号 (精确盲索引拦截)" value={blkForm.phone} onChange={(e) => setBlkForm({ ...blkForm, phone: e.target.value })} className="h-[36px] rounded-[8px] border border-[#dce4ec] px-2.5 text-[12px]" />
+              <input placeholder="身份证号(选填)" value={blkForm.idNumber} onChange={(e) => setBlkForm({ ...blkForm, idNumber: e.target.value })} className="h-[36px] rounded-[8px] border border-[#dce4ec] px-2.5 text-[12px]" />
+              <input required placeholder="拉黑原因" value={blkForm.reason} onChange={(e) => setBlkForm({ ...blkForm, reason: e.target.value })} className="h-[36px] rounded-[8px] border border-[#dce4ec] px-2.5 text-[12px]" />
+              <button type="submit" className="mw-btn-primary inline-flex h-[36px] items-center justify-center gap-1 px-3 text-[12px] font-medium">
+                <ShieldAlert className="h-3.5 w-3.5" />
+                加入黑名单
+              </button>
+            </form>
+            <div className="mw-card overflow-x-auto">
+              <table className="w-full text-left text-[12px]">
+                <thead className="border-b border-[#dce4ec] bg-[#f8fbff] font-semibold text-[#596b7d]">
+                  <tr>
+                    <th className="px-3 py-2.5">姓名</th>
+                    <th className="px-3 py-2.5">手机号 (脱敏)</th>
+                    <th className="px-3 py-2.5">风控原因</th>
+                    <th className="px-3 py-2.5">操作</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#f3f6fa]">
+                  {(blacklistRows || []).map((b) => (
+                    <tr key={b.id} className="hover:bg-[#f8fbff]">
+                      <td className="whitespace-nowrap px-3 py-2.5 font-medium text-[#191b2e]">{b.personName}</td>
+                      <td className="whitespace-nowrap px-3 py-2.5 font-mono text-[#4f5368]">{b.phoneMasked}</td>
+                      <td className="px-3 py-2.5 text-[#a43e42]">{b.reason}</td>
+                      <td className="whitespace-nowrap px-3 py-2.5">
+                        <button type="button" onClick={() => void handleRemoveBlacklist(b.id)} className="inline-flex items-center gap-1 text-[#647189] hover:text-[#a43e42]">
+                          <Trash2 className="h-3.5 w-3.5" />
+                          移出黑名单
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
+
+        {/* TAB 9: RECYCLE BIN HOUSINGS */}
+        {tab === 'recycle' && (
+          <div className="mw-card overflow-x-auto">
+            <table className="w-full text-left text-[12px]">
+              <thead className="border-b border-[#dce4ec] bg-[#f8fbff] font-semibold text-[#596b7d]">
+                <tr>
+                  <th className="px-3 py-2.5">房源编号</th>
+                  <th className="px-3 py-2.5">门店 / 小区门牌</th>
+                  <th className="px-3 py-2.5">间数 / 底价</th>
+                  <th className="px-3 py-2.5">移入时间</th>
+                  <th className="px-3 py-2.5">操作</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#f3f6fa]">
+                {(!recycleHousings || recycleHousings.length === 0) && (
+                  <tr>
+                    <td colSpan={5} className="px-4 py-8 text-center text-[#8b8fa3]">
+                      回收站暂无已移除房源（可在房态看板点击空置房源“移入回收站”测试一键恢复）
+                    </td>
+                  </tr>
+                )}
+                {recycleHousings?.map((h) => (
+                  <tr key={h.id} className="hover:bg-[#f8fbff]">
+                    <td className="whitespace-nowrap px-3 py-2.5 font-mono font-semibold text-[#191b2e]">{h.houseCode}</td>
+                    <td className="px-3 py-2.5 text-[#4f5368]">{h.storeName} · {h.communityName} {h.doorNumber}</td>
+                    <td className="whitespace-nowrap px-3 py-2.5 font-mono">{h.roomCount} 间 · ¥{h.ownerFloorPrice || '0.00'}</td>
+                    <td className="whitespace-nowrap px-3 py-2.5 text-[#8b8fa3]">{h.deletedAt ? new Date(h.deletedAt).toLocaleString('zh-CN') : '—'}</td>
+                    <td className="whitespace-nowrap px-3 py-2.5">
+                      <button type="button" onClick={() => void handleRestoreHousing(h.id)} className="mw-btn-primary inline-flex items-center gap-1 px-2.5 py-1 text-[11px]">
+                        <RotateCcw className="h-3 w-3" />
+                        一键恢复房源
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
           </div>
         )}
 

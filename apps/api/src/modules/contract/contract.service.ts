@@ -215,6 +215,22 @@ export class ContractService {
 
       let roomNumberSnapshot: string | null = null;
       if (input.rentType === 'TENANT_RECEIVABLE') {
+        const pHash = hmacBlindIndex(input.counterpartyPhone);
+        const idHash = input.counterpartyIdNumber ? hmacBlindIndex(input.counterpartyIdNumber) : null;
+        const blacklisted = await tx.tenantBlacklist.findFirst({
+          where: {
+            isActive: true,
+            OR: [{ phoneHash: pHash }, ...(idHash ? [{ idNoHash: idHash }] : [])],
+          },
+        });
+        if (blacklisted) {
+          throw new DomainHttpException(
+            HttpStatus.CONFLICT,
+            ERROR_CODES.CONFLICT,
+            `租客已被列入企业黑名单 (${blacklisted.personName})：${blacklisted.reason}`,
+          );
+        }
+
         if (!input.roomId) {
           throw new DomainHttpException(HttpStatus.BAD_REQUEST, ERROR_CODES.VALIDATION_ERROR, 'roomId is required for TENANT_RECEIVABLE contract');
         }
@@ -882,6 +898,382 @@ export class ContractService {
         rentPricePerPeriod: toMoneyStr(created.rentPricePerPeriod),
         customerState: created.customerState,
       };
+    });
+  }
+
+  async exchangeContract(
+    tenant: TenantContext,
+    contractId: string,
+    input: {
+      targetRoomId: string;
+      exchangeDate: string;
+      newRentPrice: string;
+      newDepositMoney: string;
+      paymentMethodCode: string;
+      version: number;
+    },
+  ) {
+    const newId = await this.prisma.withTenant(tenant.companyId, async (tx) => {
+      const oldC = await tx.contractTreaty.findFirst({ where: { id: contractId, deletedAt: null } });
+      if (!oldC) {
+        throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, 'Contract not found');
+      }
+      if (oldC.version !== input.version) {
+        throw new DomainHttpException(HttpStatus.CONFLICT, ERROR_CODES.VERSION_CONFLICT, 'Contract version mismatch');
+      }
+      if (oldC.rentType !== 'TENANT_RECEIVABLE' || oldC.contractStatus !== 'ACTIVE') {
+        throw new DomainHttpException(
+          HttpStatus.CONFLICT,
+          ERROR_CODES.STATE_TRANSITION_INVALID,
+          'Only ACTIVE tenant contract can perform room exchange',
+        );
+      }
+
+      const targetRoom = await tx.room.findFirst({
+        where: { id: input.targetRoomId, deletedAt: null },
+        include: { housing: { include: { community: true } } },
+      });
+      if (!targetRoom || targetRoom.leaseState !== 'VACANT' || targetRoom.isFrozen) {
+        throw new DomainHttpException(HttpStatus.CONFLICT, ERROR_CODES.CONFLICT, 'Target room must be VACANT and not frozen');
+      }
+
+      const exDate = new Date(`${input.exchangeDate}T00:00:00Z`);
+      await tx.contractTreaty.update({
+        where: { id: oldC.id },
+        data: {
+          contractStatus: 'SETTLED_CLOSED',
+          checkoutAt: exDate,
+          checkoutTypeCode: 'room_exchange',
+          version: { increment: 1 },
+        },
+      });
+
+      if (oldC.roomId) {
+        await tx.room.update({
+          where: { id: oldC.roomId },
+          data: {
+            leaseState: 'VACANT',
+            activeContractId: null,
+            treatBarter: false,
+            isDirty: true,
+            version: { increment: 1 },
+          },
+        });
+      }
+
+      const newNo = `HT-HF-${Date.now().toString().slice(-7)}-${randomUUID().slice(0, 3).toUpperCase()}`;
+      const newContract = await tx.contractTreaty.create({
+        data: {
+          companyId: tenant.companyId,
+          contractNo: newNo,
+          rentType: 'TENANT_RECEIVABLE',
+          businessType: targetRoom.businessType,
+          contractType: oldC.contractType,
+          contractNature: 'ROOM_EXCHANGE',
+          storeId: targetRoom.storeId,
+          housingId: targetRoom.housingId,
+          roomId: targetRoom.id,
+          signStatus: 'SIGNED',
+          signedAt: new Date(),
+          contractStatus: 'ACTIVE',
+          beforeAuditStatus: 'NOT_REQUIRED',
+          afterAuditStatus: 'NOT_REQUIRED',
+          propertyAddressSnapshot: `${targetRoom.housing.community.communityName} ${targetRoom.housing.doorNumber}`,
+          houseCodeSnapshot: targetRoom.houseCode,
+          roomNumberSnapshot: targetRoom.roomNumber,
+          counterpartyNameSnapshot: oldC.counterpartyNameSnapshot,
+          counterpartyPhoneEncrypted: oldC.counterpartyPhoneEncrypted,
+          counterpartyPhoneHash: oldC.counterpartyPhoneHash,
+          counterpartyPhoneMasked: oldC.counterpartyPhoneMasked,
+          counterpartyIdType: oldC.counterpartyIdType,
+          counterpartyIdEncrypted: oldC.counterpartyIdEncrypted,
+          counterpartyIdHash: oldC.counterpartyIdHash,
+          contractStart: exDate,
+          contractEnd: oldC.contractEnd > exDate ? oldC.contractEnd : new Date(exDate.getTime() + 180 * 86400000),
+          rentPrice: input.newRentPrice,
+          depositMoney: input.newDepositMoney,
+          paymentMethodCode: input.paymentMethodCode,
+          salesmanMemberId: tenant.memberId,
+          housekeeperMemberId: tenant.memberId,
+        },
+      });
+
+      const endStr = (oldC.contractEnd > exDate ? oldC.contractEnd : new Date(exDate.getTime() + 180 * 86400000))
+        .toISOString()
+        .slice(0, 10);
+      const stages = generateContractRentStages({
+        contractStart: input.exchangeDate,
+        contractEnd: endStr,
+        rentPrice: input.newRentPrice,
+        paymentMethodCode: input.paymentMethodCode,
+        freeRentDays: 0,
+      });
+      for (const s of stages) {
+        await tx.contractRentStage.create({
+          data: {
+            companyId: tenant.companyId,
+            contractId: newContract.id,
+            payCount: s.payCount,
+            startDate: new Date(`${s.startDate}T00:00:00Z`),
+            endDate: new Date(`${s.endDate}T00:00:00Z`),
+            dueDate: new Date(`${s.dueDate}T00:00:00Z`),
+            freeRentDays: s.freeRentDays,
+            stageAmount: s.stageAmount,
+          },
+        });
+      }
+
+      await tx.room.update({
+        where: { id: targetRoom.id },
+        data: {
+          leaseState: 'LEASED',
+          activeContractId: newContract.id,
+          treatBarter: false,
+          vacantDays: 0,
+          version: { increment: 1 },
+        },
+      });
+
+      await appendAuditLog(tx, {
+        companyId: tenant.companyId,
+        entityType: 'ContractTreaty',
+        entityId: newContract.id,
+        actionCode: 'CONTRACT_ROOM_EXCHANGED',
+        actorMemberId: tenant.memberId,
+        requestId: tenant.requestId,
+        beforeState: { oldContractId: oldC.id, oldRoomId: oldC.roomId },
+        afterState: { newContractId: newContract.id, targetRoomId: targetRoom.id },
+      });
+
+      return newContract.id;
+    });
+
+    return this.getContractDetail(tenant, newId);
+  }
+
+  async subleaseContract(
+    tenant: TenantContext,
+    contractId: string,
+    input: {
+      subleaseDate: string;
+      newTenantName?: string;
+      newTenantPhone?: string;
+      newTenantIdNumber?: string | null;
+      newRentPrice?: string;
+      newDepositMoney?: string;
+      markOnly: boolean;
+      version: number;
+    },
+  ) {
+    const result = await this.prisma.withTenant(tenant.companyId, async (tx) => {
+      const oldC = await tx.contractTreaty.findFirst({ where: { id: contractId, deletedAt: null } });
+      if (!oldC) {
+        throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, 'Contract not found');
+      }
+      if (oldC.version !== input.version) {
+        throw new DomainHttpException(HttpStatus.CONFLICT, ERROR_CODES.VERSION_CONFLICT, 'Contract version mismatch');
+      }
+
+      if (input.markOnly || !input.newTenantName || !input.newTenantPhone) {
+        if (oldC.roomId) {
+          await tx.room.update({
+            where: { id: oldC.roomId },
+            data: { treatSublease: true, version: { increment: 1 } },
+          });
+        }
+        return { mode: 'MARKED_SUBLEASE' as const, contractId: oldC.id };
+      }
+
+      const pHash = hmacBlindIndex(input.newTenantPhone);
+      const idHash = input.newTenantIdNumber ? hmacBlindIndex(input.newTenantIdNumber) : null;
+      const blacklisted = await tx.tenantBlacklist.findFirst({
+        where: { isActive: true, OR: [{ phoneHash: pHash }, ...(idHash ? [{ idNoHash: idHash }] : [])] },
+      });
+      if (blacklisted) {
+        throw new DomainHttpException(
+          HttpStatus.CONFLICT,
+          ERROR_CODES.CONFLICT,
+          `承租人已被列入企业黑名单 (${blacklisted.personName})：${blacklisted.reason}`,
+        );
+      }
+
+      const subDate = new Date(`${input.subleaseDate}T00:00:00Z`);
+      await tx.contractTreaty.update({
+        where: { id: oldC.id },
+        data: {
+          contractStatus: 'SETTLED_CLOSED',
+          checkoutAt: subDate,
+          checkoutTypeCode: 'sublease_transfer',
+          version: { increment: 1 },
+        },
+      });
+
+      const newC = await tx.contractTreaty.create({
+        data: {
+          companyId: tenant.companyId,
+          contractNo: `HT-ZZR-${Date.now().toString().slice(-6)}-${randomUUID().slice(0, 3).toUpperCase()}`,
+          rentType: 'TENANT_RECEIVABLE',
+          businessType: oldC.businessType,
+          contractType: 'SUBLEASE_AGREEMENT',
+          contractNature: 'SUBLEASE',
+          storeId: oldC.storeId,
+          housingId: oldC.housingId,
+          roomId: oldC.roomId,
+          signStatus: 'SIGNED',
+          signedAt: new Date(),
+          contractStatus: 'ACTIVE',
+          beforeAuditStatus: 'NOT_REQUIRED',
+          afterAuditStatus: 'NOT_REQUIRED',
+          propertyAddressSnapshot: oldC.propertyAddressSnapshot,
+          houseCodeSnapshot: oldC.houseCodeSnapshot,
+          roomNumberSnapshot: oldC.roomNumberSnapshot,
+          counterpartyNameSnapshot: input.newTenantName,
+          counterpartyPhoneEncrypted: encryptPii(input.newTenantPhone),
+          counterpartyPhoneHash: pHash,
+          counterpartyPhoneMasked: maskPhone(input.newTenantPhone),
+          counterpartyIdType: 'ID_CARD',
+          counterpartyIdEncrypted: input.newTenantIdNumber ? encryptPii(input.newTenantIdNumber) : null,
+          counterpartyIdHash: idHash,
+          contractStart: subDate,
+          contractEnd: oldC.contractEnd > subDate ? oldC.contractEnd : new Date(subDate.getTime() + 180 * 86400000),
+          rentPrice: input.newRentPrice ?? toMoneyStr(oldC.rentPrice),
+          depositMoney: input.newDepositMoney ?? toMoneyStr(oldC.depositMoney),
+          paymentMethodCode: oldC.paymentMethodCode,
+          salesmanMemberId: tenant.memberId,
+          housekeeperMemberId: tenant.memberId,
+        },
+      });
+
+      if (oldC.roomId) {
+        await tx.room.update({
+          where: { id: oldC.roomId },
+          data: {
+            leaseState: 'LEASED',
+            activeContractId: newC.id,
+            treatSublease: false,
+            version: { increment: 1 },
+          },
+        });
+      }
+
+      await appendOutboxEvent(tx, tenant.companyId, 'ContractTreaty', newC.id, 'contract.subleased', {
+        oldContractId: oldC.id,
+        roomId: oldC.roomId,
+      });
+
+      return { mode: 'TRANSFERRED' as const, contractId: newC.id };
+    });
+
+    return this.getContractDetail(tenant, result.contractId);
+  }
+
+  async listBlacklist(companyId: string) {
+    return this.prisma.withTenant(companyId, async (tx) => {
+      const rows = await tx.tenantBlacklist.findMany({
+        where: { isActive: true },
+        orderBy: { createdAt: 'desc' },
+      });
+      return rows.map((b) => ({
+        id: b.id,
+        personName: b.personName,
+        phoneMasked: b.phoneMasked,
+        idType: b.idType,
+        gender: b.gender,
+        reason: b.reason,
+        createdAt: b.createdAt.toISOString(),
+      }));
+    });
+  }
+
+  async createBlacklist(
+    tenant: TenantContext,
+    input: {
+      personName: string;
+      phone: string;
+      idType: string;
+      idNumber?: string | null;
+      gender?: string | null;
+      reason: string;
+    },
+  ) {
+    return this.prisma.withTenant(tenant.companyId, async (tx) => {
+      const row = await tx.tenantBlacklist.create({
+        data: {
+          companyId: tenant.companyId,
+          personName: input.personName,
+          phoneEncrypted: encryptPii(input.phone),
+          phoneHash: hmacBlindIndex(input.phone),
+          phoneMasked: maskPhone(input.phone),
+          idType: input.idType,
+          idNoEncrypted: input.idNumber ? encryptPii(input.idNumber) : null,
+          idNoHash: input.idNumber ? hmacBlindIndex(input.idNumber) : null,
+          gender: input.gender ?? null,
+          reason: input.reason,
+          createdById: tenant.memberId,
+          isActive: true,
+        },
+      });
+      return {
+        id: row.id,
+        personName: row.personName,
+        phoneMasked: row.phoneMasked,
+        idType: row.idType,
+        gender: row.gender,
+        reason: row.reason,
+        createdAt: row.createdAt.toISOString(),
+      };
+    });
+  }
+
+  async deleteBlacklist(companyId: string, id: string): Promise<void> {
+    await this.prisma.withTenant(companyId, async (tx) => {
+      await tx.tenantBlacklist.deleteMany({ where: { id } });
+    });
+  }
+
+  async listLegalSubjects(companyId: string) {
+    return this.prisma.withTenant(companyId, async (tx) => {
+      return tx.legalContractSubject.findMany({
+        where: { isActive: true },
+        orderBy: { subjectName: 'asc' },
+      });
+    });
+  }
+
+  async listCaChannels(companyId: string) {
+    return this.prisma.withTenant(companyId, async (tx) => {
+      return tx.caSignatureChannel.findMany({
+        include: { legalSubject: { select: { subjectName: true, legalPersonName: true } } },
+        orderBy: { createdAt: 'desc' },
+      });
+    });
+  }
+
+  async createCaChannel(
+    companyId: string,
+    input: {
+      legalSubjectId: string;
+      providerCode: 'HUIQIANYUE' | 'BESTSIGN' | 'INTERNAL_SEAL';
+      externalAccountId?: string | null;
+      sealType?: string | null;
+      applicableStoreIds: string[];
+      noCaSignEnabled: boolean;
+    },
+  ) {
+    return this.prisma.withTenant(companyId, async (tx) => {
+      return tx.caSignatureChannel.create({
+        data: {
+          companyId,
+          legalSubjectId: input.legalSubjectId,
+          providerCode: input.providerCode,
+          externalAccountId: input.externalAccountId ?? null,
+          sealType: input.sealType ?? 'COMPANY_OFFICIAL_SEAL',
+          enterpriseStatus: 'VERIFIED',
+          applicableStoreIds: input.applicableStoreIds,
+          noCaSignEnabled: input.noCaSignEnabled,
+          isActive: true,
+        },
+      });
     });
   }
 }

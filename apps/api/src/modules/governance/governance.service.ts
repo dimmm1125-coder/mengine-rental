@@ -51,6 +51,21 @@ export class GovernanceService {
     });
   }
 
+  async getApprovalSceneCounts(companyId: string) {
+    return this.prisma.withTenant(companyId, async (tx) => {
+      const grouped = await tx.approvalInstance.groupBy({
+        by: ['bizScene'],
+        where: { auditStatus: { in: ['PENDING', 'IN_REVIEW'] } },
+        _count: { _all: true },
+      });
+      const counts: Record<string, number> = {};
+      for (const row of grouped) {
+        counts[row.bizScene] = row._count._all;
+      }
+      return counts;
+    });
+  }
+
   async getApprovalDetail(companyId: string, approvalId: string) {
     return this.prisma.withTenant(companyId, async (tx) => {
       const a = await tx.approvalInstance.findUnique({
@@ -149,6 +164,18 @@ export class GovernanceService {
                 : { afterAuditStatus: 'REJECTED', contractStatus: 'RECTIFYING', isFrozen: true, version: { increment: 1 } },
           });
         }
+      } else if (a.bizEntityType === 'ReserveHousing' && a.bizScene === 'RESERVE_HOUSING') {
+        if (nextStatus === 'APPROVED' || nextStatus === 'REJECTED') {
+          await tx.reserveHousing.updateMany({
+            where: { id: a.bizEntityId },
+            data: { auditStatus: nextStatus === 'APPROVED' ? 'APPROVED' : 'REJECTED' },
+          });
+        }
+      } else if (a.bizEntityType === 'Room' && a.bizScene === 'EARNEST_REGISTER' && nextStatus === 'REJECTED') {
+        await tx.room.updateMany({
+          where: { id: a.bizEntityId, leaseState: 'RESERVED', activeContractId: null },
+          data: { leaseState: 'VACANT', version: { increment: 1 } },
+        });
       }
 
       await appendOutboxEvent(tx, tenant.companyId, 'ApprovalInstance', a.id, 'approval.decided', {

@@ -989,4 +989,211 @@ export class FinanceService {
       });
     });
   }
+
+  async listBillItems(
+    companyId: string,
+    filters: { tradeDirection?: string; billStatus?: string; startDate?: string; endDate?: string },
+    page = 1,
+    pageSize = 20,
+  ) {
+    return this.prisma.withTenant(companyId, async (tx) => {
+      const billWhere: Prisma.FinanceBillWhereInput = {
+        deletedAt: null,
+        ...(filters.tradeDirection ? { tradeDirection: filters.tradeDirection as Prisma.EnumTradeDirectionFilter } : {}),
+        ...(filters.billStatus ? { billStatus: filters.billStatus as Prisma.EnumBillStatusFilter } : {}),
+        ...(filters.startDate || filters.endDate
+          ? {
+              tradeDate: {
+                ...(filters.startDate ? { gte: new Date(`${filters.startDate}T00:00:00Z`) } : {}),
+                ...(filters.endDate ? { lte: new Date(`${filters.endDate}T23:59:59Z`) } : {}),
+              },
+            }
+          : {}),
+      };
+      const where: Prisma.FinanceBillItemWhereInput = { bill: billWhere };
+      const [items, total] = await Promise.all([
+        tx.financeBillItem.findMany({
+          where,
+          include: {
+            bill: true,
+            feeSubject: { select: { subjectName: true, groupCode: true, subjectCode: true } },
+          },
+          orderBy: [{ itemTradeDate: 'desc' }, { createdAt: 'desc' }],
+          skip: (page - 1) * pageSize,
+          take: pageSize,
+        }),
+        tx.financeBillItem.count({ where }),
+      ]);
+
+      return {
+        items: items.map((it) => ({
+          id: it.id,
+          billId: it.billId,
+          billCode: it.bill.billCode,
+          billItemCode: it.billItemCode,
+          subjectName: it.feeSubject.subjectName,
+          level1Code: it.level1Code,
+          level2Code: it.level2Code,
+          tradeDirection: it.tradeDirection,
+          counterpartyName: it.bill.counterpartyName,
+          propertyAddressSnapshot: it.bill.propertyAddressSnapshot,
+          billTerm: it.bill.billTerm,
+          itemTradeDate: it.itemTradeDate.toISOString().slice(0, 10),
+          amount: toMoneyStr(it.amount),
+          realAmount: toMoneyStr(it.realAmount),
+          billStatus: it.bill.billStatus,
+          costBearingParty: it.costBearingParty,
+          remark: it.remark,
+        })),
+        total,
+      };
+    });
+  }
+
+  async getArrearsReport(
+    companyId: string,
+    filters: { counterpartyType?: string; minOverdueDays?: number },
+  ) {
+    return this.prisma.withTenant(companyId, async (tx) => {
+      const bills = await tx.financeBill.findMany({
+        where: {
+          deletedAt: null,
+          billStatus: { in: ['PENDING', 'OVERDUE', 'PARTIAL'] },
+          ...(filters.counterpartyType ? { counterpartyType: filters.counterpartyType } : {}),
+        },
+        orderBy: [{ overdueDays: 'desc' }, { tradeDate: 'asc' }],
+      });
+
+      const unpaid = bills.filter((b) => toDecimal(b.debtAmount).greaterThan(0));
+      const filtered = filters.minOverdueDays
+        ? unpaid.filter((b) => b.overdueDays >= (filters.minOverdueDays ?? 0))
+        : unpaid;
+
+      let arrearageMoney = '0.00';
+      let realPayMoney = '0.00';
+      let restTotalMoney = '0.00';
+      const overdueBuckets = { d1_3: 0, d4_7: 0, d8_15: 0, d15plus: 0 };
+
+      for (const b of filtered) {
+        arrearageMoney = addMoney(arrearageMoney, b.receivableAmount);
+        realPayMoney = addMoney(realPayMoney, b.realAmount);
+        restTotalMoney = addMoney(restTotalMoney, b.debtAmount);
+        if (b.isOverdue || b.overdueDays > 0) {
+          if (b.overdueDays <= 3) overdueBuckets.d1_3 += 1;
+          else if (b.overdueDays <= 7) overdueBuckets.d4_7 += 1;
+          else if (b.overdueDays <= 15) overdueBuckets.d8_15 += 1;
+          else overdueBuckets.d15plus += 1;
+        }
+      }
+
+      return {
+        summary: {
+          totalCount: filtered.length,
+          arrearageMoney,
+          realPayMoney,
+          restTotalMoney,
+          overdueBuckets,
+        },
+        items: filtered.map((b) => ({
+          ...this.serializeBill(b),
+          counterpartyType: b.counterpartyType,
+        })),
+      };
+    });
+  }
+
+  async getFinancePlan(companyId: string, hasHousing?: string) {
+    return this.prisma.withTenant(companyId, async (tx) => {
+      const where: Prisma.FinanceBillWhereInput = {
+        deletedAt: null,
+        billStatus: { not: 'CANCELLED' },
+        ...(hasHousing === 'true' ? { housingId: { not: null } } : hasHousing === 'false' ? { housingId: null } : {}),
+      };
+      const bills = await tx.financeBill.findMany({ where, orderBy: { tradeDate: 'asc' } });
+
+      const byMonth = new Map<
+        string,
+        {
+          month: string;
+          receivableTotal: string;
+          payableTotal: string;
+          settledReceivable: string;
+          settledPayable: string;
+          openReceivable: string;
+          openPayable: string;
+          billCount: number;
+        }
+      >();
+
+      for (const b of bills) {
+        const ym = b.tradeDate.toISOString().slice(0, 7);
+        const cur = byMonth.get(ym) ?? {
+          month: ym,
+          receivableTotal: '0.00',
+          payableTotal: '0.00',
+          settledReceivable: '0.00',
+          settledPayable: '0.00',
+          openReceivable: '0.00',
+          openPayable: '0.00',
+          billCount: 0,
+        };
+        cur.billCount += 1;
+        if (b.tradeDirection === 'RECEIVABLE') {
+          cur.receivableTotal = addMoney(cur.receivableTotal, b.receivableAmount);
+          cur.settledReceivable = addMoney(cur.settledReceivable, b.realAmount);
+          cur.openReceivable = addMoney(cur.openReceivable, b.debtAmount);
+        } else {
+          cur.payableTotal = addMoney(cur.payableTotal, b.receivableAmount);
+          cur.settledPayable = addMoney(cur.settledPayable, b.realAmount);
+          cur.openPayable = addMoney(cur.openPayable, b.debtAmount);
+        }
+        byMonth.set(ym, cur);
+      }
+
+      return Array.from(byMonth.values()).map((m) => ({
+        ...m,
+        netPlanned: subMoney(m.receivableTotal, m.payableTotal),
+      }));
+    });
+  }
+
+  async batchRemindBills(
+    tenant: TenantContext,
+    input: { billIds: string[]; channel: 'SMS' | 'WECHAT' | 'SYSTEM'; remark?: string | null },
+  ) {
+    return this.prisma.withTenant(tenant.companyId, async (tx) => {
+      const matched = await tx.financeBill.findMany({
+        where: { id: { in: input.billIds }, deletedAt: null },
+        select: { id: true, billCode: true, counterpartyName: true, debtAmount: true },
+      });
+      if (matched.length === 0) {
+        throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, 'No matching bills found to remind');
+      }
+
+      await appendAuditLog(tx, {
+        companyId: tenant.companyId,
+        entityType: 'FinanceBillBatch',
+        entityId: matched[0].id,
+        actionCode: 'FINANCE_BILL_REMIND',
+        actorMemberId: tenant.memberId,
+        requestId: tenant.requestId,
+        afterState: {
+          channel: input.channel,
+          billCodes: matched.map((m) => m.billCode),
+          remark: input.remark ?? null,
+        },
+      });
+
+      await appendOutboxEvent(tx, tenant.companyId, 'FinanceBill', matched[0].id, 'finance.bills_reminded', {
+        channel: input.channel,
+        billIds: matched.map((m) => m.id),
+      });
+
+      return {
+        remindedCount: matched.length,
+        billIds: matched.map((m) => m.id),
+        channel: input.channel,
+      };
+    });
+  }
 }

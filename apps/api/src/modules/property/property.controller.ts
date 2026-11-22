@@ -18,9 +18,11 @@ import {
   CreateCommunityRequestSchema,
   CreateHousingRequestSchema,
   CreateRoomRequestSchema,
+  RegisterDepositRequestSchema,
   UpdateHousingRequestSchema,
   UpdateOperationalFlagsRequestSchema,
   UpdateRoomRequestSchema,
+  UpsertDeliveryAssetsRequestSchema,
   UpsertRuleRequestSchema,
   UpsertViewPreferenceRequestSchema,
 } from '@mengine/contracts';
@@ -162,6 +164,55 @@ export class PropertyController {
     body: ReturnType<typeof UpdateOperationalFlagsRequestSchema.parse>,
   ) {
     return this.propertyService.updateOperationalFlags(tenant, roomId, body);
+  }
+
+  @Post('rooms/:roomId/register-deposit')
+  @HttpCode(HttpStatus.OK)
+  @RequirePermission(AUTH_CODES.LEASE_ROOM_REGISTER_DEPOSIT)
+  registerDeposit(
+    @CurrentTenant() tenant: TenantContext,
+    @Param('roomId', ParseUUIDPipe) roomId: string,
+    @Body(new ZodValidationPipe(RegisterDepositRequestSchema))
+    body: ReturnType<typeof RegisterDepositRequestSchema.parse>,
+  ) {
+    return this.propertyService.registerDeposit(tenant, roomId, body);
+  }
+
+  @Get('rooms/:roomId/delivery-assets')
+  @RequirePermission(AUTH_CODES.LEASE_HOUSING_VIEW)
+  getDeliveryAssets(@CurrentTenant() tenant: TenantContext, @Param('roomId', ParseUUIDPipe) roomId: string) {
+    return this.propertyService.getDeliveryAssets(tenant.companyId, roomId);
+  }
+
+  @Put('rooms/:roomId/delivery-assets')
+  @RequirePermission(AUTH_CODES.LEASE_HOUSING_WRITE)
+  upsertDeliveryAssets(
+    @CurrentTenant() tenant: TenantContext,
+    @Param('roomId', ParseUUIDPipe) roomId: string,
+    @Body(new ZodValidationPipe(UpsertDeliveryAssetsRequestSchema))
+    body: ReturnType<typeof UpsertDeliveryAssetsRequestSchema.parse>,
+  ) {
+    return this.propertyService.upsertDeliveryAssets(tenant, roomId, body.items);
+  }
+
+  @Post('housings/:housingId/soft-delete')
+  @HttpCode(HttpStatus.OK)
+  @RequirePermission(AUTH_CODES.LEASE_HOUSING_WRITE)
+  softDeleteHousing(@CurrentTenant() tenant: TenantContext, @Param('housingId', ParseUUIDPipe) housingId: string) {
+    return this.propertyService.softDeleteHousing(tenant, housingId);
+  }
+
+  @Get('recycle-bin/housings')
+  @RequirePermission(AUTH_CODES.LEASE_HOUSING_VIEW)
+  listRecycleBinHousings(@CurrentTenant() tenant: TenantContext) {
+    return this.propertyService.listRecycleBinHousings(tenant.companyId);
+  }
+
+  @Post('recycle-bin/housings/:housingId/restore')
+  @HttpCode(HttpStatus.OK)
+  @RequirePermission(AUTH_CODES.LEASE_HOUSING_WRITE)
+  restoreHousing(@CurrentTenant() tenant: TenantContext, @Param('housingId', ParseUUIDPipe) housingId: string) {
+    return this.propertyService.restoreHousingFromRecycleBin(tenant, housingId);
   }
 
   @Get('rules/effective')

@@ -1,13 +1,17 @@
-import { Body, Controller, Get, HttpCode, HttpStatus, Param, ParseUUIDPipe, Post, Query } from '@nestjs/common';
+import { Body, Controller, Delete, Get, HttpCode, HttpStatus, Param, ParseUUIDPipe, Post, Query } from '@nestjs/common';
 import {
   AUTH_CODES,
   ContractSignRequestSchema,
+  CreateBlacklistRequestSchema,
+  CreateCaChannelRequestSchema,
   CreateContractRequestSchema,
   CreateContractTemplateRequestSchema,
   CreateEnterpriseContractRequestSchema,
+  ExchangeContractRequestSchema,
   ExecuteCheckoutRequestSchema,
   RenewContractRequestSchema,
   RentTypeSchema,
+  SubleaseContractRequestSchema,
 } from '@mengine/contracts';
 import { paginated } from '../../common/http-envelope';
 import { CurrentTenant, RequirePermission, type TenantContext } from '../../common/tenant.context';
@@ -59,6 +63,29 @@ export class ContractController {
     return this.contractService.getSummaryCounts(tenant.companyId, rentType);
   }
 
+  @Get('contracts/blacklist')
+  @RequirePermission(AUTH_CODES.CONTRACT_TREATY_VIEW)
+  listBlacklist(@CurrentTenant() tenant: TenantContext) {
+    return this.contractService.listBlacklist(tenant.companyId);
+  }
+
+  @Post('contracts/blacklist')
+  @RequirePermission(AUTH_CODES.SYSTEM_ORG_MANAGE)
+  createBlacklist(
+    @CurrentTenant() tenant: TenantContext,
+    @Body(new ZodValidationPipe(CreateBlacklistRequestSchema))
+    body: ReturnType<typeof CreateBlacklistRequestSchema.parse>,
+  ) {
+    return this.contractService.createBlacklist(tenant, body);
+  }
+
+  @Delete('contracts/blacklist/:id')
+  @HttpCode(HttpStatus.NO_CONTENT)
+  @RequirePermission(AUTH_CODES.SYSTEM_ORG_MANAGE)
+  async deleteBlacklist(@CurrentTenant() tenant: TenantContext, @Param('id', ParseUUIDPipe) id: string) {
+    await this.contractService.deleteBlacklist(tenant.companyId, id);
+  }
+
   @Get('contracts/:contractId')
   @RequirePermission(AUTH_CODES.CONTRACT_TREATY_VIEW)
   getContractDetail(@CurrentTenant() tenant: TenantContext, @Param('contractId', ParseUUIDPipe) contractId: string) {
@@ -108,6 +135,52 @@ export class ContractController {
     body: ReturnType<typeof ExecuteCheckoutRequestSchema.parse>,
   ) {
     return this.contractService.executeCheckout(tenant, contractId, body);
+  }
+
+  @Post('contracts/:contractId/exchange')
+  @HttpCode(HttpStatus.OK)
+  @RequirePermission(AUTH_CODES.CONTRACT_TREATY_CHECKOUT)
+  exchangeContract(
+    @CurrentTenant() tenant: TenantContext,
+    @Param('contractId', ParseUUIDPipe) contractId: string,
+    @Body(new ZodValidationPipe(ExchangeContractRequestSchema))
+    body: ReturnType<typeof ExchangeContractRequestSchema.parse>,
+  ) {
+    return this.contractService.exchangeContract(tenant, contractId, body);
+  }
+
+  @Post('contracts/:contractId/sublease')
+  @HttpCode(HttpStatus.OK)
+  @RequirePermission(AUTH_CODES.CONTRACT_TREATY_CHECKOUT)
+  subleaseContract(
+    @CurrentTenant() tenant: TenantContext,
+    @Param('contractId', ParseUUIDPipe) contractId: string,
+    @Body(new ZodValidationPipe(SubleaseContractRequestSchema))
+    body: ReturnType<typeof SubleaseContractRequestSchema.parse>,
+  ) {
+    return this.contractService.subleaseContract(tenant, contractId, body);
+  }
+
+  @Get('legal-subjects')
+  @RequirePermission(AUTH_CODES.CONTRACT_TREATY_VIEW)
+  listLegalSubjects(@CurrentTenant() tenant: TenantContext) {
+    return this.contractService.listLegalSubjects(tenant.companyId);
+  }
+
+  @Get('contract-channels')
+  @RequirePermission(AUTH_CODES.CONTRACT_TREATY_VIEW)
+  listCaChannels(@CurrentTenant() tenant: TenantContext) {
+    return this.contractService.listCaChannels(tenant.companyId);
+  }
+
+  @Post('contract-channels')
+  @RequirePermission(AUTH_CODES.SYSTEM_ORG_MANAGE)
+  createCaChannel(
+    @CurrentTenant() tenant: TenantContext,
+    @Body(new ZodValidationPipe(CreateCaChannelRequestSchema))
+    body: ReturnType<typeof CreateCaChannelRequestSchema.parse>,
+  ) {
+    return this.contractService.createCaChannel(tenant.companyId, body);
   }
 
   @Get('contract-templates')

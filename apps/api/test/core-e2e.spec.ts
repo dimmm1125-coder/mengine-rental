@@ -300,7 +300,7 @@ describe('mengine-rental Core 5-Domain NestJS Fastify E2E (Live PostgreSQL 16 FO
     expect(roomAfterCheckout.json.data.leaseState).toBe('VACANT');
   });
 
-  it('enforces 4-stage entrust payout math, propagates before-sign approval, transfers assets on resign, and stubs Phase-2 501', async () => {
+  it('enforces 4-stage entrust payout math, propagates before-sign approval, and transfers assets on resign', async () => {
     // Bad 4-stage payout -> 400
     const badPayout = await req('POST', '/api/v1/finance/payouts', {
       token: adminAlphaToken,
@@ -380,10 +380,226 @@ describe('mengine-rental Core 5-Domain NestJS Fastify E2E (Live PostgreSQL 16 FO
       });
       expect(updatedContract.json.data.contractStatus).toBe('TO_BE_SIGNED');
     }
+  });
 
-    // Phase 2 reserved endpoint returns structured HTTP 501
-    const iotRes = await req('GET', '/api/v1/iot/devices', { token: adminAlphaToken });
-    expect(iotRes.status).toBe(501);
-    expect(iotRes.json.error.code).toBe('NOT_IMPLEMENTED_PHASE_2');
+  it('executes full QFT operational parity flows: deposit lock, delivery assets, blacklist 409, CRM convert, IoT, WorkOrder post, WeChat, HR & recycle bin', async () => {
+    const suffix = randomUUID().slice(0, 6).toUpperCase();
+
+    // 1. Delivery assets roundtrip + enriched statistics
+    const assetsGet = await req('GET', `/api/v1/rooms/${DEMO_IDS.roomAlphaJointA}/delivery-assets`, {
+      token: adminAlphaToken,
+    });
+    expect(assetsGet.status).toBe(200);
+    expect(assetsGet.json.data.length).toBeGreaterThanOrEqual(2);
+
+    const statsRes = await req('GET', '/api/v1/rooms/statistics', { token: adminAlphaToken });
+    expect(statsRes.status).toBe(200);
+    expect(statsRes.json.data.byBusinessType.JOINT.total).toBeGreaterThanOrEqual(1);
+    expect(statsRes.json.data.vacancyBuckets).toBeDefined();
+
+    // 2. Blacklist interception (409 CONFLICT), then clean delete
+    const blkPhone = `139${Math.floor(10000000 + Math.random() * 89999999)}`;
+    const blkCreate = await req('POST', '/api/v1/contracts/blacklist', {
+      token: adminAlphaToken,
+      body: {
+        personName: `黑名单拦截测试_${suffix}`,
+        phone: blkPhone,
+        idType: 'ID_CARD',
+        reason: 'E2E 欠租失联风控拦截验证',
+      },
+    });
+    expect(blkCreate.status).toBe(201);
+
+    const blockedContract = await req('POST', '/api/v1/contracts', {
+      token: adminAlphaToken,
+      body: {
+        rentType: 'TENANT_RECEIVABLE',
+        businessType: 'JOINT',
+        contractType: 'STANDARD_ELECTRONIC',
+        housingId: DEMO_IDS.housingAlphaJoint,
+        roomId: DEMO_IDS.roomAlphaJointB,
+        counterpartyName: '拦截测试客',
+        counterpartyPhone: blkPhone,
+        counterpartyIdType: 'ID_CARD',
+        contractStart: '2026-12-01',
+        contractEnd: '2027-11-30',
+        rentPrice: '2300.00',
+        depositMoney: '2300.00',
+        paymentMethodCode: 'monthly',
+        freeRentDays: 0,
+      },
+    });
+    expect(blockedContract.status).toBe(409);
+
+    const blkDel = await req('DELETE', `/api/v1/contracts/blacklist/${blkCreate.json.data.id}`, {
+      token: adminAlphaToken,
+    });
+    expect(blkDel.status).toBe(204);
+
+    // 3. CRM Reserve Housing -> Submit Approval -> Approve -> Convert -> SoftDelete -> Recycle Bin -> Restore
+    const rhRes = await req('POST', '/api/v1/crm/reserve-housings', {
+      token: adminAlphaToken,
+      body: {
+        storeId: DEMO_IDS.storePudong,
+        businessType: 'WHOLE',
+        plateType: 'PRIVATE',
+        propertyAddress: `储备转正式测试_${suffix}`,
+        ownerSurname: '赵示例',
+        ownerPhone: '13811112222',
+        expectedPrice: '4200.00',
+      },
+    });
+    expect(rhRes.status).toBe(201);
+    const rhId = rhRes.json.data.id;
+
+    const subAppRes = await req('POST', `/api/v1/crm/reserve-housings/${rhId}/submit-approval`, {
+      token: adminAlphaToken,
+    });
+    expect(subAppRes.status).toBe(200);
+    const appDetail = await req('GET', `/api/v1/approvals/${subAppRes.json.data.approvalId}`, {
+      token: adminAlphaToken,
+    });
+    expect(appDetail.status).toBe(200);
+
+    const appDecide = await req('POST', `/api/v1/approvals/${subAppRes.json.data.approvalId}/decision`, {
+      token: adminAlphaToken,
+      body: { decision: 'APPROVE', comment: 'E2E 储备房源审批通过', version: appDetail.json.data.version },
+    });
+    expect(appDecide.status).toBe(200);
+
+    const convertRes = await req('POST', `/api/v1/crm/reserve-housings/${rhId}/convert`, {
+      token: adminAlphaToken,
+      body: {
+        communityId: DEMO_IDS.communityAlpha1,
+        doorNumber: `990${suffix.slice(0, 2)}室`,
+        roomNumber: '整套',
+        pricingAmount: '4600.00',
+        ownerFloorPrice: '3800.00',
+      },
+    });
+    expect(convertRes.status).toBe(200);
+    const convHousingId = convertRes.json.data.housingId;
+    const convRoomId = convertRes.json.data.roomId;
+
+    // Register deposit lock on the newly converted vacant room
+    const depRes = await req('POST', `/api/v1/rooms/${convRoomId}/register-deposit`, {
+      token: adminAlphaToken,
+      body: {
+        counterpartyName: `定金客_${suffix}`,
+        counterpartyPhone: '13922223333',
+        depositAmount: '1000.00',
+        expectedMoveInDate: '2026-12-10',
+      },
+    });
+    expect(depRes.status).toBe(200);
+    expect(depRes.json.data.room.leaseState).toBe('RESERVED');
+
+    // Create a clean extra housing solely for recycle-bin soft-delete + restore verification
+    const tmpHousing = await req('POST', '/api/v1/housings', {
+      token: adminAlphaToken,
+      body: {
+        storeId: DEMO_IDS.storePudong,
+        communityId: DEMO_IDS.communityAlpha1,
+        businessType: 'WHOLE',
+        houseCode: `FY-DEL-${suffix}`,
+        doorNumber: `88-${suffix}`,
+        roomCount: 1,
+        defaultPricingAmount: '3000.00',
+      },
+    });
+    expect(tmpHousing.status).toBe(201);
+    const softDel = await req('POST', `/api/v1/housings/${tmpHousing.json.data.id}/soft-delete`, {
+      token: adminAlphaToken,
+    });
+    expect(softDel.status).toBe(200);
+    const binList = await req('GET', '/api/v1/recycle-bin/housings', { token: adminAlphaToken });
+    expect(binList.status).toBe(200);
+    expect(binList.json.data.some((h: { id: string }) => h.id === tmpHousing.json.data.id)).toBe(true);
+    const binRestore = await req('POST', `/api/v1/recycle-bin/housings/${tmpHousing.json.data.id}/restore`, {
+      token: adminAlphaToken,
+    });
+    expect(binRestore.status).toBe(200);
+    expect(convHousingId).toBeTruthy();
+
+    // 4. IoT real implementation: brands, devices, summary, commands, lock passwords, utility rules
+    const brandsRes = await req('GET', '/api/v1/iot/brands', { token: adminAlphaToken });
+    expect(brandsRes.status).toBe(200);
+    expect(brandsRes.json.data.length).toBeGreaterThanOrEqual(30);
+
+    const iotList = await req('GET', '/api/v1/iot/devices', { token: adminAlphaToken });
+    expect(iotList.status).toBe(200);
+    expect(iotList.json.data.length).toBeGreaterThanOrEqual(5);
+
+    const iotSummary = await req('GET', '/api/v1/iot/devices/summary', { token: adminAlphaToken });
+    expect(iotSummary.status).toBe(200);
+    expect(iotSummary.json.data.total).toBeGreaterThanOrEqual(5);
+
+    const elecDev = iotList.json.data.find((d: { deviceType: string }) => d.deviceType === 'ELECTRICITY_METER');
+    const cmdRes = await req('POST', `/api/v1/iot/devices/${elecDev.id}/commands`, {
+      token: adminAlphaToken,
+      body: { commandType: 'RECHARGE', amount: '50.0000' },
+    });
+    expect(cmdRes.status).toBe(200);
+    expect(Number(cmdRes.json.data.surplusQuantity)).toBeGreaterThan(0);
+
+    const lockDev = iotList.json.data.find((d: { deviceType: string }) => d.deviceType === 'SMART_LOCK');
+    const pwdsRes = await req('GET', `/api/v1/iot/devices/${lockDev.id}/passwords`, { token: adminAlphaToken });
+    expect(pwdsRes.status).toBe(200);
+
+    const rulesRes = await req('GET', '/api/v1/iot/utility-rules', { token: adminAlphaToken });
+    expect(rulesRes.status).toBe(200);
+    expect(rulesRes.json.data.length).toBeGreaterThanOrEqual(2);
+
+    // 5. Work Order lifecycle -> Post to Finance -> check linked FinanceBill
+    const woCreate = await req('POST', '/api/v1/work-orders', {
+      token: adminAlphaToken,
+      body: {
+        storeId: DEMO_IDS.storePudong,
+        roomId: DEMO_IDS.roomAlphaJointA,
+        kind: 'REPAIR',
+        source: 'PC',
+        description: `E2E 浴室水阀维修_${suffix}`,
+        directEnterRepair: true,
+        responsibility: 'TENANT',
+        collectCost: '160.00',
+        partsCost: '90.00',
+      },
+    });
+    expect(woCreate.status).toBe(201);
+    const woId = woCreate.json.data.id;
+
+    const woPost = await req('POST', `/api/v1/work-orders/${woId}/post-to-finance`, {
+      token: adminAlphaToken,
+      body: { tradeDate: '2026-11-22', version: 1 },
+    });
+    expect(woPost.status).toBe(200);
+    expect(woPost.json.data.creditPostStatus).toBe('POSTED');
+    expect(woPost.json.data.billAmount).toBe('160.00');
+
+    // 6. Finance extensions + WeChat + HR + Reports/Dashboard
+    const [billItemsRes, arrearsRes, planRes, complainsRes, viewingsRes, checkoutReqRes, hrRes, payrollsRes, dashRes, repRes] =
+      await Promise.all([
+        req('GET', '/api/v1/finance/bill-items', { token: adminAlphaToken }),
+        req('GET', '/api/v1/finance/arrears', { token: adminAlphaToken }),
+        req('GET', '/api/v1/finance/plan', { token: adminAlphaToken }),
+        req('GET', '/api/v1/wechat/complains', { token: adminAlphaToken }),
+        req('GET', '/api/v1/wechat/viewings', { token: adminAlphaToken }),
+        req('GET', '/api/v1/wechat/checkout-requests', { token: adminAlphaToken }),
+        req('GET', '/api/v1/hr/overview', { token: adminAlphaToken }),
+        req('GET', '/api/v1/hr/payrolls', { token: adminAlphaToken }),
+        req('GET', '/api/v1/reports/dashboard', { token: adminAlphaToken }),
+        req('GET', '/api/v1/reports/summary', { token: adminAlphaToken }),
+      ]);
+    expect(billItemsRes.status).toBe(200);
+    expect(arrearsRes.status).toBe(200);
+    expect(planRes.status).toBe(200);
+    expect(complainsRes.status).toBe(200);
+    expect(viewingsRes.status).toBe(200);
+    expect(checkoutReqRes.status).toBe(200);
+    expect(hrRes.status).toBe(200);
+    expect(payrollsRes.status).toBe(200);
+    expect(dashRes.status).toBe(200);
+    expect(repRes.status).toBe(200);
+    expect(dashRes.json.data.roomOverview.totalRooms).toBeGreaterThanOrEqual(9);
   });
 });

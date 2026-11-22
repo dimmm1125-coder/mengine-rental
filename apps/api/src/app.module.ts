@@ -5,12 +5,18 @@ import { GlobalHttpExceptionFilter, ResponseEnvelopeInterceptor } from './common
 import { TenantPrismaService } from './common/tenant-prisma.service';
 import { ContractController } from './modules/contract/contract.controller';
 import { ContractService } from './modules/contract/contract.service';
+import { CrmController } from './modules/crm/crm.controller';
+import { CrmService } from './modules/crm/crm.service';
 import { FinanceController } from './modules/finance/finance.controller';
 import { FinanceService } from './modules/finance/finance.service';
 import { GovernanceController } from './modules/governance/governance.controller';
 import { GovernanceService } from './modules/governance/governance.service';
 import { IamController } from './modules/iam/iam.controller';
 import { IamService } from './modules/iam/iam.service';
+import { IotController } from './modules/iot/iot.controller';
+import { IotService } from './modules/iot/iot.service';
+import { OperationsController } from './modules/operations/operations.controller';
+import { OperationsService } from './modules/operations/operations.service';
 import { PropertyController } from './modules/property/property.controller';
 import { PropertyService } from './modules/property/property.service';
 
@@ -21,6 +27,9 @@ import { PropertyService } from './modules/property/property.service';
     ContractController,
     FinanceController,
     GovernanceController,
+    CrmController,
+    IotController,
+    OperationsController,
   ],
   providers: [
     TenantPrismaService,
@@ -29,6 +38,9 @@ import { PropertyService } from './modules/property/property.service';
     ContractService,
     FinanceService,
     GovernanceService,
+    CrmService,
+    IotService,
+    OperationsService,
     { provide: APP_GUARD, useClass: JwtAuthGuard },
     { provide: APP_GUARD, useClass: RbacGuard },
     { provide: APP_INTERCEPTOR, useClass: ResponseEnvelopeInterceptor },

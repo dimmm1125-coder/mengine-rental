@@ -1,0 +1,582 @@
+'use client';
+
+import React, { useState } from 'react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import {
+  AlertTriangle,
+  BatteryWarning,
+  Cpu,
+  KeyRound,
+  Lock,
+  Plus,
+  Power,
+  Settings2,
+  Unlock,
+  Wifi,
+  WifiOff,
+  X,
+  Zap,
+} from 'lucide-react';
+import { AppShell } from '@/components/app-shell';
+import { useAuth } from '@/components/auth-provider';
+import { apiRequest } from '@/lib/api';
+import { IOT_DEVICE_TYPE_LABELS } from '@/lib/labels';
+
+interface SmartDeviceRow {
+  id: string;
+  deviceType: string;
+  brandNo: string;
+  brandName: string;
+  deviceSerialNo: string;
+  deviceName: string | null;
+  storeName: string | null;
+  roomLabel: string;
+  onlineState: number;
+  relayState: number | null;
+  batteryPct: number | null;
+  lowBatteryFlag: boolean;
+  payModel: string | null;
+  unitPrice: string | null;
+  surplusQuantity: string | null;
+  unpaidQuantity: string | null;
+  abnormalCode: string | null;
+  abnormalMessage: string | null;
+  butlerName: string | null;
+}
+
+interface DeviceSummary {
+  total: number;
+  onlineTotal: number;
+  offlineTotal: number;
+  onTotal: number;
+  offTotal: number;
+  lowBatteryTotal: number;
+  abnormalByType: { lock: number; electricity: number; water: number };
+}
+
+interface LockPasswordRow {
+  id: string;
+  outPasswordId: string | null;
+  holderName: string;
+  authMode: number;
+  passwordType: number;
+  status: string;
+  autoFrozen: boolean;
+  validStartAt: string;
+  validEndAt: string;
+}
+
+interface UtilityRuleRow {
+  id: string;
+  utilityType: 'ELECTRICITY_METER' | 'COLD_WATER_METER';
+  payModel: 'PREPAID' | 'POSTPAID';
+  basePrice: string;
+  surchargePrice: string;
+  hotWaterPrice: string | null;
+  billOverduePowerOff: boolean;
+  billOverdueDays: number;
+  controlElectricOnWaterDebt: boolean;
+  lowPowerProtectionEnabled: boolean;
+  protectionStartHour: number;
+  protectionEndHour: number;
+}
+
+export default function IotPage() {
+  const { profile } = useAuth();
+  const queryClient = useQueryClient();
+
+  const [deviceTypeTab, setDeviceTypeTab] = useState('SMART_LOCK');
+  const [abnormalOnly, setAbnormalOnly] = useState(false);
+  const [pwdDrawerDev, setPwdDrawerDev] = useState<SmartDeviceRow | null>(null);
+  const [rulesModalOpen, setRulesModalOpen] = useState(false);
+  const [bindModalOpen, setBindModalOpen] = useState(false);
+  const [vendorModalOpen, setVendorModalOpen] = useState(false);
+  const [statusNotice, setStatusNotice] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  const [pwdForm, setPwdForm] = useState({ holderName: '上门保洁临时授权', passwordType: 3, passcodePlain: '689123' });
+  const [vendorForm, setVendorForm] = useState({ brandNo: '10004', accountAlias: '新绑定硬件平台账号' });
+  const [devForm, setDevForm] = useState({ vendorAccountId: '', deviceSerialNo: `DEV-${Date.now().toString().slice(-5)}`, deviceName: '新安装智能设备', roomId: '' });
+
+  const { data: summary } = useQuery({
+    queryKey: ['iot-summary', profile?.companyId, deviceTypeTab],
+    enabled: Boolean(profile),
+    queryFn: async () => (await apiRequest<DeviceSummary>(`/api/v1/iot/devices/summary?deviceType=${deviceTypeTab}`)).data,
+  });
+
+  const { data: devices } = useQuery({
+    queryKey: ['iot-devices', profile?.companyId, deviceTypeTab, abnormalOnly],
+    enabled: Boolean(profile),
+    queryFn: async () =>
+      (
+        await apiRequest<SmartDeviceRow[]>(
+          `/api/v1/iot/devices?deviceType=${deviceTypeTab}${abnormalOnly ? '&abnormalOnly=true' : ''}&pageSize=50`,
+        )
+      ).data,
+  });
+
+  const { data: passwords } = useQuery({
+    queryKey: ['iot-passwords', pwdDrawerDev?.id],
+    enabled: Boolean(profile && pwdDrawerDev),
+    queryFn: async () =>
+      (await apiRequest<LockPasswordRow[]>(`/api/v1/iot/devices/${pwdDrawerDev!.id}/passwords`)).data,
+  });
+
+  const { data: utilityRules } = useQuery({
+    queryKey: ['iot-utility-rules', profile?.companyId],
+    enabled: Boolean(profile && rulesModalOpen),
+    queryFn: async () => (await apiRequest<UtilityRuleRow[]>('/api/v1/iot/utility-rules')).data,
+  });
+
+  const { data: brands } = useQuery({
+    queryKey: ['iot-brands'],
+    enabled: Boolean(profile && vendorModalOpen),
+    queryFn: async () => (await apiRequest<Array<{ brandNo: string; brandName: string }>>('/api/v1/iot/brands')).data,
+  });
+
+  const { data: vendorAccounts } = useQuery({
+    queryKey: ['iot-vendors', profile?.companyId],
+    enabled: Boolean(profile && (vendorModalOpen || bindModalOpen)),
+    queryFn: async () =>
+      (await apiRequest<Array<{ id: string; brandNo: string; brandName: string; accountAlias: string; authStatus: string }>>('/api/v1/iot/vendor-accounts')).data,
+  });
+
+  const { data: rooms } = useQuery({
+    queryKey: ['iot-rooms', profile?.companyId],
+    enabled: Boolean(profile && bindModalOpen),
+    queryFn: async () => (await apiRequest<Array<{ id: string; storeId: string; houseCode: string; roomNumber: string }>>('/api/v1/rooms?pageSize=50')).data,
+  });
+
+  const refreshIot = async () => {
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: ['iot-devices'] }),
+      queryClient.invalidateQueries({ queryKey: ['iot-summary'] }),
+      queryClient.invalidateQueries({ queryKey: ['iot-passwords'] }),
+      queryClient.invalidateQueries({ queryKey: ['iot-vendors'] }),
+      queryClient.invalidateQueries({ queryKey: ['iot-utility-rules'] }),
+    ]);
+  };
+
+  const runCommand = async (dev: SmartDeviceRow, commandType: 'UNLOCK' | 'POWER_ON' | 'POWER_OFF' | 'RECHARGE' | 'CLEAR_ABNORMAL') => {
+    setErrorMsg(null);
+    try {
+      await apiRequest(`/api/v1/iot/devices/${dev.id}/commands`, {
+        method: 'POST',
+        body: { commandType, ...(commandType === 'RECHARGE' ? { amount: '50.0000' } : {}) },
+      });
+      setStatusNotice(`设备 ${dev.deviceSerialNo} 指令 (${commandType}) 执行成功并写入 Outbox 事件`);
+      await refreshIot();
+    } catch (err) {
+      setErrorMsg((err as Error).message);
+    }
+  };
+
+  const handleIssuePassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!pwdDrawerDev) return;
+    const now = new Date();
+    const next7d = new Date(now.getTime() + 7 * 86400000);
+    await apiRequest(`/api/v1/iot/devices/${pwdDrawerDev.id}/passwords`, {
+      method: 'POST',
+      body: {
+        ...pwdForm,
+        authMode: 1,
+        validStartAt: now.toISOString(),
+        validEndAt: next7d.toISOString(),
+      },
+    });
+    setStatusNotice(`已下发密码授权予 ${pwdForm.holderName}`);
+    await refreshIot();
+  };
+
+  const handleToggleFreeze = async (pwdId: string) => {
+    await apiRequest(`/api/v1/iot/passwords/${pwdId}/toggle-freeze`, { method: 'POST' });
+    await refreshIot();
+  };
+
+  const handleCreateVendor = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await apiRequest('/api/v1/iot/vendor-accounts', { method: 'POST', body: vendorForm });
+    setStatusNotice('已绑定厂商开放平台授权账号');
+    await refreshIot();
+  };
+
+  const handleBindDevice = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const accId = devForm.vendorAccountId || vendorAccounts?.[0]?.id;
+    const room = rooms?.find((r) => r.id === devForm.roomId) || rooms?.[0];
+    if (!accId) return;
+    await apiRequest('/api/v1/iot/devices', {
+      method: 'POST',
+      body: {
+        vendorAccountId: accId,
+        storeId: room?.storeId || null,
+        roomId: room?.id || null,
+        deviceType: deviceTypeTab,
+        deviceSerialNo: devForm.deviceSerialNo,
+        deviceName: devForm.deviceName,
+        payModel: deviceTypeTab === 'SMART_LOCK' || deviceTypeTab === 'GATEWAY_COLLECTOR' ? null : 'PREPAID',
+        unitPrice: deviceTypeTab === 'ELECTRICITY_METER' ? '0.7800' : deviceTypeTab.includes('WATER') ? '4.5000' : null,
+      },
+    });
+    setBindModalOpen(false);
+    setStatusNotice('已绑定智能设备并关联房源');
+    await refreshIot();
+  };
+
+  const handleSaveRuleToggle = async (r: UtilityRuleRow, patch: Partial<UtilityRuleRow>) => {
+    await apiRequest('/api/v1/iot/utility-rules', {
+      method: 'PUT',
+      body: { ...r, ...patch, scopeType: 'COMPANY', accountMode: 'DEVICE' },
+    });
+    setStatusNotice(`已保存${IOT_DEVICE_TYPE_LABELS[r.utilityType]}智能联动计费策略`);
+    await refreshIot();
+  };
+
+  return (
+    <AppShell>
+      <div className="space-y-4">
+        <div className="mw-card flex flex-wrap items-center justify-between gap-3 px-5 py-4">
+          <div>
+            <h1 className="text-[19px] font-semibold text-[#191b2e]">智能硬件与水电联动策略中心</h1>
+            <p className="mt-0.5 text-[12px] text-[#647189]">
+              全房通 5 大品类管理 (门锁 / 电表 / 冷水表 / 热水表 / 采集器) · 支持 32 家硬件品牌目录与欠水费联动断电规则
+            </p>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <button type="button" onClick={() => setVendorModalOpen(true)} className="mw-btn-secondary inline-flex h-[36px] items-center gap-1.5 px-3 text-[12px] font-medium">
+              <Cpu className="h-3.5 w-3.5 text-[#245ce5]" />
+              厂商账号 ({vendorAccounts?.length ?? '管理'})
+            </button>
+            <button type="button" onClick={() => setRulesModalOpen(true)} className="mw-btn-secondary inline-flex h-[36px] items-center gap-1.5 px-3 text-[12px] font-medium">
+              <Settings2 className="h-3.5 w-3.5 text-[#245ce5]" />
+              水电计费/断电配置
+            </button>
+            <button type="button" onClick={() => setBindModalOpen(true)} className="mw-btn-primary inline-flex h-[36px] items-center gap-1.5 px-3.5 text-[13px] font-medium">
+              <Plus className="h-4 w-4" />
+              绑定新设备
+            </button>
+          </div>
+        </div>
+
+        {/* 5 Device Category Tabs + Abnormal Toggle */}
+        <div className="mw-card flex flex-wrap items-center justify-between gap-3 p-3.5">
+          <div className="flex flex-wrap gap-1 rounded-[10px] border border-[#dce4ec] bg-[#f3f6fa] p-0.5 text-[12px] font-medium">
+            {[
+              { code: 'SMART_LOCK', label: '智能门锁' },
+              { code: 'ELECTRICITY_METER', label: '智能电表' },
+              { code: 'COLD_WATER_METER', label: '冷水表' },
+              { code: 'HOT_WATER_METER', label: '热水表' },
+              { code: 'GATEWAY_COLLECTOR', label: '采集器' },
+            ].map((t) => (
+              <button
+                key={t.code}
+                type="button"
+                onClick={() => setDeviceTypeTab(t.code)}
+                className={`rounded-[8px] px-3 py-1.5 whitespace-nowrap ${
+                  deviceTypeTab === t.code ? 'bg-white font-semibold text-[#245ce5] shadow-xs' : 'text-[#526077]'
+                }`}
+              >
+                {t.label}
+              </button>
+            ))}
+          </div>
+
+          <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[#f3c9cb] bg-[#fff6f5] px-3 py-1 text-[12px] font-medium text-[#a43e42]">
+            <input type="checkbox" checked={abnormalOnly} onChange={(e) => setAbnormalOnly(e.target.checked)} />
+            <AlertTriangle className="h-3.5 w-3.5" />
+            仅看异常设备 (门锁 {summary?.abnormalByType.lock ?? 0} / 电表 {summary?.abnormalByType.electricity ?? 0})
+          </label>
+        </div>
+
+        {/* Status KPI Strip */}
+        <div className="grid grid-cols-2 gap-3 lg:grid-cols-5">
+          <div className="mw-card p-3.5">
+            <div className="text-[11px] text-[#647189]">当前品类总数</div>
+            <div className="mt-1 text-[20px] font-semibold text-[#191b2e] tabular-nums">{summary?.total ?? 0} 台</div>
+          </div>
+          <div className="mw-card p-3.5">
+            <div className="text-[11px] text-[#647189]">联网在线</div>
+            <div className="mt-1 flex items-center gap-1.5 text-[20px] font-semibold text-[#216c54] tabular-nums">
+              <Wifi className="h-4 w-4" />
+              {summary?.onlineTotal ?? 0}
+            </div>
+          </div>
+          <div className="mw-card p-3.5">
+            <div className="text-[11px] text-[#647189]">离线失联</div>
+            <div className="mt-1 flex items-center gap-1.5 text-[20px] font-semibold text-[#a43e42] tabular-nums">
+              <WifiOff className="h-4 w-4" />
+              {summary?.offlineTotal ?? 0}
+            </div>
+          </div>
+          <div className="mw-card p-3.5">
+            <div className="text-[11px] text-[#647189]">合闸供电 / 断电</div>
+            <div className="mt-1 text-[16px] font-semibold text-[#191b2e] tabular-nums">
+              {summary?.onTotal ?? 0} 合 / {summary?.offTotal ?? 0} 断
+            </div>
+          </div>
+          <div className="mw-card p-3.5">
+            <div className="text-[11px] text-[#647189]">低电量告警</div>
+            <div className="mt-1 flex items-center gap-1.5 text-[20px] font-semibold text-[#9a5b10] tabular-nums">
+              <BatteryWarning className="h-4 w-4" />
+              {summary?.lowBatteryTotal ?? 0}
+            </div>
+          </div>
+        </div>
+
+        {errorMsg && <div className="rounded-[10px] border border-[#f3c9cb] bg-[#fff6f5] px-4 py-2 text-[12px] text-[#a43e42]">{errorMsg}</div>}
+        {statusNotice && <div className="rounded-[10px] border border-[#bfe5d2] bg-[#edf8f2] px-4 py-2 text-[12px] text-[#216c54]">{statusNotice}</div>}
+
+        <div className="mw-card overflow-x-auto">
+          <table className="w-full text-left text-[12px]">
+            <thead className="border-b border-[#dce4ec] bg-[#f8fbff] font-semibold text-[#596b7d]">
+              <tr>
+                <th className="whitespace-nowrap px-2 py-2.5">设备编号 / 品牌</th>
+                <th className="whitespace-nowrap px-2 py-2.5">绑定房源 / 管家</th>
+                <th className="whitespace-nowrap px-2 py-2.5">联网状态 / 异常排查</th>
+                <th className="whitespace-nowrap px-2 py-2.5">电量 / 通断与余量</th>
+                <th className="whitespace-nowrap px-2 py-2.5">远程控制</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-[#f3f6fa]">
+              {(!devices || devices.length === 0) && (
+                <tr>
+                  <td colSpan={5} className="px-4 py-8 text-center text-[#8b8fa3]">
+                    当前品类下暂无已绑定设备，可点击右上角“绑定新设备”添加
+                  </td>
+                </tr>
+              )}
+              {devices?.map((d) => (
+                <tr key={d.id} className="hover:bg-[#f8fbff]">
+                  <td className="whitespace-nowrap px-2 py-2.5">
+                    <div className="font-mono font-semibold text-[#191b2e]">{d.deviceSerialNo}</div>
+                    <div className="text-[11px] text-[#647189]">{d.brandName} · {d.deviceName || IOT_DEVICE_TYPE_LABELS[d.deviceType]}</div>
+                  </td>
+                  <td className="max-w-[155px] px-2 py-2.5">
+                    <div className="font-medium text-[#191b2e]">{d.roomLabel}</div>
+                    <div className="text-[11px] text-[#8b8fa3]">管家：{d.butlerName || '未指派'}</div>
+                  </td>
+                  <td className="px-2 py-2.5">
+                    <span className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium ${d.onlineState === 1 ? 'bg-[#edf8f2] text-[#216c54]' : 'bg-[#fff6f5] text-[#a43e42]'}`}>
+                      {d.onlineState === 1 ? '在线正常' : '离线失联'}
+                    </span>
+                    {d.abnormalMessage && (
+                      <div className="mt-1 max-w-[160px] text-[11px] leading-snug text-[#a43e42]">{d.abnormalMessage}</div>
+                    )}
+                  </td>
+                  <td className="whitespace-nowrap px-2 py-2.5 font-mono">
+                    {d.deviceType === 'SMART_LOCK' ? (
+                      <span className={d.lowBatteryFlag ? 'font-semibold text-[#a43e42]' : 'text-[#191b2e]'}>
+                        电量 {d.batteryPct ?? '--'}%
+                      </span>
+                    ) : (
+                      <div>
+                        <span className={`rounded px-1.5 py-0.5 text-[11px] ${d.relayState === 1 ? 'bg-[#edf8f2] text-[#216c54]' : 'bg-[#fff6f5] text-[#a43e42]'}`}>
+                          {d.relayState === 1 ? '供电/供水通' : '已拉闸断开'}
+                        </span>
+                        <div className="mt-0.5 text-[11px] text-[#4f5368]">
+                          余量：{d.surplusQuantity ?? '0.00'} · 单价 ¥{d.unitPrice ?? '—'}
+                        </div>
+                      </div>
+                    )}
+                  </td>
+                  <td className="px-2 py-2.5">
+                    <div className="flex flex-wrap gap-1">
+                      {d.deviceType === 'SMART_LOCK' ? (
+                        <>
+                          <button type="button" onClick={() => void runCommand(d, 'UNLOCK')} className="mw-btn-primary inline-flex items-center gap-1 whitespace-nowrap px-1.5 py-1 text-[11px]">
+                            <Unlock className="h-3 w-3" /> 远程开锁
+                          </button>
+                          <button type="button" onClick={() => setPwdDrawerDev(d)} className="mw-btn-secondary inline-flex items-center gap-1 whitespace-nowrap px-1.5 py-1 text-[11px]">
+                            <KeyRound className="h-3 w-3" /> 密码授权
+                          </button>
+                        </>
+                      ) : d.deviceType !== 'GATEWAY_COLLECTOR' ? (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => void runCommand(d, d.relayState === 1 ? 'POWER_OFF' : 'POWER_ON')}
+                            className={`inline-flex items-center gap-1 whitespace-nowrap rounded-[8px] border px-1.5 py-1 text-[11px] ${
+                              d.relayState === 1 ? 'border-[#f3c9cb] bg-[#fff6f5] text-[#a43e42]' : 'border-[#bfe5d2] bg-[#edf8f2] text-[#216c54]'
+                            }`}
+                          >
+                            <Power className="h-3 w-3" /> {d.relayState === 1 ? '远程拉闸' : '远程合闸'}
+                          </button>
+                          <button type="button" onClick={() => void runCommand(d, 'RECHARGE')} className="mw-btn-primary inline-flex items-center gap-1 whitespace-nowrap px-1.5 py-1 text-[11px]">
+                            <Zap className="h-3 w-3" /> 充值+50
+                          </button>
+                        </>
+                      ) : null}
+                      {d.abnormalCode && (
+                        <button type="button" onClick={() => void runCommand(d, 'CLEAR_ABNORMAL')} className="mw-btn-secondary whitespace-nowrap px-1.5 py-1 text-[11px]">
+                          消警恢复
+                        </button>
+                      )}
+                    </div>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+
+        {/* Lock Password Drawer */}
+        {pwdDrawerDev && (
+          <div className="fixed inset-0 z-40 flex justify-end bg-[#191b2e]/20 backdrop-blur-[1px]">
+            <div className="flex h-full w-full max-w-md flex-col border-l border-[#dce4ec] bg-white shadow-2xl">
+              <div className="flex items-center justify-between border-b border-[#dce4ec] px-5 py-4">
+                <div>
+                  <h3 className="text-[16px] font-semibold text-[#191b2e]">门锁密码与租期联动授权</h3>
+                  <div className="text-[12px] text-[#647189]">{pwdDrawerDev.deviceSerialNo} · {pwdDrawerDev.roomLabel}</div>
+                </div>
+                <button type="button" onClick={() => setPwdDrawerDev(null)} className="rounded p-1 text-[#8b8fa3]">
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+              <div className="flex-1 space-y-4 overflow-y-auto p-5 text-[12px]">
+                <form onSubmit={(e) => void handleIssuePassword(e)} className="space-y-2.5 rounded-[12px] border border-[#dce4ec] bg-[#f8fbff] p-3.5">
+                  <div className="font-semibold text-[#191b2e]">下发新开锁密码 (AES 加密存储)</div>
+                  <div className="grid grid-cols-2 gap-2">
+                    <input required placeholder="持有人姓名" value={pwdForm.holderName} onChange={(e) => setPwdForm({ ...pwdForm, holderName: e.target.value })} className="h-[34px] rounded border border-[#dce4ec] bg-white px-2" />
+                    <input required placeholder="6位数字密码" value={pwdForm.passcodePlain} onChange={(e) => setPwdForm({ ...pwdForm, passcodePlain: e.target.value })} className="h-[34px] rounded border border-[#dce4ec] bg-white px-2 font-mono" />
+                  </div>
+                  <button type="submit" className="mw-btn-primary w-full py-1.5 text-[12px] font-medium">立即下发平台密码 (7天有效)</button>
+                </form>
+
+                <div className="space-y-2">
+                  {passwords?.map((p) => (
+                    <div key={p.id} className="flex items-center justify-between rounded-[10px] border border-[#dce4ec] p-3">
+                      <div>
+                        <div className="font-semibold text-[#191b2e]">{p.holderName}</div>
+                        <div className="mt-0.5 text-[11px] text-[#8b8fa3]">
+                          {p.passwordType === 1 ? '租客密码' : p.passwordType === 2 ? '管家长期密码' : '临时访客'} · 有效期至 {p.validEndAt.slice(0, 10)}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => void handleToggleFreeze(p.id)}
+                        className={`inline-flex items-center gap-1 rounded px-2 py-1 text-[11px] font-medium ${
+                          p.status === 'FROZEN' ? 'bg-[#fff6f5] text-[#a43e42]' : 'bg-[#edf8f2] text-[#216c54]'
+                        }`}
+                      >
+                        <Lock className="h-3 w-3" />
+                        {p.status === 'FROZEN' ? '已冻结(点击解冻)' : '生效中(点击冻结)'}
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Utility Linkage Rules Modal */}
+        {rulesModalOpen && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#191b2e]/35 p-4">
+            <div className="w-full max-w-xl space-y-4 rounded-[20px] bg-white p-6 shadow-2xl">
+              <div className="flex items-center justify-between">
+                <h3 className="text-[16px] font-semibold text-[#191b2e]">智能电表 / 水表计费与跨设备断电规则</h3>
+                <button type="button" onClick={() => setRulesModalOpen(false)} className="rounded p-1 text-[#8b8fa3]">
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+              <div className="space-y-3 text-[12px]">
+                {utilityRules?.map((r) => (
+                  <div key={r.id} className="space-y-2 rounded-[12px] border border-[#dce4ec] bg-[#f8fbff] p-4">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[14px] font-semibold text-[#191b2e]">{IOT_DEVICE_TYPE_LABELS[r.utilityType]}</span>
+                      <span className="font-mono text-[#245ce5]">
+                        基础 ¥{r.basePrice} + 附加 ¥{r.surchargePrice} {r.hotWaterPrice ? `· 热水 ¥${r.hotWaterPrice}` : ''}
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap gap-3 pt-1">
+                      <label className="inline-flex items-center gap-1.5">
+                        <input
+                          type="checkbox"
+                          checked={r.billOverduePowerOff}
+                          onChange={(e) => void handleSaveRuleToggle(r, { billOverduePowerOff: e.target.checked })}
+                        />
+                        账单逾期 ({r.billOverdueDays}天) 自动断电
+                      </label>
+                      <label className="inline-flex items-center gap-1.5">
+                        <input
+                          type="checkbox"
+                          checked={r.lowPowerProtectionEnabled}
+                          onChange={(e) => void handleSaveRuleToggle(r, { lowPowerProtectionEnabled: e.target.checked })}
+                        />
+                        夜间保电不拉闸 ({r.protectionStartHour}:00 - {r.protectionEndHour}:00)
+                      </label>
+                      {r.utilityType === 'COLD_WATER_METER' && (
+                        <label className="inline-flex items-center gap-1.5 font-semibold text-[#9a5b10]">
+                          <input
+                            type="checkbox"
+                            checked={r.controlElectricOnWaterDebt}
+                            onChange={(e) => void handleSaveRuleToggle(r, { controlElectricOnWaterDebt: e.target.checked })}
+                          />
+                          欠水费跨设备联动电表断电
+                        </label>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Vendor Account & 32-Brand Catalog Modal */}
+        {vendorModalOpen && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#191b2e]/35 p-4">
+            <div className="w-full max-w-lg space-y-4 rounded-[20px] bg-white p-6 shadow-2xl">
+              <div className="flex items-center justify-between">
+                <h3 className="text-[16px] font-semibold text-[#191b2e]">32 家智能硬件开放平台与企业授权账号</h3>
+                <button type="button" onClick={() => setVendorModalOpen(false)} className="rounded p-1 text-[#8b8fa3]">
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+              <form onSubmit={(e) => void handleCreateVendor(e)} className="flex gap-2 text-[12px]">
+                <select value={vendorForm.brandNo} onChange={(e) => setVendorForm({ ...vendorForm, brandNo: e.target.value })} className="h-[36px] rounded border border-[#dce4ec] px-2">
+                  {brands?.map((b) => <option key={b.brandNo} value={b.brandNo}>{b.brandNo} · {b.brandName}</option>)}
+                </select>
+                <input required value={vendorForm.accountAlias} onChange={(e) => setVendorForm({ ...vendorForm, accountAlias: e.target.value })} className="h-[36px] flex-1 rounded border border-[#dce4ec] px-2" />
+                <button type="submit" className="mw-btn-primary px-3 text-[12px]">新增绑定</button>
+              </form>
+              <div className="max-h-56 space-y-2 overflow-y-auto text-[12px]">
+                {vendorAccounts?.map((v) => (
+                  <div key={v.id} className="flex items-center justify-between rounded-lg border border-[#dce4ec] bg-[#f8fbff] p-2.5">
+                    <div>
+                      <div className="font-semibold text-[#191b2e]">{v.brandName} · {v.accountAlias}</div>
+                      <div className="text-[11px] text-[#8b8fa3]">BrandNo: {v.brandNo}</div>
+                    </div>
+                    <span className="rounded-full bg-[#edf8f2] px-2 py-0.5 text-[11px] text-[#216c54]">{v.authStatus}</span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Bind New Device Modal */}
+        {bindModalOpen && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#191b2e]/35 p-4">
+            <form onSubmit={(e) => void handleBindDevice(e)} className="w-full max-w-md space-y-3 rounded-[20px] bg-white p-6 shadow-2xl">
+              <h3 className="text-[16px] font-semibold text-[#191b2e]">绑定新智能设备 ({IOT_DEVICE_TYPE_LABELS[deviceTypeTab]})</h3>
+              <select value={devForm.vendorAccountId || vendorAccounts?.[0]?.id || ''} onChange={(e) => setDevForm({ ...devForm, vendorAccountId: e.target.value })} className="h-[36px] w-full rounded border border-[#dce4ec] px-2 text-[12px]">
+                {vendorAccounts?.map((v) => <option key={v.id} value={v.id}>{v.brandName} · {v.accountAlias}</option>)}
+              </select>
+              <select value={devForm.roomId || rooms?.[0]?.id || ''} onChange={(e) => setDevForm({ ...devForm, roomId: e.target.value })} className="h-[36px] w-full rounded border border-[#dce4ec] px-2 text-[12px]">
+                {rooms?.map((r) => <option key={r.id} value={r.id}>{r.houseCode} · {r.roomNumber}</option>)}
+              </select>
+              <input required placeholder="设备序列号 (SN)" value={devForm.deviceSerialNo} onChange={(e) => setDevForm({ ...devForm, deviceSerialNo: e.target.value })} className="h-[36px] w-full rounded border border-[#dce4ec] px-2.5 font-mono text-[12px]" />
+              <input placeholder="设备名称" value={devForm.deviceName} onChange={(e) => setDevForm({ ...devForm, deviceName: e.target.value })} className="h-[36px] w-full rounded border border-[#dce4ec] px-2.5 text-[12px]" />
+              <div className="flex justify-end gap-2 pt-2">
+                <button type="button" onClick={() => setBindModalOpen(false)} className="mw-btn-secondary px-3.5 py-2 text-[12px]">取消</button>
+                <button type="submit" className="mw-btn-primary px-4 py-2 text-[12px]">确认绑定</button>
+              </div>
+            </form>
+          </div>
+        )}
+      </div>
+    </AppShell>
+  );
+}

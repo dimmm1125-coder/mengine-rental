@@ -3,11 +3,10 @@ import {
   ApprovalDecisionRequestSchema,
   AUTH_CODES,
   CreateDictionaryItemRequestSchema,
-  ERROR_CODES,
   UpdateDictionaryItemRequestSchema,
 } from '@mengine/contracts';
-import { DomainHttpException, paginated } from '../../common/http-envelope';
-import { CurrentTenant, Public, RequirePermission, type TenantContext } from '../../common/tenant.context';
+import { paginated } from '../../common/http-envelope';
+import { CurrentTenant, RequirePermission, type TenantContext } from '../../common/tenant.context';
 import { ZodValidationPipe } from '../../common/zod-validation.pipe';
 import { GovernanceService } from './governance.service';
 
@@ -33,6 +32,12 @@ export class GovernanceController {
       pageSize,
     );
     return paginated(items, page, pageSize, total);
+  }
+
+  @Get('approvals/scene-counts')
+  @RequirePermission(AUTH_CODES.APPROVAL_BUSINESS_VIEW)
+  getApprovalSceneCounts(@CurrentTenant() tenant: TenantContext) {
+    return this.governanceService.getApprovalSceneCounts(tenant.companyId);
   }
 
   @Get('approvals/:approvalId')
@@ -93,52 +98,5 @@ export class GovernanceController {
   @RequirePermission(AUTH_CODES.APPROVAL_AUDIT_ALERT_ACK)
   acknowledgeAuditAlert(@CurrentTenant() tenant: TenantContext, @Param('alertId', ParseUUIDPipe) alertId: string) {
     return this.governanceService.acknowledgeAuditAlert(tenant, alertId);
-  }
-
-  // ==========================================================================
-  // Reserved Phase 2 Endpoints (IoT & Work Orders -> HTTP 501 stub)
-  // ==========================================================================
-  private throwPhase2Reserved(feature: string): never {
-    throw new DomainHttpException(
-      HttpStatus.NOT_IMPLEMENTED,
-      ERROR_CODES.NOT_IMPLEMENTED_PHASE_2,
-      `${feature} is reserved for Phase 2 implementation`,
-    );
-  }
-
-  @Get('iot/devices')
-  @RequirePermission(AUTH_CODES.IOT_DEVICE_MANAGE)
-  listSmartDevicesReserved() {
-    this.throwPhase2Reserved('IoT smart device management');
-  }
-
-  @Post('iot/devices/:deviceId/commands')
-  @RequirePermission(AUTH_CODES.IOT_DEVICE_MANAGE)
-  sendIotCommandReserved() {
-    this.throwPhase2Reserved('IoT device command dispatch');
-  }
-
-  @Public()
-  @Post('iot/webhooks/:brandNo')
-  receiveIotWebhookReserved() {
-    this.throwPhase2Reserved('IoT vendor webhook receiver');
-  }
-
-  @Get('work-orders')
-  @RequirePermission(AUTH_CODES.WORKORDER_REPAIR_MANAGE)
-  listWorkOrdersReserved() {
-    this.throwPhase2Reserved('Work order management');
-  }
-
-  @Post('work-orders')
-  @RequirePermission(AUTH_CODES.WORKORDER_REPAIR_MANAGE)
-  createWorkOrderReserved() {
-    this.throwPhase2Reserved('Work order creation');
-  }
-
-  @Post('work-orders/:orderId/post-to-finance')
-  @RequirePermission(AUTH_CODES.WORKORDER_REPAIR_MANAGE)
-  postWorkOrderToFinanceReserved() {
-    this.throwPhase2Reserved('Work order to finance posting');
   }
 }

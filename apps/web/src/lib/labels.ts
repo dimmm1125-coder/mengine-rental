@@ -153,3 +153,93 @@ export const FIELD_PERMISSION_LABELS: Array<{ key: string; label: string }> = [
   { key: 'viewTenantsDepositMoney', label: '查看租客押金 (viewTenantsDepositMoney)' },
   { key: 'viewHouseDepositMoney', label: '查看业主押金 (viewHouseDepositMoney)' },
 ];
+
+// ============================================================================
+// QFT Extended Parity Badges & Semantic Labels (IoT, WorkOrder, CRM, WeChat, HR)
+// ============================================================================
+
+export const IOT_DEVICE_TYPE_LABELS: Record<string, string> = {
+  SMART_LOCK: '智能门锁',
+  ELECTRICITY_METER: '智能电表',
+  COLD_WATER_METER: '智能冷水表',
+  HOT_WATER_METER: '智能热水表',
+  GATEWAY_COLLECTOR: '采集器/网关',
+  GAS_METER: '智能燃气表',
+};
+
+export const WORK_ORDER_KIND_LABELS: Record<string, string> = {
+  REPAIR: '工程维修',
+  CLEANING: '退租/日常保洁',
+  PATROL: '例行巡房',
+};
+
+export const WORK_ORDER_SOURCE_LABELS: Record<string, string> = {
+  PC: 'PC 后台登记',
+  APP: '管家 App',
+  WECHAT_TENANT: '微信租客报修',
+  SYSTEM_AUTO: '系统自动触发',
+};
+
+export const WORK_ORDER_STATUS_BADGES: Record<string, BadgeStyle> = {
+  PRE_AUDIT_PENDING: { label: '待客服审核', className: `${BADGE_BASE} border-[#f3d9a8] bg-[#fef7ec] text-[#9a5b10]` },
+  SUBMITTED: { label: '待派单', className: `${BADGE_BASE} border-[#bfd6ff] bg-[#e4eeff] text-[#185bb1]` },
+  DISPATCHED: { label: '已派工待接单', className: `${BADGE_BASE} border-[#bfd6ff] bg-[#e4eeff] text-[#185bb1]` },
+  IN_PROGRESS: { label: '上门维修中', className: `${BADGE_BASE} border-[#f3d9a8] bg-[#fef7ec] text-[#9a5b10]` },
+  COMPLETED_WAIT_CONFIRM: { label: '待交差验收', className: `${BADGE_BASE} border-[#bfe5d2] bg-[#edf8f2] text-[#216c54]` },
+  POSTED_TO_FINANCE: { label: '已财务入账', className: `${BADGE_BASE} border-[#bfe5d2] bg-[#edf8f2] text-[#216c54]` },
+  CLOSED_ARCHIVED: { label: '已回访归档', className: `${BADGE_BASE} border-[#dce4ec] bg-[#f3f6fa] text-[#526077]` },
+  CANCELLED: { label: '已取消', className: `${BADGE_BASE} border-[#f3c9cb] bg-[#fff6f5] text-[#a43e42]` },
+};
+
+export const WORK_ORDER_RESPONSIBILITY_LABELS: Record<string, string> = {
+  COMPANY: '公司承担',
+  TENANT: '租客承担(转应收)',
+  LANDLORD: '房东承担(扣款)',
+  THIRD_PARTY: '第三方质保/物业',
+};
+
+export const CREDIT_POST_LABELS: Record<string, BadgeStyle> = {
+  UNPOSTED: { label: '未入账', className: `${BADGE_BASE} border-[#dce4ec] bg-[#f3f6fa] text-[#526077]` },
+  PENDING_POST: { label: '待财务入账', className: `${BADGE_BASE} border-[#f3d9a8] bg-[#fef7ec] text-[#9a5b10]` },
+  POSTED: { label: '已生成账单', className: `${BADGE_BASE} border-[#bfe5d2] bg-[#edf8f2] text-[#216c54]` },
+  WAIVED: { label: '免记账', className: `${BADGE_BASE} border-[#dce4ec] bg-[#f3f6fa] text-[#8b8fa3]` },
+};
+
+export const RESERVE_PLATE_BADGES: Record<string, BadgeStyle> = {
+  PRIVATE: { label: '私盘保护', className: `${BADGE_BASE} border-[#bfd6ff] bg-[#e4eeff] text-[#185bb1]` },
+  PUBLIC: { label: '公盘共享', className: `${BADGE_BASE} border-[#bfe5d2] bg-[#edf8f2] text-[#216c54]` },
+};
+
+export const CLIENT_STATE_BADGES: Record<string, BadgeStyle> = {
+  FOLLOWING: { label: '跟进中', className: `${BADGE_BASE} border-[#bfd6ff] bg-[#e4eeff] text-[#185bb1]` },
+  BOOKED: { label: '已约看房', className: `${BADGE_BASE} border-[#f3d9a8] bg-[#fef7ec] text-[#9a5b10]` },
+  SIGNED: { label: '已成交签约', className: `${BADGE_BASE} border-[#bfe5d2] bg-[#edf8f2] text-[#216c54]` },
+  LOST: { label: '已流失归公', className: `${BADGE_BASE} border-[#dce4ec] bg-[#f3f6fa] text-[#526077]` },
+};
+
+export const URGENCY_LABELS: Record<string, string> = {
+  HIGH: '紧急(1周内入住)',
+  MEDIUM: '一般(1个月内)',
+  LOW: '观望储备',
+};
+
+export const WECHAT_CHECKOUT_STATUS_BADGES: Record<string, BadgeStyle> = {
+  PENDING: { label: '待审核', className: `${BADGE_BASE} border-[#f3d9a8] bg-[#fef7ec] text-[#9a5b10]` },
+  IN_PROGRESS: { label: '办理交接中', className: `${BADGE_BASE} border-[#bfd6ff] bg-[#e4eeff] text-[#185bb1]` },
+  APPROVED: { label: '已打标待办', className: `${BADGE_BASE} border-[#bfe5d2] bg-[#edf8f2] text-[#216c54]` },
+  REJECTED: { label: '已驳回', className: `${BADGE_BASE} border-[#f3c9cb] bg-[#fff6f5] text-[#a43e42]` },
+};
+
+export const WECHAT_VIEWING_RESULT_LABELS: Record<string, string> = {
+  INTENDED: '有意向',
+  RESERVED: '已下定签约',
+  NO_INTEREST: '暂不合适',
+};
+
+export const CHECKOUT_TYPE_LABELS: Record<string, string> = {
+  normal_expire: '正常到期退房',
+  early_breach: '提前违约退房',
+  negotiated: '协商解除退房',
+  sublease: '转租换签退房',
+  tenant_apply: '微信自助退房',
+};

@@ -4,6 +4,8 @@ import React, { Suspense, useEffect, useMemo, useState } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
+  ArrowLeftRight,
+  BookmarkCheck,
   Building2,
   Check,
   Columns3,
@@ -13,10 +15,13 @@ import {
   List,
   Lock,
   LogOut,
+  PackageCheck,
   Plus,
   Receipt,
+  RefreshCw,
   Search,
   Sparkles,
+  Trash2,
   Wrench,
   X,
 } from 'lucide-react';
@@ -155,6 +160,50 @@ function PropertyContent() {
 
   const [checkoutRoom, setCheckoutRoom] = useState<RoomRow | null>(null);
   const [checkoutDate, setCheckoutDate] = useState(new Date().toISOString().slice(0, 10));
+  const [checkoutStep, setCheckoutStep] = useState<1 | 2>(1);
+  const [checkoutBank, setCheckoutBank] = useState({ accountName: '', bankName: '中国工商银行', accountNo: '' });
+
+  // Additional QFT Room Drawer Modals
+  const [depositModalRoom, setDepositModalRoom] = useState<RoomRow | null>(null);
+  const [depositForm, setDepositForm] = useState({
+    counterpartyName: '王定金(示例)',
+    counterpartyPhone: '13911112222',
+    depositAmount: '1000.00',
+    expectedMoveInDate: new Date().toISOString().slice(0, 10),
+    remark: '意向认购定金锁房',
+  });
+
+  const [deliveryModalRoom, setDeliveryModalRoom] = useState<RoomRow | null>(null);
+  const [deliveryDraft, setDeliveryDraft] = useState<
+    Array<{ itemCode: string; itemName: string; quantity: number; unitValue: string; condition: string; isVerified: boolean }>
+  >([]);
+
+  const [workOrderModal, setWorkOrderModal] = useState<{ room: RoomRow; kind: 'REPAIR' | 'CLEANING' } | null>(null);
+  const [woForm, setWoForm] = useState({
+    description: '',
+    responsibility: 'COMPANY' as 'COMPANY' | 'TENANT' | 'LANDLORD' | 'THIRD_PARTY',
+    directEnterRepair: true,
+    collectCost: '0.00',
+    partsCost: '80.00',
+  });
+
+  const [exchangeModalRoom, setExchangeModalRoom] = useState<RoomRow | null>(null);
+  const [exchangeForm, setExchangeForm] = useState({
+    targetRoomId: '',
+    exchangeDate: new Date().toISOString().slice(0, 10),
+    newRentPrice: '2800.00',
+    newDepositMoney: '2800.00',
+  });
+
+  const [subleaseModalRoom, setSubleaseModalRoom] = useState<RoomRow | null>(null);
+  const [subleaseForm, setSubleaseForm] = useState({
+    subleaseDate: new Date().toISOString().slice(0, 10),
+    markOnly: true,
+    newTenantName: '',
+    newTenantPhone: '',
+  });
+
+  const [billsModalRoom, setBillsModalRoom] = useState<RoomRow | null>(null);
 
   const queryParams = new URLSearchParams({ pageSize: '100' });
   if (businessType) queryParams.set('businessType', businessType);
@@ -237,26 +286,81 @@ function PropertyContent() {
       (await apiRequest<{ id: string; groupCode: string; subjectCode: string; subjectName: string }[]>('/api/v1/finance/fee-subjects')).data,
   });
 
-  // Lookup active contract for checkout from room drawer
+  // Lookup active contract for drawer actions (checkout / exchange / sublease / renew)
+  const needsContract = Boolean(selectedRoom && (selectedRoom.leaseState === 'LEASED' || selectedRoom.leaseState === 'EXPIRED')) || Boolean(checkoutRoom);
   const { data: tenantContracts } = useQuery({
-    queryKey: ['room-active-contract', profile?.companyId, checkoutRoom?.id],
-    enabled: Boolean(profile && checkoutRoom),
+    queryKey: ['room-active-contract', profile?.companyId, selectedRoom?.id, checkoutRoom?.id],
+    enabled: Boolean(profile && needsContract),
     queryFn: async () =>
       (
-        await apiRequest<{ id: string; contractNo: string; version: number; counterpartyNameSnapshot: string; propertyAddressSnapshot: string; roomNumberSnapshot: string | null }[]>(
+        await apiRequest<{ id: string; contractNo: string; contractStatus: string; version: number; counterpartyNameSnapshot: string; propertyAddressSnapshot: string; roomNumberSnapshot: string | null }[]>(
           '/api/v1/contracts?rentType=TENANT_RECEIVABLE&pageSize=100',
         )
       ).data,
   });
 
+  const activeTargetRoom = checkoutRoom || selectedRoom;
   const matchedContract = useMemo(() => {
-    if (!checkoutRoom || !tenantContracts) return null;
+    if (!activeTargetRoom || !tenantContracts) return null;
     return (
       tenantContracts.find(
-        (c) => c.roomNumberSnapshot === checkoutRoom.roomNumber && c.propertyAddressSnapshot.includes(checkoutRoom.communityName || ''),
-      ) || tenantContracts[0] || null
+        (c) =>
+          (c.contractStatus === 'ACTIVE' || c.contractStatus === 'CHECKING_OUT') &&
+          c.roomNumberSnapshot === activeTargetRoom.roomNumber &&
+          c.propertyAddressSnapshot.includes(activeTargetRoom.communityName || ''),
+      ) ||
+      tenantContracts.find((c) => c.roomNumberSnapshot === activeTargetRoom.roomNumber) ||
+      tenantContracts[0] ||
+      null
     );
-  }, [checkoutRoom, tenantContracts]);
+  }, [activeTargetRoom, tenantContracts]);
+
+  const { data: deliveryAssetsData } = useQuery({
+    queryKey: ['room-delivery-assets', deliveryModalRoom?.id],
+    enabled: Boolean(profile && deliveryModalRoom),
+    queryFn: async () =>
+      (
+        await apiRequest<
+          Array<{ itemCode: string; itemName: string; quantity: number; unitValue: string | null; condition: string; isVerified: boolean }>
+        >(`/api/v1/rooms/${deliveryModalRoom!.id}/delivery-assets`)
+      ).data,
+  });
+
+  useEffect(() => {
+    if (deliveryModalRoom && deliveryAssetsData) {
+      setDeliveryDraft(
+        deliveryAssetsData.map((d) => ({
+          itemCode: d.itemCode,
+          itemName: d.itemName,
+          quantity: d.quantity,
+          unitValue: d.unitValue || '0.00',
+          condition: d.condition,
+          isVerified: d.isVerified,
+        })),
+      );
+    }
+  }, [deliveryModalRoom, deliveryAssetsData]);
+
+  const { data: roomBillsData } = useQuery({
+    queryKey: ['room-drawer-bills', profile?.companyId, billsModalRoom?.id],
+    enabled: Boolean(profile && billsModalRoom),
+    queryFn: async () =>
+      (
+        await apiRequest<
+          Array<{ id: string; billCode: string; billTerm: string | null; propertyAddressSnapshot: string | null; tradeDate: string; receivableAmount: string; debtAmount: string; billStatus: string }>
+        >('/api/v1/finance/bills?pageSize=100')
+      ).data,
+  });
+
+  const filteredRoomBills = useMemo(() => {
+    if (!billsModalRoom || !roomBillsData) return [];
+    const matched = roomBillsData.filter(
+      (b) =>
+        b.propertyAddressSnapshot?.includes(billsModalRoom.roomNumber) &&
+        (!billsModalRoom.communityName || b.propertyAddressSnapshot?.includes(billsModalRoom.communityName)),
+    );
+    return matched.length > 0 ? matched : roomBillsData.slice(0, 5);
+  }, [billsModalRoom, roomBillsData]);
 
   const { data: checkoutPreview } = useQuery({
     queryKey: ['room-checkout-preview', matchedContract?.id, checkoutDate],
@@ -412,13 +516,153 @@ function PropertyContent() {
         body: {
           actualCheckoutDate: checkoutDate,
           checkoutTypeCode: 'normal_expire',
-          refundAccountName: matchedContract.counterpartyNameSnapshot,
+          refundAccountName: checkoutBank.accountName || matchedContract.counterpartyNameSnapshot,
+          refundBankName: checkoutBank.bankName || null,
+          refundAccountNo: checkoutBank.accountNo || null,
           version: matchedContract.version,
         },
       });
       setCheckoutRoom(null);
+      setCheckoutStep(1);
       setSelectedRoom(null);
       setStatusNotice('已完成退房结算并释放房间为空置脏房状态');
+      await refreshRooms();
+    } catch (err) {
+      setActionError((err as Error).message);
+    }
+  };
+
+  const handleRegisterDeposit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!depositModalRoom) return;
+    setActionError(null);
+    try {
+      await apiRequest(`/api/v1/rooms/${depositModalRoom.id}/register-deposit`, {
+        method: 'POST',
+        body: depositForm,
+      });
+      setDepositModalRoom(null);
+      setStatusNotice('已完成定金登记与房间锁定，并同步推送财务应收定金单及定金登记审批');
+      await refreshRooms();
+    } catch (err) {
+      setActionError((err as Error).message);
+    }
+  };
+
+  const handleSaveDeliveryAssets = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!deliveryModalRoom) return;
+    setActionError(null);
+    try {
+      await apiRequest(`/api/v1/rooms/${deliveryModalRoom.id}/delivery-assets`, {
+        method: 'PUT',
+        body: { items: deliveryDraft },
+      });
+      setDeliveryModalRoom(null);
+      setStatusNotice('已保存房屋物品交割清单并实时留存核验记录');
+      await queryClient.invalidateQueries({ queryKey: ['room-delivery-assets'] });
+    } catch (err) {
+      setActionError((err as Error).message);
+    }
+  };
+
+  const handleCreateRoomWorkOrder = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!workOrderModal) return;
+    setActionError(null);
+    try {
+      await apiRequest('/api/v1/work-orders', {
+        method: 'POST',
+        body: {
+          storeId: workOrderModal.room.storeId,
+          roomId: workOrderModal.room.id,
+          kind: workOrderModal.kind,
+          source: 'PC',
+          description: woForm.description,
+          directEnterRepair: woForm.directEnterRepair,
+          responsibility: woForm.responsibility,
+          collectCost: woForm.collectCost,
+          partsCost: woForm.partsCost,
+        },
+      });
+      setWorkOrderModal(null);
+      setStatusNotice('已创建租后工单，可前往“维修保洁”模块跟踪派单完工与财务入账');
+    } catch (err) {
+      setActionError((err as Error).message);
+    }
+  };
+
+  const handleConfirmExchange = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!matchedContract || !exchangeForm.targetRoomId) return;
+    setActionError(null);
+    try {
+      await apiRequest(`/api/v1/contracts/${matchedContract.id}/exchange`, {
+        method: 'POST',
+        body: {
+          ...exchangeForm,
+          version: matchedContract.version,
+        },
+      });
+      setExchangeModalRoom(null);
+      setSelectedRoom(null);
+      setStatusNotice('已完成换房重签，原房释放为空置脏房且新房自动置为在租中');
+      await refreshRooms();
+    } catch (err) {
+      setActionError((err as Error).message);
+    }
+  };
+
+  const handleConfirmSublease = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!matchedContract) return;
+    setActionError(null);
+    try {
+      await apiRequest(`/api/v1/contracts/${matchedContract.id}/sublease`, {
+        method: 'POST',
+        body: {
+          ...subleaseForm,
+          newRentPrice: subleaseModalRoom?.pricingAmount,
+          newDepositMoney: subleaseModalRoom?.pricingAmount,
+          version: matchedContract.version,
+        },
+      });
+      setSubleaseModalRoom(null);
+      setSelectedRoom(null);
+      setStatusNotice(subleaseForm.markOnly ? '已为房间标注“待转租”控制状态' : '已完成转租承接换签');
+      await refreshRooms();
+    } catch (err) {
+      setActionError((err as Error).message);
+    }
+  };
+
+  const handleQuickRenewFromDrawer = async () => {
+    if (!matchedContract) return;
+    setActionError(null);
+    const nextYear = new Date(Date.now() + 365 * 86400000).toISOString().slice(0, 10);
+    try {
+      await apiRequest(`/api/v1/contracts/${matchedContract.id}/renew`, {
+        method: 'POST',
+        withIdempotency: true,
+        body: {
+          newContractEnd: nextYear,
+          newRentPrice: selectedRoom?.pricingAmount || '2800.00',
+          version: matchedContract.version,
+        },
+      });
+      setStatusNotice(`合同 ${matchedContract.contractNo} 已续约至 ${nextYear}`);
+      await refreshRooms();
+    } catch (err) {
+      setActionError((err as Error).message);
+    }
+  };
+
+  const handleSoftDeleteHousing = async (housingId: string) => {
+    setActionError(null);
+    try {
+      await apiRequest(`/api/v1/housings/${housingId}/soft-delete`, { method: 'POST' });
+      setStatusNotice('已将该套房源移入回收站并释放配额，可在“设置 → 房源回收站”一键恢复');
+      setSelectedRoom(null);
       await refreshRooms();
     } catch (err) {
       setActionError((err as Error).message);
@@ -592,8 +836,21 @@ function PropertyContent() {
                     <span className="text-[14px] font-semibold text-[#191b2e]">{hg.title}</span>
                     <span className="text-[12px] text-[#8b8fa3]">{hg.subtitle}</span>
                   </div>
-                  <div className="text-[11px] text-[#647189] tabular-nums">
-                    共 {hg.rooms.length} 间 · 可租 {hg.rooms.filter((r) => r.leaseState === 'VACANT' && !r.isFrozen).length} 间
+                  <div className="flex items-center gap-3 text-[11px] text-[#647189] tabular-nums">
+                    <span>
+                      共 {hg.rooms.length} 间 · 可租 {hg.rooms.filter((r) => r.leaseState === 'VACANT' && !r.isFrozen).length} 间
+                    </span>
+                    {hasPermission(AUTH_CODES.LEASE_HOUSING_WRITE) &&
+                      hg.rooms.every((r) => r.leaseState === 'VACANT' || r.leaseState === 'EXPIRED') && (
+                        <button
+                          type="button"
+                          onClick={() => void handleSoftDeleteHousing(hg.housingId)}
+                          className="inline-flex items-center gap-1 rounded-md border border-[#dce4ec] bg-[#f8fbff] px-2 py-0.5 text-[11px] text-[#647189] hover:border-[#f3c9cb] hover:text-[#a43e42]"
+                        >
+                          <Trash2 className="h-3 w-3" />
+                          移入回收站
+                        </button>
+                      )}
                   </div>
                 </div>
 
@@ -845,7 +1102,7 @@ function PropertyContent() {
                 {/* QFT State-Driven AvailableActions */}
                 <div>
                   <div className="mb-2 text-[12px] font-semibold text-[#4f5368]">全房通快捷业务动作（按当前状态与权限裁决）</div>
-                  <div className="grid grid-cols-2 gap-2.5">
+                  <div className="grid grid-cols-2 gap-2">
                     {selectedRoom.availableActions.includes('register_tenant') && (
                       <button
                         type="button"
@@ -857,21 +1114,146 @@ function PropertyContent() {
                           });
                           setContractModalRoom(selectedRoom);
                         }}
-                        className="mw-btn-primary inline-flex items-center justify-center gap-1.5 py-2.5 text-[13px] font-medium"
+                        className="mw-btn-primary inline-flex items-center justify-center gap-1.5 py-2 text-[12px] font-medium"
                       >
-                        <FilePlus2 className="h-4 w-4" />
+                        <FilePlus2 className="h-3.5 w-3.5" />
                         登记租客签约
+                      </button>
+                    )}
+
+                    {selectedRoom.availableActions.includes('register_deposit') && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setDepositForm({
+                            ...depositForm,
+                            depositAmount: '1000.00',
+                            expectedMoveInDate: new Date().toISOString().slice(0, 10),
+                          });
+                          setDepositModalRoom(selectedRoom);
+                        }}
+                        className="inline-flex items-center justify-center gap-1.5 rounded-[8px] border border-[#f3d9a8] bg-[#fef7ec] py-2 text-[12px] font-medium text-[#9a5b10] hover:bg-[#fdf0d8]"
+                      >
+                        <BookmarkCheck className="h-3.5 w-3.5" />
+                        登记定金锁房
+                      </button>
+                    )}
+
+                    {selectedRoom.availableActions.includes('tenant_bill') && (
+                      <button
+                        type="button"
+                        onClick={() => setBillsModalRoom(selectedRoom)}
+                        className="mw-btn-secondary inline-flex items-center justify-center gap-1.5 py-2 text-[12px] font-medium"
+                      >
+                        <Receipt className="h-3.5 w-3.5 text-[#245ce5]" />
+                        租客账单明细
                       </button>
                     )}
 
                     {selectedRoom.availableActions.includes('checkout') && (
                       <button
                         type="button"
-                        onClick={() => setCheckoutRoom(selectedRoom)}
-                        className="inline-flex items-center justify-center gap-1.5 rounded-[8px] border border-[#f3c9cb] bg-[#fff6f5] py-2.5 text-[13px] font-medium text-[#a43e42] hover:bg-[#feeceb]"
+                        onClick={() => {
+                          setCheckoutStep(1);
+                          setCheckoutRoom(selectedRoom);
+                        }}
+                        className="inline-flex items-center justify-center gap-1.5 rounded-[8px] border border-[#f3c9cb] bg-[#fff6f5] py-2 text-[12px] font-medium text-[#a43e42] hover:bg-[#feeceb]"
                       >
-                        <LogOut className="h-4 w-4" />
+                        <LogOut className="h-3.5 w-3.5" />
                         办理退房结算
+                      </button>
+                    )}
+
+                    {selectedRoom.availableActions.includes('renew') && (
+                      <button
+                        type="button"
+                        onClick={() => void handleQuickRenewFromDrawer()}
+                        className="mw-btn-secondary inline-flex items-center justify-center gap-1.5 py-2 text-[12px] font-medium"
+                      >
+                        <RefreshCw className="h-3.5 w-3.5 text-[#245ce5]" />
+                        续约 1 年
+                      </button>
+                    )}
+
+                    {selectedRoom.availableActions.includes('exchange') && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const firstVacant = (roomsRaw || []).find((x) => x.leaseState === 'VACANT' && !x.isFrozen);
+                          setExchangeForm({
+                            targetRoomId: firstVacant?.id || '',
+                            exchangeDate: new Date().toISOString().slice(0, 10),
+                            newRentPrice: firstVacant?.pricingAmount || selectedRoom.pricingAmount,
+                            newDepositMoney: firstVacant?.pricingAmount || selectedRoom.pricingAmount,
+                          });
+                          setExchangeModalRoom(selectedRoom);
+                        }}
+                        className="mw-btn-secondary inline-flex items-center justify-center gap-1.5 py-2 text-[12px] font-medium"
+                      >
+                        <ArrowLeftRight className="h-3.5 w-3.5 text-[#245ce5]" />
+                        办理换房
+                      </button>
+                    )}
+
+                    {selectedRoom.availableActions.includes('transfer') && (
+                      <button
+                        type="button"
+                        onClick={() => setSubleaseModalRoom(selectedRoom)}
+                        className="mw-btn-secondary inline-flex items-center justify-center gap-1.5 py-2 text-[12px] font-medium"
+                      >
+                        <ArrowLeftRight className="h-3.5 w-3.5 text-[#9a5b10]" />
+                        转租承接
+                      </button>
+                    )}
+
+                    {selectedRoom.availableActions.includes('delivery_assets') && (
+                      <button
+                        type="button"
+                        onClick={() => setDeliveryModalRoom(selectedRoom)}
+                        className="mw-btn-secondary inline-flex items-center justify-center gap-1.5 py-2 text-[12px] font-medium"
+                      >
+                        <PackageCheck className="h-3.5 w-3.5 text-[#216c54]" />
+                        交割物品清单
+                      </button>
+                    )}
+
+                    {selectedRoom.availableActions.includes('repair') && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setWoForm({
+                            description: `${selectedRoom.houseCode}-${selectedRoom.roomNumber} 设施故障报修`,
+                            responsibility: 'COMPANY',
+                            directEnterRepair: true,
+                            collectCost: '0.00',
+                            partsCost: '80.00',
+                          });
+                          setWorkOrderModal({ room: selectedRoom, kind: 'REPAIR' });
+                        }}
+                        className="mw-btn-secondary inline-flex items-center justify-center gap-1.5 py-2 text-[12px] font-medium"
+                      >
+                        <Wrench className="h-3.5 w-3.5 text-[#245ce5]" />
+                        登记维修
+                      </button>
+                    )}
+
+                    {selectedRoom.availableActions.includes('clean') && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setWoForm({
+                            description: `${selectedRoom.houseCode}-${selectedRoom.roomNumber} 退租/日常保洁`,
+                            responsibility: 'COMPANY',
+                            directEnterRepair: true,
+                            collectCost: '0.00',
+                            partsCost: '120.00',
+                          });
+                          setWorkOrderModal({ room: selectedRoom, kind: 'CLEANING' });
+                        }}
+                        className="mw-btn-secondary inline-flex items-center justify-center gap-1.5 py-2 text-[12px] font-medium"
+                      >
+                        <Sparkles className="h-3.5 w-3.5 text-[#216c54]" />
+                        登记保洁
                       </button>
                     )}
 
@@ -886,10 +1268,10 @@ function PropertyContent() {
                           });
                           setBillModalRoom(selectedRoom);
                         }}
-                        className="mw-btn-secondary inline-flex items-center justify-center gap-1.5 py-2.5 text-[13px] font-medium"
+                        className="mw-btn-secondary inline-flex items-center justify-center gap-1.5 py-2 text-[12px] font-medium"
                       >
-                        <Receipt className="h-4 w-4 text-[#245ce5]" />
-                        快速记账
+                        <Receipt className="h-3.5 w-3.5 text-[#245ce5]" />
+                        快速做账
                       </button>
                     )}
                   </div>
@@ -1131,50 +1513,365 @@ function PropertyContent() {
           </div>
         )}
 
-        {/* Quick Checkout Modal from Room */}
+        {/* Quick 2-Step Checkout Modal from Room */}
         {checkoutRoom && (
           <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#191b2e]/35 p-4">
             <div className="w-full max-w-md space-y-4 rounded-[20px] bg-white p-6 shadow-2xl">
+              <div className="flex items-center justify-between">
+                <h3 className="text-[16px] font-semibold text-[#191b2e]">
+                  {checkoutStep === 1 ? '步骤 1/2：退房清算试算' : '步骤 2/2：确认退款银行账户'} — {checkoutRoom.houseCode} · {checkoutRoom.roomNumber}
+                </h3>
+              </div>
+              {checkoutStep === 1 ? (
+                <>
+                  <div>
+                    <label className="text-[12px] font-medium text-[#526077]">实际退房日</label>
+                    <input type="date" value={checkoutDate} onChange={(e) => setCheckoutDate(e.target.value)} className="mt-1 h-[38px] w-full rounded-[8px] border border-[#dce4ec] px-2.5 text-[13px]" />
+                  </div>
+                  {checkoutPreview && (
+                    <div className="space-y-1.5 rounded-[12px] border border-[#dce4ec] bg-[#f8fbff] p-4 text-[13px]">
+                      <div className="flex justify-between">
+                        <span className="text-[#647189]">已持押金</span>
+                        <span className="font-mono">¥{checkoutPreview.depositHeld}</span>
+                      </div>
+                      <div className="flex justify-between">
+                        <span className="text-[#647189]">折算租金</span>
+                        <span className="font-mono">-¥{checkoutPreview.proratedRentAmount}</span>
+                      </div>
+                      <div className="flex justify-between">
+                        <span className="text-[#647189]">未结账单</span>
+                        <span className="font-mono">-¥{checkoutPreview.unpaidBillsTotal}</span>
+                      </div>
+                      <div className="flex justify-between border-t border-[#dce4ec] pt-2 font-semibold">
+                        <span>最终净退/应收</span>
+                        <span className="font-mono text-[#245ce5]">¥{checkoutPreview.netRefundOrCollect}</span>
+                      </div>
+                    </div>
+                  )}
+                  <div className="flex justify-end gap-2">
+                    <button type="button" onClick={() => setCheckoutRoom(null)} className="mw-btn-secondary px-3.5 py-2 text-[13px]">
+                      取消
+                    </button>
+                    <button
+                      type="button"
+                      disabled={!matchedContract}
+                      onClick={() => setCheckoutStep(2)}
+                      className="mw-btn-primary px-4 py-2 text-[13px] font-medium"
+                    >
+                      下一步：核对退款账户
+                    </button>
+                  </div>
+                </>
+              ) : (
+                <>
+                  <div className="space-y-2.5">
+                    <div>
+                      <label className="text-[12px] font-medium text-[#526077]">收款人户名</label>
+                      <input
+                        placeholder={matchedContract?.counterpartyNameSnapshot || '租客姓名'}
+                        value={checkoutBank.accountName}
+                        onChange={(e) => setCheckoutBank({ ...checkoutBank, accountName: e.target.value })}
+                        className="mt-1 h-[38px] w-full rounded-[8px] border border-[#dce4ec] px-2.5 text-[13px]"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-[12px] font-medium text-[#526077]">开户银行</label>
+                      <input
+                        value={checkoutBank.bankName}
+                        onChange={(e) => setCheckoutBank({ ...checkoutBank, bankName: e.target.value })}
+                        className="mt-1 h-[38px] w-full rounded-[8px] border border-[#dce4ec] px-2.5 text-[13px]"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-[12px] font-medium text-[#526077]">银行卡号 (密文归档)</label>
+                      <input
+                        placeholder="6222..."
+                        value={checkoutBank.accountNo}
+                        onChange={(e) => setCheckoutBank({ ...checkoutBank, accountNo: e.target.value })}
+                        className="mt-1 h-[38px] w-full rounded-[8px] border border-[#dce4ec] px-2.5 text-[13px] font-mono"
+                      />
+                    </div>
+                  </div>
+                  <div className="flex justify-end gap-2">
+                    <button type="button" onClick={() => setCheckoutStep(1)} className="mw-btn-secondary px-3.5 py-2 text-[13px]">
+                      上一步
+                    </button>
+                    <button
+                      type="button"
+                      disabled={!matchedContract}
+                      onClick={() => void handleConfirmRoomCheckout()}
+                      className="inline-flex items-center gap-1 rounded-[8px] bg-[#a43e42] px-4 py-2 text-[13px] font-medium text-white hover:bg-[#8d3337] disabled:opacity-50"
+                    >
+                      <Check className="h-4 w-4" />
+                      确认退房平账并释放房间
+                    </button>
+                  </div>
+                </>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* Register Deposit Lock Modal */}
+        {depositModalRoom && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#191b2e]/35 p-4">
+            <form onSubmit={(e) => void handleRegisterDeposit(e)} className="w-full max-w-md space-y-3.5 rounded-[20px] bg-white p-6 shadow-2xl">
               <h3 className="text-[16px] font-semibold text-[#191b2e]">
-                办理退房结算 — {checkoutRoom.houseCode} · {checkoutRoom.roomNumber}
+                登记定金锁房 — {depositModalRoom.houseCode} · {depositModalRoom.roomNumber}
+              </h3>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="text-[12px] font-medium text-[#526077]">交定人姓名</label>
+                  <input required value={depositForm.counterpartyName} onChange={(e) => setDepositForm({ ...depositForm, counterpartyName: e.target.value })} className="mt-1 h-[38px] w-full rounded-[8px] border border-[#dce4ec] px-2.5 text-[13px]" />
+                </div>
+                <div>
+                  <label className="text-[12px] font-medium text-[#526077]">联系电话</label>
+                  <input required value={depositForm.counterpartyPhone} onChange={(e) => setDepositForm({ ...depositForm, counterpartyPhone: e.target.value })} className="mt-1 h-[38px] w-full rounded-[8px] border border-[#dce4ec] px-2.5 text-[13px]" />
+                </div>
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="text-[12px] font-medium text-[#526077]">定金金额 (元)</label>
+                  <input required value={depositForm.depositAmount} onChange={(e) => setDepositForm({ ...depositForm, depositAmount: e.target.value })} className="mt-1 h-[38px] w-full rounded-[8px] border border-[#dce4ec] px-2.5 font-mono text-[13px]" />
+                </div>
+                <div>
+                  <label className="text-[12px] font-medium text-[#526077]">预计签约入住日</label>
+                  <input type="date" required value={depositForm.expectedMoveInDate} onChange={(e) => setDepositForm({ ...depositForm, expectedMoveInDate: e.target.value })} className="mt-1 h-[38px] w-full rounded-[8px] border border-[#dce4ec] px-2.5 text-[13px]" />
+                </div>
+              </div>
+              <div>
+                <label className="text-[12px] font-medium text-[#526077]">定金条款备注</label>
+                <input value={depositForm.remark} onChange={(e) => setDepositForm({ ...depositForm, remark: e.target.value })} className="mt-1 h-[38px] w-full rounded-[8px] border border-[#dce4ec] px-2.5 text-[13px]" />
+              </div>
+              <div className="flex justify-end gap-2 pt-2">
+                <button type="button" onClick={() => setDepositModalRoom(null)} className="mw-btn-secondary px-3.5 py-2 text-[13px]">取消</button>
+                <button type="submit" className="mw-btn-primary px-4 py-2 text-[13px] font-medium">锁定房源并生成定金账单</button>
+              </div>
+            </form>
+          </div>
+        )}
+
+        {/* Delivery Assets Editor Modal */}
+        {deliveryModalRoom && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#191b2e]/35 p-4">
+            <form onSubmit={(e) => void handleSaveDeliveryAssets(e)} className="w-full max-w-lg space-y-4 rounded-[20px] bg-white p-6 shadow-2xl">
+              <div className="flex items-center justify-between">
+                <h3 className="text-[16px] font-semibold text-[#191b2e]">
+                  房屋交割物品清单 — {deliveryModalRoom.houseCode} · {deliveryModalRoom.roomNumber}
+                </h3>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setDeliveryDraft((prev) => [
+                      ...prev,
+                      { itemCode: `ITEM_${prev.length + 1}`, itemName: '新增交割物品', quantity: 1, unitValue: '500.00', condition: 'GOOD', isVerified: true },
+                    ])
+                  }
+                  className="mw-btn-secondary px-2.5 py-1 text-[12px]"
+                >
+                  + 添加配置项
+                </button>
+              </div>
+              <div className="max-h-64 space-y-2 overflow-y-auto pr-1">
+                {deliveryDraft.length === 0 && (
+                  <div className="rounded-lg border border-dashed border-[#dce4ec] p-6 text-center text-[12px] text-[#8b8fa3]">
+                    暂无已核验物品，点击右上角“+ 添加配置项”录入清单
+                  </div>
+                )}
+                {deliveryDraft.map((item, idx) => (
+                  <div key={`${item.itemCode}-${idx}`} className="grid grid-cols-12 items-center gap-2 rounded-lg border border-[#dce4ec] bg-[#f8fbff] p-2 text-[12px]">
+                    <input
+                      value={item.itemName}
+                      onChange={(e) => {
+                        const next = [...deliveryDraft];
+                        next[idx] = { ...item, itemName: e.target.value };
+                        setDeliveryDraft(next);
+                      }}
+                      className="col-span-5 h-[32px] rounded border border-[#dce4ec] bg-white px-2"
+                    />
+                    <input
+                      type="number"
+                      min={1}
+                      value={item.quantity}
+                      onChange={(e) => {
+                        const next = [...deliveryDraft];
+                        next[idx] = { ...item, quantity: Number(e.target.value) };
+                        setDeliveryDraft(next);
+                      }}
+                      className="col-span-2 h-[32px] rounded border border-[#dce4ec] bg-white px-2"
+                    />
+                    <input
+                      value={item.unitValue}
+                      onChange={(e) => {
+                        const next = [...deliveryDraft];
+                        next[idx] = { ...item, unitValue: e.target.value };
+                        setDeliveryDraft(next);
+                      }}
+                      className="col-span-3 h-[32px] rounded border border-[#dce4ec] bg-white px-2 font-mono"
+                    />
+                    <label className="col-span-2 flex items-center gap-1 text-[11px]">
+                      <input
+                        type="checkbox"
+                        checked={item.isVerified}
+                        onChange={(e) => {
+                          const next = [...deliveryDraft];
+                          next[idx] = { ...item, isVerified: e.target.checked };
+                          setDeliveryDraft(next);
+                        }}
+                      />
+                      核验
+                    </label>
+                  </div>
+                ))}
+              </div>
+              <div className="flex justify-end gap-2">
+                <button type="button" onClick={() => setDeliveryModalRoom(null)} className="mw-btn-secondary px-3.5 py-2 text-[13px]">取消</button>
+                <button type="submit" className="mw-btn-primary px-4 py-2 text-[13px] font-medium">保存交割单</button>
+              </div>
+            </form>
+          </div>
+        )}
+
+        {/* Quick Repair/Clean Work Order Modal */}
+        {workOrderModal && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#191b2e]/35 p-4">
+            <form onSubmit={(e) => void handleCreateRoomWorkOrder(e)} className="w-full max-w-md space-y-3.5 rounded-[20px] bg-white p-6 shadow-2xl">
+              <h3 className="text-[16px] font-semibold text-[#191b2e]">
+                {workOrderModal.kind === 'CLEANING' ? '登记保洁工单' : '登记维修工单'} — {workOrderModal.room.houseCode} · {workOrderModal.room.roomNumber}
               </h3>
               <div>
-                <label className="text-[12px] font-medium text-[#526077]">实际退房日</label>
-                <input type="date" value={checkoutDate} onChange={(e) => setCheckoutDate(e.target.value)} className="mt-1 h-[38px] w-full rounded-[8px] border border-[#dce4ec] px-2.5 text-[13px]" />
+                <label className="text-[12px] font-medium text-[#526077]">工单问题描述</label>
+                <textarea required rows={3} value={woForm.description} onChange={(e) => setWoForm({ ...woForm, description: e.target.value })} className="mt-1 w-full rounded-[8px] border border-[#dce4ec] p-2.5 text-[13px]" />
               </div>
-              {checkoutPreview && (
-                <div className="space-y-1.5 rounded-[12px] bg-[#f8fbff] p-4 text-[13px] border border-[#dce4ec]">
-                  <div className="flex justify-between">
-                    <span className="text-[#647189]">已持押金</span>
-                    <span className="font-mono">¥{checkoutPreview.depositHeld}</span>
+              <div className="grid grid-cols-3 gap-2">
+                <div>
+                  <label className="text-[12px] font-medium text-[#526077]">费用归属</label>
+                  <select value={woForm.responsibility} onChange={(e) => setWoForm({ ...woForm, responsibility: e.target.value as typeof woForm.responsibility })} className="mt-1 h-[36px] w-full rounded-[8px] border border-[#dce4ec] px-2 text-[12px]">
+                    <option value="COMPANY">公司承担</option>
+                    <option value="TENANT">租客承担</option>
+                    <option value="LANDLORD">房东承担</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="text-[12px] font-medium text-[#526077]">向租客收费</label>
+                  <input value={woForm.collectCost} onChange={(e) => setWoForm({ ...woForm, collectCost: e.target.value })} className="mt-1 h-[36px] w-full rounded-[8px] border border-[#dce4ec] px-2 font-mono text-[12px]" />
+                </div>
+                <div>
+                  <label className="text-[12px] font-medium text-[#526077]">配件成本</label>
+                  <input value={woForm.partsCost} onChange={(e) => setWoForm({ ...woForm, partsCost: e.target.value })} className="mt-1 h-[36px] w-full rounded-[8px] border border-[#dce4ec] px-2 font-mono text-[12px]" />
+                </div>
+              </div>
+              <label className="flex items-center gap-2 text-[12px] text-[#4f5368]">
+                <input type="checkbox" checked={woForm.directEnterRepair} onChange={(e) => setWoForm({ ...woForm, directEnterRepair: e.target.checked })} />
+                允许师傅直接进门施工（无须租客在场，可下发一次性门锁密码）
+              </label>
+              <div className="flex justify-end gap-2 pt-1">
+                <button type="button" onClick={() => setWorkOrderModal(null)} className="mw-btn-secondary px-3.5 py-2 text-[13px]">取消</button>
+                <button type="submit" className="mw-btn-primary px-4 py-2 text-[13px] font-medium">派发工单</button>
+              </div>
+            </form>
+          </div>
+        )}
+
+        {/* Room Exchange Modal */}
+        {exchangeModalRoom && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#191b2e]/35 p-4">
+            <form onSubmit={(e) => void handleConfirmExchange(e)} className="w-full max-w-md space-y-3.5 rounded-[20px] bg-white p-6 shadow-2xl">
+              <h3 className="text-[16px] font-semibold text-[#191b2e]">
+                租客原契约换房 — {exchangeModalRoom.houseCode} · {exchangeModalRoom.roomNumber}
+              </h3>
+              <div>
+                <label className="text-[12px] font-medium text-[#526077]">迁入新空置房间</label>
+                <select required value={exchangeForm.targetRoomId} onChange={(e) => setExchangeForm({ ...exchangeForm, targetRoomId: e.target.value })} className="mt-1 h-[38px] w-full rounded-[8px] border border-[#dce4ec] px-2.5 text-[13px]">
+                  {(roomsRaw || [])
+                    .filter((x) => x.leaseState === 'VACANT' && !x.isFrozen && x.id !== exchangeModalRoom.id)
+                    .map((v) => (
+                      <option key={v.id} value={v.id}>
+                        {v.communityName} · {v.doorNumber} · {v.roomNumber} (¥{v.pricingAmount}/月)
+                      </option>
+                    ))}
+                </select>
+              </div>
+              <div className="grid grid-cols-3 gap-2">
+                <div>
+                  <label className="text-[12px] font-medium text-[#526077]">换房日期</label>
+                  <input type="date" required value={exchangeForm.exchangeDate} onChange={(e) => setExchangeForm({ ...exchangeForm, exchangeDate: e.target.value })} className="mt-1 h-[36px] w-full rounded-[8px] border border-[#dce4ec] px-2 text-[12px]" />
+                </div>
+                <div>
+                  <label className="text-[12px] font-medium text-[#526077]">新房月租</label>
+                  <input required value={exchangeForm.newRentPrice} onChange={(e) => setExchangeForm({ ...exchangeForm, newRentPrice: e.target.value })} className="mt-1 h-[36px] w-full rounded-[8px] border border-[#dce4ec] px-2 font-mono text-[12px]" />
+                </div>
+                <div>
+                  <label className="text-[12px] font-medium text-[#526077]">新房押金</label>
+                  <input required value={exchangeForm.newDepositMoney} onChange={(e) => setExchangeForm({ ...exchangeForm, newDepositMoney: e.target.value })} className="mt-1 h-[36px] w-full rounded-[8px] border border-[#dce4ec] px-2 font-mono text-[12px]" />
+                </div>
+              </div>
+              <div className="flex justify-end gap-2 pt-2">
+                <button type="button" onClick={() => setExchangeModalRoom(null)} className="mw-btn-secondary px-3.5 py-2 text-[13px]">取消</button>
+                <button type="submit" disabled={!matchedContract} className="mw-btn-primary px-4 py-2 text-[13px] font-medium">确认换房并重签</button>
+              </div>
+            </form>
+          </div>
+        )}
+
+        {/* Sublease Modal */}
+        {subleaseModalRoom && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#191b2e]/35 p-4">
+            <form onSubmit={(e) => void handleConfirmSublease(e)} className="w-full max-w-md space-y-3.5 rounded-[20px] bg-white p-6 shadow-2xl">
+              <h3 className="text-[16px] font-semibold text-[#191b2e]">
+                转租办理 — {subleaseModalRoom.houseCode} · {subleaseModalRoom.roomNumber}
+              </h3>
+              <label className="flex items-center gap-2 text-[13px] text-[#293746]">
+                <input type="checkbox" checked={subleaseForm.markOnly} onChange={(e) => setSubleaseForm({ ...subleaseForm, markOnly: e.target.checked })} />
+                仅标为“待转租”房态，暂不录入新承租人
+              </label>
+              {!subleaseForm.markOnly && (
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="text-[12px] font-medium text-[#526077]">新承租人姓名</label>
+                    <input required value={subleaseForm.newTenantName} onChange={(e) => setSubleaseForm({ ...subleaseForm, newTenantName: e.target.value })} className="mt-1 h-[38px] w-full rounded-[8px] border border-[#dce4ec] px-2.5 text-[13px]" />
                   </div>
-                  <div className="flex justify-between">
-                    <span className="text-[#647189]">折算租金</span>
-                    <span className="font-mono">-¥{checkoutPreview.proratedRentAmount}</span>
-                  </div>
-                  <div className="flex justify-between">
-                    <span className="text-[#647189]">未结账单</span>
-                    <span className="font-mono">-¥{checkoutPreview.unpaidBillsTotal}</span>
-                  </div>
-                  <div className="flex justify-between border-t border-[#dce4ec] pt-2 font-semibold">
-                    <span>最终净退/应收</span>
-                    <span className="font-mono text-[#245ce5]">¥{checkoutPreview.netRefundOrCollect}</span>
+                  <div>
+                    <label className="text-[12px] font-medium text-[#526077]">新承租人手机</label>
+                    <input required value={subleaseForm.newTenantPhone} onChange={(e) => setSubleaseForm({ ...subleaseForm, newTenantPhone: e.target.value })} className="mt-1 h-[38px] w-full rounded-[8px] border border-[#dce4ec] px-2.5 text-[13px]" />
                   </div>
                 </div>
               )}
-              <div className="flex justify-end gap-2">
-                <button type="button" onClick={() => setCheckoutRoom(null)} className="mw-btn-secondary px-3.5 py-2 text-[13px]">
-                  取消
+              <div className="flex justify-end gap-2 pt-2">
+                <button type="button" onClick={() => setSubleaseModalRoom(null)} className="mw-btn-secondary px-3.5 py-2 text-[13px]">取消</button>
+                <button type="submit" disabled={!matchedContract} className="mw-btn-primary px-4 py-2 text-[13px] font-medium">提交转租处理</button>
+              </div>
+            </form>
+          </div>
+        )}
+
+        {/* Inline Room Tenant Bills Modal */}
+        {billsModalRoom && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#191b2e]/35 p-4">
+            <div className="w-full max-w-lg space-y-4 rounded-[20px] bg-white p-6 shadow-2xl">
+              <div className="flex items-center justify-between">
+                <h3 className="text-[16px] font-semibold text-[#191b2e]">
+                  租客账单明细 — {billsModalRoom.houseCode} · {billsModalRoom.roomNumber}
+                </h3>
+                <button type="button" onClick={() => setBillsModalRoom(null)} className="rounded p-1 text-[#8b8fa3]">
+                  <X className="h-4 w-4" />
                 </button>
-                <button
-                  type="button"
-                  disabled={!matchedContract}
-                  onClick={() => void handleConfirmRoomCheckout()}
-                  className="inline-flex items-center gap-1 rounded-[8px] bg-[#a43e42] px-4 py-2 text-[13px] font-medium text-white hover:bg-[#8d3337] disabled:opacity-50"
-                >
-                  <Check className="h-4 w-4" />
-                  确认退房平账
-                </button>
+              </div>
+              <div className="max-h-72 space-y-2 overflow-y-auto">
+                {filteredRoomBills.map((b) => (
+                  <div key={b.id} className="flex items-center justify-between rounded-[10px] border border-[#dce4ec] bg-[#f8fbff] p-3 text-[12px]">
+                    <div>
+                      <div className="font-mono font-semibold text-[#245ce5]">{b.billCode} · {b.billTerm || '周期账单'}</div>
+                      <div className="text-[#647189]">{b.propertyAddressSnapshot} · 应收日 {b.tradeDate}</div>
+                    </div>
+                    <div className="text-right font-mono">
+                      <div className="text-[#191b2e]">应 ¥{b.receivableAmount}</div>
+                      <div className={Number(b.debtAmount) > 0 ? 'font-semibold text-[#a43e42]' : 'text-[#8b8fa3]'}>
+                        欠 ¥{b.debtAmount}
+                      </div>
+                    </div>
+                  </div>
+                ))}
               </div>
             </div>
           </div>

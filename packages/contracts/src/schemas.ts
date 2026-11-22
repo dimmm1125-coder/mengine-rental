@@ -349,3 +349,300 @@ export const UpdateDictionaryItemRequestSchema = z.object({
   sortOrder: z.number().int().optional(),
   isActive: z.boolean().optional(),
 });
+
+// ============================================================================
+// QFT Parity Extensions: Room Actions, CRM, IoT, Work Orders, WeChat & HR
+// ============================================================================
+
+export const IotDeviceTypeSchema = z.enum([
+  'SMART_LOCK',
+  'ELECTRICITY_METER',
+  'COLD_WATER_METER',
+  'HOT_WATER_METER',
+  'GATEWAY_COLLECTOR',
+  'GAS_METER',
+]);
+export const UtilityPayModelSchema = z.enum(['PREPAID', 'POSTPAID']);
+export const SignChannelProviderSchema = z.enum(['HUIQIANYUE', 'BESTSIGN', 'INTERNAL_SEAL']);
+export const WorkOrderKindSchema = z.enum(['REPAIR', 'CLEANING', 'PATROL']);
+export const WorkOrderSourceSchema = z.enum(['PC', 'APP', 'WECHAT_TENANT', 'SYSTEM_AUTO']);
+export const WorkOrderResponsibilitySchema = z.enum(['COMPANY', 'TENANT', 'LANDLORD', 'THIRD_PARTY']);
+export const WorkOrderStatusSchema = z.enum([
+  'SUBMITTED',
+  'PRE_AUDIT_PENDING',
+  'DISPATCHED',
+  'IN_PROGRESS',
+  'COMPLETED_WAIT_CONFIRM',
+  'POSTED_TO_FINANCE',
+  'CLOSED_ARCHIVED',
+  'CANCELLED',
+]);
+
+// Room actions & delivery assets
+export const RegisterDepositRequestSchema = z.object({
+  counterpartyName: z.string().min(1).max(80),
+  counterpartyPhone: z.string().min(6).max(32),
+  depositAmount: decimalMoneySchema,
+  expectedMoveInDate: dateStringSchema,
+  remark: z.string().max(255).nullable().optional(),
+});
+export const DeliveryAssetItemInputSchema = z.object({
+  itemCode: z.string().min(1).max(64),
+  itemName: z.string().min(1).max(120),
+  quantity: z.number().int().min(1).max(999).default(1),
+  unitValue: decimalMoneySchema.nullable().optional(),
+  condition: z.string().min(1).max(32).default('GOOD'),
+  isVerified: z.boolean().default(true),
+  remark: z.string().max(255).nullable().optional(),
+});
+export const UpsertDeliveryAssetsRequestSchema = z.object({
+  items: z.array(DeliveryAssetItemInputSchema),
+});
+
+// Contract exchange / sublease / blacklist / channels
+export const ExchangeContractRequestSchema = z.object({
+  targetRoomId: uuidSchema,
+  exchangeDate: dateStringSchema,
+  newRentPrice: decimalMoneySchema,
+  newDepositMoney: decimalMoneySchema,
+  paymentMethodCode: z.string().min(1).max(64).default('monthly'),
+  version: z.number().int().min(1),
+});
+export const SubleaseContractRequestSchema = z.object({
+  subleaseDate: dateStringSchema,
+  newTenantName: z.string().min(1).max(80).optional(),
+  newTenantPhone: z.string().min(6).max(32).optional(),
+  newTenantIdNumber: z.string().max(64).nullable().optional(),
+  newRentPrice: decimalMoneySchema.optional(),
+  newDepositMoney: decimalMoneySchema.optional(),
+  markOnly: z.boolean().default(false),
+  version: z.number().int().min(1),
+});
+export const CreateBlacklistRequestSchema = z.object({
+  personName: z.string().min(1).max(80),
+  phone: z.string().min(6).max(32),
+  idType: z.string().min(1).max(32).default('ID_CARD'),
+  idNumber: z.string().max(64).nullable().optional(),
+  gender: z.string().max(16).nullable().optional(),
+  reason: z.string().min(2).max(500),
+});
+export const CreateCaChannelRequestSchema = z.object({
+  legalSubjectId: uuidSchema,
+  providerCode: SignChannelProviderSchema,
+  externalAccountId: z.string().max(128).nullable().optional(),
+  sealType: z.string().max(64).nullable().optional(),
+  applicableStoreIds: z.array(uuidSchema).default([]),
+  noCaSignEnabled: z.boolean().default(false),
+});
+
+// Finance batch reminder
+export const BatchRemindBillsRequestSchema = z.object({
+  billIds: z.array(uuidSchema).min(1),
+  channel: z.enum(['SMS', 'WECHAT', 'SYSTEM']).default('SMS'),
+  remark: z.string().max(255).nullable().optional(),
+});
+
+// CRM: Reserve Housings & Reserve Customers
+export const CreateReserveHousingRequestSchema = z.object({
+  storeId: uuidSchema,
+  groupId: uuidSchema.nullable().optional(),
+  businessType: BusinessTypeSchema,
+  plateType: z.enum(['PRIVATE', 'PUBLIC']).default('PRIVATE'),
+  propertyAddress: z.string().min(2).max(255),
+  ownerSurname: z.string().max(64).nullable().optional(),
+  ownerPhone: z.string().max(32).nullable().optional(),
+  sourceChannelCode: z.string().max(64).nullable().optional(),
+  renovationState: z.string().max(64).nullable().optional(),
+  expectedPrice: decimalMoneySchema.nullable().optional(),
+});
+export const UpdateReserveHousingRequestSchema = z.object({
+  plateType: z.enum(['PRIVATE', 'PUBLIC']).optional(),
+  ownerSurname: z.string().max(64).nullable().optional(),
+  renovationState: z.string().max(64).nullable().optional(),
+  expectedPrice: decimalMoneySchema.nullable().optional(),
+  followUpNow: z.boolean().optional(),
+});
+export const ConvertReserveHousingRequestSchema = z.object({
+  communityId: uuidSchema,
+  doorNumber: z.string().min(1).max(64),
+  building: z.string().max(64).nullable().optional(),
+  unitName: z.string().max(64).nullable().optional(),
+  roomNumber: z.string().min(1).max(32).default('整套'),
+  pricingAmount: decimalMoneySchema,
+  ownerFloorPrice: decimalMoneySchema.nullable().optional(),
+});
+export const CreateReserveCustomerRequestSchema = z.object({
+  storeId: uuidSchema,
+  groupId: uuidSchema.nullable().optional(),
+  clientSurname: z.string().min(1).max(64),
+  salutation: z.string().max(24).nullable().optional(),
+  phone: z.string().min(6).max(32),
+  seekRentAddress: z.string().max(255).nullable().optional(),
+  businessType: BusinessTypeSchema.nullable().optional(),
+  demandTypeCode: z.string().max(64).nullable().optional(),
+  purposeCode: z.string().max(64).nullable().optional(),
+  sourceChannelCode: z.string().max(64).nullable().optional(),
+  minMoney: decimalMoneySchema.nullable().optional(),
+  maxMoney: decimalMoneySchema.nullable().optional(),
+  urgencyLevel: z.string().max(32).nullable().optional(),
+  publicOrPrivate: z.union([z.literal(1), z.literal(2)]).default(1),
+});
+export const UpdateReserveCustomerRequestSchema = z.object({
+  clientState: z.enum(['FOLLOWING', 'BOOKED', 'SIGNED', 'LOST']).optional(),
+  publicOrPrivate: z.union([z.literal(1), z.literal(2)]).optional(),
+  urgencyLevel: z.string().max(32).nullable().optional(),
+  followUpNow: z.boolean().optional(),
+});
+
+// IoT Smart Devices, Lock Passwords & Utility Rules
+export const CreateIotVendorAccountRequestSchema = z.object({
+  brandNo: z.string().min(1).max(32),
+  accountAlias: z.string().min(1).max(120),
+  credentialPlaceholder: z.string().min(1).max(255).default('clean-room-oauth-token'),
+  applicableStoreIds: z.array(uuidSchema).default([]),
+});
+export const CreateSmartDeviceRequestSchema = z.object({
+  vendorAccountId: uuidSchema,
+  storeId: uuidSchema.nullable().optional(),
+  housingId: uuidSchema.nullable().optional(),
+  roomId: uuidSchema.nullable().optional(),
+  publicAreaCode: z.string().max(64).nullable().optional(),
+  deviceType: IotDeviceTypeSchema,
+  deviceSerialNo: z.string().min(2).max(128),
+  deviceName: z.string().max(120).nullable().optional(),
+  payModel: UtilityPayModelSchema.nullable().optional(),
+  unitPrice: decimalRateSchema.nullable().optional(),
+  autoAuthorizeFlag: z.boolean().default(true),
+});
+export const DispatchIotCommandRequestSchema = z.object({
+  commandType: z.enum(['UNLOCK', 'POWER_ON', 'POWER_OFF', 'RECHARGE', 'CLEAR_ABNORMAL']),
+  amount: decimalRateSchema.optional(),
+  remark: z.string().max(255).optional(),
+});
+export const IssueLockPasswordRequestSchema = z.object({
+  holderName: z.string().min(1).max(80),
+  authMode: z.number().int().min(1).max(5).default(1),
+  passwordType: z.number().int().min(1).max(3).default(3),
+  passcodePlain: z.string().min(4).max(16).optional(),
+  contractId: uuidSchema.nullable().optional(),
+  validStartAt: z.string().datetime(),
+  validEndAt: z.string().datetime(),
+});
+export const UpsertUtilityRuleRequestSchema = z.object({
+  scopeType: ConfigScopeTypeSchema.default('COMPANY'),
+  scopeId: uuidSchema.optional(),
+  utilityType: IotDeviceTypeSchema,
+  payModel: UtilityPayModelSchema.default('PREPAID'),
+  accountMode: z.enum(['DEVICE', 'ROOM']).default('DEVICE'),
+  basePrice: decimalRateSchema,
+  surchargePrice: decimalRateSchema.default('0.0000'),
+  hotWaterPrice: decimalRateSchema.nullable().optional(),
+  leaseStartClear: z.boolean().default(true),
+  leaseEndClear: z.boolean().default(true),
+  contractExpirePowerOff: z.boolean().default(false),
+  billOverduePowerOff: z.boolean().default(false),
+  billOverdueDays: z.number().int().min(0).max(90).default(3),
+  controlElectricOnWaterDebt: z.boolean().default(false),
+  lowPowerProtectionEnabled: z.boolean().default(true),
+  protectionStartHour: z.number().int().min(0).max(23).default(18),
+  protectionEndHour: z.number().int().min(0).max(23).default(9),
+  maxPowerWatts: z.number().int().positive().nullable().optional(),
+  cutThreshold: decimalRateSchema.default('0.0000'),
+  lowAlertThreshold: decimalRateSchema.default('10.0000'),
+});
+
+// Operations: Work Orders, WeChat & HR Payroll
+export const CreateWorkOrderRequestSchema = z.object({
+  storeId: uuidSchema,
+  roomId: uuidSchema,
+  kind: WorkOrderKindSchema.default('REPAIR'),
+  source: WorkOrderSourceSchema.default('PC'),
+  categoryCode: z.string().max(64).nullable().optional(),
+  description: z.string().min(2).max(2000),
+  expectedVisitAt: z.string().datetime().nullable().optional(),
+  directEnterRepair: z.boolean().default(false),
+  responsibility: WorkOrderResponsibilitySchema.default('COMPANY'),
+  collectCost: decimalMoneySchema.default('0.00'),
+  partsCost: decimalMoneySchema.default('0.00'),
+});
+export const TransitionWorkOrderRequestSchema = z.object({
+  nextStatus: WorkOrderStatusSchema,
+  assigneeMemberId: uuidSchema.nullable().optional(),
+  responsibility: WorkOrderResponsibilitySchema.optional(),
+  collectCost: decimalMoneySchema.optional(),
+  partsCost: decimalMoneySchema.optional(),
+  intersectionDone: z.boolean().optional(),
+  aiReturnVisitFlag: z.boolean().optional(),
+  tenantCommentRating: z.number().int().min(1).max(5).nullable().optional(),
+  tenantCommentText: z.string().max(500).nullable().optional(),
+  version: z.number().int().min(1),
+});
+export const PostWorkOrderToFinanceRequestSchema = z.object({
+  feeSubjectId: uuidSchema.optional(),
+  tradeDate: dateStringSchema.optional(),
+  version: z.number().int().min(1),
+});
+export const CreateWeChatComplainRequestSchema = z.object({
+  roomId: uuidSchema.nullable().optional(),
+  complainKind: z.enum(['COMPLAIN', 'SUGGESTION']).default('COMPLAIN'),
+  submitterName: z.string().min(1).max(80),
+  content: z.string().min(2).max(2000),
+});
+export const HandleWeChatComplainRequestSchema = z.object({
+  remark: z.string().max(500).optional(),
+});
+export const CloseWeChatComplainRequestSchema = z.object({
+  visitResultText: z.string().min(1).max(500),
+});
+export const CreateViewingRequestSchema = z.object({
+  roomId: uuidSchema,
+  agentMemberId: uuidSchema.nullable().optional(),
+  visitorName: z.string().min(1).max(80),
+  visitorPhone: z.string().min(6).max(32),
+  lookingTime: z.string().datetime(),
+  timeSlot: z.string().max(32).nullable().optional(),
+  allowDirectEnter: z.boolean().default(false),
+  channelSource: z.string().max(64).nullable().optional(),
+});
+export const UpdateViewingResultRequestSchema = z.object({
+  resultCode: z.enum(['INTENDED', 'RESERVED', 'NO_INTEREST', 'NO_SHOW']),
+  resultRemark: z.string().max(500).nullable().optional(),
+});
+export const CreateCheckoutSubleaseRequestSchema = z.object({
+  contractId: uuidSchema,
+  requestType: z.enum(['CHECKOUT', 'SUBLEASE']),
+  expectedDate: dateStringSchema,
+  reason: z.string().max(500).nullable().optional(),
+  refundAccountName: z.string().max(120).nullable().optional(),
+  refundBankName: z.string().max(120).nullable().optional(),
+  refundBranchName: z.string().max(160).nullable().optional(),
+  refundAccountNo: z.string().max(64).nullable().optional(),
+});
+export const ProcessCheckoutSubleaseRequestSchema = z.object({
+  status: z.enum(['IN_PROGRESS', 'APPROVED', 'REJECTED']),
+  butlerMemberId: uuidSchema.nullable().optional(),
+});
+export const CreatePayrollBatchRequestSchema = z.object({
+  memberId: uuidSchema,
+  salaryMonth: z.string().regex(/^\d{4}-\d{2}$/, 'Must be YYYY-MM'),
+  baseSalary: decimalMoneySchema,
+  commissionPay: decimalMoneySchema.default('0.00'),
+  deductAmount: decimalMoneySchema.default('0.00'),
+  insuranceAmount: decimalMoneySchema.default('0.00'),
+  taxAmount: decimalMoneySchema.default('0.00'),
+  payoutSplits: z
+    .array(
+      z.object({
+        batchNo: z.number().int().min(1).max(3),
+        ratioPct: z.number().min(0).max(100),
+        amount: decimalMoneySchema,
+        debtDeduct: decimalMoneySchema.default('0.00'),
+        payDate: dateStringSchema,
+      }),
+    )
+    .default([]),
+});
+export const AuditPayrollBatchRequestSchema = z.object({
+  stage: z.enum(['AUDIT', 'REVIEW']),
+  decision: z.enum(['APPROVED', 'REJECTED']),
+});

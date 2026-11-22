@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
+  BarChart3,
   Bell,
   Building2,
   CheckCircle2,
@@ -14,9 +15,11 @@ import {
   Home,
   LayoutDashboard,
   LogOut,
+  MessageSquare,
   Settings,
   ShieldCheck,
   Sparkles,
+  Users,
   Wallet,
   X,
 } from 'lucide-react';
@@ -44,7 +47,7 @@ interface SubMenuItem {
 }
 
 interface PrimaryModule {
-  key: 'dashboard' | 'lease' | 'contract' | 'finance' | 'approval' | 'settings';
+  key: 'dashboard' | 'lease' | 'contract' | 'finance' | 'approval' | 'wechat' | 'hr' | 'reports' | 'settings';
   label: string;
   shortLabel: string;
   icon: React.ComponentType<{ className?: string }>;
@@ -99,24 +102,23 @@ function AppShellInner({ children }: { children: React.ReactNode }) {
     {
       key: 'lease',
       label: '租赁管理',
-      shortLabel: '房态',
+      shortLabel: '租赁',
       icon: Home,
       defaultHref: '/property',
       show: hasPermission(AUTH_CODES.LEASE_HOUSING_VIEW),
-      matchPath: (p) => p.startsWith('/property'),
+      matchPath: (p) =>
+        p.startsWith('/property') ||
+        p.startsWith('/crm') ||
+        p.startsWith('/work-orders') ||
+        p.startsWith('/iot'),
       subItems: [
         {
-          label: '全业态房态总览',
-          href: '/property',
-          match: (p, sp) => p.startsWith('/property') && !sp.get('mode'),
-        },
-        {
-          label: '合租房态管理',
+          label: '合租管理',
           href: '/property?mode=JOINT',
           match: (p, sp) => p.startsWith('/property') && sp.get('mode') === 'JOINT',
         },
         {
-          label: '整租房态管理',
+          label: '整租管理',
           href: '/property?mode=WHOLE',
           match: (p, sp) => p.startsWith('/property') && sp.get('mode') === 'WHOLE',
         },
@@ -124,6 +126,31 @@ function AppShellInner({ children }: { children: React.ReactNode }) {
           label: '集中式公寓',
           href: '/property?mode=CENTRALIZED',
           match: (p, sp) => p.startsWith('/property') && sp.get('mode') === 'CENTRALIZED',
+        },
+        {
+          label: '全部房态总览',
+          href: '/property',
+          match: (p, sp) => p.startsWith('/property') && !sp.get('mode'),
+        },
+        {
+          label: '储备房源',
+          href: '/crm?tab=housings',
+          match: (p, sp) => p.startsWith('/crm') && (!sp.get('tab') || sp.get('tab') === 'housings'),
+        },
+        {
+          label: '储备客源',
+          href: '/crm?tab=customers',
+          match: (p, sp) => p.startsWith('/crm') && sp.get('tab') === 'customers',
+        },
+        {
+          label: '维修保洁',
+          href: '/work-orders',
+          match: (p) => p.startsWith('/work-orders'),
+        },
+        {
+          label: '智能硬件',
+          href: '/iot',
+          match: (p) => p.startsWith('/iot'),
         },
       ],
     },
@@ -137,12 +164,12 @@ function AppShellInner({ children }: { children: React.ReactNode }) {
       matchPath: (p) => p.startsWith('/contracts'),
       subItems: [
         {
-          label: '租客收款合同',
+          label: '租客合同',
           href: '/contracts?tab=tenant',
           match: (p, sp) => p.startsWith('/contracts') && (!sp.get('tab') || sp.get('tab') === 'tenant'),
         },
         {
-          label: '房东托管合同',
+          label: '房东合同',
           href: '/contracts?tab=landlord',
           match: (p, sp) => p.startsWith('/contracts') && sp.get('tab') === 'landlord',
         },
@@ -168,22 +195,32 @@ function AppShellInner({ children }: { children: React.ReactNode }) {
       matchPath: (p) => p.startsWith('/finance'),
       subItems: [
         {
-          label: '日常账目与账单',
+          label: '日常账目',
           href: '/finance?tab=bills',
           match: (p, sp) => p.startsWith('/finance') && (!sp.get('tab') || sp.get('tab') === 'bills'),
         },
         {
-          label: '流水账与四级审复',
+          label: '实收付流水',
           href: '/finance?tab=flows',
           match: (p, sp) => p.startsWith('/finance') && sp.get('tab') === 'flows',
         },
         {
-          label: '代付清算管理',
+          label: '欠款统计',
+          href: '/finance?tab=arrears',
+          match: (p, sp) => p.startsWith('/finance') && sp.get('tab') === 'arrears',
+        },
+        {
+          label: '收支计划',
+          href: '/finance?tab=plan',
+          match: (p, sp) => p.startsWith('/finance') && sp.get('tab') === 'plan',
+        },
+        {
+          label: '代付管理',
           href: '/finance?tab=payouts',
           match: (p, sp) => p.startsWith('/finance') && sp.get('tab') === 'payouts',
         },
         {
-          label: '商户钱包与开票',
+          label: '开票与钱包',
           href: '/finance?tab=wallets',
           match: (p, sp) => p.startsWith('/finance') && sp.get('tab') === 'wallets',
         },
@@ -194,14 +231,107 @@ function AppShellInner({ children }: { children: React.ReactNode }) {
       label: '审批中心',
       shortLabel: '审批',
       icon: ClipboardCheck,
-      defaultHref: '/approvals',
+      defaultHref: '/approvals?tab=business',
       show: hasPermission(AUTH_CODES.APPROVAL_BUSINESS_VIEW),
       matchPath: (p) => p.startsWith('/approvals'),
       subItems: [
         {
-          label: '业务审批队列 (13场景)',
-          href: '/approvals',
-          match: (p) => p.startsWith('/approvals'),
+          label: '业务审批',
+          href: '/approvals?tab=business',
+          match: (p, sp) => p.startsWith('/approvals') && (!sp.get('tab') || sp.get('tab') === 'business'),
+        },
+        {
+          label: '储备审批',
+          href: '/approvals?tab=reserve',
+          match: (p, sp) => p.startsWith('/approvals') && sp.get('tab') === 'reserve',
+        },
+        {
+          label: '我的待办',
+          href: '/approvals?tab=todos',
+          match: (p, sp) => p.startsWith('/approvals') && sp.get('tab') === 'todos',
+        },
+      ],
+    },
+    {
+      key: 'wechat',
+      label: '微信管理',
+      shortLabel: '微信',
+      icon: MessageSquare,
+      defaultHref: '/wechat?tab=repair',
+      show: hasPermission(AUTH_CODES.LEASE_HOUSING_VIEW),
+      matchPath: (p) => p.startsWith('/wechat'),
+      subItems: [
+        {
+          label: '微信报修',
+          href: '/wechat?tab=repair',
+          match: (p, sp) => p.startsWith('/wechat') && (!sp.get('tab') || sp.get('tab') === 'repair'),
+        },
+        {
+          label: '微信投诉',
+          href: '/wechat?tab=complain',
+          match: (p, sp) => p.startsWith('/wechat') && sp.get('tab') === 'complain',
+        },
+        {
+          label: '预约看房',
+          href: '/wechat?tab=viewing',
+          match: (p, sp) => p.startsWith('/wechat') && sp.get('tab') === 'viewing',
+        },
+        {
+          label: '退房转租',
+          href: '/wechat?tab=checkout',
+          match: (p, sp) => p.startsWith('/wechat') && sp.get('tab') === 'checkout',
+        },
+      ],
+    },
+    {
+      key: 'hr',
+      label: '人事行政',
+      shortLabel: '人事',
+      icon: Users,
+      defaultHref: '/hr?tab=staff',
+      show: hasPermission(AUTH_CODES.SYSTEM_ORG_MANAGE) || hasPermission(AUTH_CODES.MODULE_HR),
+      matchPath: (p) => p.startsWith('/hr'),
+      subItems: [
+        {
+          label: '人事管理',
+          href: '/hr?tab=staff',
+          match: (p, sp) => p.startsWith('/hr') && (!sp.get('tab') || sp.get('tab') === 'staff'),
+        },
+        {
+          label: '薪资管理',
+          href: '/hr?tab=payroll',
+          match: (p, sp) => p.startsWith('/hr') && sp.get('tab') === 'payroll',
+        },
+      ],
+    },
+    {
+      key: 'reports',
+      label: '统计报表',
+      shortLabel: '报表',
+      icon: BarChart3,
+      defaultHref: '/reports?tab=operation',
+      show: hasPermission(AUTH_CODES.FINANCE_BILL_VIEW) || hasPermission(AUTH_CODES.MODULE_STATISTICS),
+      matchPath: (p) => p.startsWith('/reports'),
+      subItems: [
+        {
+          label: '运营统计',
+          href: '/reports?tab=operation',
+          match: (p, sp) => p.startsWith('/reports') && (!sp.get('tab') || sp.get('tab') === 'operation'),
+        },
+        {
+          label: '业绩报表',
+          href: '/reports?tab=performance',
+          match: (p, sp) => p.startsWith('/reports') && sp.get('tab') === 'performance',
+        },
+        {
+          label: '财务报表',
+          href: '/reports?tab=finance',
+          match: (p, sp) => p.startsWith('/reports') && sp.get('tab') === 'finance',
+        },
+        {
+          label: '退房报表',
+          href: '/reports?tab=checkout',
+          match: (p, sp) => p.startsWith('/reports') && sp.get('tab') === 'checkout',
         },
       ],
     },
@@ -210,7 +340,7 @@ function AppShellInner({ children }: { children: React.ReactNode }) {
       label: '系统设置',
       shortLabel: '设置',
       icon: Settings,
-      defaultHref: '/settings?tab=org',
+      defaultHref: '/settings?tab=stores',
       show:
         hasPermission(AUTH_CODES.MODULE_SYSTEM) ||
         hasPermission(AUTH_CODES.SYSTEM_ORG_MANAGE) ||
@@ -218,27 +348,48 @@ function AppShellInner({ children }: { children: React.ReactNode }) {
       matchPath: (p) => p.startsWith('/settings'),
       subItems: [
         {
-          label: '组织门店与离职交接',
-          href: '/settings?tab=org',
-          match: (p, sp) => p.startsWith('/settings') && (!sp.get('tab') || sp.get('tab') === 'org'),
+          label: '店面设置',
+          href: '/settings?tab=stores',
+          match: (p, sp) =>
+            p.startsWith('/settings') && (!sp.get('tab') || sp.get('tab') === 'stores' || sp.get('tab') === 'org'),
         },
         {
-          label: '职位 RBAC 与 16 维范围',
+          label: '员工授权',
           href: '/settings?tab=rbac',
           match: (p, sp) => p.startsWith('/settings') && sp.get('tab') === 'rbac',
         },
         {
-          label: '三级业务规则继承',
-          href: '/settings?tab=rules',
-          match: (p, sp) => p.startsWith('/settings') && sp.get('tab') === 'rules',
-        },
-        {
-          label: '7 大分类业务字典',
+          label: '字典设置',
           href: '/settings?tab=dict',
           match: (p, sp) => p.startsWith('/settings') && sp.get('tab') === 'dict',
         },
         {
-          label: 'SaaS 用量配额账本',
+          label: '合同设置',
+          href: '/settings?tab=contract',
+          match: (p, sp) => p.startsWith('/settings') && sp.get('tab') === 'contract',
+        },
+        {
+          label: '支付设置',
+          href: '/settings?tab=payment',
+          match: (p, sp) => p.startsWith('/settings') && sp.get('tab') === 'payment',
+        },
+        {
+          label: '业态默认规则',
+          href: '/settings?tab=rules',
+          match: (p, sp) => p.startsWith('/settings') && sp.get('tab') === 'rules',
+        },
+        {
+          label: '租客黑名单',
+          href: '/settings?tab=blacklist',
+          match: (p, sp) => p.startsWith('/settings') && sp.get('tab') === 'blacklist',
+        },
+        {
+          label: '房源回收站',
+          href: '/settings?tab=recycle',
+          match: (p, sp) => p.startsWith('/settings') && sp.get('tab') === 'recycle',
+        },
+        {
+          label: '账号配额',
           href: '/settings?tab=quotas',
           match: (p, sp) => p.startsWith('/settings') && sp.get('tab') === 'quotas',
         },
@@ -260,12 +411,12 @@ function AppShellInner({ children }: { children: React.ReactNode }) {
   return (
     <div className="mw-workspace-bg flex min-h-screen gap-4 p-3.5 text-[#191b2e]">
       {/* Left 1: MengineWork Floating Glass Icon Rail */}
-      <aside className="mw-glass-rail sticky top-3.5 flex h-[calc(100vh-28px)] w-[66px] shrink-0 flex-col items-center justify-between rounded-[26px] py-4">
-        <div className="flex flex-col items-center gap-2.5">
+      <aside className="mw-glass-rail sticky top-3.5 flex h-[calc(100vh-28px)] w-[66px] shrink-0 flex-col items-center justify-between rounded-[26px] py-3.5">
+        <div className="flex flex-1 flex-col items-center gap-1.5 overflow-y-auto px-1">
           <Link
             href="/dashboard"
             title="mengine-rental 工作空间"
-            className="mb-2 flex h-11 w-11 items-center justify-center rounded-[14px] bg-[#245ce5] text-white shadow-[0_4px_12px_rgba(36,92,229,0.28)]"
+            className="mb-1.5 flex h-10 w-10 shrink-0 items-center justify-center rounded-[14px] bg-[#245ce5] text-white shadow-[0_4px_12px_rgba(36,92,229,0.28)]"
           >
             <Sparkles className="h-5 w-5" />
           </Link>
@@ -278,20 +429,20 @@ function AppShellInner({ children }: { children: React.ReactNode }) {
                 key={mod.key}
                 href={mod.defaultHref}
                 title={mod.label}
-                className={`group flex h-12 w-12 flex-col items-center justify-center gap-0.5 rounded-[14px] text-[10px] font-medium transition ${
+                className={`group flex h-11 w-11 shrink-0 flex-col items-center justify-center gap-0.5 rounded-[12px] text-[10px] font-medium transition ${
                   isActive
                     ? 'bg-[#e4eeff] text-[#185bb1] shadow-[0_2px_8px_rgba(36,92,229,0.12)]'
                     : 'text-[#4f5368] hover:bg-[#191b2e]/[0.05] hover:text-[#191b2e]'
                 }`}
               >
-                <Icon className="h-[18px] w-[18px]" />
+                <Icon className="h-[17px] w-[17px]" />
                 <span>{mod.shortLabel}</span>
               </Link>
             );
           })}
         </div>
 
-        <div className="flex flex-col items-center gap-2">
+        <div className="flex shrink-0 flex-col items-center gap-1.5 pt-2">
           <div
             title={profile.isSuperManager ? '超级管理员全企范围' : `受限权限 (${profile.dataRange})`}
             className="flex h-9 w-9 items-center justify-center rounded-full bg-[#edf8f2] text-[#216c54]"
@@ -335,10 +486,9 @@ function AppShellInner({ children }: { children: React.ReactNode }) {
             })}
           </nav>
 
-          {/* Phase 2/3 Reserved Quick Preview Note matching QFT domain map */}
-          <div className="mt-6 rounded-[12px] border border-[#dce4ec] bg-[#f8fbff] p-3 text-[11px] text-[#596b7d]">
-            <div className="font-semibold text-[#293746]">已预留扩展契约 (Phase 2)</div>
-            <div className="mt-1 leading-relaxed">智能门锁/水电表网关与微信租客工单流已在数据库及 OpenAPI 预留。</div>
+          <div className="mt-5 rounded-[12px] border border-[#dce4ec] bg-[#f8fbff] p-3 text-[11px] text-[#596b7d]">
+            <div className="font-semibold text-[#293746]">全房通 9 域功能对齐</div>
+            <div className="mt-1 leading-relaxed">覆盖房态/储备CRM/合同/账务代付/工单/智能水电门锁/微信/人事薪资与报表。</div>
           </div>
         </div>
 

@@ -1,6 +1,7 @@
 import { Body, Controller, Get, Headers, HttpCode, HttpStatus, Param, ParseUUIDPipe, Post, Query } from '@nestjs/common';
 import {
   AUTH_CODES,
+  BatchRemindBillsRequestSchema,
   BatchSettleBillsRequestSchema,
   CreateEntrustPayoutRequestSchema,
   CreateFinanceBillRequestSchema,
@@ -204,5 +205,55 @@ export class FinanceController {
   @RequirePermission(AUTH_CODES.FINANCE_BILL_VIEW)
   listFeeSubjects(@CurrentTenant() tenant: TenantContext, @Query('groupCode') groupCode?: string) {
     return this.financeService.listFeeSubjects(tenant.companyId, groupCode);
+  }
+
+  @Get('bill-items')
+  @RequirePermission(AUTH_CODES.FINANCE_BILL_VIEW)
+  async listBillItems(
+    @CurrentTenant() tenant: TenantContext,
+    @Query('tradeDirection') tradeDirection?: string,
+    @Query('billStatus') billStatus?: string,
+    @Query('startDate') startDate?: string,
+    @Query('endDate') endDate?: string,
+    @Query('page') pageStr?: string,
+    @Query('pageSize') pageSizeStr?: string,
+  ) {
+    const page = Math.max(1, Number(pageStr || 1));
+    const pageSize = Math.min(100, Math.max(1, Number(pageSizeStr || 20)));
+    const { items, total } = await this.financeService.listBillItems(
+      tenant.companyId,
+      { tradeDirection, billStatus, startDate, endDate },
+      page,
+      pageSize,
+    );
+    return paginated(items, page, pageSize, total);
+  }
+
+  @Get('arrears')
+  @RequirePermission(AUTH_CODES.FINANCE_BILL_VIEW)
+  getArrearsReport(
+    @CurrentTenant() tenant: TenantContext,
+    @Query('counterpartyType') counterpartyType?: string,
+    @Query('minOverdueDays') minOverdueDaysStr?: string,
+  ) {
+    const minOverdueDays = minOverdueDaysStr ? Number(minOverdueDaysStr) : undefined;
+    return this.financeService.getArrearsReport(tenant.companyId, { counterpartyType, minOverdueDays });
+  }
+
+  @Get('plan')
+  @RequirePermission(AUTH_CODES.FINANCE_BILL_VIEW)
+  getFinancePlan(@CurrentTenant() tenant: TenantContext, @Query('hasHousing') hasHousing?: string) {
+    return this.financeService.getFinancePlan(tenant.companyId, hasHousing);
+  }
+
+  @Post('bills/batch-remind')
+  @HttpCode(HttpStatus.OK)
+  @RequirePermission(AUTH_CODES.FINANCE_BILL_VIEW)
+  batchRemindBills(
+    @CurrentTenant() tenant: TenantContext,
+    @Body(new ZodValidationPipe(BatchRemindBillsRequestSchema))
+    body: ReturnType<typeof BatchRemindBillsRequestSchema.parse>,
+  ) {
+    return this.financeService.batchRemindBills(tenant, body);
   }
 }

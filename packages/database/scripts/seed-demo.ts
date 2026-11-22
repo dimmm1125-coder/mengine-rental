@@ -1,6 +1,7 @@
 import { AUTH_CODES } from '@mengine/contracts';
 import { encryptPii, hashPassword, hmacBlindIndex, maskBankAccount, maskPhone } from '@mengine/domain-rules';
 import type { PrismaClient } from '@prisma/client';
+import { seedQftExtendedDemo } from './seed-qft-extensions';
 
 export const DEMO_IDS = {
   companyAlpha: '11111111-1111-4111-8111-111111111111',
@@ -1211,4 +1212,6 @@ export async function seedCleanRoomDemo(prisma: PrismaClient): Promise<void> {
       isAcknowledged: false,
     },
   });
+
+  await seedQftExtendedDemo(prisma);
 }
