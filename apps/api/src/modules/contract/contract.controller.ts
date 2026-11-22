@@ -1,4 +1,4 @@
-import { Body, Controller, Delete, Get, HttpCode, HttpStatus, Param, ParseUUIDPipe, Post, Query } from '@nestjs/common';
+import { Body, Controller, Delete, Get, HttpCode, HttpStatus, Param, ParseUUIDPipe, Patch, Post, Query } from '@nestjs/common';
 import {
   AUTH_CODES,
   ContractSignRequestSchema,
@@ -9,9 +9,11 @@ import {
   CreateEnterpriseContractRequestSchema,
   ExchangeContractRequestSchema,
   ExecuteCheckoutRequestSchema,
+  ExtendContractRequestSchema,
   RenewContractRequestSchema,
   RentTypeSchema,
   SubleaseContractRequestSchema,
+  UpdateEnterpriseContractStatusRequestSchema,
 } from '@mengine/contracts';
 import { paginated } from '../../common/http-envelope';
 import { CurrentTenant, RequirePermission, type TenantContext } from '../../common/tenant.context';
@@ -161,6 +163,32 @@ export class ContractController {
     return this.contractService.subleaseContract(tenant, contractId, body);
   }
 
+  @Post('contracts/:contractId/extend')
+  @HttpCode(HttpStatus.OK)
+  @RequirePermission(AUTH_CODES.CONTRACT_TREATY_CREATE)
+  extendContract(
+    @CurrentTenant() tenant: TenantContext,
+    @Param('contractId', ParseUUIDPipe) contractId: string,
+    @Body(new ZodValidationPipe(ExtendContractRequestSchema))
+    body: ReturnType<typeof ExtendContractRequestSchema.parse>,
+  ) {
+    return this.contractService.extendContract(tenant, contractId, body);
+  }
+
+  @Post('contracts/:contractId/terminate')
+  @HttpCode(HttpStatus.OK)
+  @RequirePermission(AUTH_CODES.CONTRACT_TREATY_CHECKOUT)
+  terminateContract(@CurrentTenant() tenant: TenantContext, @Param('contractId', ParseUUIDPipe) contractId: string) {
+    return this.contractService.terminateContract(tenant, contractId);
+  }
+
+  @Post('contracts/:contractId/toggle-freeze')
+  @HttpCode(HttpStatus.OK)
+  @RequirePermission(AUTH_CODES.CONTRACT_TREATY_CHECKOUT)
+  toggleFreezeContract(@CurrentTenant() tenant: TenantContext, @Param('contractId', ParseUUIDPipe) contractId: string) {
+    return this.contractService.toggleFreezeContract(tenant, contractId);
+  }
+
   @Get('legal-subjects')
   @RequirePermission(AUTH_CODES.CONTRACT_TREATY_VIEW)
   listLegalSubjects(@CurrentTenant() tenant: TenantContext) {
@@ -230,5 +258,16 @@ export class ContractController {
     body: ReturnType<typeof CreateEnterpriseContractRequestSchema.parse>,
   ) {
     return this.contractService.createEnterpriseContract(tenant, body);
+  }
+
+  @Patch('enterprise-contracts/:id/status')
+  @RequirePermission(AUTH_CODES.CONTRACT_ENTERPRISE_MANAGE)
+  updateEnterpriseContractStatus(
+    @CurrentTenant() tenant: TenantContext,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body(new ZodValidationPipe(UpdateEnterpriseContractStatusRequestSchema))
+    body: ReturnType<typeof UpdateEnterpriseContractStatusRequestSchema.parse>,
+  ) {
+    return this.contractService.updateEnterpriseContractStatus(tenant.companyId, id, body.customerState);
   }
 }

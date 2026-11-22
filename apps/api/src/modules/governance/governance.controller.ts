@@ -1,9 +1,11 @@
-import { Body, Controller, Get, HttpCode, HttpStatus, Param, ParseUUIDPipe, Patch, Post, Query } from '@nestjs/common';
+import { Body, Controller, Get, HttpCode, HttpStatus, Param, ParseUUIDPipe, Patch, Post, Put, Query } from '@nestjs/common';
 import {
   ApprovalDecisionRequestSchema,
   AUTH_CODES,
   CreateDictionaryItemRequestSchema,
+  SimulateSmsRequestSchema,
   UpdateDictionaryItemRequestSchema,
+  UpsertSmsTemplateRequestSchema,
 } from '@mengine/contracts';
 import { paginated } from '../../common/http-envelope';
 import { CurrentTenant, RequirePermission, type TenantContext } from '../../common/tenant.context';
@@ -98,5 +100,33 @@ export class GovernanceController {
   @RequirePermission(AUTH_CODES.APPROVAL_AUDIT_ALERT_ACK)
   acknowledgeAuditAlert(@CurrentTenant() tenant: TenantContext, @Param('alertId', ParseUUIDPipe) alertId: string) {
     return this.governanceService.acknowledgeAuditAlert(tenant, alertId);
+  }
+
+  @Get('settings/sms-templates')
+  @RequirePermission(AUTH_CODES.SYSTEM_RULES_MANAGE)
+  listSmsTemplates(@CurrentTenant() tenant: TenantContext) {
+    return this.governanceService.listSmsTemplates(tenant.companyId);
+  }
+
+  @Put('settings/sms-templates/:templateCode')
+  @RequirePermission(AUTH_CODES.SYSTEM_RULES_MANAGE)
+  upsertSmsTemplate(
+    @CurrentTenant() tenant: TenantContext,
+    @Param('templateCode') templateCode: string,
+    @Body(new ZodValidationPipe(UpsertSmsTemplateRequestSchema))
+    body: ReturnType<typeof UpsertSmsTemplateRequestSchema.parse>,
+  ) {
+    return this.governanceService.upsertSmsTemplate(tenant, templateCode, body);
+  }
+
+  @Post('settings/sms-templates/simulate')
+  @HttpCode(HttpStatus.OK)
+  @RequirePermission(AUTH_CODES.SYSTEM_RULES_MANAGE)
+  simulateSmsSend(
+    @CurrentTenant() tenant: TenantContext,
+    @Body(new ZodValidationPipe(SimulateSmsRequestSchema))
+    body: ReturnType<typeof SimulateSmsRequestSchema.parse>,
+  ) {
+    return this.governanceService.simulateSmsSend(tenant, body);
   }
 }

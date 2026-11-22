@@ -1,10 +1,11 @@
-import { Body, Controller, Get, HttpCode, HttpStatus, Param, ParseUUIDPipe, Post, Put, Query } from '@nestjs/common';
+import { Body, Controller, Delete, Get, HttpCode, HttpStatus, Param, ParseUUIDPipe, Post, Put, Query } from '@nestjs/common';
 import {
   AUTH_CODES,
   CreateIotVendorAccountRequestSchema,
   CreateSmartDeviceRequestSchema,
   DispatchIotCommandRequestSchema,
   IssueLockPasswordRequestSchema,
+  RunIotEnforcementRequestSchema,
   UpsertUtilityRuleRequestSchema,
 } from '@mengine/contracts';
 import { paginated } from '../../common/http-envelope';
@@ -126,6 +127,24 @@ export class IotController {
     body: ReturnType<typeof UpsertUtilityRuleRequestSchema.parse>,
   ) {
     return this.iotService.upsertUtilityRule(tenant.companyId, body);
+  }
+
+  @Post('utility-rules/enforce')
+  @HttpCode(HttpStatus.OK)
+  @RequirePermission(AUTH_CODES.IOT_DEVICE_MANAGE)
+  enforceUtilityRules(
+    @CurrentTenant() tenant: TenantContext,
+    @Body(new ZodValidationPipe(RunIotEnforcementRequestSchema))
+    body: ReturnType<typeof RunIotEnforcementRequestSchema.parse>,
+  ) {
+    return this.iotService.enforceUtilityRules(tenant, body);
+  }
+
+  @Delete('devices/:deviceId')
+  @HttpCode(HttpStatus.OK)
+  @RequirePermission(AUTH_CODES.IOT_DEVICE_MANAGE)
+  unbindDevice(@CurrentTenant() tenant: TenantContext, @Param('deviceId', ParseUUIDPipe) deviceId: string) {
+    return this.iotService.unbindDevice(tenant.companyId, deviceId);
   }
 
   @Public()

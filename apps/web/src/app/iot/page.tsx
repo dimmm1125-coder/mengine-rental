@@ -11,6 +11,8 @@ import {
   Plus,
   Power,
   Settings2,
+  ShieldAlert,
+  Trash2,
   Unlock,
   Wifi,
   WifiOff,
@@ -91,6 +93,18 @@ export default function IotPage() {
   const [rulesModalOpen, setRulesModalOpen] = useState(false);
   const [bindModalOpen, setBindModalOpen] = useState(false);
   const [vendorModalOpen, setVendorModalOpen] = useState(false);
+  const [enforceModalOpen, setEnforceModalOpen] = useState(false);
+  const [enforceHour, setEnforceHour] = useState('14');
+  const [enforceDryRun, setEnforceDryRun] = useState(true);
+  const [enforceResult, setEnforceResult] = useState<{
+    currentHour: number;
+    inProtectionWindow: boolean;
+    protectionWindowLabel: string;
+    triggeredCount: number;
+    executedCount: number;
+    skippedCount: number;
+    actions: Array<{ deviceSerialNo: string; roomLabel: string; trigger: string; outcome: string; reason: string }>;
+  } | null>(null);
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
@@ -233,6 +247,35 @@ export default function IotPage() {
     await refreshIot();
   };
 
+  const handleUnbindDevice = async (dev: SmartDeviceRow) => {
+    setErrorMsg(null);
+    try {
+      await apiRequest(`/api/v1/iot/devices/${dev.id}`, { method: 'DELETE' });
+      setStatusNotice(`已解绑设备 ${dev.deviceSerialNo}`);
+      await refreshIot();
+    } catch (err) {
+      setErrorMsg((err as Error).message);
+    }
+  };
+
+  const handleRunEnforce = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setErrorMsg(null);
+    try {
+      const res = await apiRequest<NonNullable<typeof enforceResult>>('/api/v1/iot/utility-rules/enforce', {
+        method: 'POST',
+        body: { simulatedHour: Number(enforceHour || 14), dryRun: enforceDryRun },
+      });
+      setEnforceResult(res.data);
+      if (!enforceDryRun && res.data.executedCount > 0) {
+        setStatusNotice(`风控巡检完成：已自动拉闸断电 ${res.data.executedCount} 台电表设备`);
+        await refreshIot();
+      }
+    } catch (err) {
+      setErrorMsg((err as Error).message);
+    }
+  };
+
   return (
     <AppShell>
       <div className="space-y-4">
@@ -247,6 +290,17 @@ export default function IotPage() {
             <button type="button" onClick={() => setVendorModalOpen(true)} className="mw-btn-secondary inline-flex h-[36px] items-center gap-1.5 px-3 text-[12px] font-medium">
               <Cpu className="h-3.5 w-3.5 text-[#245ce5]" />
               厂商账号 ({vendorAccounts?.length ?? '管理'})
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setEnforceResult(null);
+                setEnforceModalOpen(true);
+              }}
+              className="mw-btn-secondary inline-flex h-[36px] items-center gap-1.5 px-3 text-[12px] font-medium"
+            >
+              <ShieldAlert className="h-3.5 w-3.5 text-[#9a5b10]" />
+              欠费与以电控水风控巡检
             </button>
             <button type="button" onClick={() => setRulesModalOpen(true)} className="mw-btn-secondary inline-flex h-[36px] items-center gap-1.5 px-3 text-[12px] font-medium">
               <Settings2 className="h-3.5 w-3.5 text-[#245ce5]" />
@@ -412,6 +466,15 @@ export default function IotPage() {
                           消警恢复
                         </button>
                       )}
+                      <button
+                        type="button"
+                        onClick={() => void handleUnbindDevice(d)}
+                        title="解绑设备"
+                        className="inline-flex items-center gap-0.5 whitespace-nowrap rounded-[8px] border border-[#dce4ec] bg-white px-1.5 py-1 text-[11px] text-[#647189] hover:border-[#f3c9cb] hover:text-[#a43e42]"
+                      >
+                        <Trash2 className="h-3 w-3" />
+                        解绑
+                      </button>
                     </div>
                   </td>
                 </tr>
@@ -573,6 +636,88 @@ export default function IotPage() {
                 <button type="button" onClick={() => setBindModalOpen(false)} className="mw-btn-secondary px-3.5 py-2 text-[12px]">取消</button>
                 <button type="submit" className="mw-btn-primary px-4 py-2 text-[12px]">确认绑定</button>
               </div>
+            </form>
+          </div>
+        )}
+
+        {/* Utility Enforcement Inspection Modal */}
+        {enforceModalOpen && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#191b2e]/35 p-4">
+            <form onSubmit={(e) => void handleRunEnforce(e)} className="w-full max-w-2xl space-y-4 rounded-[20px] bg-white p-6 shadow-2xl">
+              <div className="flex items-center justify-between">
+                <div>
+                  <h3 className="text-[16px] font-semibold text-[#191b2e]">欠费与以电控水自动拉闸风控巡检引擎</h3>
+                  <p className="text-[12px] text-[#647189]">
+                    联合检查「以电控水欠水费」「逾期账单天数」「合同到期断电」三类触发条件，并严格校验夜间保电时段窗口
+                  </p>
+                </div>
+                <button type="button" onClick={() => setEnforceModalOpen(false)} className="rounded p-1 text-[#8b8fa3]">
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-3 rounded-[12px] border border-[#dce4ec] bg-[#f8fbff] p-3.5 text-[12px]">
+                <label className="flex items-center gap-2">
+                  <span>巡检模拟时段 (0–23点)</span>
+                  <select value={enforceHour} onChange={(e) => setEnforceHour(e.target.value)} className="h-[34px] rounded border border-[#dce4ec] bg-white px-2 font-mono">
+                    {[9, 10, 14, 16, 18, 22, 2].map((h) => (
+                      <option key={h} value={String(h)}>
+                        {h}:00 {h >= 18 || h < 9 ? '(夜间保电时段)' : '(日间可执行时段)'}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label className="inline-flex items-center gap-1.5 font-medium text-[#191b2e]">
+                  <input type="checkbox" checked={enforceDryRun} onChange={(e) => setEnforceDryRun(e.target.checked)} />
+                  仅试算预演 (Dry-Run，不实际拉闸)
+                </label>
+                <button type="submit" className="mw-btn-primary ml-auto px-4 py-1.5 text-[12px] font-medium">
+                  {enforceDryRun ? '运行风控预演' : '立即执行断电巡检'}
+                </button>
+              </div>
+
+              {enforceResult && (
+                <div className="space-y-3 text-[12px]">
+                  <div className="flex flex-wrap items-center gap-3 rounded-[10px] border border-[#dce4ec] bg-white px-3.5 py-2.5">
+                    <span>模拟时间：<b>{enforceResult.currentHour}:00</b></span>
+                    <span>保电窗口：<b>{enforceResult.protectionWindowLabel}</b></span>
+                    <span className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${enforceResult.inProtectionWindow ? 'bg-[#edf8f2] text-[#216c54]' : 'bg-[#fef7ec] text-[#9a5b10]'}`}>
+                      {enforceResult.inProtectionWindow ? '保电窗口生效中（暂缓断电）' : '非保电窗口（允许联动拉闸）'}
+                    </span>
+                    <span className="ml-auto font-mono">命中 {enforceResult.triggeredCount} · 执行 {enforceResult.executedCount} · 暂缓 {enforceResult.skippedCount}</span>
+                  </div>
+                  <div className="max-h-56 overflow-y-auto rounded-[10px] border border-[#dce4ec]">
+                    {enforceResult.actions.length === 0 ? (
+                      <div className="p-5 text-center text-[#8b8fa3]">当前供电电表均未命中欠费、以电控水或到期断电条件</div>
+                    ) : (
+                      <table className="w-full text-left text-[12px]">
+                        <thead className="border-b border-[#dce4ec] bg-[#f8fbff] text-[#596b7d]">
+                          <tr>
+                            <th className="px-3 py-2">电表 / 房源</th>
+                            <th className="px-3 py-2">触发策略</th>
+                            <th className="px-3 py-2">处置结果</th>
+                            <th className="px-3 py-2">说明</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-[#f3f6fa]">
+                          {enforceResult.actions.map((a) => (
+                            <tr key={`${a.deviceSerialNo}-${a.trigger}`}>
+                              <td className="px-3 py-2 font-mono">{a.deviceSerialNo}<div className="font-sans text-[11px] text-[#8b8fa3]">{a.roomLabel}</div></td>
+                              <td className="px-3 py-2 font-medium text-[#9a5b10]">{a.trigger}</td>
+                              <td className="px-3 py-2">
+                                <span className={`rounded px-2 py-0.5 text-[11px] font-medium ${a.outcome === 'SKIPPED_NIGHT_PROTECTION' ? 'bg-[#edf8f2] text-[#216c54]' : 'bg-[#fff6f5] text-[#a43e42]'}`}>
+                                  {a.outcome === 'SKIPPED_NIGHT_PROTECTION' ? '保电暂缓' : a.outcome === 'WOULD_POWER_OFF' ? '拟联动拉闸' : '已自动拉闸'}
+                                </span>
+                              </td>
+                              <td className="px-3 py-2 text-[11px] text-[#4f5368]">{a.reason}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    )}
+                  </div>
+                </div>
+              )}
             </form>
           </div>
         )}

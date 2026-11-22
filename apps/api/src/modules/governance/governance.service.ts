@@ -1,11 +1,73 @@
+import { randomUUID } from 'node:crypto';
 import { HttpStatus, Injectable } from '@nestjs/common';
 import { ERROR_CODES } from '@mengine/contracts';
 import { Prisma } from '@mengine/database';
-import { toMoneyStr } from '@mengine/domain-rules';
+import { addMoney, maskPhone, toDecimal, toMoneyStr, type CheckoutAdjustmentItem } from '@mengine/domain-rules';
 import { DomainHttpException } from '../../common/http-envelope';
-import { appendOutboxEvent } from '../../common/outbox.service';
+import { appendAuditLog, appendOutboxEvent } from '../../common/outbox.service';
 import type { TenantContext } from '../../common/tenant.context';
 import { TenantPrismaService } from '../../common/tenant-prisma.service';
+import { finalizeCheckoutInTx } from '../contract/checkout-finalizer';
+
+export interface SmsTemplateItem {
+  templateCode: string;
+  modelName: string;
+  moduleName: string;
+  triggerMode: 'AUTO_EVENT' | 'MANUAL_BATCH' | 'SCHEDULED';
+  content: string;
+  isEnabled: boolean;
+}
+
+const DEFAULT_SMS_TEMPLATES: SmsTemplateItem[] = [
+  {
+    templateCode: 'SMS_SIGN_INVITE',
+    modelName: '在线签约电子签邀请通知',
+    moduleName: '在线签约',
+    triggerMode: 'AUTO_EVENT',
+    content: '【{{companyName}}】尊敬的{{tenantName}}，您承租的{{address}}租客电子合同已生成，请在48小时内登录小程序完成实名签章。',
+    isEnabled: true,
+  },
+  {
+    templateCode: 'SMS_BILL_REMIND',
+    modelName: '账单到期/逾期通用催收',
+    moduleName: '财务催收',
+    triggerMode: 'MANUAL_BATCH',
+    content: '【{{companyName}}】尊敬的{{tenantName}}，您的{{billTerm}}账单（金额¥{{amount}}）已出账/临期，请及时通过官方微信端缴费平账。',
+    isEnabled: true,
+  },
+  {
+    templateCode: 'SMS_ELEC_LOW_WARN',
+    modelName: '智能电表低电量/以电控水告警',
+    moduleName: '智能电表',
+    triggerMode: 'AUTO_EVENT',
+    content: '【{{companyName}}】提示：{{address}}当前电表/水表余量不足或触发欠水费联动保护，请及时充值以免自动拉闸停电。',
+    isEnabled: true,
+  },
+  {
+    templateCode: 'SMS_WATER_LOW_WARN',
+    modelName: '智能水表低水量及断水提醒',
+    moduleName: '智能水表',
+    triggerMode: 'AUTO_EVENT',
+    content: '【{{companyName}}】{{address}}智能水表余量低于安全阈值，请尽快续费防止欠费联动断电。',
+    isEnabled: true,
+  },
+  {
+    templateCode: 'SMS_CHECKOUT_SIGN',
+    modelName: '租客退房清算在线签字确认',
+    moduleName: '租客退房',
+    triggerMode: 'AUTO_EVENT',
+    content: '【{{companyName}}】您申请的{{address}}退房清算单已核定（净额¥{{amount}}），请确认收款银行卡信息并完成退房签字。',
+    isEnabled: true,
+  },
+  {
+    templateCode: 'SMS_VIEWING_CONFIRM',
+    modelName: '微信预约看房密码下发通知',
+    moduleName: '预约看房',
+    triggerMode: 'AUTO_EVENT',
+    content: '【{{companyName}}】您预约的{{address}}看房已安排，临时看房密码{{passcode}}（2小时内有效），请按时到访。',
+    isEnabled: true,
+  },
+];
 
 @Injectable()
 export class GovernanceService {
@@ -145,7 +207,8 @@ export class GovernanceService {
         },
       });
 
-      // Propagate outcome cleanly to linked domain entity
+      // Propagate outcome cleanly across all 13 QFT approval scenes
+      const snap = (a.payloadSnapshot || {}) as Record<string, unknown>;
       if (a.bizEntityType === 'ContractTreaty') {
         if (a.bizScene === 'TENANT_BEFORE_SIGN' || a.bizScene === 'LANDLORD_BEFORE_SIGN') {
           await tx.contractTreaty.updateMany({
@@ -163,6 +226,31 @@ export class GovernanceService {
                 ? { afterAuditStatus: 'APPROVED', contractStatus: 'ACTIVE', isFrozen: false, version: { increment: 1 } }
                 : { afterAuditStatus: 'REJECTED', contractStatus: 'RECTIFYING', isFrozen: true, version: { increment: 1 } },
           });
+        } else if (a.bizScene === 'TENANT_CHECKOUT' || a.bizScene === 'LANDLORD_CHECKOUT') {
+          if (nextStatus === 'APPROVED') {
+            await finalizeCheckoutInTx(tx, tenant.companyId, tenant.memberId, tenant.requestId, {
+              contractId: a.bizEntityId,
+              actualCheckoutDate: String(snap.actualCheckoutDate || new Date().toISOString().slice(0, 10)),
+              checkoutTypeCode: String(snap.checkoutTypeCode || 'normal_expire'),
+              adjustments: Array.isArray(snap.adjustments) ? (snap.adjustments as CheckoutAdjustmentItem[]) : [],
+              refundAccountName: snap.refundAccountName ? String(snap.refundAccountName) : null,
+              refundBankName: snap.refundBankName ? String(snap.refundBankName) : null,
+              refundAccountEncrypted: snap.refundAccountEncrypted ? String(snap.refundAccountEncrypted) : null,
+              refundAccountMasked: snap.refundAccountMasked ? String(snap.refundAccountMasked) : null,
+            });
+          } else if (nextStatus === 'REJECTED') {
+            const c = await tx.contractTreaty.findFirst({ where: { id: a.bizEntityId } });
+            await tx.contractTreaty.updateMany({
+              where: { id: a.bizEntityId },
+              data: { contractStatus: 'ACTIVE', version: { increment: 1 } },
+            });
+            if (c?.roomId) {
+              await tx.room.updateMany({
+                where: { id: c.roomId },
+                data: { treatCheckOut: false, version: { increment: 1 } },
+              });
+            }
+          }
         }
       } else if (a.bizEntityType === 'ReserveHousing' && a.bizScene === 'RESERVE_HOUSING') {
         if (nextStatus === 'APPROVED' || nextStatus === 'REJECTED') {
@@ -176,6 +264,177 @@ export class GovernanceService {
           where: { id: a.bizEntityId, leaseState: 'RESERVED', activeContractId: null },
           data: { leaseState: 'VACANT', version: { increment: 1 } },
         });
+      } else if (a.bizScene === 'EARNEST_REFUND' && nextStatus === 'APPROVED') {
+        const room = await tx.room.findFirst({
+          where: { id: a.bizEntityId, deletedAt: null },
+          include: { housing: { include: { community: true } } },
+        });
+        if (room) {
+          const refundAmt = String(snap.refundAmount || '0.00');
+          const subj =
+            (await tx.feeSubject.findFirst({ where: { groupCode: '121', subjectCode: 'earnest' } })) ??
+            (await tx.feeSubject.findFirst({ where: { groupCode: '121' } }));
+          if (subj && toDecimal(refundAmt).greaterThan(0)) {
+            const addrSnapshot = String(snap.address || `${room.housing.community.communityName} ${room.housing.doorNumber} ${room.roomNumber}`);
+            const bill = await tx.financeBill.create({
+              data: {
+                companyId: tenant.companyId,
+                billCode: `ZD-TD-${Date.now().toString().slice(-6)}-${randomUUID().slice(0, 3).toUpperCase()}`,
+                storeId: room.storeId,
+                housingId: room.housingId,
+                roomId: room.id,
+                sourceType: 'DEPOSIT_EARNEST',
+                tradeDirection: 'PAYABLE',
+                counterpartyType: 'TENANT',
+                counterpartyName: String(snap.refundAccountName || '定金退还租客'),
+                propertyAddressSnapshot: addrSnapshot,
+                houseCodeSnapshot: room.houseCode,
+                billTerm: '退还定金结算单',
+                tradeDate: new Date(),
+                receivableAmount: refundAmt,
+                realAmount: '0.00',
+                debtAmount: refundAmt,
+                billStatus: 'PENDING',
+                salesmanMemberId: tenant.memberId,
+              },
+            });
+            await tx.financeBillItem.create({
+              data: {
+                companyId: tenant.companyId,
+                billId: bill.id,
+                billItemCode: `ZDMX-TD-${randomUUID().slice(0, 6).toUpperCase()}`,
+                feeSubjectId: subj.id,
+                level1Code: subj.groupCode,
+                level2Code: subj.subjectCode,
+                tradeDirection: 'PAYABLE',
+                itemTradeDate: new Date(),
+                amount: refundAmt,
+                costBearingParty: 'COMPANY',
+                remark: `审批通过退定金：${String(snap.reason || '')}`,
+              },
+            });
+          }
+          await tx.room.updateMany({
+            where: { id: room.id, leaseState: 'RESERVED' },
+            data: { leaseState: 'VACANT', version: { increment: 1 } },
+          });
+        }
+      } else if (a.bizScene === 'DELIVERY_ORDER' && nextStatus === 'APPROVED') {
+        await tx.roomDeliveryAsset.updateMany({
+          where: { roomId: a.bizEntityId },
+          data: { isVerified: true },
+        });
+      } else if (a.bizScene === 'COUPON_GRANT' && nextStatus === 'APPROVED') {
+        const billId = snap.billId ? String(snap.billId) : null;
+        const couponAmtStr = String(snap.amount || '0.00');
+        if (billId && toDecimal(couponAmtStr).greaterThan(0)) {
+          const bill = await tx.financeBill.findFirst({
+            where: { id: billId, deletedAt: null },
+            include: { items: { orderBy: { createdAt: 'asc' } } },
+          });
+          if (bill && bill.billStatus !== 'SETTLED' && bill.billStatus !== 'CANCELLED') {
+            const debtDec = toDecimal(bill.debtAmount);
+            const couponDec = toDecimal(couponAmtStr);
+            const applied = couponDec.gt(debtDec) ? debtDec : couponDec;
+            const nextRecv = toDecimal(bill.receivableAmount).minus(applied);
+            const nextDebt = debtDec.minus(applied);
+            if (bill.items.length > 0) {
+              await tx.financeBillItem.update({
+                where: { id: bill.items[0].id },
+                data: { couponMoney: addMoney(bill.items[0].couponMoney, applied) },
+              });
+            }
+            await tx.financeBill.update({
+              where: { id: bill.id },
+              data: {
+                receivableAmount: toMoneyStr(nextRecv.isNegative() ? 0 : nextRecv),
+                debtAmount: toMoneyStr(nextDebt.isNegative() ? 0 : nextDebt),
+                billStatus: nextDebt.lte(0) ? 'SETTLED' : bill.billStatus,
+                version: { increment: 1 },
+              },
+            });
+          }
+        }
+      } else if (a.bizScene === 'REPAIR_PRE_AUDIT' && a.bizEntityType === 'RepairWorkOrder') {
+        if (nextStatus === 'APPROVED') {
+          await tx.repairWorkOrder.updateMany({
+            where: { id: a.bizEntityId },
+            data: { preAuditStatus: 'APPROVED', orderStatus: 'SUBMITTED', version: { increment: 1 } },
+          });
+        } else if (nextStatus === 'REJECTED') {
+          await tx.repairWorkOrder.updateMany({
+            where: { id: a.bizEntityId },
+            data: { preAuditStatus: 'REJECTED', orderStatus: 'CANCELLED', version: { increment: 1 } },
+          });
+        }
+      } else if (a.bizScene === 'REPAIR_CREDIT_POST' && a.bizEntityType === 'RepairWorkOrder') {
+        if (nextStatus === 'APPROVED') {
+          const order = await tx.repairWorkOrder.findUnique({
+            where: { id: a.bizEntityId },
+            include: { room: { include: { housing: { include: { community: true } } } } },
+          });
+          if (order && order.creditPostStatus !== 'POSTED') {
+            const billAmount = String(snap.billAmount || toMoneyStr(order.collectCost));
+            const direction = order.responsibility === 'TENANT' ? 'RECEIVABLE' : 'PAYABLE';
+            const subj =
+              (await tx.feeSubject.findFirst({ where: { groupCode: direction === 'RECEIVABLE' ? '121' : '102', subjectCode: { contains: 'repair' } } })) ??
+              (await tx.feeSubject.findFirst({ where: { groupCode: '121' } }));
+            if (subj && toDecimal(billAmount).greaterThan(0)) {
+              const bill = await tx.financeBill.create({
+                data: {
+                  companyId: tenant.companyId,
+                  billCode: `ZD-GD-${Date.now().toString().slice(-6)}-${randomUUID().slice(0, 3).toUpperCase()}`,
+                  storeId: order.storeId,
+                  housingId: order.room.housingId,
+                  roomId: order.roomId,
+                  sourceType: 'WORK_ORDER',
+                  tradeDirection: direction,
+                  counterpartyType: direction === 'RECEIVABLE' ? 'TENANT' : order.responsibility,
+                  counterpartyName: direction === 'RECEIVABLE' ? '租客维修承担方' : '维修配件商',
+                  propertyAddressSnapshot: String(snap.address || `${order.room.housing.community.communityName} ${order.room.housing.doorNumber} ${order.room.roomNumber}`),
+                  houseCodeSnapshot: order.room.houseCode,
+                  billTerm: `工单审结入账 ${order.orderNo}`,
+                  tradeDate: new Date(),
+                  receivableAmount: billAmount,
+                  realAmount: '0.00',
+                  debtAmount: billAmount,
+                  billStatus: 'PENDING',
+                  salesmanMemberId: tenant.memberId,
+                },
+              });
+              await tx.financeBillItem.create({
+                data: {
+                  companyId: tenant.companyId,
+                  billId: bill.id,
+                  billItemCode: `ZDMX-GD-${randomUUID().slice(0, 6).toUpperCase()}`,
+                  feeSubjectId: subj.id,
+                  level1Code: subj.groupCode,
+                  level2Code: subj.subjectCode,
+                  tradeDirection: direction,
+                  itemTradeDate: new Date(),
+                  amount: billAmount,
+                  costBearingParty: order.responsibility === 'THIRD_PARTY' ? 'SHARED' : order.responsibility,
+                  remark: `${order.orderNo}：${order.description.slice(0, 120)}`,
+                },
+              });
+              await tx.repairWorkOrder.update({
+                where: { id: order.id },
+                data: {
+                  creditPostStatus: 'POSTED',
+                  orderStatus: 'POSTED_TO_FINANCE',
+                  financeBillId: bill.id,
+                  confirmMemberId: tenant.memberId,
+                  version: { increment: 1 },
+                },
+              });
+            }
+          }
+        } else if (nextStatus === 'REJECTED') {
+          await tx.repairWorkOrder.updateMany({
+            where: { id: a.bizEntityId },
+            data: { creditPostStatus: 'WAIVED', version: { increment: 1 } },
+          });
+        }
       }
 
       await appendOutboxEvent(tx, tenant.companyId, 'ApprovalInstance', a.id, 'approval.decided', {
@@ -328,6 +587,130 @@ export class GovernanceService {
         amountInvolved: updated.amountInvolved ? toMoneyStr(updated.amountInvolved) : null,
         isAcknowledged: updated.isAcknowledged,
         createdAt: updated.createdAt.toISOString(),
+      };
+    });
+  }
+
+  async listSmsTemplates(companyId: string): Promise<SmsTemplateItem[]> {
+    return this.prisma.withTenant(companyId, async (tx) => {
+      const cfg = await tx.businessRuleConfig.findUnique({
+        where: {
+          companyId_scopeType_scopeId_ruleDomain_ruleKey: {
+            companyId,
+            scopeType: 'COMPANY',
+            scopeId: companyId,
+            ruleDomain: 'APPROVAL_WORKFLOW',
+            ruleKey: 'sms_templates',
+          },
+        },
+      });
+      const stored = (cfg?.rulePayload as { templates?: SmsTemplateItem[] } | null)?.templates;
+      return stored && stored.length > 0 ? stored : DEFAULT_SMS_TEMPLATES;
+    });
+  }
+
+  async upsertSmsTemplate(
+    tenant: TenantContext,
+    templateCode: string,
+    input: {
+      modelName: string;
+      moduleName: string;
+      triggerMode: 'AUTO_EVENT' | 'MANUAL_BATCH' | 'SCHEDULED';
+      content: string;
+      isEnabled: boolean;
+    },
+  ) {
+    return this.prisma.withTenant(tenant.companyId, async (tx) => {
+      const cfg = await tx.businessRuleConfig.findUnique({
+        where: {
+          companyId_scopeType_scopeId_ruleDomain_ruleKey: {
+            companyId: tenant.companyId,
+            scopeType: 'COMPANY',
+            scopeId: tenant.companyId,
+            ruleDomain: 'APPROVAL_WORKFLOW',
+            ruleKey: 'sms_templates',
+          },
+        },
+      });
+      const current = ((cfg?.rulePayload as { templates?: SmsTemplateItem[] } | null)?.templates || DEFAULT_SMS_TEMPLATES).slice();
+      const idx = current.findIndex((t) => t.templateCode === templateCode);
+      const nextItem: SmsTemplateItem = { templateCode, ...input };
+      if (idx >= 0) current[idx] = nextItem;
+      else current.push(nextItem);
+
+      await tx.businessRuleConfig.upsert({
+        where: {
+          companyId_scopeType_scopeId_ruleDomain_ruleKey: {
+            companyId: tenant.companyId,
+            scopeType: 'COMPANY',
+            scopeId: tenant.companyId,
+            ruleDomain: 'APPROVAL_WORKFLOW',
+            ruleKey: 'sms_templates',
+          },
+        },
+        create: {
+          companyId: tenant.companyId,
+          scopeType: 'COMPANY',
+          scopeId: tenant.companyId,
+          ruleDomain: 'APPROVAL_WORKFLOW',
+          ruleKey: 'sms_templates',
+          rulePayload: { templates: current } as unknown as Prisma.InputJsonValue,
+          updatedById: tenant.memberId,
+        },
+        update: {
+          rulePayload: { templates: current } as unknown as Prisma.InputJsonValue,
+          updatedById: tenant.memberId,
+        },
+      });
+      return nextItem;
+    });
+  }
+
+  async simulateSmsSend(
+    tenant: TenantContext,
+    input: { templateCode: string; recipientPhone: string; variables: Record<string, string> },
+  ) {
+    const templates = await this.listSmsTemplates(tenant.companyId);
+    const tpl = templates.find((t) => t.templateCode === input.templateCode);
+    if (!tpl) {
+      throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, `SMS template ${input.templateCode} not found`);
+    }
+
+    return this.prisma.withTenant(tenant.companyId, async (tx) => {
+      const comp = await tx.company.findUnique({ where: { id: tenant.companyId }, select: { companyName: true } });
+      let rendered = tpl.content;
+      for (const [k, v] of Object.entries({ companyName: comp?.companyName ?? '明擎示例公寓', ...input.variables })) {
+        rendered = rendered.replaceAll(`{{${k}}}`, v);
+      }
+
+      const ledger = await tx.tenantQuotaLedger.findUnique({
+        where: { companyId_quotaType: { companyId: tenant.companyId, quotaType: 'SMS_COUNT' } },
+      });
+      if (ledger && ledger.usedAmount + ledger.reservedAmount + 1 <= ledger.totalPurchased) {
+        await tx.tenantQuotaLedger.update({
+          where: { id: ledger.id },
+          data: { usedAmount: { increment: 1 }, version: { increment: 1 } },
+        });
+      }
+      await appendAuditLog(tx, {
+        companyId: tenant.companyId,
+        entityType: 'SmsTemplate',
+        entityId: tenant.companyId,
+        actionCode: 'SMS_SIMULATED_SEND',
+        actorMemberId: tenant.memberId,
+        requestId: tenant.requestId,
+        afterState: {
+          templateCode: tpl.templateCode,
+          recipientMasked: maskPhone(input.recipientPhone),
+          renderedPreview: rendered,
+        },
+      });
+      return {
+        sent: true,
+        templateCode: tpl.templateCode,
+        recipientMasked: maskPhone(input.recipientPhone),
+        renderedContent: rendered,
+        sentAt: new Date().toISOString(),
       };
     });
   }

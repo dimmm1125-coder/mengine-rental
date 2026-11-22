@@ -57,6 +57,16 @@ export default function WorkOrdersPage() {
   const [sourceFilter, setSourceFilter] = useState('');
   const [kindFilter, setKindFilter] = useState('');
   const [createOpen, setCreateOpen] = useState(false);
+  const [dispatchTarget, setDispatchTarget] = useState<WorkOrderRow | null>(null);
+  const [assigneeId, setAssigneeId] = useState('');
+  const [completeTarget, setCompleteTarget] = useState<WorkOrderRow | null>(null);
+  const [completeForm, setCompleteForm] = useState({
+    responsibility: 'TENANT' as 'COMPANY' | 'TENANT' | 'LANDLORD' | 'THIRD_PARTY',
+    collectCost: '0.00',
+    partsCost: '0.00',
+    tenantCommentRating: '5',
+    tenantCommentText: '师傅响应及时，已完工验收',
+  });
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
@@ -93,6 +103,13 @@ export default function WorkOrdersPage() {
     enabled: Boolean(profile && createOpen),
     queryFn: async () =>
       (await apiRequest<Array<{ id: string; storeId: string; houseCode: string; roomNumber: string; communityName?: string }>>('/api/v1/rooms?pageSize=50')).data,
+  });
+
+  const { data: members } = useQuery({
+    queryKey: ['wo-members', profile?.companyId],
+    enabled: Boolean(profile && dispatchTarget),
+    queryFn: async () =>
+      (await apiRequest<Array<{ id: string; displayName: string; positionName: string }>>('/api/v1/org/members?pageSize=50')).data,
   });
 
   const refreshOrders = async () => {
@@ -138,12 +155,63 @@ export default function WorkOrdersPage() {
   const handlePostToFinance = async (wo: WorkOrderRow) => {
     setErrorMsg(null);
     try {
-      const res = await apiRequest<{ billCode: string; billAmount: string }>(`/api/v1/work-orders/${wo.id}/post-to-finance`, {
-        method: 'POST',
-        body: { version: wo.version },
-      });
-      setStatusNotice(`工单 ${wo.orderNo} 已核准入账，自动生成财务账单 ${res.data.billCode} (¥${res.data.billAmount})`);
+      const res = await apiRequest<{ pendingApproval?: boolean; approvalNo?: string; billCode?: string; billAmount: string }>(
+        `/api/v1/work-orders/${wo.id}/post-to-finance`,
+        {
+          method: 'POST',
+          body: { version: wo.version },
+        },
+      );
+      if (res.data.pendingApproval) {
+        setStatusNotice(`已开启维修入账审核：已发起审批单 ${res.data.approvalNo} (¥${res.data.billAmount})，审批通过后将自动入账`);
+      } else {
+        setStatusNotice(`工单 ${wo.orderNo} 已核准入账，自动生成财务账单 ${res.data.billCode} (¥${res.data.billAmount})`);
+      }
       await refreshOrders();
+    } catch (err) {
+      setErrorMsg((err as Error).message);
+    }
+  };
+
+  const handleConfirmDispatch = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!dispatchTarget) return;
+    setErrorMsg(null);
+    try {
+      await apiRequest(`/api/v1/work-orders/${dispatchTarget.id}/transition`, {
+        method: 'POST',
+        body: { nextStatus: 'DISPATCHED', assigneeMemberId: assigneeId || members?.[0]?.id || null, version: dispatchTarget.version },
+      });
+      setStatusNotice(`工单 ${dispatchTarget.orderNo} 已指派维修/保洁负责人`);
+      setDispatchTarget(null);
+      await refreshOrders();
+    } catch (err) {
+      setErrorMsg((err as Error).message);
+    }
+  };
+
+  const handleConfirmComplete = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!completeTarget) return;
+    setErrorMsg(null);
+    try {
+      await apiRequest(`/api/v1/work-orders/${completeTarget.id}/transition`, {
+        method: 'POST',
+        body: {
+          nextStatus: 'COMPLETED_WAIT_CONFIRM',
+          responsibility: completeForm.responsibility,
+          collectCost: completeForm.collectCost,
+          partsCost: completeForm.partsCost,
+          intersectionDone: true,
+          tenantCommentRating: Number(completeForm.tenantCommentRating || 5),
+          tenantCommentText: completeForm.tenantCommentText,
+          version: completeTarget.version,
+        },
+      });
+      setStatusNotice(`工单 ${completeTarget.orderNo} 已完工交差${completeTarget.kind === 'CLEANING' ? '（保洁房源已自动清除脏房标记）' : ''}`);
+      setCompleteTarget(null);
+      await refreshOrders();
+      await queryClient.invalidateQueries({ queryKey: ['rooms'] });
     } catch (err) {
       setErrorMsg((err as Error).message);
     }
@@ -277,12 +345,32 @@ export default function WorkOrdersPage() {
                           </button>
                         )}
                         {wo.orderStatus === 'SUBMITTED' && (
-                          <button type="button" onClick={() => void handleTransition(wo, 'DISPATCHED')} className="mw-btn-primary inline-flex items-center gap-1 px-2 py-1 text-[11px]">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setAssigneeId('');
+                              setDispatchTarget(wo);
+                            }}
+                            className="mw-btn-primary inline-flex items-center gap-1 px-2 py-1 text-[11px]"
+                          >
                             <Wrench className="h-3 w-3" /> 派单接单
                           </button>
                         )}
                         {(wo.orderStatus === 'DISPATCHED' || wo.orderStatus === 'IN_PROGRESS') && (
-                          <button type="button" onClick={() => void handleTransition(wo, 'COMPLETED_WAIT_CONFIRM')} className="mw-btn-secondary inline-flex items-center gap-1 px-2 py-1 text-[11px]">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setCompleteForm({
+                                responsibility: wo.responsibility as typeof completeForm.responsibility,
+                                collectCost: wo.collectCost,
+                                partsCost: wo.partsCost,
+                                tenantCommentRating: '5',
+                                tenantCommentText: '师傅响应及时，已完工验收',
+                              });
+                              setCompleteTarget(wo);
+                            }}
+                            className="mw-btn-secondary inline-flex items-center gap-1 px-2 py-1 text-[11px]"
+                          >
                             <ClipboardCheck className="h-3 w-3" /> 完工交差
                           </button>
                         )}
@@ -351,6 +439,57 @@ export default function WorkOrdersPage() {
               <div className="flex justify-end gap-2 pt-2">
                 <button type="button" onClick={() => setCreateOpen(false)} className="mw-btn-secondary px-3.5 py-2 text-[12px]">取消</button>
                 <button type="submit" className="mw-btn-primary px-4 py-2 text-[12px]">提交工单</button>
+              </div>
+            </form>
+          </div>
+        )}
+
+        {dispatchTarget && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#191b2e]/35 p-4">
+            <form onSubmit={(e) => void handleConfirmDispatch(e)} className="w-full max-w-sm space-y-3 rounded-[20px] bg-white p-6 shadow-2xl">
+              <h3 className="text-[16px] font-semibold text-[#191b2e]">派单指派师傅 — {dispatchTarget.orderNo}</h3>
+              <select value={assigneeId || members?.[0]?.id || ''} onChange={(e) => setAssigneeId(e.target.value)} className="h-[36px] w-full rounded border border-[#dce4ec] px-2.5 text-[12px]">
+                {members?.map((m) => (
+                  <option key={m.id} value={m.id}>
+                    {m.displayName} ({m.positionName})
+                  </option>
+                ))}
+              </select>
+              <div className="flex justify-end gap-2 pt-2">
+                <button type="button" onClick={() => setDispatchTarget(null)} className="mw-btn-secondary px-3.5 py-2 text-[12px]">取消</button>
+                <button type="submit" className="mw-btn-primary px-4 py-2 text-[12px]">确认派单</button>
+              </div>
+            </form>
+          </div>
+        )}
+
+        {completeTarget && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#191b2e]/35 p-4">
+            <form onSubmit={(e) => void handleConfirmComplete(e)} className="w-full max-w-md space-y-3 rounded-[20px] bg-white p-6 shadow-2xl">
+              <h3 className="text-[16px] font-semibold text-[#191b2e]">完工定损交差 — {completeTarget.orderNo}</h3>
+              <div className="grid grid-cols-3 gap-2">
+                <div>
+                  <label className="text-[11px] text-[#526077]">责任承担方</label>
+                  <select value={completeForm.responsibility} onChange={(e) => setCompleteForm({ ...completeForm, responsibility: e.target.value as typeof completeForm.responsibility })} className="mt-1 h-[36px] w-full rounded border border-[#dce4ec] px-2 text-[12px]">
+                    <option value="TENANT">租客承担</option>
+                    <option value="LANDLORD">房东承担</option>
+                    <option value="COMPANY">公司承担</option>
+                    <option value="THIRD_PARTY">物业/质保</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="text-[11px] text-[#526077]">向租客收费</label>
+                  <input value={completeForm.collectCost} onChange={(e) => setCompleteForm({ ...completeForm, collectCost: e.target.value })} className="mt-1 h-[36px] w-full rounded border border-[#dce4ec] px-2 font-mono text-[12px]" />
+                </div>
+                <div>
+                  <label className="text-[11px] text-[#526077]">配件成本</label>
+                  <input value={completeForm.partsCost} onChange={(e) => setCompleteForm({ ...completeForm, partsCost: e.target.value })} className="mt-1 h-[36px] w-full rounded border border-[#dce4ec] px-2 font-mono text-[12px]" />
+                </div>
+              </div>
+              <input value={completeForm.tenantCommentText} onChange={(e) => setCompleteForm({ ...completeForm, tenantCommentText: e.target.value })} placeholder="验收/客户回访评语" className="h-[36px] w-full rounded border border-[#dce4ec] px-2.5 text-[12px]" />
+              <div className="flex justify-end gap-2 pt-2">
+                <button type="button" onClick={() => setCompleteTarget(null)} className="mw-btn-secondary px-3.5 py-2 text-[12px]">取消</button>
+                <button type="submit" className="mw-btn-primary px-4 py-2 text-[12px]">确认完工交差</button>
               </div>
             </form>
           </div>

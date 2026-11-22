@@ -6,9 +6,11 @@ import {
   decryptPii,
   encryptPii,
   evaluateFlowAuditTransition,
+  evaluateRoomAvailableActions,
   generateContractRentStages,
   hashPassword,
   hmacBlindIndex,
+  isInPowerProtectionWindow,
   maskBankAccount,
   maskPhone,
   projectRoomWithFieldMasking,
@@ -190,5 +192,41 @@ describe('@mengine/domain-rules', () => {
     const s3 = evaluateFlowAuditTransition(s2, 'CASHIER', 'APPROVED');
     const s4 = evaluateFlowAuditTransition(s3, 'FINAL_AUDIT', 'APPROVED');
     expect(s4.finalAuditStatus).toBe('APPROVED');
+  });
+
+  it('supports checkout extra adjustments, power-off protection windows, and full QFT room action matrices', () => {
+    const adjusted = calculateCheckoutPreview({
+      depositMoney: '3000.00',
+      monthlyRent: '3000.00',
+      contractStart: '2026-01-01',
+      actualCheckoutDate: '2026-01-16',
+      unpaidBillDebtSum: '500.00',
+      extraAdjustments: [
+        { label: '退房保洁费', direction: 'DEDUCT', amount: '150.00' },
+        { label: '多余电费退款', direction: 'REFUND', amount: '45.00' },
+      ],
+    });
+    expect(adjusted.extraDeductTotal).toBe('150.00');
+    expect(adjusted.extraRefundTotal).toBe('45.00');
+    expect(adjusted.netRefundOrCollect).toBe('895.00');
+
+    // Overnight 18:00..09:00 protection window
+    expect(isInPowerProtectionWindow(22, 18, 9)).toBe(true);
+    expect(isInPowerProtectionWindow(6, 18, 9)).toBe(true);
+    expect(isInPowerProtectionWindow(14, 18, 9)).toBe(false);
+    // Daytime window 09:00..17:00 & disabled window 18..18
+    expect(isInPowerProtectionWindow(12, 9, 17)).toBe(true);
+    expect(isInPowerProtectionWindow(20, 9, 17)).toBe(false);
+    expect(isInPowerProtectionWindow(12, 18, 18)).toBe(false);
+
+    const reservedActions = evaluateRoomAvailableActions({ leaseState: 'RESERVED', isFrozen: false }, [], true);
+    expect(reservedActions).toContain('register_tenant');
+    expect(reservedActions).toContain('refund_deposit');
+
+    const leasedActions = evaluateRoomAvailableActions({ leaseState: 'LEASED', isFrozen: false }, [], true);
+    expect(leasedActions).toContain('extend');
+    expect(leasedActions).toContain('cash_coupon');
+    expect(leasedActions).toContain('add_arrears');
+    expect(leasedActions).toContain('edit_room');
   });
 });

@@ -1,9 +1,10 @@
 'use client';
 
 import React, { Suspense, useEffect, useState } from 'react';
+import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { CalendarClock, CheckCircle2, LogOut, MessageSquare, Plus, ShieldCheck, Wrench } from 'lucide-react';
+import { CalendarClock, CheckCircle2, KeyRound, LogOut, MessageSquare, Plus, ShieldCheck, Wrench } from 'lucide-react';
 import { AppShell } from '@/components/app-shell';
 import { useAuth } from '@/components/auth-provider';
 import { apiRequest } from '@/lib/api';
@@ -54,6 +55,7 @@ interface ViewingRow {
 
 interface CheckoutReqRow {
   id: string;
+  contractId: string;
   contractNo: string;
   tenantName: string;
   roomLabel: string;
@@ -184,6 +186,19 @@ function WeChatContent() {
     });
     setStatusNotice(status === 'APPROVED' ? '已审核通过并联动房间打标待退/待转租' : '已更新自助退转租申请状态');
     await refreshWechat();
+  };
+
+  const handleIssueTempPassword = async (id: string) => {
+    try {
+      const res = await apiRequest<{ passcodePlain: string; deviceSerialNo: string; validEndAt: string }>(
+        `/api/v1/wechat/viewings/${id}/issue-temp-password`,
+        { method: 'POST' },
+      );
+      setStatusNotice(`已下发门锁 ${res.data.deviceSerialNo} 2小时看房临时密码：${res.data.passcodePlain}`);
+      await queryClient.invalidateQueries({ queryKey: ['iot-passwords'] });
+    } catch (err) {
+      setStatusNotice(`密码下发提示：${(err as Error).message}`);
+    }
   };
 
   return (
@@ -336,19 +351,26 @@ function WeChatContent() {
                       {v.lookingTime.slice(0, 10)} {v.timeSlot || ''}
                     </td>
                     <td className="whitespace-nowrap px-3 py-2.5">
-                      {v.resultCode ? (
-                        <div>
-                          <span className="rounded bg-[#e4eeff] px-2 py-0.5 text-[11px] font-medium text-[#185bb1]">
-                            {WECHAT_VIEWING_RESULT_LABELS[v.resultCode] || v.resultCode}
-                          </span>
-                          {v.resultRemark && <div className="mt-0.5 text-[11px] text-[#647189]">{v.resultRemark}</div>}
-                        </div>
-                      ) : (
-                        <div className="flex gap-1">
-                          <button type="button" onClick={() => void handleViewingResult(v.id, 'INTENDED')} className="mw-btn-primary px-2 py-1 text-[11px]">标记有意向</button>
-                          <button type="button" onClick={() => void handleViewingResult(v.id, 'NO_INTEREST')} className="mw-btn-secondary px-2 py-1 text-[11px]">暂不合适</button>
-                        </div>
-                      )}
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {v.resultCode ? (
+                          <div>
+                            <span className="rounded bg-[#e4eeff] px-2 py-0.5 text-[11px] font-medium text-[#185bb1]">
+                              {WECHAT_VIEWING_RESULT_LABELS[v.resultCode] || v.resultCode}
+                            </span>
+                            {v.resultRemark && <div className="mt-0.5 text-[11px] text-[#647189]">{v.resultRemark}</div>}
+                          </div>
+                        ) : (
+                          <div className="flex gap-1">
+                            <button type="button" onClick={() => void handleViewingResult(v.id, 'INTENDED')} className="mw-btn-primary px-2 py-1 text-[11px]">标记有意向</button>
+                            <button type="button" onClick={() => void handleViewingResult(v.id, 'NO_INTEREST')} className="mw-btn-secondary px-2 py-1 text-[11px]">暂不合适</button>
+                          </div>
+                        )}
+                        {v.allowDirectEnter && (
+                          <button type="button" onClick={() => void handleIssueTempPassword(v.id)} className="mw-btn-secondary inline-flex items-center gap-1 px-2 py-1 text-[11px]">
+                            <KeyRound className="h-3 w-3" /> 下发看房临时密码
+                          </button>
+                        )}
+                      </div>
                     </td>
                   </tr>
                 ))}
@@ -381,16 +403,23 @@ function WeChatContent() {
                       </div>
                     )}
                   </div>
-                  {(r.status === 'PENDING' || r.status === 'IN_PROGRESS') && (
-                    <div className="flex gap-2">
-                      <button type="button" onClick={() => void handleProcessCheckout(r.id, 'APPROVED')} className="mw-btn-primary px-3 py-1.5 text-[12px]">
-                        核准并打标房态
-                      </button>
-                      <button type="button" onClick={() => void handleProcessCheckout(r.id, 'REJECTED')} className="mw-btn-secondary px-3 py-1.5 text-[12px] text-[#a43e42]">
-                        驳回申请
-                      </button>
-                    </div>
-                  )}
+                  <div className="flex gap-2">
+                    {(r.status === 'PENDING' || r.status === 'IN_PROGRESS') && (
+                      <>
+                        <button type="button" onClick={() => void handleProcessCheckout(r.id, 'APPROVED')} className="mw-btn-primary px-3 py-1.5 text-[12px]">
+                          核准并打标房态
+                        </button>
+                        <button type="button" onClick={() => void handleProcessCheckout(r.id, 'REJECTED')} className="mw-btn-secondary px-3 py-1.5 text-[12px] text-[#a43e42]">
+                          驳回申请
+                        </button>
+                      </>
+                    )}
+                    {r.status === 'APPROVED' && r.requestType === 'CHECKOUT' && (
+                      <Link href={`/contracts?tab=tenant&checkoutContractId=${r.contractId}`} className="mw-btn-primary px-3 py-1.5 text-[12px]">
+                        代办退房结算
+                      </Link>
+                    )}
+                  </div>
                 </div>
               );
             })}

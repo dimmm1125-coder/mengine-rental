@@ -83,10 +83,18 @@ export function generateContractRentStages(input: {
   return stages;
 }
 
+export interface CheckoutAdjustmentItem {
+  label: string;
+  direction: 'DEDUCT' | 'REFUND';
+  amount: string;
+}
+
 export interface CheckoutPreviewResult {
   depositHeld: string;
   proratedRentAmount: string;
   unpaidBillsTotal: string;
+  extraDeductTotal: string;
+  extraRefundTotal: string;
   /** Positive means refund to tenant/payee; negative means tenant still owes company */
   netRefundOrCollect: string;
 }
@@ -97,6 +105,7 @@ export function calculateCheckoutPreview(input: {
   contractStart: string;
   actualCheckoutDate: string;
   unpaidBillDebtSum: string;
+  extraAdjustments?: CheckoutAdjustmentItem[];
 }): CheckoutPreviewResult {
   const start = new Date(`${input.contractStart}T00:00:00Z`);
   const checkout = new Date(`${input.actualCheckoutDate}T00:00:00Z`);
@@ -109,14 +118,36 @@ export function calculateCheckoutPreview(input: {
   const proratedRent = new Decimal(input.monthlyRent).mul(elapsedDays).div(30);
   const depositHeld = new Decimal(input.depositMoney);
   const unpaid = new Decimal(input.unpaidBillDebtSum);
-  const netRefundOrCollect = depositHeld.minus(unpaid).minus(proratedRent);
+
+  let extraDeduct = new Decimal(0);
+  let extraRefund = new Decimal(0);
+  for (const adj of input.extraAdjustments || []) {
+    const val = new Decimal(adj.amount);
+    if (adj.direction === 'DEDUCT') extraDeduct = extraDeduct.plus(val);
+    else extraRefund = extraRefund.plus(val);
+  }
+
+  const netRefundOrCollect = depositHeld.minus(unpaid).minus(proratedRent).minus(extraDeduct).plus(extraRefund);
 
   return {
     depositHeld: toMoneyStr(depositHeld),
     proratedRentAmount: toMoneyStr(proratedRent),
     unpaidBillsTotal: toMoneyStr(unpaid),
+    extraDeductTotal: toMoneyStr(extraDeduct),
+    extraRefundTotal: toMoneyStr(extraRefund),
     netRefundOrCollect: toMoneyStr(netRefundOrCollect),
   };
+}
+
+/**
+ * Checks if a local clock hour (0..23) falls inside a utility power-off protection window
+ * (handles both daytime windows e.g. 9..17 and overnight windows e.g. 18..9).
+ */
+export function isInPowerProtectionWindow(hour: number, startHour: number, endHour: number): boolean {
+  const h = ((Math.floor(hour) % 24) + 24) % 24;
+  if (startHour === endHour) return false;
+  if (startHour < endHour) return h >= startHour && h < endHour;
+  return h >= startHour || h < endHour;
 }
 
 export type FlowAuditStageName = 'AUDIT' | 'REVIEW' | 'CASHIER' | 'FINAL_AUDIT';

@@ -212,6 +212,18 @@ export const CreateContractRequestSchema = z.object({
   paymentMethodCode: z.string().default('monthly'),
   freeRentDays: z.number().int().min(0).default(0),
   rentStages: z.array(ContractRentStageInputSchema).optional(),
+  otherFees: z
+    .array(
+      z.object({
+        feeSubjectId: uuidSchema,
+        amount: decimalMoneySchema,
+        remark: z.string().max(200).optional(),
+      }),
+    )
+    .default([]),
+  applyEarnestDeduction: z.boolean().default(true),
+  couponAmount: decimalMoneySchema.default('0.00'),
+  generateAllStageBills: z.boolean().default(true),
 });
 export const ContractSignRequestSchema = z.object({
   signMode: z.enum(['ELECTRONIC_CA', 'PAPER_UPLOAD']),
@@ -221,6 +233,9 @@ export const ContractSignRequestSchema = z.object({
 export const RenewContractRequestSchema = z.object({
   newContractEnd: dateStringSchema,
   newRentPrice: decimalMoneySchema,
+  newDepositMoney: decimalMoneySchema.optional(),
+  paymentMethodCode: z.string().max(64).optional(),
+  freeRentDays: z.number().int().min(0).default(0),
   version: z.number().int().min(1),
 });
 export const ExecuteCheckoutRequestSchema = z.object({
@@ -229,6 +244,17 @@ export const ExecuteCheckoutRequestSchema = z.object({
   refundAccountName: z.string().max(120).nullable().optional(),
   refundBankName: z.string().max(120).nullable().optional(),
   refundAccountNo: z.string().max(64).nullable().optional(),
+  adjustments: z
+    .array(
+      z.object({
+        label: z.string().min(1).max(120),
+        direction: z.enum(['DEDUCT', 'REFUND']),
+        amount: decimalMoneySchema,
+        feeSubjectId: uuidSchema.optional(),
+      }),
+    )
+    .default([]),
+  bypassApprovalGate: z.boolean().default(false),
   version: z.number().int().min(1),
 });
 export const CreateContractTemplateRequestSchema = z.object({
@@ -406,6 +432,8 @@ export const ExchangeContractRequestSchema = z.object({
   newRentPrice: decimalMoneySchema,
   newDepositMoney: decimalMoneySchema,
   paymentMethodCode: z.string().min(1).max(64).default('monthly'),
+  mode: z.enum(['RE_SIGN', 'ORIGINAL_TERMS']).default('RE_SIGN'),
+  serviceFee: decimalMoneySchema.default('0.00'),
   version: z.number().int().min(1),
 });
 export const SubleaseContractRequestSchema = z.object({
@@ -645,4 +673,83 @@ export const CreatePayrollBatchRequestSchema = z.object({
 export const AuditPayrollBatchRequestSchema = z.object({
   stage: z.enum(['AUDIT', 'REVIEW']),
   decision: z.enum(['APPROVED', 'REJECTED']),
+});
+
+// ============================================================================
+// Strict QFT Operational Workflow Schemas (Deposit Refund, Extend, Coupon, Policy Enforcement)
+// ============================================================================
+
+export const RefundDepositRequestSchema = z.object({
+  refundAmount: decimalMoneySchema,
+  reason: z.string().min(2).max(255),
+  refundAccountName: z.string().max(120).nullable().optional(),
+  refundBankName: z.string().max(120).nullable().optional(),
+  refundAccountNo: z.string().max(64).nullable().optional(),
+});
+
+export const ExtendContractRequestSchema = z.object({
+  newContractEnd: dateStringSchema,
+  extendRentPrice: decimalMoneySchema,
+  remark: z.string().max(255).optional(),
+  version: z.number().int().min(1),
+});
+
+export const GrantCouponRequestSchema = z.object({
+  roomId: uuidSchema.nullable().optional(),
+  contractId: uuidSchema.nullable().optional(),
+  billId: uuidSchema.nullable().optional(),
+  couponName: z.string().min(1).max(120),
+  couponType: z.enum(['FIRST_MONTH', 'CASH']).default('CASH'),
+  amount: decimalMoneySchema,
+  reason: z.string().max(255).optional(),
+});
+
+export const UpdateFinanceBillRequestSchema = z.object({
+  tradeDate: dateStringSchema.optional(),
+  receivableAmount: decimalMoneySchema.optional(),
+  remark: z.string().max(255).optional(),
+  isBadDebt: z.boolean().optional(),
+  badDebtRemark: z.string().max(255).nullable().optional(),
+  isFrozen: z.boolean().optional(),
+  version: z.number().int().min(1),
+});
+
+export const DeleteFinanceBillRequestSchema = z.object({
+  reason: z.string().min(2).max(255),
+  version: z.number().int().min(1),
+});
+
+export const UpdateInvoiceStatusRequestSchema = z.object({
+  invoiceStatus: z.enum(['ISSUED', 'RED_OFFSET', 'CANCELLED']),
+  invoiceNo: z.string().max(64).optional(),
+});
+
+export const UpdateEnterpriseContractStatusRequestSchema = z.object({
+  customerState: z.enum(['IN_CONTRACT', 'CHECKED_OUT', 'VOIDED']),
+});
+
+export const RunIotEnforcementRequestSchema = z.object({
+  simulatedHour: z.number().int().min(0).max(23).optional(),
+  dryRun: z.boolean().default(false),
+});
+
+export const UpdateMemberAssignmentRequestSchema = z.object({
+  storeId: uuidSchema.optional(),
+  groupId: uuidSchema.nullable().optional(),
+  positionId: uuidSchema.optional(),
+  employmentStatus: EmploymentStatusSchema.optional(),
+});
+
+export const UpsertSmsTemplateRequestSchema = z.object({
+  modelName: z.string().min(1).max(120),
+  moduleName: z.string().min(1).max(64),
+  triggerMode: z.enum(['AUTO_EVENT', 'MANUAL_BATCH', 'SCHEDULED']),
+  content: z.string().min(2).max(500),
+  isEnabled: z.boolean(),
+});
+
+export const SimulateSmsRequestSchema = z.object({
+  templateCode: z.string().min(1).max(80),
+  recipientPhone: z.string().min(6).max(32),
+  variables: z.record(z.string()).default({}),
 });

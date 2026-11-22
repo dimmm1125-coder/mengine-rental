@@ -602,4 +602,344 @@ describe('mengine-rental Core 5-Domain NestJS Fastify E2E (Live PostgreSQL 16 FO
     expect(repRes.status).toBe(200);
     expect(dashRes.json.data.roomOverview.totalRooms).toBeGreaterThanOrEqual(9);
   });
+
+  it('enforces strict QFT workflows across all 9 domains (subState, deposit refund gate, extend/freeze/checkout gate, cleaning dirty-clear, finance policy, IoT overnight protection, SMS & org)', async () => {
+    const suffix = randomUUID().slice(0, 6).toUpperCase();
+
+    // Backup existing COMPANY AUDIT_GATE & FINANCE_POLICY to restore in finally
+    const [origAuditRes, origFinRes] = await Promise.all([
+      req('GET', '/api/v1/rules/effective?ruleDomain=AUDIT_GATE', { token: adminAlphaToken }),
+      req('GET', '/api/v1/rules/effective?ruleDomain=FINANCE_POLICY', { token: adminAlphaToken }),
+    ]);
+    expect(origAuditRes.status).toBe(200);
+    expect(origFinRes.status).toBe(200);
+    const origAuditPayload = (origAuditRes.json.data[0]?.effectiveValue || {}) as Record<string, unknown>;
+    const origFinPayload = (origFinRes.json.data[0]?.effectiveValue || {}) as Record<string, unknown>;
+
+    const putCompanyRule = (ruleDomain: 'AUDIT_GATE' | 'FINANCE_POLICY', ruleKey: string, rulePayload: Record<string, unknown>) =>
+      req('PUT', `/api/v1/rules/COMPANY/${DEMO_IDS.companyAlpha}`, {
+        token: adminAlphaToken,
+        body: { ruleDomain, businessType: null, ruleKey, rulePayload },
+      });
+
+    try {
+      // 1. Property subState filter & enriched Room Detail (smartDevices + earnestSummary)
+      const [dirtyRes, detailRes] = await Promise.all([
+        req('GET', '/api/v1/rooms?subState=DIRTY', { token: adminAlphaToken }),
+        req('GET', `/api/v1/rooms/${DEMO_IDS.roomAlphaJointA}`, { token: adminAlphaToken }),
+      ]);
+      expect(dirtyRes.status).toBe(200);
+      expect(detailRes.status).toBe(200);
+      expect(Array.isArray(detailRes.json.data.smartDevices)).toBe(true);
+      expect(detailRes.json.data.earnestSummary).toBeDefined();
+
+      // Create an isolated housing + vacant room for strict QFT lifecycle
+      const houseCode = `FY-QFT-${suffix}`;
+      const hCreate = await req('POST', '/api/v1/housings', {
+        token: adminAlphaToken,
+        body: {
+          storeId: DEMO_IDS.storePudong,
+          communityId: DEMO_IDS.communityAlpha1,
+          businessType: 'WHOLE',
+          houseCode,
+          doorNumber: `77-${suffix}`,
+          roomCount: 1,
+          defaultPricingAmount: '2800.00',
+        },
+      });
+      expect(hCreate.status).toBe(201);
+      const roomListRes = await req('GET', `/api/v1/rooms?keyword=${houseCode}`, { token: adminAlphaToken });
+      expect(roomListRes.status).toBe(200);
+      const room = roomListRes.json.data[0] as { id: string; storeId: string; housingId: string; version: number };
+      expect(room).toBeTruthy();
+
+      // 2. Deposit register -> earnestRefund approval gate -> approve -> room released to VACANT
+      await putCompanyRule('AUDIT_GATE', 'contract_gates', {
+        ...origAuditPayload,
+        earnestRegister: false,
+        earnestRefund: true,
+        tenantsBefore: false,
+        tenantsAfter: false,
+        tenantCheckout: true,
+        deliveryOrder: true,
+        couponGrant: false,
+      });
+
+      const depLock = await req('POST', `/api/v1/rooms/${room.id}/register-deposit`, {
+        token: adminAlphaToken,
+        body: {
+          counterpartyName: `退定测试客_${suffix}`,
+          counterpartyPhone: '13955556666',
+          depositAmount: '800.00',
+          expectedMoveInDate: '2026-12-20',
+          remark: 'E2E定金锁房与退定测试',
+        },
+      });
+      expect(depLock.status).toBe(200);
+      expect(depLock.json.data.room.leaseState).toBe('RESERVED');
+
+      const depRefund = await req('POST', `/api/v1/rooms/${room.id}/refund-deposit`, {
+        token: adminAlphaToken,
+        body: { refundAmount: '800.00', reason: 'E2E协商退定释放' },
+      });
+      expect(depRefund.status).toBe(200);
+      expect(depRefund.json.data.mode).toBe('PENDING_APPROVAL');
+
+      const pendingRefundApprovals = await req('GET', '/api/v1/approvals?bizScene=EARNEST_REFUND&auditStatus=PENDING', {
+        token: adminAlphaToken,
+      });
+      expect(pendingRefundApprovals.status).toBe(200);
+      const refundAppr = pendingRefundApprovals.json.data.find(
+        (a: { bizEntityId: string }) => a.bizEntityId === room.id,
+      );
+      expect(refundAppr).toBeTruthy();
+      const approveRefund = await req('POST', `/api/v1/approvals/${refundAppr.id}/decision`, {
+        token: adminAlphaToken,
+        body: { decision: 'APPROVE', comment: 'E2E 退定审批通过', version: refundAppr.version },
+      });
+      expect(approveRefund.status).toBe(200);
+      const roomAfterRefund = await req('GET', `/api/v1/rooms/${room.id}`, { token: adminAlphaToken });
+      expect(roomAfterRefund.json.data.leaseState).toBe('VACANT');
+
+      // 3. Delivery assets save + delivery approval submission + coupon grant
+      const saveDel = await req('PUT', `/api/v1/rooms/${room.id}/delivery-assets`, {
+        token: adminAlphaToken,
+        body: {
+          items: [{ itemCode: 'AC_01', itemName: '格力空调', quantity: 1, unitValue: '2200.00', condition: 'GOOD', isVerified: true }],
+        },
+      });
+      expect(saveDel.status).toBe(200);
+      const submitDelAppr = await req('POST', `/api/v1/rooms/${room.id}/submit-delivery-approval`, {
+        token: adminAlphaToken,
+      });
+      expect(submitDelAppr.status).toBe(200);
+      const couponRes = await req('POST', `/api/v1/rooms/${room.id}/coupons`, {
+        token: adminAlphaToken,
+        body: { roomId: room.id, couponName: `E2E补贴券_${suffix}`, couponType: 'CASH', amount: '120.00' },
+      });
+      expect(couponRes.status).toBe(200);
+
+      // 4. Contract create (otherFees + generateAllStageBills) -> paper sign -> extend -> freeze/unfreeze -> gated checkout -> cleaning clears isDirty
+      const subjectsRes = await req('GET', '/api/v1/finance/fee-subjects', { token: adminAlphaToken });
+      expect(subjectsRes.status).toBe(200);
+      const feeSubjId = subjectsRes.json.data[0].id as string;
+
+      const cCreate = await req('POST', '/api/v1/contracts', {
+        token: adminAlphaToken,
+        body: {
+          rentType: 'TENANT_RECEIVABLE',
+          businessType: 'WHOLE',
+          housingId: room.housingId,
+          roomId: room.id,
+          counterpartyName: `契约全流程客_${suffix}`,
+          counterpartyPhone: '13966667777',
+          contractStart: '2026-11-01',
+          contractEnd: '2027-04-30',
+          rentPrice: '2800.00',
+          depositMoney: '2800.00',
+          paymentMethodCode: 'quarterly',
+          freeRentDays: 3,
+          otherFees: [{ feeSubjectId: feeSubjId, amount: '88.00', remark: 'E2E一次性杂费' }],
+          generateAllStageBills: true,
+        },
+      });
+      expect(cCreate.status).toBe(201);
+      const contractId = cCreate.json.data.id as string;
+      expect(cCreate.json.data.rentStages.length).toBeGreaterThanOrEqual(2);
+
+      const cSign = await req('POST', `/api/v1/contracts/${contractId}/sign`, {
+        token: adminAlphaToken,
+        body: { signMode: 'PAPER_UPLOAD', paperFileUrls: ['https://oss.example.com/e2e-paper.pdf'] },
+      });
+      expect(cSign.status).toBe(200);
+      expect(cSign.json.data.contractStatus).toBe('ACTIVE');
+
+      const cExtend = await req('POST', `/api/v1/contracts/${contractId}/extend`, {
+        token: adminAlphaToken,
+        body: { newContractEnd: '2027-06-30', extendRentPrice: '2900.00', remark: 'E2E延期', version: cSign.json.data.version },
+      });
+      expect(cExtend.status).toBe(200);
+
+      const cFreezeOn = await req('POST', `/api/v1/contracts/${contractId}/toggle-freeze`, { token: adminAlphaToken });
+      expect(cFreezeOn.status).toBe(200);
+      expect(cFreezeOn.json.data.isFrozen).toBe(true);
+      const cFreezeOff = await req('POST', `/api/v1/contracts/${contractId}/toggle-freeze`, { token: adminAlphaToken });
+      expect(cFreezeOff.status).toBe(200);
+      expect(cFreezeOff.json.data.isFrozen).toBe(false);
+
+      const cCheckout = await req('POST', `/api/v1/contracts/${contractId}/checkout`, {
+        token: adminAlphaToken,
+        body: {
+          actualCheckoutDate: '2026-11-22',
+          checkoutTypeCode: 'normal_expire',
+          refundAccountName: `契约全流程客_${suffix}`,
+          adjustments: [{ label: 'E2E门窗清理扣费', direction: 'DEDUCT', amount: '120.00' }],
+          version: cFreezeOff.json.data.version,
+        },
+      });
+      expect(cCheckout.status).toBe(200);
+      expect(cCheckout.json.data.contractStatus).toBe('CHECKING_OUT');
+
+      const pendingCoApprovals = await req('GET', '/api/v1/approvals?bizScene=TENANT_CHECKOUT&auditStatus=PENDING', {
+        token: adminAlphaToken,
+      });
+      const coAppr = pendingCoApprovals.json.data.find((a: { bizEntityId: string }) => a.bizEntityId === contractId);
+      expect(coAppr).toBeTruthy();
+      const approveCo = await req('POST', `/api/v1/approvals/${coAppr.id}/decision`, {
+        token: adminAlphaToken,
+        body: { decision: 'APPROVE', comment: 'E2E 退房审批通过', version: coAppr.version },
+      });
+      expect(approveCo.status).toBe(200);
+
+      const closedContract = await req('GET', `/api/v1/contracts/${contractId}`, { token: adminAlphaToken });
+      expect(closedContract.json.data.contractStatus).toBe('SETTLED_CLOSED');
+      const dirtyRoomCheck = await req('GET', `/api/v1/rooms/${room.id}`, { token: adminAlphaToken });
+      expect(dirtyRoomCheck.json.data.leaseState).toBe('VACANT');
+      expect(dirtyRoomCheck.json.data.isDirty).toBe(true);
+
+      // Cleaning work order completion automatically clears Room.isDirty
+      const cleanWo = await req('POST', '/api/v1/work-orders', {
+        token: adminAlphaToken,
+        body: {
+          storeId: DEMO_IDS.storePudong,
+          roomId: room.id,
+          kind: 'CLEANING',
+          source: 'PC',
+          description: `E2E 退房保洁_${suffix}`,
+          directEnterRepair: true,
+          responsibility: 'COMPANY',
+          collectCost: '0.00',
+          partsCost: '60.00',
+        },
+      });
+      expect(cleanWo.status).toBe(201);
+      let woVer = 1;
+      for (const nextStatus of ['DISPATCHED', 'IN_PROGRESS', 'COMPLETED_WAIT_CONFIRM'] as const) {
+        const trRes = await req('POST', `/api/v1/work-orders/${cleanWo.json.data.id}/transition`, {
+          token: adminAlphaToken,
+          body: { nextStatus, version: woVer },
+        });
+        expect(trRes.status).toBe(200);
+        woVer = trRes.json.data.version;
+      }
+      const cleanRoomCheck = await req('GET', `/api/v1/rooms/${room.id}`, { token: adminAlphaToken });
+      expect(cleanRoomCheck.json.data.isDirty).toBe(false);
+
+      // 5. FINANCE_POLICY (finance_controls) enforcement + AuditTodoAlert + Invoice lifecycle
+      const tmpBillRes = await req('POST', '/api/v1/finance/bills', {
+        token: adminAlphaToken,
+        body: {
+          storeId: DEMO_IDS.storePudong,
+          roomId: room.id,
+          tradeDirection: 'RECEIVABLE',
+          sourceType: 'MANUAL_ENTRY',
+          counterpartyType: 'TENANT',
+          counterpartyName: `财务风控客_${suffix}`,
+          tradeDate: '2026-11-22',
+          items: [{ feeSubjectId: feeSubjId, itemTradeDate: '2026-11-22', amount: '320.00', costBearingParty: 'TENANT' }],
+        },
+      });
+      expect(tmpBillRes.status).toBe(201);
+      const tmpBillId = tmpBillRes.json.data.id as string;
+      const tmpBillVer = tmpBillRes.json.data.version as number;
+
+      await putCompanyRule('FINANCE_POLICY', 'finance_controls', {
+        ...origFinPayload,
+        forbidModifyReceivable: true,
+        forbidDirectDeleteFlow: true,
+        noUpdateMoney: true,
+        directDeleteFinance: false,
+      });
+
+      const blockedPatch = await req('PATCH', `/api/v1/finance/bills/${tmpBillId}`, {
+        token: adminAlphaToken,
+        body: { receivableAmount: '350.00', version: tmpBillVer },
+      });
+      expect(blockedPatch.status).toBe(409);
+
+      const blockedDel = await req('DELETE', `/api/v1/finance/bills/${tmpBillId}`, {
+        token: adminAlphaToken,
+        body: { reason: 'E2E风控拦截删除', version: tmpBillVer },
+      });
+      expect(blockedDel.status).toBe(409);
+
+      await putCompanyRule('FINANCE_POLICY', 'finance_controls', {
+        ...origFinPayload,
+        forbidModifyReceivable: false,
+        forbidDirectDeleteFlow: false,
+        noUpdateMoney: false,
+        directDeleteFinance: true,
+      });
+
+      const okPatch = await req('PATCH', `/api/v1/finance/bills/${tmpBillId}`, {
+        token: adminAlphaToken,
+        body: { receivableAmount: '350.00', remark: '允许改价审计留痕', version: tmpBillVer },
+      });
+      expect(okPatch.status).toBe(200);
+      const alertsRes = await req('GET', '/api/v1/audit-alerts', { token: adminAlphaToken });
+      expect(alertsRes.status).toBe(200);
+      expect(alertsRes.json.data.some((al: { alertType: string }) => al.alertType === 'BILL_AMOUNT_MODIFIED')).toBe(true);
+
+      const okDel = await req('DELETE', `/api/v1/finance/bills/${tmpBillId}`, {
+        token: adminAlphaToken,
+        body: { reason: 'E2E解锁后清理账单', version: okPatch.json.data.version },
+      });
+      expect(okDel.status).toBe(200);
+
+      // Invoice status transitions (APPLIED -> ISSUED -> RED_OFFSET)
+      const invCreate = await req('POST', '/api/v1/finance/invoices', {
+        token: adminAlphaToken,
+        body: { buyerTitle: `测试开票_${suffix}`, buyerTaxNo: '91310000MA1E2E001', invoiceType: '电子普通发票', invoiceAmount: '500.00' },
+      });
+      expect(invCreate.status).toBe(201);
+      const invIssued = await req('PATCH', `/api/v1/finance/invoices/${invCreate.json.data.id}`, {
+        token: adminAlphaToken,
+        body: { invoiceStatus: 'ISSUED', invoiceNo: `FP-${suffix}` },
+      });
+      expect(invIssued.status).toBe(200);
+      const invRed = await req('PATCH', `/api/v1/finance/invoices/${invCreate.json.data.id}`, {
+        token: adminAlphaToken,
+        body: { invoiceStatus: 'RED_OFFSET' },
+      });
+      expect(invRed.status).toBe(200);
+
+      // 6. IoT utility-rules overnight protection enforcement
+      const [nightEnforce, dayEnforce] = await Promise.all([
+        req('POST', '/api/v1/iot/utility-rules/enforce', { token: adminAlphaToken, body: { simulatedHour: 22, dryRun: true } }),
+        req('POST', '/api/v1/iot/utility-rules/enforce', { token: adminAlphaToken, body: { simulatedHour: 11, dryRun: true } }),
+      ]);
+      expect(nightEnforce.status).toBe(200);
+      expect(dayEnforce.status).toBe(200);
+
+      // 7. SMS Templates + Simulation + Org Cities
+      const smsList = await req('GET', '/api/v1/settings/sms-templates', { token: adminAlphaToken });
+      expect(smsList.status).toBe(200);
+      expect(smsList.json.data.length).toBeGreaterThanOrEqual(3);
+      const firstSms = smsList.json.data[0];
+      const smsPut = await req('PUT', `/api/v1/settings/sms-templates/${firstSms.templateCode}`, {
+        token: adminAlphaToken,
+        body: {
+          modelName: firstSms.modelName,
+          moduleName: firstSms.moduleName,
+          triggerMode: firstSms.triggerMode,
+          content: firstSms.content,
+          isEnabled: firstSms.isEnabled,
+        },
+      });
+      expect(smsPut.status).toBe(200);
+      const smsSim = await req('POST', '/api/v1/settings/sms-templates/simulate', {
+        token: adminAlphaToken,
+        body: { templateCode: firstSms.templateCode, recipientPhone: '13988889999', variables: { tenantName: 'E2E租客' } },
+      });
+      expect(smsSim.status).toBe(200);
+      const citiesRes = await req('GET', '/api/v1/org/cities', { token: adminAlphaToken });
+      expect(citiesRes.status).toBe(200);
+      expect(citiesRes.json.data.length).toBeGreaterThanOrEqual(1);
+    } finally {
+      await Promise.all([
+        putCompanyRule('AUDIT_GATE', 'contract_gates', origAuditPayload),
+        putCompanyRule('FINANCE_POLICY', 'finance_controls', origFinPayload),
+      ]);
+    }
+  });
 });

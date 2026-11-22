@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { HttpStatus, Injectable } from '@nestjs/common';
 import { ERROR_CODES } from '@mengine/contracts';
 import { Prisma } from '@mengine/database';
-import { encryptPii, toDecimal, toMoneyStr, toRateStr } from '@mengine/domain-rules';
+import { encryptPii, isInPowerProtectionWindow, toDecimal, toMoneyStr, toRateStr } from '@mengine/domain-rules';
 import { DomainHttpException } from '../../common/http-envelope';
 import { appendOutboxEvent } from '../../common/outbox.service';
 import type { TenantContext } from '../../common/tenant.context';
@@ -480,5 +480,172 @@ export class IotService {
       throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, `Unknown brandNo ${brandNo}`);
     }
     return { accepted: true, brandNo: brand.brandNo, adapterKey: brand.adapterKey, receivedAt: new Date().toISOString() };
+  }
+
+  async enforceUtilityRules(
+    tenant: TenantContext,
+    input: { simulatedHour?: number; dryRun?: boolean },
+  ) {
+    return this.prisma.withTenant(tenant.companyId, async (tx) => {
+      const rules = await tx.utilityRuleConfig.findMany();
+      const companyElec = rules.find((r) => r.utilityType === 'ELECTRICITY_METER' && r.scopeType === 'COMPANY');
+      const companyWater = rules.find((r) => r.utilityType === 'COLD_WATER_METER' && r.scopeType === 'COMPANY');
+
+      const currentHour = input.simulatedHour ?? new Date().getHours();
+      const startHour = companyElec?.protectionStartHour ?? 18;
+      const endHour = companyElec?.protectionEndHour ?? 9;
+      const inProtectionWindow = Boolean(
+        companyElec?.lowPowerProtectionEnabled && isInPowerProtectionWindow(currentHour, startHour, endHour),
+      );
+
+      const devices = await tx.smartDevice.findMany({
+        include: {
+          room: {
+            select: {
+              id: true,
+              roomNumber: true,
+              leaseState: true,
+              housing: { select: { doorNumber: true, community: { select: { communityName: true } } } },
+            },
+          },
+        },
+      });
+      const elecMeters = devices.filter((d) => d.deviceType === 'ELECTRICITY_METER' && d.relayState === 1 && d.roomId);
+
+      const overdueBills = await tx.financeBill.findMany({
+        where: {
+          deletedAt: null,
+          roomId: { not: null },
+          billStatus: { in: ['PENDING', 'OVERDUE', 'PARTIAL'] },
+          isOverdue: true,
+        },
+        select: { roomId: true, overdueDays: true, billCode: true },
+      });
+
+      const actions: Array<{
+        deviceId: string;
+        deviceSerialNo: string;
+        roomLabel: string;
+        trigger: string;
+        outcome: 'POWERED_OFF' | 'WOULD_POWER_OFF' | 'SKIPPED_NIGHT_PROTECTION';
+        reason: string;
+      }> = [];
+
+      for (const meter of elecMeters) {
+        const roomElecRule =
+          rules.find((r) => r.utilityType === 'ELECTRICITY_METER' && r.scopeType === 'ROOM' && r.scopeId === meter.roomId) ??
+          companyElec;
+        const roomWaterRule =
+          rules.find((r) => r.utilityType === 'COLD_WATER_METER' && r.scopeType === 'ROOM' && r.scopeId === meter.roomId) ??
+          companyWater;
+
+        const roomLabel = meter.room
+          ? `${meter.room.housing.community.communityName} ${meter.room.housing.doorNumber} · ${meter.room.roomNumber}`
+          : meter.deviceSerialNo;
+
+        let matchedTrigger: { code: string; msg: string } | null = null;
+
+        // 1. Cross-device Water-Debt -> Power-Off (以电控水)
+        if (roomWaterRule?.controlElectricOnWaterDebt && meter.roomId) {
+          const cutThresh = Number(roomWaterRule.cutThreshold.toString());
+          const debtWater = devices.find(
+            (w) =>
+              w.roomId === meter.roomId &&
+              (w.deviceType === 'COLD_WATER_METER' || w.deviceType === 'HOT_WATER_METER') &&
+              ((w.surplusQuantity !== null && Number(w.surplusQuantity.toString()) <= cutThresh) ||
+                (w.unpaidQuantity !== null && Number(w.unpaidQuantity.toString()) > 0)),
+          );
+          if (debtWater) {
+            matchedTrigger = {
+              code: 'WATER_DEBT_LINKED_POWER_OFF',
+              msg: `水表 ${debtWater.deviceSerialNo} 欠费/低于阈值(${cutThresh})，触发以电控水联动拉闸`,
+            };
+          }
+        }
+
+        // 2. Overdue Bill -> Auto Power-Off
+        if (!matchedTrigger && roomElecRule?.billOverduePowerOff && meter.roomId) {
+          const minDays = roomElecRule.billOverdueDays ?? 3;
+          const overdue = overdueBills.find((b) => b.roomId === meter.roomId && b.overdueDays >= minDays);
+          if (overdue) {
+            matchedTrigger = {
+              code: 'BILL_OVERDUE_POWER_OFF',
+              msg: `账单 ${overdue.billCode} 逾期 ${overdue.overdueDays} 天（>=${minDays}天），触发自动拉闸断电`,
+            };
+          }
+        }
+
+        // 3. Contract Expired -> Auto Power-Off
+        if (!matchedTrigger && roomElecRule?.contractExpirePowerOff && meter.room?.leaseState === 'EXPIRED') {
+          matchedTrigger = {
+            code: 'CONTRACT_EXPIRED_POWER_OFF',
+            msg: '房间合同已到期未续未退，触发自动断电保护',
+          };
+        }
+
+        if (!matchedTrigger) continue;
+
+        if (inProtectionWindow) {
+          actions.push({
+            deviceId: meter.id,
+            deviceSerialNo: meter.deviceSerialNo,
+            roomLabel,
+            trigger: matchedTrigger.code,
+            outcome: 'SKIPPED_NIGHT_PROTECTION',
+            reason: `当前 ${currentHour}:00 处于保电时段 (${startHour}:00–${endHour}:00)，暂缓拉闸：${matchedTrigger.msg}`,
+          });
+          continue;
+        }
+
+        if (!input.dryRun) {
+          await tx.smartDevice.update({
+            where: { id: meter.id },
+            data: {
+              relayState: 0,
+              abnormalCode: matchedTrigger.code,
+              abnormalMessage: matchedTrigger.msg,
+              lastSyncedAt: new Date(),
+            },
+          });
+          await appendOutboxEvent(tx, tenant.companyId, 'SmartDevice', meter.id, 'iot.auto_power_off', {
+            trigger: matchedTrigger.code,
+            deviceSerialNo: meter.deviceSerialNo,
+            roomId: meter.roomId,
+            actorMemberId: tenant.memberId,
+          });
+        }
+
+        actions.push({
+          deviceId: meter.id,
+          deviceSerialNo: meter.deviceSerialNo,
+          roomLabel,
+          trigger: matchedTrigger.code,
+          outcome: input.dryRun ? 'WOULD_POWER_OFF' : 'POWERED_OFF',
+          reason: matchedTrigger.msg,
+        });
+      }
+
+      return {
+        evaluatedAt: new Date().toISOString(),
+        currentHour,
+        inProtectionWindow,
+        protectionWindowLabel: `${startHour}:00–${endHour}:00`,
+        triggeredCount: actions.length,
+        executedCount: actions.filter((a) => a.outcome === 'POWERED_OFF').length,
+        skippedCount: actions.filter((a) => a.outcome === 'SKIPPED_NIGHT_PROTECTION').length,
+        actions,
+      };
+    });
+  }
+
+  async unbindDevice(companyId: string, deviceId: string) {
+    return this.prisma.withTenant(companyId, async (tx) => {
+      const existing = await tx.smartDevice.findUnique({ where: { id: deviceId } });
+      if (!existing) {
+        throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, 'Smart device not found');
+      }
+      await tx.smartDevice.delete({ where: { id: deviceId } });
+      return { id: deviceId, deviceSerialNo: existing.deviceSerialNo, unbound: true };
+    });
   }
 }

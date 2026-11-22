@@ -150,9 +150,21 @@ export class OperationsService {
         throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, 'Room not found');
       }
 
+      const gateConfig = await tx.businessRuleConfig.findUnique({
+        where: {
+          companyId_scopeType_scopeId_ruleDomain_ruleKey: {
+            companyId: tenant.companyId,
+            scopeType: 'COMPANY',
+            scopeId: tenant.companyId,
+            ruleDomain: 'AUDIT_GATE',
+            ruleKey: 'contract_gates',
+          },
+        },
+      });
+      const gatePayload = (gateConfig?.rulePayload || {}) as { repairPreAudit?: boolean };
       const prefix = input.kind === 'CLEANING' ? 'GD-BJ' : input.kind === 'PATROL' ? 'GD-XF' : 'GD-WX';
       const orderNo = `${prefix}-${Date.now().toString().slice(-6)}-${randomUUID().slice(0, 3).toUpperCase()}`;
-      const isWechat = input.source === 'WECHAT_TENANT';
+      const needPreAudit = input.source === 'WECHAT_TENANT' || Boolean(gatePayload.repairPreAudit);
 
       const created = await tx.repairWorkOrder.create({
         data: {
@@ -166,13 +178,34 @@ export class OperationsService {
           description: input.description,
           expectedVisitAt: input.expectedVisitAt ? new Date(input.expectedVisitAt) : null,
           directEnterRepair: input.directEnterRepair,
-          preAuditStatus: isWechat ? 'PENDING' : 'NOT_REQUIRED',
-          orderStatus: isWechat ? 'PRE_AUDIT_PENDING' : 'SUBMITTED',
+          preAuditStatus: needPreAudit ? 'PENDING' : 'NOT_REQUIRED',
+          orderStatus: needPreAudit ? 'PRE_AUDIT_PENDING' : 'SUBMITTED',
           responsibility: input.responsibility,
           collectCost: input.collectCost,
           partsCost: input.partsCost,
         },
       });
+
+      if (needPreAudit) {
+        await tx.approvalInstance.create({
+          data: {
+            companyId: tenant.companyId,
+            approvalNo: `SP-WXQ-${Date.now().toString().slice(-5)}-${randomUUID().slice(0, 3).toUpperCase()}`,
+            bizScene: 'REPAIR_PRE_AUDIT',
+            bizEntityType: 'RepairWorkOrder',
+            bizEntityId: created.id,
+            requiredAuthCode: 'approval:business:decide',
+            storeId: created.storeId,
+            applicantMemberId: tenant.memberId,
+            auditStatus: 'PENDING',
+            payloadSnapshot: {
+              orderNo: created.orderNo,
+              kind: created.kind,
+              description: created.description.slice(0, 120),
+            },
+          },
+        });
+      }
 
       await appendOutboxEvent(tx, tenant.companyId, 'RepairWorkOrder', created.id, 'workorder.created', {
         orderNo: created.orderNo,
@@ -248,6 +281,23 @@ export class OperationsService {
       }
 
       const updated = await tx.repairWorkOrder.update({ where: { id: orderId }, data });
+
+      if (
+        existing.kind === 'CLEANING' &&
+        (input.nextStatus === 'COMPLETED_WAIT_CONFIRM' || input.nextStatus === 'CLOSED_ARCHIVED')
+      ) {
+        const cleaned = await tx.room.updateMany({
+          where: { id: existing.roomId, isDirty: true },
+          data: { isDirty: false, version: { increment: 1 } },
+        });
+        if (cleaned.count > 0) {
+          await appendOutboxEvent(tx, tenant.companyId, 'Room', existing.roomId, 'room.cleaned_by_workorder', {
+            orderNo: updated.orderNo,
+            roomId: existing.roomId,
+          });
+        }
+      }
+
       return {
         id: updated.id,
         orderNo: updated.orderNo,
@@ -308,9 +358,50 @@ export class OperationsService {
         throw new DomainHttpException(HttpStatus.BAD_REQUEST, ERROR_CODES.VALIDATION_ERROR, 'Fee subject not configured');
       }
 
+      const addrSnapshot = `${order.room.housing.community.communityName} ${order.room.housing.doorNumber} ${order.room.roomNumber}`;
+      const gateConfig = await tx.businessRuleConfig.findUnique({
+        where: {
+          companyId_scopeType_scopeId_ruleDomain_ruleKey: {
+            companyId: tenant.companyId,
+            scopeType: 'COMPANY',
+            scopeId: tenant.companyId,
+            ruleDomain: 'AUDIT_GATE',
+            ruleKey: 'contract_gates',
+          },
+        },
+      });
+      const gatePayload = (gateConfig?.rulePayload || {}) as { repairCreditPost?: boolean };
+      if (gatePayload.repairCreditPost) {
+        await tx.repairWorkOrder.update({
+          where: { id: order.id },
+          data: { creditPostStatus: 'PENDING_POST', version: { increment: 1 } },
+        });
+        const approvalNo = `SP-GDZ-${Date.now().toString().slice(-5)}-${randomUUID().slice(0, 3).toUpperCase()}`;
+        const approval = await tx.approvalInstance.create({
+          data: {
+            companyId: tenant.companyId,
+            approvalNo,
+            bizScene: 'REPAIR_CREDIT_POST',
+            bizEntityType: 'RepairWorkOrder',
+            bizEntityId: order.id,
+            requiredAuthCode: 'approval:business:decide',
+            storeId: order.storeId,
+            applicantMemberId: tenant.memberId,
+            auditStatus: 'PENDING',
+            payloadSnapshot: {
+              orderNo: order.orderNo,
+              address: addrSnapshot,
+              billAmount,
+              direction,
+              responsibility: order.responsibility,
+            },
+          },
+        });
+        return { pendingApproval: true, approvalId: approval.id, approvalNo: approval.approvalNo, billAmount };
+      }
+
       const tDateStr = input.tradeDate || new Date().toISOString().slice(0, 10);
       const tDate = new Date(`${tDateStr}T00:00:00Z`);
-      const addrSnapshot = `${order.room.housing.community.communityName} ${order.room.housing.doorNumber} ${order.room.roomNumber}`;
       const billCode = `ZD-GD-${Date.now().toString().slice(-6)}-${randomUUID().slice(0, 3).toUpperCase()}`;
 
       const bill = await tx.financeBill.create({
@@ -541,6 +632,56 @@ export class OperationsService {
         where: { id },
         data: { resultCode, resultRemark: resultRemark ?? null },
       });
+    });
+  }
+
+  async issueViewingTempPassword(tenant: TenantContext, viewingId: string) {
+    return this.prisma.withTenant(tenant.companyId, async (tx) => {
+      const viewing = await tx.viewingAppointment.findUnique({ where: { id: viewingId } });
+      if (!viewing) {
+        throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, 'Viewing not found');
+      }
+      if (!viewing.allowDirectEnter) {
+        throw new DomainHttpException(
+          HttpStatus.CONFLICT,
+          ERROR_CODES.STATE_TRANSITION_INVALID,
+          '当前约看单未勾选「允许直接进门看房」，严禁下发无人值守临时密码',
+        );
+      }
+      const lock = await tx.smartDevice.findFirst({ where: { roomId: viewing.roomId, deviceType: 'SMART_LOCK' } });
+      if (!lock) {
+        throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, '该房间暂未绑定智能门锁设备');
+      }
+      const now = new Date();
+      const validEnd = new Date(now.getTime() + 2 * 3600_000);
+      const passcodePlain = String(Math.floor(100000 + Math.random() * 899999));
+      const pwd = await tx.lockPasswordAuth.create({
+        data: {
+          companyId: tenant.companyId,
+          deviceId: lock.id,
+          outPasswordId: `SEE-${randomUUID().slice(0, 6).toUpperCase()}`,
+          holderName: `预约看房-${viewing.visitorName}`,
+          authMode: 1,
+          passwordType: 3,
+          credentialEncrypted: encryptPii(passcodePlain),
+          status: 'ACTIVE',
+          autoFrozen: false,
+          validStartAt: now,
+          validEndAt: validEnd,
+        },
+      });
+      await appendOutboxEvent(tx, tenant.companyId, 'LockPasswordAuth', pwd.id, 'iot.viewing_temp_password_issued', {
+        viewingId: viewing.id,
+        roomId: viewing.roomId,
+        deviceId: lock.id,
+      });
+      return {
+        passwordId: pwd.id,
+        outPasswordId: pwd.outPasswordId,
+        passcodePlain,
+        deviceSerialNo: lock.deviceSerialNo,
+        validEndAt: validEnd.toISOString(),
+      };
     });
   }
 

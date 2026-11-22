@@ -28,10 +28,13 @@ export class FinanceService {
     id: string;
     billCode: string;
     contractId: string | null;
+    sourceType?: string;
     tradeDirection: string;
     counterpartyName: string;
     propertyAddressSnapshot: string | null;
     tradeDate: Date;
+    billPeriodStart?: Date | null;
+    billPeriodEnd?: Date | null;
     receivableAmount: { toString(): string };
     realAmount: { toString(): string };
     debtAmount: { toString(): string };
@@ -42,17 +45,28 @@ export class FinanceService {
     billTerm: string | null;
     isOverdue: boolean;
     overdueDays: number;
+    isBadDebt?: boolean;
+    badDebtRemark?: string | null;
+    isFrozen?: boolean;
+    evidencePictures?: Prisma.JsonValue;
   }) {
     return {
       id: b.id,
       billCode: b.billCode,
       contractId: b.contractId,
+      sourceType: b.sourceType ?? 'MANUAL_ENTRY',
       tradeDirection: b.tradeDirection,
       counterpartyName: b.counterpartyName,
       propertyAddressSnapshot: b.propertyAddressSnapshot,
       billTerm: b.billTerm,
       isOverdue: b.isOverdue,
       overdueDays: b.overdueDays,
+      isBadDebt: b.isBadDebt ?? false,
+      badDebtRemark: b.badDebtRemark ?? null,
+      isFrozen: b.isFrozen ?? false,
+      evidencePictures: Array.isArray(b.evidencePictures) ? b.evidencePictures : [],
+      billPeriodStart: b.billPeriodStart?.toISOString().slice(0, 10) ?? null,
+      billPeriodEnd: b.billPeriodEnd?.toISOString().slice(0, 10) ?? null,
       tradeDate: b.tradeDate.toISOString().slice(0, 10),
       receivableAmount: toMoneyStr(b.receivableAmount),
       realAmount: toMoneyStr(b.realAmount),
@@ -64,32 +78,74 @@ export class FinanceService {
     };
   }
 
-  private serializeFlow(f: {
-    id: string;
-    serialNumber: string;
-    outTradeNo: string | null;
-    tradeDirection: string;
-    paymentMethodCode: string;
-    natureCode: string;
-    tradeAmount: { toString(): string };
-    companyServiceFee: { toString(): string };
-    tenantServiceFee: { toString(): string };
-    payeeServiceFee: { toString(): string };
-    auditStatus: string;
-    reviewStatus: string;
-    cashierStatus: string;
-    finalAuditStatus: string;
-    ledgerStatus: string;
-    isReversed: boolean;
-    reversedFromFlowId: string | null;
-    reverseReason: string | null;
-    transactionAt: Date;
-    version: number;
-  }) {
+  private async getFinancePolicyInTx(tx: Prisma.TransactionClient, companyId: string) {
+    const configs = await tx.businessRuleConfig.findMany({
+      where: { companyId, scopeType: 'COMPANY', scopeId: companyId, ruleDomain: 'FINANCE_POLICY' },
+      orderBy: { updatedAt: 'desc' },
+    });
+    const merged: Record<string, unknown> = {};
+    for (const c of configs.reverse()) {
+      Object.assign(merged, (c.rulePayload || {}) as Record<string, unknown>);
+    }
+    return {
+      noUpdateMoney: Boolean(merged.noUpdateMoney ?? merged.forbidModifyReceivable ?? false),
+      directDeleteFinance:
+        merged.directDeleteFinance !== undefined
+          ? Boolean(merged.directDeleteFinance)
+          : merged.forbidDirectDeleteFlow !== undefined
+            ? !Boolean(merged.forbidDirectDeleteFlow)
+            : true,
+      pictureSet: Boolean(merged.pictureSet ?? false),
+    };
+  }
+
+  private serializeFlow(
+    f: {
+      id: string;
+      serialNumber: string;
+      outTradeNo: string | null;
+      storeId: string;
+      tradeDirection: string;
+      paymentMethodCode: string;
+      natureCode: string;
+      tradeAmount: { toString(): string };
+      companyServiceFee: { toString(): string };
+      tenantServiceFee: { toString(): string };
+      payeeServiceFee: { toString(): string };
+      auditStatus: string;
+      reviewStatus: string;
+      cashierStatus: string;
+      finalAuditStatus: string;
+      ledgerStatus: string;
+      isReversed: boolean;
+      reversedFromFlowId: string | null;
+      reverseReason: string | null;
+      transactionAt: Date;
+      version: number;
+      allocations?: Array<{
+        bill: { id: string; billCode: string; counterpartyName: string; propertyAddressSnapshot: string | null };
+      }>;
+    },
+  ) {
+    const linkedBillMap = new Map<
+      string,
+      { billId: string; billCode: string; counterpartyName: string; propertyAddressSnapshot: string | null }
+    >();
+    for (const a of f.allocations || []) {
+      if (a.bill && !linkedBillMap.has(a.bill.id)) {
+        linkedBillMap.set(a.bill.id, {
+          billId: a.bill.id,
+          billCode: a.bill.billCode,
+          counterpartyName: a.bill.counterpartyName,
+          propertyAddressSnapshot: a.bill.propertyAddressSnapshot,
+        });
+      }
+    }
     return {
       id: f.id,
       serialNumber: f.serialNumber,
       outTradeNo: f.outTradeNo,
+      storeId: f.storeId,
       tradeDirection: f.tradeDirection,
       paymentMethodCode: f.paymentMethodCode,
       natureCode: f.natureCode,
@@ -106,22 +162,65 @@ export class FinanceService {
       reversedFromFlowId: f.reversedFromFlowId,
       reverseReason: f.reverseReason,
       transactionAt: f.transactionAt.toISOString(),
+      linkedBills: Array.from(linkedBillMap.values()),
       version: f.version,
     };
   }
 
   async listBills(
     companyId: string,
-    filters: { tradeDirection?: string; billStatus?: string; storeId?: string; startDate?: string; endDate?: string },
+    filters: {
+      tradeDirection?: string;
+      billStatus?: string;
+      quickFilter?: string;
+      keyword?: string;
+      storeId?: string;
+      startDate?: string;
+      endDate?: string;
+    },
     page = 1,
     pageSize = 20,
   ) {
     return this.prisma.withTenant(companyId, async (tx) => {
+      const quickWhere: Prisma.FinanceBillWhereInput = {};
+      if (filters.quickFilter === 'UNSETTLED') {
+        quickWhere.billStatus = { in: ['PENDING', 'PARTIAL', 'OVERDUE'] };
+      } else if (filters.quickFilter === 'PENDING_RECV') {
+        quickWhere.tradeDirection = 'RECEIVABLE';
+        quickWhere.billStatus = { in: ['PENDING', 'PARTIAL', 'OVERDUE'] };
+      } else if (filters.quickFilter === 'PENDING_PAY') {
+        quickWhere.tradeDirection = 'PAYABLE';
+        quickWhere.billStatus = { in: ['PENDING', 'PARTIAL', 'OVERDUE'] };
+      } else if (filters.quickFilter === 'PAID_RECV') {
+        quickWhere.tradeDirection = 'RECEIVABLE';
+        quickWhere.billStatus = 'SETTLED';
+      } else if (filters.quickFilter === 'PAID_PAY') {
+        quickWhere.tradeDirection = 'PAYABLE';
+        quickWhere.billStatus = 'SETTLED';
+      } else if (filters.quickFilter === 'OVERDUE') {
+        quickWhere.OR = [{ billStatus: 'OVERDUE' }, { isOverdue: true }];
+      }
+
       const where: Prisma.FinanceBillWhereInput = {
         deletedAt: null,
+        ...quickWhere,
         ...(filters.tradeDirection ? { tradeDirection: filters.tradeDirection as Prisma.EnumTradeDirectionFilter } : {}),
         ...(filters.billStatus ? { billStatus: filters.billStatus as Prisma.EnumBillStatusFilter } : {}),
         ...(filters.storeId ? { storeId: filters.storeId } : {}),
+        ...(filters.keyword
+          ? {
+              AND: [
+                {
+                  OR: [
+                    { billCode: { contains: filters.keyword, mode: 'insensitive' } },
+                    { counterpartyName: { contains: filters.keyword, mode: 'insensitive' } },
+                    { propertyAddressSnapshot: { contains: filters.keyword, mode: 'insensitive' } },
+                    { houseCodeSnapshot: { contains: filters.keyword, mode: 'insensitive' } },
+                  ],
+                },
+              ],
+            }
+          : {}),
         ...(filters.startDate || filters.endDate
           ? {
               tradeDate: {
@@ -330,6 +429,15 @@ export class FinanceService {
         throw new DomainHttpException(HttpStatus.CONFLICT, ERROR_CODES.STATE_TRANSITION_INVALID, `Cannot settle bill in status ${bill.billStatus}`);
       }
 
+      const policy = await this.getFinancePolicyInTx(tx, tenant.companyId);
+      if (policy.pictureSet && input.evidencePictureUrls.length === 0) {
+        throw new DomainHttpException(
+          HttpStatus.BAD_REQUEST,
+          ERROR_CODES.VALIDATION_ERROR,
+          '企业财务风控规则已开启「记账/平账必填凭证图片」，请至少提供 1 张凭证 URL',
+        );
+      }
+
       const payAmt = toDecimal(input.tradeAmount);
       const currentDebt = toDecimal(bill.debtAmount);
       if (payAmt.lte(0) || payAmt.gt(currentDebt)) {
@@ -500,6 +608,13 @@ export class FinanceService {
       const [items, total] = await Promise.all([
         tx.financeFlowRecord.findMany({
           where,
+          include: {
+            allocations: {
+              include: {
+                bill: { select: { id: true, billCode: true, counterpartyName: true, propertyAddressSnapshot: true } },
+              },
+            },
+          },
           orderBy: { transactionAt: 'desc' },
           skip: (page - 1) * pageSize,
           take: pageSize,
@@ -507,6 +622,185 @@ export class FinanceService {
         tx.financeFlowRecord.count({ where }),
       ]);
       return { items: items.map((f) => this.serializeFlow(f)), total };
+    });
+  }
+
+  async updateBill(
+    tenant: TenantContext,
+    billId: string,
+    input: {
+      tradeDate?: string;
+      receivableAmount?: string;
+      remark?: string;
+      isBadDebt?: boolean;
+      badDebtRemark?: string | null;
+      isFrozen?: boolean;
+      version: number;
+    },
+  ) {
+    return this.prisma.withTenant(tenant.companyId, async (tx) => {
+      const bill = await tx.financeBill.findFirst({
+        where: { id: billId, deletedAt: null },
+        include: { items: { orderBy: { createdAt: 'asc' } } },
+      });
+      if (!bill) {
+        throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, 'Finance bill not found');
+      }
+      if (bill.version !== input.version) {
+        throw new DomainHttpException(HttpStatus.CONFLICT, ERROR_CODES.VERSION_CONFLICT, 'Bill version mismatch');
+      }
+
+      const oldRecv = toMoneyStr(bill.receivableAmount);
+      const amountChanged = input.receivableAmount !== undefined && input.receivableAmount !== oldRecv;
+      if (amountChanged) {
+        if (bill.billStatus === 'SETTLED' || bill.billStatus === 'CANCELLED') {
+          throw new DomainHttpException(HttpStatus.CONFLICT, ERROR_CODES.STATE_TRANSITION_INVALID, '已结清或已作废账单不可改价');
+        }
+        const policy = await this.getFinancePolicyInTx(tx, tenant.companyId);
+        if (policy.noUpdateMoney) {
+          throw new DomainHttpException(
+            HttpStatus.CONFLICT,
+            ERROR_CODES.CONFLICT,
+            '企业财务风控规则已开启「禁止修改应收金额 (noUpdateMoney)」',
+          );
+        }
+      }
+
+      const nextRecv = amountChanged ? input.receivableAmount! : oldRecv;
+      const realDec = toDecimal(bill.realAmount);
+      const nextRecvDec = toDecimal(nextRecv);
+      const nextDebtDec = nextRecvDec.minus(realDec);
+      const safeDebt = nextDebtDec.isNegative() ? toDecimal('0.00') : nextDebtDec;
+      const nextStatus = input.isBadDebt
+        ? 'BAD_DEBT'
+        : safeDebt.isZero()
+          ? 'SETTLED'
+          : realDec.greaterThan(0)
+            ? 'PARTIAL'
+            : bill.billStatus;
+
+      if (amountChanged && bill.items.length > 0) {
+        const delta = nextRecvDec.minus(oldRecv);
+        const firstItem = bill.items[0];
+        const nextItemAmt = toDecimal(firstItem.amount).plus(delta);
+        await tx.financeBillItem.update({
+          where: { id: firstItem.id },
+          data: {
+            amount: toMoneyStr(nextItemAmt.isNegative() ? '0.00' : nextItemAmt),
+            ...(input.remark ? { remark: input.remark } : {}),
+          },
+        });
+      }
+
+      const updated = await tx.financeBill.update({
+        where: { id: bill.id },
+        data: {
+          ...(input.tradeDate ? { tradeDate: new Date(`${input.tradeDate}T00:00:00Z`) } : {}),
+          ...(amountChanged ? { receivableAmount: nextRecv, debtAmount: toMoneyStr(safeDebt), billStatus: nextStatus } : {}),
+          ...(input.isBadDebt !== undefined
+            ? { isBadDebt: input.isBadDebt, ...(input.isBadDebt ? { billStatus: 'BAD_DEBT' } : {}) }
+            : {}),
+          ...(input.badDebtRemark !== undefined ? { badDebtRemark: input.badDebtRemark } : {}),
+          ...(input.isFrozen !== undefined ? { isFrozen: input.isFrozen } : {}),
+          version: { increment: 1 },
+        },
+      });
+
+      await appendAuditLog(tx, {
+        companyId: tenant.companyId,
+        entityType: 'FinanceBill',
+        entityId: bill.id,
+        actionCode: amountChanged ? 'BILL_AMOUNT_MODIFIED' : 'BILL_UPDATED',
+        actorMemberId: tenant.memberId,
+        requestId: tenant.requestId,
+        deltaAmount: amountChanged ? toMoneyStr(nextRecvDec.minus(oldRecv)) : undefined,
+        beforeState: { receivableAmount: oldRecv, billStatus: bill.billStatus },
+        afterState: { receivableAmount: nextRecv, billStatus: updated.billStatus, remark: input.remark ?? null },
+      });
+
+      if (amountChanged) {
+        const alertRecipient = await tx.companyMember.findFirst({
+          where: { employmentStatus: 'ACTIVE', position: { isSuperManager: true } },
+        });
+        await tx.auditTodoAlert.create({
+          data: {
+            companyId: tenant.companyId,
+            alertType: 'BILL_AMOUNT_MODIFIED',
+            severity: 'CRITICAL',
+            entityType: 'FinanceBill',
+            entityId: bill.id,
+            summaryText: `账单 ${bill.billCode} (${bill.counterpartyName}) 应收金额由 ¥${oldRecv} 修改为 ¥${nextRecv}${input.remark ? `，备注：${input.remark}` : ''}`,
+            amountInvolved: nextRecv,
+            targetMemberId: alertRecipient?.id ?? tenant.memberId,
+            isAcknowledged: false,
+          },
+        });
+      }
+
+      return this.serializeBill(updated);
+    });
+  }
+
+  async deleteBill(tenant: TenantContext, billId: string, input: { reason: string; version: number }) {
+    return this.prisma.withTenant(tenant.companyId, async (tx) => {
+      const bill = await tx.financeBill.findFirst({ where: { id: billId, deletedAt: null } });
+      if (!bill) {
+        throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, 'Finance bill not found');
+      }
+      if (bill.version !== input.version) {
+        throw new DomainHttpException(HttpStatus.CONFLICT, ERROR_CODES.VERSION_CONFLICT, 'Bill version mismatch');
+      }
+      if (toDecimal(bill.realAmount).greaterThan(0)) {
+        throw new DomainHttpException(
+          HttpStatus.CONFLICT,
+          ERROR_CODES.STATE_TRANSITION_INVALID,
+          '已产生实收付流水的账单须先执行流水红冲再删除',
+        );
+      }
+
+      const policy = await this.getFinancePolicyInTx(tx, tenant.companyId);
+      if (!policy.directDeleteFinance) {
+        throw new DomainHttpException(
+          HttpStatus.CONFLICT,
+          ERROR_CODES.CONFLICT,
+          '企业财务风控规则已关闭「允许直接删除账单」权限',
+        );
+      }
+
+      await tx.financeBill.update({
+        where: { id: bill.id },
+        data: { deletedAt: new Date(), billStatus: 'CANCELLED', version: { increment: 1 } },
+      });
+
+      await appendAuditLog(tx, {
+        companyId: tenant.companyId,
+        entityType: 'FinanceBill',
+        entityId: bill.id,
+        actionCode: 'BILL_DELETED',
+        actorMemberId: tenant.memberId,
+        requestId: tenant.requestId,
+        deltaAmount: `-${toMoneyStr(bill.receivableAmount)}`,
+        afterState: { reason: input.reason },
+      });
+
+      const alertRecipient = await tx.companyMember.findFirst({
+        where: { employmentStatus: 'ACTIVE', position: { isSuperManager: true } },
+      });
+      await tx.auditTodoAlert.create({
+        data: {
+          companyId: tenant.companyId,
+          alertType: 'BILL_DELETED',
+          severity: 'CRITICAL',
+          entityType: 'FinanceBill',
+          entityId: bill.id,
+          summaryText: `高敏操作：账单 ${bill.billCode} (${bill.counterpartyName} ¥${toMoneyStr(bill.receivableAmount)}) 已被删除作废，原因：${input.reason}`,
+          amountInvolved: bill.receivableAmount,
+          targetMemberId: alertRecipient?.id ?? tenant.memberId,
+          isAcknowledged: false,
+        },
+      });
+
+      return { id: bill.id, billCode: bill.billCode, deleted: true };
     });
   }
 
@@ -977,6 +1271,36 @@ export class FinanceService {
         buyerTaxNo: inv.buyerTaxNo,
         invoiceAmount: toMoneyStr(inv.invoiceAmount),
         invoiceStatus: inv.invoiceStatus,
+      };
+    });
+  }
+
+  async updateInvoiceStatus(
+    companyId: string,
+    invoiceId: string,
+    input: { invoiceStatus: 'ISSUED' | 'RED_OFFSET' | 'CANCELLED'; invoiceNo?: string },
+  ) {
+    return this.prisma.withTenant(companyId, async (tx) => {
+      const existing = await tx.invoiceRecord.findUnique({ where: { id: invoiceId } });
+      if (!existing) {
+        throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, 'Invoice not found');
+      }
+      const nextNo =
+        input.invoiceStatus === 'ISSUED'
+          ? input.invoiceNo || existing.invoiceNo || `FP-${Date.now().toString().slice(-8)}`
+          : existing.invoiceNo;
+      const updated = await tx.invoiceRecord.update({
+        where: { id: invoiceId },
+        data: {
+          invoiceStatus: input.invoiceStatus,
+          invoiceNo: nextNo,
+          ...(input.invoiceStatus === 'ISSUED' ? { issuedAt: new Date() } : {}),
+        },
+      });
+      return {
+        id: updated.id,
+        invoiceNo: updated.invoiceNo,
+        invoiceStatus: updated.invoiceStatus,
       };
     });
   }

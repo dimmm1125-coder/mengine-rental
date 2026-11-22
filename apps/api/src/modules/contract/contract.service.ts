@@ -13,11 +13,14 @@ import {
   maskPhone,
   toDecimal,
   toMoneyStr,
+  type CheckoutAdjustmentItem,
+  type RentStagePreview,
 } from '@mengine/domain-rules';
 import { DomainHttpException } from '../../common/http-envelope';
 import { appendAuditLog, appendOutboxEvent } from '../../common/outbox.service';
 import type { TenantContext } from '../../common/tenant.context';
 import { TenantPrismaService } from '../../common/tenant-prisma.service';
+import { computeAccruedUnpaidBills, finalizeCheckoutInTx } from './checkout-finalizer';
 
 @Injectable()
 export class ContractService {
@@ -175,6 +178,159 @@ export class ContractService {
     });
   }
 
+  private async generateScheduleBillsInTx(
+    tx: Prisma.TransactionClient,
+    params: {
+      companyId: string;
+      actorMemberId: string;
+      contractId: string;
+      rentType: 'TENANT_RECEIVABLE' | 'LANDLORD_PAYABLE';
+      storeId: string;
+      housingId: string;
+      roomId: string | null;
+      houseCodeSnapshot: string;
+      addressSnapshot: string;
+      counterpartyName: string;
+      stages: RentStagePreview[];
+      depositAmount: string;
+      otherFees?: Array<{ feeSubjectId: string; amount: string; remark?: string }>;
+      earnestDeduction?: string;
+      couponAmount?: string;
+      generateAllStageBills?: boolean;
+    },
+  ) {
+    const rentSubj = await tx.feeSubject.findFirst({
+      where:
+        params.rentType === 'TENANT_RECEIVABLE'
+          ? { groupCode: '121', subjectCode: 'rent' }
+          : { groupCode: '102', subjectCode: 'landlord_rent' },
+    });
+    if (!rentSubj) return;
+
+    const depositSubj = await tx.feeSubject.findFirst({
+      where: { groupCode: '121', subjectCode: 'deposit' },
+    });
+
+    const otherFeeIds = Array.from(new Set((params.otherFees || []).map((f) => f.feeSubjectId)));
+    const otherSubjs = otherFeeIds.length > 0 ? await tx.feeSubject.findMany({ where: { id: { in: otherFeeIds } } }) : [];
+    const otherSubjMap = new Map(otherSubjs.map((s) => [s.id, s]));
+
+    const tradeDir = params.rentType === 'TENANT_RECEIVABLE' ? 'RECEIVABLE' : 'PAYABLE';
+    const bearingParty = params.rentType === 'TENANT_RECEIVABLE' ? 'TENANT' : 'COMPANY';
+    const countToCreate = params.generateAllStageBills === false ? Math.min(1, params.stages.length) : params.stages.length;
+
+    for (let idx = 0; idx < countToCreate; idx++) {
+      const stage = params.stages[idx];
+      const isFirst = idx === 0;
+      const stageRentDec = toDecimal(stage.stageAmount);
+      const earnestDec = isFirst && params.earnestDeduction ? toDecimal(params.earnestDeduction) : toDecimal(0);
+      const couponDec = isFirst && params.couponAmount ? toDecimal(params.couponAmount) : toDecimal(0);
+
+      const appliedEarnest = earnestDec.gt(stageRentDec) ? stageRentDec : earnestDec;
+      const afterEarnest = stageRentDec.minus(appliedEarnest);
+      const appliedCoupon = couponDec.gt(afterEarnest) ? afterEarnest : couponDec;
+      const netRentDec = afterEarnest.minus(appliedCoupon);
+
+      const includeDeposit = isFirst && toDecimal(params.depositAmount).greaterThan(0) && depositSubj;
+      let stageBillTotal = includeDeposit ? addMoney(toMoneyStr(netRentDec), params.depositAmount) : toMoneyStr(netRentDec);
+
+      const stageOtherFees = isFirst ? params.otherFees || [] : [];
+      for (const f of stageOtherFees) {
+        if (otherSubjMap.has(f.feeSubjectId) && toDecimal(f.amount).greaterThan(0)) {
+          stageBillTotal = addMoney(stageBillTotal, f.amount);
+        }
+      }
+
+      const billCode = `ZD-${Date.now().toString().slice(-7)}-${randomUUID().slice(0, 4).toUpperCase()}`;
+      const bill = await tx.financeBill.create({
+        data: {
+          companyId: params.companyId,
+          billCode,
+          storeId: params.storeId,
+          housingId: params.housingId,
+          roomId: params.roomId,
+          contractId: params.contractId,
+          sourceType: 'CONTRACT_CYCLE',
+          tradeDirection: tradeDir,
+          counterpartyType: params.rentType === 'TENANT_RECEIVABLE' ? 'TENANT' : 'LANDLORD',
+          counterpartyName: params.counterpartyName,
+          propertyAddressSnapshot: params.addressSnapshot,
+          houseCodeSnapshot: params.houseCodeSnapshot,
+          billTerm: `${stage.payCount}/${params.stages.length}期`,
+          billPeriodStart: new Date(`${stage.startDate}T00:00:00Z`),
+          billPeriodEnd: new Date(`${stage.endDate}T00:00:00Z`),
+          tradeDate: new Date(`${stage.dueDate}T00:00:00Z`),
+          receivableAmount: stageBillTotal,
+          realAmount: '0.00',
+          debtAmount: stageBillTotal,
+          billStatus: 'PENDING',
+          salesmanMemberId: params.actorMemberId,
+        },
+      });
+
+      await tx.contractRentStage.updateMany({
+        where: { contractId: params.contractId, payCount: stage.payCount },
+        data: { generatedBillId: bill.id },
+      });
+
+      await tx.financeBillItem.create({
+        data: {
+          companyId: params.companyId,
+          billId: bill.id,
+          billItemCode: `ZDMX-${randomUUID().slice(0, 8).toUpperCase()}`,
+          feeSubjectId: rentSubj.id,
+          level1Code: rentSubj.groupCode,
+          level2Code: rentSubj.subjectCode,
+          tradeDirection: tradeDir,
+          itemTradeDate: new Date(`${stage.dueDate}T00:00:00Z`),
+          periodStart: new Date(`${stage.startDate}T00:00:00Z`),
+          periodEnd: new Date(`${stage.endDate}T00:00:00Z`),
+          amount: toMoneyStr(netRentDec),
+          earnestMoney: toMoneyStr(appliedEarnest),
+          couponMoney: toMoneyStr(appliedCoupon),
+          costBearingParty: bearingParty,
+        },
+      });
+
+      if (includeDeposit && depositSubj) {
+        await tx.financeBillItem.create({
+          data: {
+            companyId: params.companyId,
+            billId: bill.id,
+            billItemCode: `ZDMX-${randomUUID().slice(0, 8).toUpperCase()}`,
+            feeSubjectId: depositSubj.id,
+            level1Code: depositSubj.groupCode,
+            level2Code: depositSubj.subjectCode,
+            tradeDirection: tradeDir,
+            itemTradeDate: new Date(`${stage.dueDate}T00:00:00Z`),
+            amount: params.depositAmount,
+            costBearingParty: bearingParty,
+          },
+        });
+      }
+
+      for (const f of stageOtherFees) {
+        const subj = otherSubjMap.get(f.feeSubjectId);
+        if (!subj || !toDecimal(f.amount).greaterThan(0)) continue;
+        await tx.financeBillItem.create({
+          data: {
+            companyId: params.companyId,
+            billId: bill.id,
+            billItemCode: `ZDMX-${randomUUID().slice(0, 8).toUpperCase()}`,
+            feeSubjectId: subj.id,
+            level1Code: subj.groupCode,
+            level2Code: subj.subjectCode,
+            tradeDirection: tradeDir,
+            itemTradeDate: new Date(`${stage.dueDate}T00:00:00Z`),
+            amount: f.amount,
+            costBearingParty: bearingParty,
+            remark: f.remark ?? subj.subjectName,
+          },
+        });
+      }
+    }
+  }
+
   async createContract(
     tenant: TenantContext,
     input: {
@@ -202,6 +358,10 @@ export class ContractService {
         freeRentDays: number;
         stageAmount: string;
       }>;
+      otherFees?: Array<{ feeSubjectId: string; amount: string; remark?: string }>;
+      applyEarnestDeduction?: boolean;
+      couponAmount?: string;
+      generateAllStageBills?: boolean;
     },
   ) {
     const createdId = await this.prisma.withTenant(tenant.companyId, async (tx) => {
@@ -214,6 +374,7 @@ export class ContractService {
       }
 
       let roomNumberSnapshot: string | null = null;
+      let earnestDeduction = '0.00';
       if (input.rentType === 'TENANT_RECEIVABLE') {
         const pHash = hmacBlindIndex(input.counterpartyPhone);
         const idHash = input.counterpartyIdNumber ? hmacBlindIndex(input.counterpartyIdNumber) : null;
@@ -250,6 +411,22 @@ export class ContractService {
           throw new DomainHttpException(HttpStatus.CONFLICT, ERROR_CODES.CONFLICT, 'Room already holds an active tenant contract');
         }
         roomNumberSnapshot = room.roomNumber;
+
+        if (input.applyEarnestDeduction !== false && room.leaseState === 'RESERVED') {
+          const earnestBills = await tx.financeBill.findMany({
+            where: {
+              roomId: room.id,
+              deletedAt: null,
+              sourceType: 'DEPOSIT_EARNEST',
+              tradeDirection: 'RECEIVABLE',
+              billStatus: { in: ['SETTLED', 'PARTIAL', 'PENDING'] },
+            },
+            select: { receivableAmount: true },
+          });
+          for (const eb of earnestBills) {
+            earnestDeduction = addMoney(earnestDeduction, eb.receivableAmount);
+          }
+        }
       }
 
       // Inspect AUDIT_GATE rule
@@ -301,6 +478,7 @@ export class ContractService {
           depositMoney: input.depositMoney,
           paymentMethodCode: input.paymentMethodCode,
           freeRentDays: input.freeRentDays,
+          otherExpensesSnapshot: (input.otherFees || []) as Prisma.InputJsonValue,
           salesmanMemberId: tenant.memberId,
           housekeeperMemberId: tenant.memberId,
         },
@@ -332,83 +510,25 @@ export class ContractService {
         });
       }
 
-      // Generate initial Stage-1 FinanceBill (plus deposit for tenant contract)
-      const rentSubj = await tx.feeSubject.findFirst({
-        where:
-          input.rentType === 'TENANT_RECEIVABLE'
-            ? { groupCode: '121', subjectCode: 'rent' }
-            : { groupCode: '102', subjectCode: 'landlord_rent' },
+      const addressSnapshot = `${housing.community.communityName} ${housing.doorNumber}${roomNumberSnapshot ? `-${roomNumberSnapshot}` : ''}`;
+      await this.generateScheduleBillsInTx(tx, {
+        companyId: tenant.companyId,
+        actorMemberId: tenant.memberId,
+        contractId: contract.id,
+        rentType: input.rentType,
+        storeId: housing.storeId,
+        housingId: housing.id,
+        roomId: input.roomId ?? null,
+        houseCodeSnapshot: housing.houseCode,
+        addressSnapshot,
+        counterpartyName: input.counterpartyName,
+        stages,
+        depositAmount: input.depositMoney,
+        otherFees: input.otherFees,
+        earnestDeduction,
+        couponAmount: input.couponAmount,
+        generateAllStageBills: input.generateAllStageBills,
       });
-      const depositSubj = await tx.feeSubject.findFirst({
-        where: { groupCode: '121', subjectCode: 'deposit' },
-      });
-
-      const firstStageAmount = stages[0]?.stageAmount ?? input.rentPrice;
-      const includeDeposit = toDecimal(input.depositMoney).greaterThan(0) && depositSubj;
-      const totalReceivable = includeDeposit
-        ? addMoney(firstStageAmount, input.depositMoney)
-        : firstStageAmount;
-
-      if (rentSubj) {
-        const billCode = `ZD-${Date.now().toString().slice(-8)}-${randomUUID().slice(0, 4).toUpperCase()}`;
-        const tradeDir = input.rentType === 'TENANT_RECEIVABLE' ? 'RECEIVABLE' : 'PAYABLE';
-        const bill = await tx.financeBill.create({
-          data: {
-            companyId: tenant.companyId,
-            billCode,
-            storeId: housing.storeId,
-            housingId: housing.id,
-            roomId: input.roomId ?? null,
-            contractId: contract.id,
-            sourceType: 'CONTRACT_CYCLE',
-            tradeDirection: tradeDir,
-            counterpartyType: input.rentType === 'TENANT_RECEIVABLE' ? 'TENANT' : 'LANDLORD',
-            counterpartyName: input.counterpartyName,
-            propertyAddressSnapshot: `${housing.community.communityName} ${housing.doorNumber}${roomNumberSnapshot ? `-${roomNumberSnapshot}` : ''}`,
-            houseCodeSnapshot: housing.houseCode,
-            billTerm: `1/${stages.length}期`,
-            tradeDate: new Date(`${stages[0]?.dueDate ?? input.contractStart}T00:00:00Z`),
-            receivableAmount: totalReceivable,
-            realAmount: '0.00',
-            debtAmount: totalReceivable,
-            billStatus: 'PENDING',
-            salesmanMemberId: tenant.memberId,
-            butlerMemberId: tenant.memberId,
-          },
-        });
-
-        await tx.financeBillItem.create({
-          data: {
-            companyId: tenant.companyId,
-            billId: bill.id,
-            billItemCode: `ZDMX-${randomUUID().slice(0, 8).toUpperCase()}`,
-            feeSubjectId: rentSubj.id,
-            level1Code: rentSubj.groupCode,
-            level2Code: rentSubj.subjectCode,
-            tradeDirection: tradeDir,
-            itemTradeDate: new Date(`${stages[0]?.dueDate ?? input.contractStart}T00:00:00Z`),
-            amount: firstStageAmount,
-            costBearingParty: input.rentType === 'TENANT_RECEIVABLE' ? 'TENANT' : 'COMPANY',
-          },
-        });
-
-        if (includeDeposit && depositSubj) {
-          await tx.financeBillItem.create({
-            data: {
-              companyId: tenant.companyId,
-              billId: bill.id,
-              billItemCode: `ZDMX-${randomUUID().slice(0, 8).toUpperCase()}`,
-              feeSubjectId: depositSubj.id,
-              level1Code: depositSubj.groupCode,
-              level2Code: depositSubj.subjectCode,
-              tradeDirection: tradeDir,
-              itemTradeDate: new Date(`${input.contractStart}T00:00:00Z`),
-              amount: input.depositMoney,
-              costBearingParty: input.rentType === 'TENANT_RECEIVABLE' ? 'TENANT' : 'COMPANY',
-            },
-          });
-        }
-      }
 
       if (requireBeforeAudit) {
         await tx.approvalInstance.create({
@@ -427,6 +547,7 @@ export class ContractService {
               counterpartyName: input.counterpartyName,
               rentPrice: input.rentPrice,
               depositMoney: input.depositMoney,
+              earnestDeducted: earnestDeduction,
             },
           },
         });
@@ -436,12 +557,66 @@ export class ContractService {
         contractNo,
         rentType: input.rentType,
         requireBeforeAudit,
+        stageBillCount: stages.length,
       });
 
       return contract.id;
     });
 
     return this.getContractDetail(tenant, createdId);
+  }
+
+  private async autoProvisionRoomIotOnSign(
+    tx: Prisma.TransactionClient,
+    companyId: string,
+    contract: { id: string; roomId: string | null; counterpartyNameSnapshot: string; contractStart: Date; contractEnd: Date },
+  ) {
+    if (!contract.roomId) return;
+    const locks = await tx.smartDevice.findMany({
+      where: { roomId: contract.roomId, deviceType: 'SMART_LOCK', autoAuthorizeFlag: true },
+    });
+    for (const lock of locks) {
+      const code = String(Math.floor(100000 + Math.random() * 899999));
+      const pwd = await tx.lockPasswordAuth.create({
+        data: {
+          companyId,
+          deviceId: lock.id,
+          outPasswordId: `AUTO-${randomUUID().slice(0, 6).toUpperCase()}`,
+          holderName: contract.counterpartyNameSnapshot,
+          authMode: 1,
+          passwordType: 1,
+          credentialEncrypted: encryptPii(code),
+          status: 'ACTIVE',
+          autoFrozen: false,
+          contractId: contract.id,
+          validStartAt: contract.contractStart,
+          validEndAt: contract.contractEnd,
+        },
+      });
+      await appendOutboxEvent(tx, companyId, 'LockPasswordAuth', pwd.id, 'iot.lock_password_auto_issued', {
+        deviceId: lock.id,
+        roomId: contract.roomId,
+        contractId: contract.id,
+      });
+    }
+
+    const elecRule = await tx.utilityRuleConfig.findFirst({
+      where: {
+        utilityType: 'ELECTRICITY_METER',
+        OR: [{ scopeType: 'ROOM', scopeId: contract.roomId }, { scopeType: 'COMPANY', scopeId: companyId }],
+      },
+      orderBy: { scopeType: 'desc' },
+    });
+    if (elecRule?.leaseStartClear) {
+      await tx.smartDevice.updateMany({
+        where: { roomId: contract.roomId, deviceType: 'ELECTRICITY_METER' },
+        data: { unpaidQuantity: '0.0000' },
+      });
+      await appendOutboxEvent(tx, companyId, 'Room', contract.roomId, 'iot.meter_lease_start_cleared', {
+        contractId: contract.id,
+        roomId: contract.roomId,
+      });
+    }
   }
 
   async signContract(
@@ -515,6 +690,7 @@ export class ContractService {
             version: { increment: 1 },
           },
         });
+        await this.autoProvisionRoomIotOnSign(tx, tenant.companyId, c);
       }
 
       if (requireAfterAudit) {
@@ -551,7 +727,14 @@ export class ContractService {
   async renewContract(
     tenant: TenantContext,
     contractId: string,
-    input: { newContractEnd: string; newRentPrice: string; version: number },
+    input: {
+      newContractEnd: string;
+      newRentPrice: string;
+      newDepositMoney?: string;
+      paymentMethodCode?: string;
+      freeRentDays?: number;
+      version: number;
+    },
   ) {
     const renewedId = await this.prisma.withTenant(tenant.companyId, async (tx) => {
       const parent = await tx.contractTreaty.findFirst({ where: { id: contractId, deletedAt: null } });
@@ -568,7 +751,27 @@ export class ContractService {
         throw new DomainHttpException(HttpStatus.BAD_REQUEST, ERROR_CODES.VALIDATION_ERROR, 'newContractEnd must follow existing contractEnd');
       }
 
-      // Close/flag parent as renewed and settled so partial unique index remains satisfied cleanly
+      const nextStartStr = nextStart.toISOString().slice(0, 10);
+      const paymentMethod = input.paymentMethodCode || parent.paymentMethodCode || 'monthly';
+      const newDeposit = input.newDepositMoney ?? toMoneyStr(parent.depositMoney);
+      const depositDiff = toDecimal(newDeposit).minus(parent.depositMoney);
+      const extraDepositToBill = depositDiff.gt(0) ? toMoneyStr(depositDiff) : '0.00';
+
+      const gateConfig = await tx.businessRuleConfig.findUnique({
+        where: {
+          companyId_scopeType_scopeId_ruleDomain_ruleKey: {
+            companyId: tenant.companyId,
+            scopeType: 'COMPANY',
+            scopeId: tenant.companyId,
+            ruleDomain: 'AUDIT_GATE',
+            ruleKey: 'contract_gates',
+          },
+        },
+      });
+      const gatePayload = (gateConfig?.rulePayload || {}) as { tenantsBefore?: boolean; housingBefore?: boolean };
+      const requireBeforeAudit =
+        parent.rentType === 'TENANT_RECEIVABLE' ? Boolean(gatePayload.tenantsBefore) : Boolean(gatePayload.housingBefore);
+
       await tx.contractTreaty.update({
         where: { id: parent.id },
         data: { isRenewed: true, contractStatus: 'SETTLED_CLOSED', version: { increment: 1 } },
@@ -586,10 +789,10 @@ export class ContractService {
           storeId: parent.storeId,
           housingId: parent.housingId,
           roomId: parent.roomId,
-          signStatus: 'SIGNED',
-          contractStatus: 'ACTIVE',
-          signedAt: new Date(),
-          beforeAuditStatus: 'NOT_REQUIRED',
+          signStatus: requireBeforeAudit ? 'PENDING_SIGN' : 'SIGNED',
+          contractStatus: requireBeforeAudit ? 'PENDING_BEFORE_AUDIT' : 'ACTIVE',
+          signedAt: requireBeforeAudit ? null : new Date(),
+          beforeAuditStatus: requireBeforeAudit ? 'PENDING' : 'NOT_REQUIRED',
           afterAuditStatus: 'NOT_REQUIRED',
           propertyAddressSnapshot: parent.propertyAddressSnapshot,
           houseCodeSnapshot: parent.houseCodeSnapshot,
@@ -601,12 +804,50 @@ export class ContractService {
           contractStart: nextStart,
           contractEnd: nextEnd,
           rentPrice: input.newRentPrice,
-          depositMoney: parent.depositMoney,
-          paymentMethodCode: parent.paymentMethodCode,
+          depositMoney: newDeposit,
+          paymentMethodCode: paymentMethod,
+          freeRentDays: input.freeRentDays ?? 0,
           renewedFromContractId: parent.id,
           salesmanMemberId: tenant.memberId,
           housekeeperMemberId: tenant.memberId,
         },
+      });
+
+      const stages = generateContractRentStages({
+        contractStart: nextStartStr,
+        contractEnd: input.newContractEnd,
+        rentPrice: input.newRentPrice,
+        paymentMethodCode: paymentMethod,
+        freeRentDays: input.freeRentDays ?? 0,
+      });
+      for (const s of stages) {
+        await tx.contractRentStage.create({
+          data: {
+            companyId: tenant.companyId,
+            contractId: renewed.id,
+            payCount: s.payCount,
+            startDate: new Date(`${s.startDate}T00:00:00Z`),
+            endDate: new Date(`${s.endDate}T00:00:00Z`),
+            dueDate: new Date(`${s.dueDate}T00:00:00Z`),
+            freeRentDays: s.freeRentDays,
+            stageAmount: s.stageAmount,
+          },
+        });
+      }
+
+      await this.generateScheduleBillsInTx(tx, {
+        companyId: tenant.companyId,
+        actorMemberId: tenant.memberId,
+        contractId: renewed.id,
+        rentType: renewed.rentType,
+        storeId: renewed.storeId,
+        housingId: renewed.housingId,
+        roomId: renewed.roomId,
+        houseCodeSnapshot: renewed.houseCodeSnapshot,
+        addressSnapshot: `${renewed.propertyAddressSnapshot}${renewed.roomNumberSnapshot ? `-${renewed.roomNumberSnapshot}` : ''}`,
+        counterpartyName: renewed.counterpartyNameSnapshot,
+        stages,
+        depositAmount: extraDepositToBill,
       });
 
       if (parent.roomId && parent.rentType === 'TENANT_RECEIVABLE') {
@@ -614,17 +855,212 @@ export class ContractService {
           where: { id: parent.roomId },
           data: { activeContractId: renewed.id, leaseState: 'LEASED', treatRenewal: false, version: { increment: 1 } },
         });
+        // Extend & rebind existing active lock password to renewed contract
+        await tx.lockPasswordAuth.updateMany({
+          where: { contractId: parent.id, status: 'ACTIVE' },
+          data: { contractId: renewed.id, validEndAt: nextEnd },
+        });
+      }
+
+      if (requireBeforeAudit) {
+        await tx.approvalInstance.create({
+          data: {
+            companyId: tenant.companyId,
+            approvalNo: `SP-XY-${Date.now().toString().slice(-6)}-${randomUUID().slice(0, 3).toUpperCase()}`,
+            bizScene: parent.rentType === 'TENANT_RECEIVABLE' ? 'TENANT_BEFORE_SIGN' : 'LANDLORD_BEFORE_SIGN',
+            bizEntityType: 'ContractTreaty',
+            bizEntityId: renewed.id,
+            requiredAuthCode: 'approval:business:decide',
+            storeId: parent.storeId,
+            applicantMemberId: tenant.memberId,
+            auditStatus: 'PENDING',
+            payloadSnapshot: {
+              contractNo: renewalNo,
+              counterpartyName: parent.counterpartyNameSnapshot,
+              rentPrice: input.newRentPrice,
+              depositMoney: newDeposit,
+            },
+          },
+        });
       }
 
       await appendOutboxEvent(tx, tenant.companyId, 'ContractTreaty', renewed.id, 'contract.renewed', {
         parentContractId: parent.id,
         roomId: parent.roomId,
+        stageBillCount: stages.length,
       });
 
       return renewed.id;
     });
 
     return this.getContractDetail(tenant, renewedId);
+  }
+
+  async extendContract(
+    tenant: TenantContext,
+    contractId: string,
+    input: { newContractEnd: string; extendRentPrice: string; remark?: string; version: number },
+  ) {
+    await this.prisma.withTenant(tenant.companyId, async (tx) => {
+      const c = await tx.contractTreaty.findFirst({
+        where: { id: contractId, deletedAt: null },
+        include: { rentStages: { orderBy: { payCount: 'desc' }, take: 1 } },
+      });
+      if (!c) {
+        throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, 'Contract not found');
+      }
+      if (c.version !== input.version) {
+        throw new DomainHttpException(HttpStatus.CONFLICT, ERROR_CODES.VERSION_CONFLICT, 'Contract version mismatch');
+      }
+      if (c.contractStatus === 'SETTLED_CLOSED' || c.contractStatus === 'TERMINATED') {
+        throw new DomainHttpException(HttpStatus.CONFLICT, ERROR_CODES.STATE_TRANSITION_INVALID, '已结清或已终止的合同不可延期');
+      }
+
+      const nextStart = new Date(c.contractEnd.getTime() + 86_400_000);
+      const nextEnd = new Date(`${input.newContractEnd}T00:00:00Z`);
+      if (nextEnd <= c.contractEnd) {
+        throw new DomainHttpException(HttpStatus.BAD_REQUEST, ERROR_CODES.VALIDATION_ERROR, '延期截止日期必须晚于原合同截止日期');
+      }
+
+      const nextPayCount = (c.rentStages[0]?.payCount ?? 0) + 1;
+      await tx.contractTreaty.update({
+        where: { id: c.id },
+        data: { contractEnd: nextEnd, version: { increment: 1 } },
+      });
+      await tx.contractRentStage.create({
+        data: {
+          companyId: tenant.companyId,
+          contractId: c.id,
+          payCount: nextPayCount,
+          startDate: nextStart,
+          endDate: nextEnd,
+          dueDate: nextStart,
+          freeRentDays: 0,
+          stageAmount: input.extendRentPrice,
+        },
+      });
+
+      await this.generateScheduleBillsInTx(tx, {
+        companyId: tenant.companyId,
+        actorMemberId: tenant.memberId,
+        contractId: c.id,
+        rentType: c.rentType,
+        storeId: c.storeId,
+        housingId: c.housingId,
+        roomId: c.roomId,
+        houseCodeSnapshot: c.houseCodeSnapshot,
+        addressSnapshot: `${c.propertyAddressSnapshot}${c.roomNumberSnapshot ? `-${c.roomNumberSnapshot}` : ''}`,
+        counterpartyName: c.counterpartyNameSnapshot,
+        stages: [
+          {
+            payCount: nextPayCount,
+            startDate: nextStart.toISOString().slice(0, 10),
+            endDate: input.newContractEnd,
+            dueDate: nextStart.toISOString().slice(0, 10),
+            freeRentDays: 0,
+            stageAmount: input.extendRentPrice,
+          },
+        ],
+        depositAmount: '0.00',
+      });
+
+      if (c.roomId && c.rentType === 'TENANT_RECEIVABLE') {
+        await tx.room.updateMany({
+          where: { id: c.roomId, leaseState: 'EXPIRED' },
+          data: { leaseState: 'LEASED', version: { increment: 1 } },
+        });
+        await tx.lockPasswordAuth.updateMany({
+          where: { contractId: c.id, status: 'ACTIVE' },
+          data: { validEndAt: nextEnd },
+        });
+      }
+
+      await appendAuditLog(tx, {
+        companyId: tenant.companyId,
+        entityType: 'ContractTreaty',
+        entityId: c.id,
+        actionCode: 'CONTRACT_EXTENDED',
+        actorMemberId: tenant.memberId,
+        requestId: tenant.requestId,
+        deltaAmount: input.extendRentPrice,
+        afterState: { newContractEnd: input.newContractEnd, remark: input.remark ?? null },
+      });
+    });
+
+    return this.getContractDetail(tenant, contractId);
+  }
+
+  async terminateContract(tenant: TenantContext, contractId: string) {
+    await this.prisma.withTenant(tenant.companyId, async (tx) => {
+      const c = await tx.contractTreaty.findFirst({ where: { id: contractId, deletedAt: null } });
+      if (!c) {
+        throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, 'Contract not found');
+      }
+      if (c.contractStatus === 'SETTLED_CLOSED' || c.contractStatus === 'TERMINATED') {
+        throw new DomainHttpException(HttpStatus.CONFLICT, ERROR_CODES.STATE_TRANSITION_INVALID, 'Contract already closed or terminated');
+      }
+
+      await tx.contractTreaty.update({
+        where: { id: c.id },
+        data: { contractStatus: 'TERMINATED', version: { increment: 1 } },
+      });
+      await tx.financeBill.updateMany({
+        where: { contractId: c.id, deletedAt: null, billStatus: 'PENDING' },
+        data: { billStatus: 'CANCELLED', version: { increment: 1 } },
+      });
+
+      if (c.rentType === 'TENANT_RECEIVABLE' && c.roomId) {
+        await tx.room.updateMany({
+          where: { id: c.roomId, activeContractId: c.id },
+          data: { leaseState: 'VACANT', activeContractId: null, version: { increment: 1 } },
+        });
+        await tx.lockPasswordAuth.updateMany({
+          where: { contractId: c.id, status: 'ACTIVE' },
+          data: { status: 'FROZEN', autoFrozen: true },
+        });
+      }
+
+      await appendAuditLog(tx, {
+        companyId: tenant.companyId,
+        entityType: 'ContractTreaty',
+        entityId: c.id,
+        actionCode: 'CONTRACT_TERMINATED',
+        actorMemberId: tenant.memberId,
+        requestId: tenant.requestId,
+      });
+    });
+
+    return this.getContractDetail(tenant, contractId);
+  }
+
+  async toggleFreezeContract(tenant: TenantContext, contractId: string) {
+    await this.prisma.withTenant(tenant.companyId, async (tx) => {
+      const c = await tx.contractTreaty.findFirst({ where: { id: contractId, deletedAt: null } });
+      if (!c) {
+        throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, 'Contract not found');
+      }
+      const nextFrozen = !c.isFrozen;
+      await tx.contractTreaty.update({
+        where: { id: c.id },
+        data: { isFrozen: nextFrozen, version: { increment: 1 } },
+      });
+      if (c.roomId && c.contractStatus === 'ACTIVE') {
+        await tx.room.update({
+          where: { id: c.roomId },
+          data: { isFrozen: nextFrozen, version: { increment: 1 } },
+        });
+      }
+      await appendAuditLog(tx, {
+        companyId: tenant.companyId,
+        entityType: 'ContractTreaty',
+        entityId: c.id,
+        actionCode: nextFrozen ? 'CONTRACT_FROZEN' : 'CONTRACT_UNFROZEN',
+        actorMemberId: tenant.memberId,
+        requestId: tenant.requestId,
+      });
+    });
+
+    return this.getContractDetail(tenant, contractId);
   }
 
   async previewCheckout(companyId: string, contractId: string, actualCheckoutDate: string) {
@@ -634,11 +1070,11 @@ export class ContractService {
         throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, 'Contract not found');
       }
 
-      const unpaidBills = await tx.financeBill.findMany({
-        where: { contractId: c.id, deletedAt: null, billStatus: { in: ['PENDING', 'OVERDUE', 'PARTIAL'] } },
-        select: { debtAmount: true },
-      });
-      const debtSum = unpaidBills.reduce((acc, b) => addMoney(acc, b.debtAmount), '0.00');
+      const unpaidBills = await computeAccruedUnpaidBills(tx, c.id, actualCheckoutDate);
+      const debtSum = unpaidBills.reduce(
+        (acc, b) => (b.tradeDirection === 'RECEIVABLE' ? addMoney(acc, b.debtAmount) : acc),
+        '0.00',
+      );
 
       const preview = calculateCheckoutPreview({
         depositMoney: toMoneyStr(c.depositMoney),
@@ -648,9 +1084,51 @@ export class ContractService {
         unpaidBillDebtSum: debtSum,
       });
 
+      const [latestWechat, gateConfig] = await Promise.all([
+        tx.checkoutSubleaseRequest.findFirst({
+          where: { contractId: c.id },
+          orderBy: { createdAt: 'desc' },
+        }),
+        tx.businessRuleConfig.findUnique({
+          where: {
+            companyId_scopeType_scopeId_ruleDomain_ruleKey: {
+              companyId,
+              scopeType: 'COMPANY',
+              scopeId: companyId,
+              ruleDomain: 'AUDIT_GATE',
+              ruleKey: 'contract_gates',
+            },
+          },
+        }),
+      ]);
+      const gatePayload = (gateConfig?.rulePayload || {}) as { tenantCheckout?: boolean; landlordCheckout?: boolean };
+      const checkoutAuditRequired =
+        c.rentType === 'TENANT_RECEIVABLE' ? Boolean(gatePayload.tenantCheckout) : Boolean(gatePayload.landlordCheckout);
+
       return {
         contractId: c.id,
         ...preview,
+        unpaidBills: unpaidBills.map((b) => ({
+          id: b.id,
+          billCode: b.billCode,
+          billTerm: b.billTerm,
+          tradeDirection: b.tradeDirection,
+          debtAmount: toMoneyStr(b.debtAmount),
+          tradeDate: b.tradeDate.toISOString().slice(0, 10),
+        })),
+        latestWechatCheckout: latestWechat
+          ? {
+              id: latestWechat.id,
+              requestType: latestWechat.requestType,
+              expectedDate: latestWechat.expectedDate.toISOString().slice(0, 10),
+              reason: latestWechat.reason,
+              refundAccountName: latestWechat.refundAccountName,
+              refundBankName: latestWechat.refundBankName,
+              refundBranchName: latestWechat.refundBranchName,
+              refundAccountMasked: latestWechat.refundAccountMasked,
+            }
+          : null,
+        checkoutAuditRequired,
       };
     });
   }
@@ -664,6 +1142,8 @@ export class ContractService {
       refundAccountName?: string | null;
       refundBankName?: string | null;
       refundAccountNo?: string | null;
+      adjustments?: Array<CheckoutAdjustmentItem & { feeSubjectId?: string }>;
+      bypassApprovalGate?: boolean;
       version: number;
     },
   ) {
@@ -676,113 +1156,88 @@ export class ContractService {
         throw new DomainHttpException(HttpStatus.CONFLICT, ERROR_CODES.VERSION_CONFLICT, 'Contract version mismatch');
       }
 
-      const unpaidBills = await tx.financeBill.findMany({
-        where: { contractId: c.id, deletedAt: null, billStatus: { in: ['PENDING', 'OVERDUE', 'PARTIAL'] } },
-        select: { debtAmount: true },
-      });
-      const debtSum = unpaidBills.reduce((acc, b) => addMoney(acc, b.debtAmount), '0.00');
-      const preview = calculateCheckoutPreview({
-        depositMoney: toMoneyStr(c.depositMoney),
-        monthlyRent: toMoneyStr(c.rentPrice),
-        contractStart: c.contractStart.toISOString().slice(0, 10),
-        actualCheckoutDate: input.actualCheckoutDate,
-        unpaidBillDebtSum: debtSum,
-      });
-
-      const netDec = toDecimal(preview.netRefundOrCollect);
-      if (!netDec.isZero()) {
-        const direction = netDec.isPositive() ? 'PAYABLE' : 'RECEIVABLE';
-        const absAmt = toMoneyStr(netDec.abs());
-        const subj = await tx.feeSubject.findFirst({ where: { groupCode: '121', subjectCode: 'deposit' } });
-        if (subj) {
-          const bill = await tx.financeBill.create({
-            data: {
-              companyId: tenant.companyId,
-              billCode: `ZD-TF-${Date.now().toString().slice(-7)}-${randomUUID().slice(0, 3).toUpperCase()}`,
-              storeId: c.storeId,
-              housingId: c.housingId,
-              roomId: c.roomId,
-              contractId: c.id,
-              sourceType: 'CHECKOUT_SETTLEMENT',
-              tradeDirection: direction,
-              counterpartyType: c.rentType === 'TENANT_RECEIVABLE' ? 'TENANT' : 'LANDLORD',
-              counterpartyName: c.counterpartyNameSnapshot,
-              propertyAddressSnapshot: c.propertyAddressSnapshot,
-              houseCodeSnapshot: c.houseCodeSnapshot,
-              billTerm: '退房结算单',
-              tradeDate: new Date(`${input.actualCheckoutDate}T00:00:00Z`),
-              receivableAmount: absAmt,
-              realAmount: '0.00',
-              debtAmount: absAmt,
-              billStatus: 'PENDING',
-              salesmanMemberId: tenant.memberId,
-            },
-          });
-          await tx.financeBillItem.create({
-            data: {
-              companyId: tenant.companyId,
-              billId: bill.id,
-              billItemCode: `ZDMX-TF-${randomUUID().slice(0, 6).toUpperCase()}`,
-              feeSubjectId: subj.id,
-              level1Code: subj.groupCode,
-              level2Code: subj.subjectCode,
-              tradeDirection: direction,
-              itemTradeDate: new Date(`${input.actualCheckoutDate}T00:00:00Z`),
-              amount: absAmt,
-              costBearingParty: direction === 'PAYABLE' ? 'COMPANY' : 'TENANT',
-              remark: `退房结算(${input.checkoutTypeCode})`,
-            },
-          });
-        }
-      }
-
-      const refundSnapshot = input.refundAccountNo
-        ? {
-            refundAccountName: input.refundAccountName ?? c.counterpartyNameSnapshot,
-            refundBankName: input.refundBankName ?? '',
-            refundAccountMasked: maskBankAccount(input.refundAccountNo),
-            refundAccountEncrypted: encryptPii(input.refundAccountNo),
-          }
-        : undefined;
-
-      await tx.contractTreaty.update({
-        where: { id: c.id },
-        data: {
-          contractStatus: 'SETTLED_CLOSED',
-          checkoutAt: new Date(`${input.actualCheckoutDate}T00:00:00Z`),
-          checkoutTypeCode: input.checkoutTypeCode,
-          ...(refundSnapshot ? { refundAccountSnapshot: refundSnapshot as Prisma.InputJsonValue } : {}),
-          version: { increment: 1 },
+      const gateConfig = await tx.businessRuleConfig.findUnique({
+        where: {
+          companyId_scopeType_scopeId_ruleDomain_ruleKey: {
+            companyId: tenant.companyId,
+            scopeType: 'COMPANY',
+            scopeId: tenant.companyId,
+            ruleDomain: 'AUDIT_GATE',
+            ruleKey: 'contract_gates',
+          },
         },
       });
+      const gatePayload = (gateConfig?.rulePayload || {}) as { tenantCheckout?: boolean; landlordCheckout?: boolean };
+      const requireCheckoutAudit =
+        (c.rentType === 'TENANT_RECEIVABLE' ? Boolean(gatePayload.tenantCheckout) : Boolean(gatePayload.landlordCheckout)) &&
+        !input.bypassApprovalGate;
 
-      if (c.rentType === 'TENANT_RECEIVABLE' && c.roomId) {
-        await tx.room.update({
-          where: { id: c.roomId },
+      if (requireCheckoutAudit) {
+        const unpaidBills = await computeAccruedUnpaidBills(tx, c.id, input.actualCheckoutDate);
+        const debtSum = unpaidBills.reduce(
+          (acc, b) => (b.tradeDirection === 'RECEIVABLE' ? addMoney(acc, b.debtAmount) : acc),
+          '0.00',
+        );
+        const preview = calculateCheckoutPreview({
+          depositMoney: toMoneyStr(c.depositMoney),
+          monthlyRent: toMoneyStr(c.rentPrice),
+          contractStart: c.contractStart.toISOString().slice(0, 10),
+          actualCheckoutDate: input.actualCheckoutDate,
+          unpaidBillDebtSum: debtSum,
+          extraAdjustments: input.adjustments,
+        });
+
+        await tx.contractTreaty.update({
+          where: { id: c.id },
+          data: { contractStatus: 'CHECKING_OUT', version: { increment: 1 } },
+        });
+        if (c.rentType === 'TENANT_RECEIVABLE' && c.roomId) {
+          await tx.room.update({
+            where: { id: c.roomId },
+            data: { treatCheckOut: true, version: { increment: 1 } },
+          });
+        }
+
+        const approvalNo = `SP-TF-${Date.now().toString().slice(-6)}-${randomUUID().slice(0, 3).toUpperCase()}`;
+        await tx.approvalInstance.create({
           data: {
-            leaseState: 'VACANT',
-            activeContractId: null,
-            treatCheckOut: false,
-            isDirty: true,
-            version: { increment: 1 },
+            companyId: tenant.companyId,
+            approvalNo,
+            bizScene: c.rentType === 'TENANT_RECEIVABLE' ? 'TENANT_CHECKOUT' : 'LANDLORD_CHECKOUT',
+            bizEntityType: 'ContractTreaty',
+            bizEntityId: c.id,
+            requiredAuthCode: 'approval:business:decide',
+            storeId: c.storeId,
+            applicantMemberId: tenant.memberId,
+            auditStatus: 'PENDING',
+            payloadSnapshot: {
+              contractNo: c.contractNo,
+              address: `${c.propertyAddressSnapshot}${c.roomNumberSnapshot ? ` ${c.roomNumberSnapshot}` : ''}`,
+              counterpartyName: c.counterpartyNameSnapshot,
+              actualCheckoutDate: input.actualCheckoutDate,
+              checkoutTypeCode: input.checkoutTypeCode,
+              adjustments: input.adjustments || [],
+              refundAccountName: input.refundAccountName ?? c.counterpartyNameSnapshot,
+              refundBankName: input.refundBankName ?? '',
+              refundAccountEncrypted: input.refundAccountNo ? encryptPii(input.refundAccountNo) : null,
+              refundAccountMasked: input.refundAccountNo ? maskBankAccount(input.refundAccountNo) : null,
+              netRefundOrCollect: preview.netRefundOrCollect,
+              preview,
+            } as unknown as Prisma.InputJsonValue,
           },
         });
+        return;
       }
 
-      await appendAuditLog(tx, {
-        companyId: tenant.companyId,
-        entityType: 'ContractTreaty',
-        entityId: c.id,
-        actionCode: 'CONTRACT_CHECKOUT_EXECUTED',
-        actorMemberId: tenant.memberId,
-        requestId: tenant.requestId,
-        afterState: preview,
-      });
-
-      await appendOutboxEvent(tx, tenant.companyId, 'ContractTreaty', c.id, 'contract.checked_out', {
-        roomId: c.roomId,
+      await finalizeCheckoutInTx(tx, tenant.companyId, tenant.memberId, tenant.requestId, {
+        contractId: c.id,
         actualCheckoutDate: input.actualCheckoutDate,
-        netRefundOrCollect: preview.netRefundOrCollect,
+        checkoutTypeCode: input.checkoutTypeCode,
+        adjustments: input.adjustments,
+        refundAccountName: input.refundAccountName,
+        refundBankName: input.refundBankName,
+        refundAccountNo: input.refundAccountNo,
+        expectedVersion: input.version,
       });
     });
 
@@ -910,6 +1365,8 @@ export class ContractService {
       newRentPrice: string;
       newDepositMoney: string;
       paymentMethodCode: string;
+      mode?: 'RE_SIGN' | 'ORIGINAL_TERMS';
+      serviceFee?: string;
       version: number;
     },
   ) {
@@ -938,14 +1395,31 @@ export class ContractService {
       }
 
       const exDate = new Date(`${input.exchangeDate}T00:00:00Z`);
+      const isOriginal = input.mode === 'ORIGINAL_TERMS';
+      const effRent = isOriginal ? toMoneyStr(oldC.rentPrice) : input.newRentPrice;
+      const effDeposit = isOriginal ? toMoneyStr(oldC.depositMoney) : input.newDepositMoney;
+      const effMethod = isOriginal ? (oldC.paymentMethodCode || 'monthly') : input.paymentMethodCode;
+
       await tx.contractTreaty.update({
         where: { id: oldC.id },
         data: {
           contractStatus: 'SETTLED_CLOSED',
           checkoutAt: exDate,
-          checkoutTypeCode: 'room_exchange',
+          checkoutTypeCode: isOriginal ? 'change_transfer' : 'room_exchange',
           version: { increment: 1 },
         },
+      });
+
+      // Cancel un-due future bills on old contract
+      await tx.financeBill.updateMany({
+        where: {
+          contractId: oldC.id,
+          deletedAt: null,
+          sourceType: 'CONTRACT_CYCLE',
+          billStatus: 'PENDING',
+          OR: [{ billPeriodStart: { gt: exDate } }, { AND: [{ billPeriodStart: null }, { tradeDate: { gt: exDate } }] }],
+        },
+        data: { billStatus: 'CANCELLED', version: { increment: 1 } },
       });
 
       if (oldC.roomId) {
@@ -960,7 +1434,12 @@ export class ContractService {
           },
         });
       }
+      await tx.lockPasswordAuth.updateMany({
+        where: { contractId: oldC.id, status: 'ACTIVE' },
+        data: { status: 'FROZEN', autoFrozen: true },
+      });
 
+      const newEnd = oldC.contractEnd > exDate ? oldC.contractEnd : new Date(exDate.getTime() + 180 * 86400000);
       const newNo = `HT-HF-${Date.now().toString().slice(-7)}-${randomUUID().slice(0, 3).toUpperCase()}`;
       const newContract = await tx.contractTreaty.create({
         data: {
@@ -989,23 +1468,21 @@ export class ContractService {
           counterpartyIdEncrypted: oldC.counterpartyIdEncrypted,
           counterpartyIdHash: oldC.counterpartyIdHash,
           contractStart: exDate,
-          contractEnd: oldC.contractEnd > exDate ? oldC.contractEnd : new Date(exDate.getTime() + 180 * 86400000),
-          rentPrice: input.newRentPrice,
-          depositMoney: input.newDepositMoney,
-          paymentMethodCode: input.paymentMethodCode,
+          contractEnd: newEnd,
+          rentPrice: effRent,
+          depositMoney: effDeposit,
+          paymentMethodCode: effMethod,
           salesmanMemberId: tenant.memberId,
           housekeeperMemberId: tenant.memberId,
         },
       });
 
-      const endStr = (oldC.contractEnd > exDate ? oldC.contractEnd : new Date(exDate.getTime() + 180 * 86400000))
-        .toISOString()
-        .slice(0, 10);
+      const endStr = newEnd.toISOString().slice(0, 10);
       const stages = generateContractRentStages({
         contractStart: input.exchangeDate,
         contractEnd: endStr,
-        rentPrice: input.newRentPrice,
-        paymentMethodCode: input.paymentMethodCode,
+        rentPrice: effRent,
+        paymentMethodCode: effMethod,
         freeRentDays: 0,
       });
       for (const s of stages) {
@@ -1023,6 +1500,33 @@ export class ContractService {
         });
       }
 
+      const depDiff = toDecimal(effDeposit).minus(oldC.depositMoney);
+      const otherFees: Array<{ feeSubjectId: string; amount: string; remark?: string }> = [];
+      if (input.serviceFee && toDecimal(input.serviceFee).greaterThan(0)) {
+        const svcSubj = await tx.feeSubject.findFirst({
+          where: { groupCode: '57', subjectCode: { contains: 'service' } },
+        });
+        if (svcSubj) {
+          otherFees.push({ feeSubjectId: svcSubj.id, amount: input.serviceFee, remark: '换房手续服务费' });
+        }
+      }
+
+      await this.generateScheduleBillsInTx(tx, {
+        companyId: tenant.companyId,
+        actorMemberId: tenant.memberId,
+        contractId: newContract.id,
+        rentType: 'TENANT_RECEIVABLE',
+        storeId: targetRoom.storeId,
+        housingId: targetRoom.housingId,
+        roomId: targetRoom.id,
+        houseCodeSnapshot: targetRoom.houseCode,
+        addressSnapshot: `${targetRoom.housing.community.communityName} ${targetRoom.housing.doorNumber}-${targetRoom.roomNumber}`,
+        counterpartyName: oldC.counterpartyNameSnapshot,
+        stages,
+        depositAmount: depDiff.greaterThan(0) ? toMoneyStr(depDiff) : '0.00',
+        otherFees,
+      });
+
       await tx.room.update({
         where: { id: targetRoom.id },
         data: {
@@ -1033,6 +1537,7 @@ export class ContractService {
           version: { increment: 1 },
         },
       });
+      await this.autoProvisionRoomIotOnSign(tx, tenant.companyId, newContract);
 
       await appendAuditLog(tx, {
         companyId: tenant.companyId,
@@ -1042,7 +1547,7 @@ export class ContractService {
         actorMemberId: tenant.memberId,
         requestId: tenant.requestId,
         beforeState: { oldContractId: oldC.id, oldRoomId: oldC.roomId },
-        afterState: { newContractId: newContract.id, targetRoomId: targetRoom.id },
+        afterState: { newContractId: newContract.id, targetRoomId: targetRoom.id, mode: input.mode ?? 'RE_SIGN' },
       });
 
       return newContract.id;
@@ -1274,6 +1779,24 @@ export class ContractService {
           isActive: true,
         },
       });
+    });
+  }
+
+  async updateEnterpriseContractStatus(
+    companyId: string,
+    id: string,
+    customerState: 'IN_CONTRACT' | 'CHECKED_OUT' | 'VOIDED',
+  ) {
+    return this.prisma.withTenant(companyId, async (tx) => {
+      const existing = await tx.enterpriseContract.findFirst({ where: { id, deletedAt: null } });
+      if (!existing) {
+        throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, 'Enterprise contract not found');
+      }
+      const updated = await tx.enterpriseContract.update({
+        where: { id },
+        data: { customerState },
+      });
+      return { id: updated.id, contractNo: updated.contractNo, customerState: updated.customerState };
     });
   }
 }

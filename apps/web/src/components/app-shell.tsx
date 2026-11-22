@@ -369,6 +369,11 @@ function AppShellInner({ children }: { children: React.ReactNode }) {
           match: (p, sp) => p.startsWith('/settings') && sp.get('tab') === 'contract',
         },
         {
+          label: '短信设置',
+          href: '/settings?tab=sms',
+          match: (p, sp) => p.startsWith('/settings') && sp.get('tab') === 'sms',
+        },
+        {
           label: '支付设置',
           href: '/settings?tab=payment',
           match: (p, sp) => p.startsWith('/settings') && sp.get('tab') === 'payment',

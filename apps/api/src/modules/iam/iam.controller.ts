@@ -1,4 +1,4 @@
-import { Body, Controller, Get, HttpCode, HttpStatus, Param, ParseUUIDPipe, Post, Put, Query } from '@nestjs/common';
+import { Body, Controller, Get, HttpCode, HttpStatus, Param, ParseUUIDPipe, Patch, Post, Put, Query } from '@nestjs/common';
 import {
   AUTH_CODES,
   CreateMemberRequestSchema,
@@ -8,6 +8,7 @@ import {
   RefreshTokenRequestSchema,
   ResignTransferRequestSchema,
   SwitchCompanyRequestSchema,
+  UpdateMemberAssignmentRequestSchema,
   UpsertPositionRequestSchema,
 } from '@mengine/contracts';
 import { paginated } from '../../common/http-envelope';
@@ -64,6 +65,12 @@ export class IamController {
   @Get('tenant/feature-flags')
   listFeatureFlags(@CurrentTenant() tenant: TenantContext) {
     return this.iamService.listFeatureFlags(tenant.companyId);
+  }
+
+  @Get('org/cities')
+  @RequirePermission(AUTH_CODES.SYSTEM_ORG_MANAGE)
+  listCities(@CurrentTenant() tenant: TenantContext) {
+    return this.iamService.listCities(tenant.companyId);
   }
 
   @Get('org/stores')
@@ -137,6 +144,17 @@ export class IamController {
     @Body(new ZodValidationPipe(CreateMemberRequestSchema)) body: ReturnType<typeof CreateMemberRequestSchema.parse>,
   ) {
     return this.iamService.onboardMember(tenant.companyId, body);
+  }
+
+  @Patch('org/members/:memberId')
+  @RequirePermission(AUTH_CODES.SYSTEM_ORG_MANAGE)
+  updateMemberAssignment(
+    @CurrentTenant() tenant: TenantContext,
+    @Param('memberId', ParseUUIDPipe) memberId: string,
+    @Body(new ZodValidationPipe(UpdateMemberAssignmentRequestSchema))
+    body: ReturnType<typeof UpdateMemberAssignmentRequestSchema.parse>,
+  ) {
+    return this.iamService.updateMemberAssignment(tenant.companyId, memberId, body);
   }
 
   @Post('org/members/:memberId/resign-transfer')

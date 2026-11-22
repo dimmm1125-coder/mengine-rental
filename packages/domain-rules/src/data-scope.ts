@@ -126,15 +126,20 @@ export function evaluateRoomAvailableActions(room: RoomActionInput, authCodes: s
     if (has(AUTH_CODES.LEASE_ROOM_REGISTER_DEPOSIT)) actions.push('register_deposit');
   } else if (room.leaseState === 'RESERVED' && !room.isFrozen) {
     if (has(AUTH_CODES.CONTRACT_TREATY_CREATE)) actions.push('register_tenant');
+    if (has(AUTH_CODES.LEASE_ROOM_REGISTER_DEPOSIT)) actions.push('refund_deposit');
   } else if (room.leaseState === 'LEASED' || room.leaseState === 'EXPIRED') {
     if (has(AUTH_CODES.FINANCE_BILL_VIEW)) actions.push('tenant_bill');
     if (has(AUTH_CODES.CONTRACT_TREATY_SIGN)) actions.push('e_contract');
     if (has(AUTH_CODES.CONTRACT_TREATY_CHECKOUT)) actions.push('checkout', 'transfer', 'exchange');
-    if (has(AUTH_CODES.CONTRACT_TREATY_CREATE)) actions.push('renew');
+    if (has(AUTH_CODES.CONTRACT_TREATY_CREATE)) actions.push('renew', 'extend');
+    if (has(AUTH_CODES.FINANCE_BILL_CREATE)) actions.push('cash_coupon', 'add_arrears');
   }
 
   if (has(AUTH_CODES.LEASE_HOUSING_VIEW)) {
     actions.push('delivery_assets');
+  }
+  if (has(AUTH_CODES.LEASE_HOUSING_WRITE)) {
+    actions.push('edit_room');
   }
   if (has(AUTH_CODES.WORKORDER_REPAIR_MANAGE)) {
     actions.push('repair', 'clean');

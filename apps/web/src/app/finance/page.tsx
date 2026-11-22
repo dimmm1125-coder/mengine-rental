@@ -3,7 +3,7 @@
 import React, { Suspense, useEffect, useMemo, useState } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { CheckCircle2, FilePlus2, Layers, Plus, RotateCcw, Send, X } from 'lucide-react';
+import { Banknote, CheckCircle2, Edit3, FilePlus2, Layers, Plus, RotateCcw, Search, Send, Trash2, X } from 'lucide-react';
 import { AUTH_CODES } from '@mengine/contracts';
 import { AppShell } from '@/components/app-shell';
 import { useAuth } from '@/components/auth-provider';
@@ -32,6 +32,9 @@ interface BillRow {
   syncStatus: string;
   isOverdue: boolean;
   overdueDays: number;
+  isBadDebt?: boolean;
+  isFrozen?: boolean;
+  remark?: string | null;
   version: number;
 }
 
@@ -66,6 +69,12 @@ interface FlowRow {
   ledgerStatus: string;
   isReversed: boolean;
   transactionAt: string;
+  linkedBills?: Array<{
+    billId: string;
+    billCode: string;
+    counterpartyName: string;
+    propertyAddressSnapshot: string | null;
+  }>;
   version: number;
 }
 
@@ -98,6 +107,7 @@ function FinanceContent() {
   }, [urlTab]);
 
   const [quickFilter, setQuickFilter] = useState<BillQuickFilter>('ALL');
+  const [keyword, setKeyword] = useState('');
   const [billViewMode, setBillViewMode] = useState<'summary' | 'items'>('summary');
   const [arrearsCounterparty, setArrearsCounterparty] = useState<string>('');
   const [planHousingFilter, setPlanHousingFilter] = useState<string>('');
@@ -109,6 +119,27 @@ function FinanceContent() {
   const [settleTarget, setSettleTarget] = useState<BillRow | null>(null);
   const [settleAmount, setSettleAmount] = useState('');
   const [settleMethod, setSettleMethod] = useState('wechat_pay');
+  const [settleEvidenceUrl, setSettleEvidenceUrl] = useState('');
+
+  const [editBillTarget, setEditBillTarget] = useState<BillRow | null>(null);
+  const [editBillForm, setEditBillForm] = useState({
+    receivableAmount: '',
+    tradeDate: '',
+    remark: '',
+    isBadDebt: false,
+    isFrozen: false,
+  });
+  const [deleteBillTarget, setDeleteBillTarget] = useState<BillRow | null>(null);
+  const [deleteBillReason, setDeleteBillReason] = useState('录入重复/费用科目有误');
+
+  const [walletOpen, setWalletOpen] = useState(false);
+  const [walletForm, setWalletForm] = useState({
+    legalSubjectId: '',
+    walletName: '',
+    motherMerchantNo: 'MCH-MOTHER-001',
+    sonMerchantNo: '',
+    isLedgerEnabled: true,
+  });
 
   const [createBillOpen, setCreateBillOpen] = useState(false);
   const [billCreateForm, setBillCreateForm] = useState({
@@ -150,7 +181,15 @@ function FinanceContent() {
   });
 
   const bills = useMemo(() => {
-    const base = billsRaw || [];
+    const kw = keyword.trim().toLowerCase();
+    const base = (billsRaw || []).filter((b) => {
+      if (!kw) return true;
+      return (
+        b.billCode.toLowerCase().includes(kw) ||
+        b.counterpartyName.toLowerCase().includes(kw) ||
+        (b.propertyAddressSnapshot || '').toLowerCase().includes(kw)
+      );
+    });
     if (quickFilter === 'RECEIVABLE') return base.filter((b) => b.tradeDirection === 'RECEIVABLE');
     if (quickFilter === 'PAYABLE') return base.filter((b) => b.tradeDirection === 'PAYABLE');
     if (quickFilter === 'PENDING_RECV') return base.filter((b) => b.tradeDirection === 'RECEIVABLE' && Number(b.debtAmount) > 0);
@@ -160,7 +199,7 @@ function FinanceContent() {
     if (quickFilter === 'PAID_PAY') return base.filter((b) => b.tradeDirection === 'PAYABLE' && b.billStatus === 'SETTLED');
     if (quickFilter === 'UNSETTLED') return base.filter((b) => Number(b.debtAmount) > 0 && b.billStatus !== 'CANCELLED');
     return base;
-  }, [billsRaw, quickFilter]);
+  }, [billsRaw, quickFilter, keyword]);
 
   const { data: billDetail } = useQuery({
     queryKey: ['finance-bill-detail', billDetailId],
@@ -230,6 +269,13 @@ function FinanceContent() {
           '/api/v1/finance/invoices',
         )
       ).data,
+  });
+
+  const { data: legalSubjects } = useQuery({
+    queryKey: ['legal-subjects', profile?.companyId],
+    enabled: Boolean(profile && walletOpen),
+    queryFn: async () =>
+      (await apiRequest<{ id: string; subjectName: string }[]>('/api/v1/legal-subjects')).data,
   });
 
   const { data: billItemsData } = useQuery({
@@ -343,12 +389,104 @@ function FinanceContent() {
           paymentMethodCode: settleMethod,
           tradeAmount: settleAmount || settleTarget.debtAmount,
           transactionAt: new Date().toISOString(),
-          evidencePictureUrls: [],
+          evidencePictureUrls: settleEvidenceUrl.trim() ? [settleEvidenceUrl.trim()] : [],
           version: settleTarget.version,
         },
       });
       setSettleTarget(null);
+      setSettleEvidenceUrl('');
       setStatusNotice('已生成实收付资金流水并完成账单核销');
+      await refreshFinance();
+    } catch (err) {
+      setErrorMsg((err as Error).message);
+    }
+  };
+
+  const handleEditBill = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editBillTarget) return;
+    setErrorMsg(null);
+    setStatusNotice(null);
+    try {
+      await apiRequest(`/api/v1/finance/bills/${editBillTarget.id}`, {
+        method: 'PATCH',
+        body: {
+          receivableAmount: editBillForm.receivableAmount,
+          tradeDate: editBillForm.tradeDate,
+          remark: editBillForm.remark || undefined,
+          isBadDebt: editBillForm.isBadDebt,
+          isFrozen: editBillForm.isFrozen,
+          version: editBillTarget.version,
+        },
+      });
+      setEditBillTarget(null);
+      setStatusNotice('已更新账单金额/日期并同步向顶部高敏待办发出变更记录');
+      await refreshFinance();
+    } catch (err) {
+      setErrorMsg((err as Error).message);
+    }
+  };
+
+  const handleDeleteBill = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!deleteBillTarget) return;
+    setErrorMsg(null);
+    setStatusNotice(null);
+    try {
+      await apiRequest(`/api/v1/finance/bills/${deleteBillTarget.id}`, {
+        method: 'DELETE',
+        body: {
+          reason: deleteBillReason,
+          version: deleteBillTarget.version,
+        },
+      });
+      setDeleteBillTarget(null);
+      setStatusNotice('已作废/删除未平账账单并触发审计提醒');
+      await refreshFinance();
+    } catch (err) {
+      setErrorMsg((err as Error).message);
+    }
+  };
+
+  const handleCreateWallet = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const subjectId = walletForm.legalSubjectId || legalSubjects?.[0]?.id;
+    if (!subjectId) {
+      setErrorMsg('缺少合同主体 (LegalSubject)，请先在合同主体设置中添加');
+      return;
+    }
+    setErrorMsg(null);
+    try {
+      await apiRequest('/api/v1/finance/wallets', {
+        method: 'POST',
+        body: {
+          legalSubjectId: subjectId,
+          walletName: walletForm.walletName,
+          motherMerchantNo: walletForm.motherMerchantNo || null,
+          sonMerchantNo: walletForm.sonMerchantNo || null,
+          isLedgerEnabled: walletForm.isLedgerEnabled,
+        },
+      });
+      setWalletOpen(false);
+      setStatusNotice('已创建企业支付商户四维钱包');
+      await queryClient.invalidateQueries({ queryKey: ['finance-wallets'] });
+    } catch (err) {
+      setErrorMsg((err as Error).message);
+    }
+  };
+
+  const handleUpdateInvoiceStatus = async (invoiceId: string, invoiceStatus: 'ISSUED' | 'RED_OFFSET') => {
+    setErrorMsg(null);
+    setStatusNotice(null);
+    try {
+      await apiRequest(`/api/v1/finance/invoices/${invoiceId}`, {
+        method: 'PATCH',
+        body: {
+          invoiceStatus,
+          invoiceNo: invoiceStatus === 'ISSUED' ? `FP-${Date.now().toString().slice(-8)}` : undefined,
+        },
+      });
+      setStatusNotice(invoiceStatus === 'ISSUED' ? '已确认开票并回填电子发票号码' : '已红冲作废该电子发票');
       await refreshFinance();
     } catch (err) {
       setErrorMsg((err as Error).message);
@@ -552,6 +690,16 @@ function FinanceContent() {
                 发起代付出款单
               </button>
             )}
+            {tab === 'wallets' && hasPermission(AUTH_CODES.FINANCE_PAYOUT_MANAGE) && (
+              <button
+                type="button"
+                onClick={() => setWalletOpen(true)}
+                className="mw-btn-secondary inline-flex h-[36px] items-center gap-1.5 px-3 text-[12px] font-medium"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                新增支付钱包
+              </button>
+            )}
             {tab === 'wallets' && hasPermission(AUTH_CODES.FINANCE_INVOICE_MANAGE) && (
               <button
                 type="button"
@@ -611,31 +759,42 @@ function FinanceContent() {
           </div>
 
           {tab === 'bills' && (
-            <div className="flex flex-wrap items-center gap-1.5 text-[12px]">
-              {[
-                { key: 'ALL', label: '全部' },
-                { key: 'UNSETTLED', label: '待平账' },
-                { key: 'RECEIVABLE', label: '应收' },
-                { key: 'PAYABLE', label: '应付' },
-                { key: 'PENDING_RECV', label: '待收' },
-                { key: 'PENDING_PAY', label: '待付' },
-                { key: 'OVERDUE', label: '逾期' },
-                { key: 'PAID_RECV', label: '已收' },
-                { key: 'PAID_PAY', label: '已付' },
-              ].map((s) => (
-                <button
-                  key={s.key}
-                  type="button"
-                  onClick={() => setQuickFilter(s.key as BillQuickFilter)}
-                  className={`whitespace-nowrap rounded-full border px-3 py-1 transition ${
-                    quickFilter === s.key
-                      ? 'border-[#245ce5]/40 bg-[#e4eeff] font-semibold text-[#185bb1]'
-                      : 'border-[#dce4ec] bg-white text-[#526077] hover:bg-[#f3f6fa]'
-                  }`}
-                >
-                  {s.label}
-                </button>
-              ))}
+            <div className="flex flex-wrap items-center justify-between gap-2 text-[12px]">
+              <div className="flex flex-wrap items-center gap-1.5">
+                {[
+                  { key: 'ALL', label: '全部' },
+                  { key: 'UNSETTLED', label: '待平账' },
+                  { key: 'RECEIVABLE', label: '应收' },
+                  { key: 'PAYABLE', label: '应付' },
+                  { key: 'PENDING_RECV', label: '待收' },
+                  { key: 'PENDING_PAY', label: '待付' },
+                  { key: 'OVERDUE', label: '逾期' },
+                  { key: 'PAID_RECV', label: '已收' },
+                  { key: 'PAID_PAY', label: '已付' },
+                ].map((s) => (
+                  <button
+                    key={s.key}
+                    type="button"
+                    onClick={() => setQuickFilter(s.key as BillQuickFilter)}
+                    className={`whitespace-nowrap rounded-full border px-3 py-1 transition ${
+                      quickFilter === s.key
+                        ? 'border-[#245ce5]/40 bg-[#e4eeff] font-semibold text-[#185bb1]'
+                        : 'border-[#dce4ec] bg-white text-[#526077] hover:bg-[#f3f6fa]'
+                    }`}
+                  >
+                    {s.label}
+                  </button>
+                ))}
+              </div>
+              <div className="relative flex items-center">
+                <Search className="pointer-events-none absolute left-2.5 h-3.5 w-3.5 text-[#8b8fa3]" />
+                <input
+                  value={keyword}
+                  onChange={(e) => setKeyword(e.target.value)}
+                  placeholder="搜账单号 / 房源 / 交易对象"
+                  className="h-[32px] w-52 rounded-[8px] border border-[#dce4ec] bg-white pl-8 pr-2.5 text-[12px]"
+                />
+              </div>
             </div>
           )}
         </div>
@@ -731,12 +890,12 @@ function FinanceContent() {
                         <span className={statusBadge.className}>{statusBadge.label}</span>
                         <div className="mt-0.5 text-[11px] text-[#8b8fa3]">{READ_SYNC_LABELS[b.syncStatus] || b.syncStatus}</div>
                       </td>
-                      <td className="whitespace-nowrap px-2.5 py-2.5">
-                        <div className="flex flex-nowrap gap-1.5">
+                      <td className="px-2.5 py-2.5">
+                        <div className="flex flex-wrap gap-1">
                           <button
                             type="button"
                             onClick={() => setBillDetailId(b.id)}
-                            className="mw-btn-secondary whitespace-nowrap px-2 py-1 text-[12px]"
+                            className="mw-btn-secondary whitespace-nowrap px-2 py-1 text-[11px]"
                           >
                             明细
                           </button>
@@ -747,11 +906,43 @@ function FinanceContent() {
                                 setSettleTarget(b);
                                 setSettleAmount(b.debtAmount);
                               }}
-                              className="mw-btn-primary inline-flex items-center gap-1 whitespace-nowrap px-2 py-1 text-[12px] font-medium"
+                              className="mw-btn-primary inline-flex items-center gap-1 whitespace-nowrap px-2 py-1 text-[11px] font-medium"
                             >
                               <CheckCircle2 className="h-3 w-3" />
                               核销
                             </button>
+                          )}
+                          {b.billStatus !== 'SETTLED' && b.billStatus !== 'CANCELLED' && hasPermission(AUTH_CODES.FINANCE_BILL_CREATE) && (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setEditBillForm({
+                                    receivableAmount: b.receivableAmount,
+                                    tradeDate: b.tradeDate,
+                                    remark: b.remark || '',
+                                    isBadDebt: Boolean(b.isBadDebt),
+                                    isFrozen: Boolean(b.isFrozen),
+                                  });
+                                  setEditBillTarget(b);
+                                }}
+                                className="mw-btn-secondary inline-flex items-center gap-1 whitespace-nowrap px-2 py-1 text-[11px]"
+                              >
+                                <Edit3 className="h-3 w-3" />
+                                改价
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setDeleteBillReason('录入重复/费用科目有误');
+                                  setDeleteBillTarget(b);
+                                }}
+                                className="inline-flex items-center gap-1 whitespace-nowrap rounded-[8px] border border-[#f3c9cb] bg-[#fff6f5] px-2 py-1 text-[11px] text-[#a43e42]"
+                              >
+                                <Trash2 className="h-3 w-3" />
+                                作废
+                              </button>
+                            </>
                           )}
                         </div>
                       </td>
@@ -964,21 +1155,32 @@ function FinanceContent() {
               <tbody className="divide-y divide-[#f3f6fa]">
                 {flows?.map((f) => (
                   <tr key={f.id} className="hover:bg-[#f8fbff]">
-                    <td className="whitespace-nowrap px-4 py-3">
+                    <td className="px-3 py-3">
                       <div className="font-mono text-[12px] font-semibold text-[#191b2e]">{f.serialNumber}</div>
                       <div className="mt-0.5 text-[11px] text-[#647189]">
+                        {f.tradeDirection === 'PAYABLE' ? '支出流水' : '收入流水'} ·{' '}
                         {f.natureCode === 'REVERSAL' ? '红冲负向流水' : '正常收付流水'}{' '}
                         {f.isReversed && <span className="font-semibold text-[#a43e42]">(已被冲正)</span>}
                       </div>
+                      {f.linkedBills && f.linkedBills.length > 0 && (
+                        <div className="mt-1 flex flex-wrap gap-1">
+                          {f.linkedBills.map((lb) => (
+                            <span key={lb.billId} className="rounded bg-[#f3f6fa] px-1.5 py-0.5 text-[10px] text-[#4f5368]">
+                              {lb.billCode} · {lb.counterpartyName}
+                              {lb.propertyAddressSnapshot ? ` (${lb.propertyAddressSnapshot})` : ''}
+                            </span>
+                          ))}
+                        </div>
+                      )}
                     </td>
-                    <td className="whitespace-nowrap px-4 py-3">
+                    <td className="whitespace-nowrap px-3 py-3">
                       <div className="font-mono text-[14px] font-semibold text-[#191b2e] tabular-nums">¥{f.tradeAmount}</div>
                       <div className="text-[11px] text-[#647189]">
                         {PAYMENT_METHOD_LABELS[f.paymentMethodCode] || f.paymentMethodCode}
                       </div>
                     </td>
-                    <td className="px-4 py-3">
-                      <div className="flex flex-wrap gap-1.5">
+                    <td className="px-3 py-3">
+                      <div className="flex flex-wrap gap-1">
                         {[
                           { label: '初审', val: f.auditStatus },
                           { label: '复核', val: f.reviewStatus },
@@ -994,26 +1196,47 @@ function FinanceContent() {
                         })}
                       </div>
                     </td>
-                    <td className="whitespace-nowrap px-4 py-3">
-                      <div className="flex flex-nowrap gap-1.5">
+                    <td className="px-3 py-3">
+                      <div className="flex flex-wrap gap-1">
                         {f.finalAuditStatus === 'PENDING' && !f.isReversed && f.natureCode !== 'REVERSAL' && (
                           <button
                             type="button"
                             onClick={() => void advanceFlowStage(f)}
-                            className="mw-btn-primary inline-flex items-center gap-1 whitespace-nowrap px-2.5 py-1 text-[12px] font-medium"
+                            className="mw-btn-primary inline-flex items-center gap-1 whitespace-nowrap px-2 py-1 text-[11px] font-medium"
                           >
                             <Send className="h-3 w-3" />
-                            推进下一审级
+                            推进审级
                           </button>
                         )}
+                        {f.tradeDirection === 'PAYABLE' &&
+                          !f.isReversed &&
+                          f.natureCode !== 'REVERSAL' &&
+                          hasPermission(AUTH_CODES.FINANCE_PAYOUT_MANAGE) && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setPayoutForm((prev) => ({
+                                  ...prev,
+                                  financeFlowId: f.id,
+                                  shouldAmount: f.tradeAmount,
+                                  payeeName: f.linkedBills?.[0]?.counterpartyName || prev.payeeName,
+                                }));
+                                setPayoutOpen(true);
+                              }}
+                              className="mw-btn-secondary inline-flex items-center gap-1 whitespace-nowrap px-2 py-1 text-[11px]"
+                            >
+                              <Banknote className="h-3 w-3 text-[#245ce5]" />
+                              发起代付
+                            </button>
+                          )}
                         {!f.isReversed && f.natureCode !== 'REVERSAL' && hasPermission(AUTH_CODES.FINANCE_FLOW_REVERSE) && (
                           <button
                             type="button"
                             onClick={() => setReverseTarget(f)}
-                            className="inline-flex items-center gap-1 whitespace-nowrap rounded-[8px] border border-[#f3c9cb] bg-[#fff6f5] px-2.5 py-1 text-[12px] text-[#a43e42]"
+                            className="inline-flex items-center gap-1 whitespace-nowrap rounded-[8px] border border-[#f3c9cb] bg-[#fff6f5] px-2 py-1 text-[11px] text-[#a43e42]"
                           >
                             <RotateCcw className="h-3 w-3" />
-                            反平账红冲
+                            红冲
                           </button>
                         )}
                       </div>
@@ -1121,14 +1344,36 @@ function FinanceContent() {
               <h3 className="text-[15px] font-semibold text-[#191b2e]">电子发票开票记录</h3>
               {invoices?.length ? (
                 invoices.map((inv) => (
-                  <div key={inv.id} className="flex justify-between rounded-[12px] border border-[#dce4ec] bg-[#f8fbff] p-3.5 text-[12px]">
+                  <div key={inv.id} className="flex flex-wrap items-center justify-between gap-2 rounded-[12px] border border-[#dce4ec] bg-[#f8fbff] p-3.5 text-[12px]">
                     <div>
-                      <div className="font-medium text-[#191b2e]">{inv.buyerTitle}</div>
+                      <div className="font-medium text-[#191b2e]">
+                        {inv.buyerTitle} {inv.invoiceNo ? <span className="font-mono text-[#245ce5]">({inv.invoiceNo})</span> : ''}
+                      </div>
                       <div className="text-[#8b8fa3]">税号: {inv.buyerTaxNo}</div>
                     </div>
-                    <div className="text-right font-mono">
-                      <div className="font-semibold text-[#191b2e]">¥{inv.invoiceAmount}</div>
-                      <div className="text-[#647189]">{inv.invoiceStatus}</div>
+                    <div className="flex items-center gap-2.5">
+                      <div className="text-right font-mono">
+                        <div className="font-semibold text-[#191b2e]">¥{inv.invoiceAmount}</div>
+                        <div className="text-[#647189]">{inv.invoiceStatus}</div>
+                      </div>
+                      {(inv.invoiceStatus === 'APPLIED' || inv.invoiceStatus === 'ISSUING') && (
+                        <button
+                          type="button"
+                          onClick={() => void handleUpdateInvoiceStatus(inv.id, 'ISSUED')}
+                          className="mw-btn-primary px-2 py-1 text-[11px] font-medium"
+                        >
+                          确认已开票
+                        </button>
+                      )}
+                      {inv.invoiceStatus !== 'RED_OFFSET' && inv.invoiceStatus !== 'CANCELLED' && (
+                        <button
+                          type="button"
+                          onClick={() => void handleUpdateInvoiceStatus(inv.id, 'RED_OFFSET')}
+                          className="rounded-[8px] border border-[#f3c9cb] bg-[#fff6f5] px-2 py-1 text-[11px] text-[#a43e42]"
+                        >
+                          红冲作废
+                        </button>
+                      )}
                     </div>
                   </div>
                 ))
@@ -1194,6 +1439,15 @@ function FinanceContent() {
                   <option value="alipay">支付宝</option>
                   <option value="bank_transfer">银行转账</option>
                 </select>
+              </div>
+              <div>
+                <label className="text-[12px] font-medium text-[#526077]">付款回单 / 凭证图片 URL（开启收款凭证策略时必填）</label>
+                <input
+                  placeholder="https://oss.example.com/receipts/001.jpg"
+                  value={settleEvidenceUrl}
+                  onChange={(e) => setSettleEvidenceUrl(e.target.value)}
+                  className="mt-1 h-[38px] w-full rounded-[8px] border border-[#dce4ec] px-3 text-[12px]"
+                />
               </div>
               <div className="flex justify-end gap-2">
                 <button type="button" onClick={() => setSettleTarget(null)} className="mw-btn-secondary px-3.5 py-2 text-[13px]">
@@ -1355,6 +1609,108 @@ function FinanceContent() {
                 <button type="submit" className="mw-btn-primary px-4 py-2 text-[13px] font-medium">
                   提交申请
                 </button>
+              </div>
+            </form>
+          </div>
+        )}
+
+        {/* Edit Unpaid Bill Modal */}
+        {editBillTarget && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#191b2e]/35 p-4">
+            <form onSubmit={(e) => void handleEditBill(e)} className="w-full max-w-md space-y-3.5 rounded-[20px] bg-white p-6 shadow-2xl">
+              <h3 className="text-[16px] font-semibold text-[#191b2e]">修改未结账单 — {editBillTarget.billCode}</h3>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="text-[12px] text-[#526077]">调整后应收/付金额 (元)</label>
+                  <input required value={editBillForm.receivableAmount} onChange={(e) => setEditBillForm({ ...editBillForm, receivableAmount: e.target.value })} className="mt-1 h-[38px] w-full rounded-[8px] border border-[#dce4ec] px-2.5 font-mono text-[13px]" />
+                </div>
+                <div>
+                  <label className="text-[12px] text-[#526077]">应收付日</label>
+                  <input type="date" required value={editBillForm.tradeDate} onChange={(e) => setEditBillForm({ ...editBillForm, tradeDate: e.target.value })} className="mt-1 h-[38px] w-full rounded-[8px] border border-[#dce4ec] px-2.5 text-[13px]" />
+                </div>
+              </div>
+              <div>
+                <label className="text-[12px] text-[#526077]">修改备注（计入高敏变更记录）</label>
+                <input value={editBillForm.remark} onChange={(e) => setEditBillForm({ ...editBillForm, remark: e.target.value })} className="mt-1 h-[38px] w-full rounded-[8px] border border-[#dce4ec] px-2.5 text-[13px]" />
+              </div>
+              <div className="flex gap-4 text-[12px] text-[#4f5368]">
+                <label className="inline-flex items-center gap-1.5">
+                  <input type="checkbox" checked={editBillForm.isBadDebt} onChange={(e) => setEditBillForm({ ...editBillForm, isBadDebt: e.target.checked })} />
+                  标记坏账
+                </label>
+                <label className="inline-flex items-center gap-1.5">
+                  <input type="checkbox" checked={editBillForm.isFrozen} onChange={(e) => setEditBillForm({ ...editBillForm, isFrozen: e.target.checked })} />
+                  冻结账单
+                </label>
+              </div>
+              <div className="flex justify-end gap-2 pt-2">
+                <button type="button" onClick={() => setEditBillTarget(null)} className="mw-btn-secondary px-3.5 py-2 text-[13px]">取消</button>
+                <button type="submit" className="mw-btn-primary px-4 py-2 text-[13px] font-medium">保存账单修改</button>
+              </div>
+            </form>
+          </div>
+        )}
+
+        {/* Delete Bill Modal */}
+        {deleteBillTarget && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#191b2e]/35 p-4">
+            <form onSubmit={(e) => void handleDeleteBill(e)} className="w-full max-w-md space-y-3.5 rounded-[20px] bg-white p-6 shadow-2xl">
+              <h3 className="text-[16px] font-semibold text-[#191b2e]">作废未平账账单 — {deleteBillTarget.billCode}</h3>
+              <p className="text-[12px] text-[#647189]">
+                若当前「财务强控」禁止直接删除未结账单，系统将自动拦截；删除后将写入顶部「高敏待办」防吞款提醒。
+              </p>
+              <div>
+                <label className="text-[12px] text-[#526077]">作废原因（必填）</label>
+                <input required value={deleteBillReason} onChange={(e) => setDeleteBillReason(e.target.value)} className="mt-1 h-[38px] w-full rounded-[8px] border border-[#dce4ec] px-2.5 text-[13px]" />
+              </div>
+              <div className="flex justify-end gap-2 pt-2">
+                <button type="button" onClick={() => setDeleteBillTarget(null)} className="mw-btn-secondary px-3.5 py-2 text-[13px]">取消</button>
+                <button type="submit" className="rounded-[8px] bg-[#a43e42] px-4 py-2 text-[13px] font-medium text-white hover:bg-[#8d3337]">确认作废删除</button>
+              </div>
+            </form>
+          </div>
+        )}
+
+        {/* Create Merchant Wallet Modal */}
+        {walletOpen && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#191b2e]/35 p-4">
+            <form onSubmit={(e) => void handleCreateWallet(e)} className="w-full max-w-md space-y-3.5 rounded-[20px] bg-white p-6 shadow-2xl">
+              <h3 className="text-[16px] font-semibold text-[#191b2e]">新增企业支付商户钱包</h3>
+              <div>
+                <label className="text-[12px] text-[#526077]">归属签约主体</label>
+                <select
+                  value={walletForm.legalSubjectId || legalSubjects?.[0]?.id || ''}
+                  onChange={(e) => setWalletForm({ ...walletForm, legalSubjectId: e.target.value })}
+                  className="mt-1 h-[38px] w-full rounded-[8px] border border-[#dce4ec] px-2.5 text-[13px]"
+                >
+                  {legalSubjects?.map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {s.subjectName}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="text-[12px] text-[#526077]">商户钱包名称</label>
+                <input required placeholder="如：浦东长租分账专户" value={walletForm.walletName} onChange={(e) => setWalletForm({ ...walletForm, walletName: e.target.value })} className="mt-1 h-[38px] w-full rounded-[8px] border border-[#dce4ec] px-2.5 text-[13px]" />
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="text-[12px] text-[#526077]">主商户号</label>
+                  <input value={walletForm.motherMerchantNo} onChange={(e) => setWalletForm({ ...walletForm, motherMerchantNo: e.target.value })} className="mt-1 h-[38px] w-full rounded-[8px] border border-[#dce4ec] px-2.5 font-mono text-[12px]" />
+                </div>
+                <div>
+                  <label className="text-[12px] text-[#526077]">子商户号</label>
+                  <input value={walletForm.sonMerchantNo} onChange={(e) => setWalletForm({ ...walletForm, sonMerchantNo: e.target.value })} className="mt-1 h-[38px] w-full rounded-[8px] border border-[#dce4ec] px-2.5 font-mono text-[12px]" />
+                </div>
+              </div>
+              <label className="inline-flex items-center gap-1.5 text-[12px] text-[#4f5368]">
+                <input type="checkbox" checked={walletForm.isLedgerEnabled} onChange={(e) => setWalletForm({ ...walletForm, isLedgerEnabled: e.target.checked })} />
+                开通多方清分分账权限
+              </label>
+              <div className="flex justify-end gap-2 pt-2">
+                <button type="button" onClick={() => setWalletOpen(false)} className="mw-btn-secondary px-3.5 py-2 text-[13px]">取消</button>
+                <button type="submit" className="mw-btn-primary px-4 py-2 text-[13px] font-medium">确认创建钱包</button>
               </div>
             </form>
           </div>

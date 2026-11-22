@@ -18,6 +18,8 @@ import {
   CreateCommunityRequestSchema,
   CreateHousingRequestSchema,
   CreateRoomRequestSchema,
+  GrantCouponRequestSchema,
+  RefundDepositRequestSchema,
   RegisterDepositRequestSchema,
   UpdateHousingRequestSchema,
   UpdateOperationalFlagsRequestSchema,
@@ -103,6 +105,7 @@ export class PropertyController {
     @CurrentTenant() tenant: TenantContext,
     @Query('businessType') businessType?: string,
     @Query('leaseState') leaseState?: string,
+    @Query('subState') subState?: string,
     @Query('storeId') storeId?: string,
     @Query('keyword') keyword?: string,
     @Query('page') pageStr?: string,
@@ -112,7 +115,7 @@ export class PropertyController {
     const pageSize = Math.min(100, Math.max(1, Number(pageSizeStr || 20)));
     const { items, total } = await this.propertyService.listRooms(
       tenant,
-      { businessType, leaseState, storeId, keyword },
+      { businessType, leaseState, subState, storeId, keyword },
       page,
       pageSize,
     );
@@ -176,6 +179,37 @@ export class PropertyController {
     body: ReturnType<typeof RegisterDepositRequestSchema.parse>,
   ) {
     return this.propertyService.registerDeposit(tenant, roomId, body);
+  }
+
+  @Post('rooms/:roomId/refund-deposit')
+  @HttpCode(HttpStatus.OK)
+  @RequirePermission(AUTH_CODES.LEASE_ROOM_REGISTER_DEPOSIT)
+  refundDeposit(
+    @CurrentTenant() tenant: TenantContext,
+    @Param('roomId', ParseUUIDPipe) roomId: string,
+    @Body(new ZodValidationPipe(RefundDepositRequestSchema))
+    body: ReturnType<typeof RefundDepositRequestSchema.parse>,
+  ) {
+    return this.propertyService.refundDeposit(tenant, roomId, body);
+  }
+
+  @Post('rooms/:roomId/submit-delivery-approval')
+  @HttpCode(HttpStatus.OK)
+  @RequirePermission(AUTH_CODES.LEASE_HOUSING_WRITE)
+  submitDeliveryApproval(@CurrentTenant() tenant: TenantContext, @Param('roomId', ParseUUIDPipe) roomId: string) {
+    return this.propertyService.submitDeliveryApproval(tenant, roomId);
+  }
+
+  @Post('rooms/:roomId/coupons')
+  @HttpCode(HttpStatus.OK)
+  @RequirePermission(AUTH_CODES.FINANCE_BILL_CREATE)
+  grantCoupon(
+    @CurrentTenant() tenant: TenantContext,
+    @Param('roomId', ParseUUIDPipe) roomId: string,
+    @Body(new ZodValidationPipe(GrantCouponRequestSchema))
+    body: ReturnType<typeof GrantCouponRequestSchema.parse>,
+  ) {
+    return this.propertyService.grantCoupon(tenant, roomId, body);
   }
 
   @Get('rooms/:roomId/delivery-assets')

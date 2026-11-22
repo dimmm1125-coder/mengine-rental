@@ -154,6 +154,13 @@ export class OperationsController {
     return this.operationsService.updateViewingResult(tenant.companyId, id, body.resultCode, body.resultRemark);
   }
 
+  @Post('wechat/viewings/:id/issue-temp-password')
+  @HttpCode(HttpStatus.OK)
+  @RequirePermission(AUTH_CODES.IOT_DEVICE_MANAGE)
+  issueViewingTempPassword(@CurrentTenant() tenant: TenantContext, @Param('id', ParseUUIDPipe) id: string) {
+    return this.operationsService.issueViewingTempPassword(tenant, id);
+  }
+
   @Get('wechat/checkout-requests')
   @RequirePermission(AUTH_CODES.LEASE_HOUSING_VIEW)
   listCheckoutRequests(@CurrentTenant() tenant: TenantContext) {

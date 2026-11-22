@@ -1,9 +1,9 @@
 'use client';
 
-import React, { Suspense, useEffect, useState } from 'react';
+import React, { Suspense, useEffect, useMemo, useState } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Plus, RotateCcw, Save, ShieldAlert, Trash2, UserMinus } from 'lucide-react';
+import { Building2, Edit3, MessageSquare, Plus, RotateCcw, Save, Send, ShieldAlert, Trash2, UserCog, UserMinus } from 'lucide-react';
 import { AUTH_CODES, type VisibleRangePolicyDto } from '@mengine/contracts';
 import { AppShell } from '@/components/app-shell';
 import { useAuth } from '@/components/auth-provider';
@@ -25,12 +25,69 @@ interface OrgNode {
 
 interface MemberRow {
   id: string;
+  storeId: string;
+  groupId: string | null;
+  positionId: string;
   userNumber: string;
   displayName: string;
   storeName?: string;
+  groupName?: string | null;
   positionName?: string;
   employmentStatus: string;
 }
+
+interface SmsTemplateItem {
+  templateCode: string;
+  modelName: string;
+  moduleName: string;
+  triggerMode: 'AUTO_EVENT' | 'MANUAL_BATCH' | 'SCHEDULED';
+  content: string;
+  isEnabled: boolean;
+}
+
+const DEFAULT_VISIBLE_RANGE: VisibleRangePolicyDto = {
+  viewRefineDataMode: 1,
+  canSeeStoreGroupIds: [],
+  canSeeOtherDepositStatus: false,
+  canSeeOtherTreatCheckOut: false,
+  canSeeOtherTreatBarter: false,
+  canSeeOtherTreatSublease: false,
+  canSeeRoomIsFreeze: false,
+  otherStoreGroupIds: [],
+  otherStoreNotRented: false,
+  otherStoreOneselfDepositStatus: false,
+  otherStoreOneselfAlreadyRented: false,
+  otherStoreOneselfAlreadyRecv: false,
+  otherStoreOtherTreatCheckOut: false,
+  otherStoreOtherTreatBarter: false,
+  otherStoreOtherTreatSublease: false,
+  otherStoreRoomIsFreeze: false,
+};
+
+const AUDIT_GATE_ITEMS = [
+  { key: 'tenantsBefore', label: '租客签前审核' },
+  { key: 'tenantsAfter', label: '租客签后复核' },
+  { key: 'housingBefore', label: '房东签前审核' },
+  { key: 'housingAfter', label: '房东签后复核' },
+  { key: 'tenantCheckout', label: '租客退房审批门控' },
+  { key: 'landlordCheckout', label: '房东退房审批门控' },
+  { key: 'earnestRegister', label: '定金下定审批门控' },
+  { key: 'earnestRefund', label: '定金退款审批门控' },
+  { key: 'deliveryOrder', label: '交割清单审批门控' },
+  { key: 'couponGrant', label: '代金券发放审批门控' },
+  { key: 'repairPreAudit', label: '维修/保洁工单前置立项审批' },
+  { key: 'repairCreditPost', label: '工单挂账入账审批' },
+];
+
+const FINANCE_POLICY_ITEMS = [
+  { key: 'forbidModifyReceivable', label: '禁止修改已生成未收账单金额' },
+  { key: 'forbidDirectDeleteFlow', label: '禁止直接删除/作废财务账单与流水' },
+  { key: 'pictureSet', label: '收款核销必须上传付款凭证图片' },
+  { key: 'reviewRequired', label: '启用流水二级复核节点' },
+  { key: 'auditRequired', label: '启用流水一级初审节点' },
+  { key: 'cashierRequired', label: '启用流水出纳复核节点' },
+  { key: 'finalAuditRequired', label: '启用流水终审封账节点' },
+];
 
 interface PositionSummary {
   id: string;
@@ -78,6 +135,7 @@ type SettingsTab =
   | 'stores'
   | 'rbac'
   | 'dict'
+  | 'sms'
   | 'contract'
   | 'payment'
   | 'rules'
@@ -90,6 +148,7 @@ function normalizeSettingsTab(raw: string | null): SettingsTab {
   if (
     raw === 'rbac' ||
     raw === 'dict' ||
+    raw === 'sms' ||
     raw === 'contract' ||
     raw === 'payment' ||
     raw === 'rules' ||
@@ -135,15 +194,47 @@ function SettingsContent() {
   const [editedAuthCodes, setEditedAuthCodes] = useState<string[]>([]);
   const [editedFieldMasking, setEditedFieldMasking] = useState<Record<string, boolean>>({});
   const [editedDataRange, setEditedDataRange] = useState<'SELF' | 'GROUP' | 'STORE' | 'CITY' | 'COMPANY'>('STORE');
+  const [createPosOpen, setCreatePosOpen] = useState(false);
+  const [newPosForm, setNewPosForm] = useState({
+    roleCode: '',
+    roleName: '',
+    dataRange: 'STORE' as 'SELF' | 'GROUP' | 'STORE' | 'CITY' | 'COMPANY',
+  });
+
+  // Org Create / Member Assign modals
+  const [storeModalOpen, setStoreModalOpen] = useState(false);
+  const [storeForm, setStoreForm] = useState({ cityId: '', storeCode: '', storeName: '', isHeadquarters: false });
+  const [groupModalOpen, setGroupModalOpen] = useState(false);
+  const [groupForm, setGroupForm] = useState({ storeId: '', groupName: '' });
+  const [communityModalOpen, setCommunityModalOpen] = useState(false);
+  const [communityForm, setCommunityForm] = useState({ cityId: '', areaName: '', communityName: '', address: '' });
+  const [memberAssignTarget, setMemberAssignTarget] = useState<MemberRow | null>(null);
+  const [memberAssignForm, setMemberAssignForm] = useState({
+    storeId: '',
+    groupId: '',
+    positionId: '',
+    employmentStatus: 'ACTIVE' as 'PROBATION' | 'ACTIVE' | 'RESIGNED' | 'TRANSFERRED',
+  });
 
   // Rule inheritance state
   const [ruleDomain, setRuleDomain] = useState<'RENTAL_DEFAULT' | 'AUDIT_GATE' | 'FINANCE_POLICY'>('RENTAL_DEFAULT');
   const [ruleScopeType, setRuleScopeType] = useState<'COMPANY' | 'STORE'>('COMPANY');
   const [ruleAdvanceDays, setRuleAdvanceDays] = useState('15');
   const [ruleBurnDays, setRuleBurnDays] = useState('30');
+  const [ruleToggleMap, setRuleToggleMap] = useState<Record<string, boolean>>({});
 
-  // Dictionary add state
+  // Dictionary add / edit state
+  const [selectedDictCode, setSelectedDictCode] = useState('house_tag');
+  const [newDictKey, setNewDictKey] = useState('');
   const [newDictLabel, setNewDictLabel] = useState('');
+  const [editDictTarget, setEditDictTarget] = useState<{ id: string; dictCode: string; itemLabel: string } | null>(null);
+
+  // SMS template state
+  const [smsEditTarget, setSmsEditTarget] = useState<SmsTemplateItem | null>(null);
+  const [smsSimTarget, setSmsSimTarget] = useState<SmsTemplateItem | null>(null);
+  const [smsSimPhone, setSmsSimPhone] = useState('13988887777');
+  const [smsSimTenantName, setSmsSimTenantName] = useState('张承租（测试）');
+  const [smsSimAddress, setSmsSimAddress] = useState('翠湖社区 A栋 101');
 
   const { data: orgTree } = useQuery({
     queryKey: ['org-tree', profile?.companyId],
@@ -255,8 +346,26 @@ function SettingsContent() {
 
   const { data: positions } = useQuery({
     queryKey: ['rbac-positions', profile?.companyId],
-    enabled: Boolean(profile && (tab === 'rbac' || onboardOpen) && hasPermission(AUTH_CODES.SYSTEM_RBAC_MANAGE)),
+    enabled: Boolean(profile && (tab === 'rbac' || tab === 'stores' || onboardOpen) && hasPermission(AUTH_CODES.SYSTEM_RBAC_MANAGE)),
     queryFn: async () => (await apiRequest<PositionSummary[]>('/api/v1/rbac/positions')).data,
+  });
+
+  const { data: cities } = useQuery({
+    queryKey: ['org-cities', profile?.companyId],
+    enabled: Boolean(profile && (tab === 'stores' || storeModalOpen || communityModalOpen)),
+    queryFn: async () => (await apiRequest<{ id: string; cityCode: string; cityName: string }[]>('/api/v1/org/cities')).data,
+  });
+
+  const { data: groups } = useQuery({
+    queryKey: ['org-groups', profile?.companyId],
+    enabled: Boolean(profile && tab === 'stores'),
+    queryFn: async () => (await apiRequest<{ id: string; storeId: string; groupName: string }[]>('/api/v1/org/groups')).data,
+  });
+
+  const { data: smsTemplates } = useQuery({
+    queryKey: ['sms-templates', profile?.companyId],
+    enabled: Boolean(profile && tab === 'sms'),
+    queryFn: async () => (await apiRequest<SmsTemplateItem[]>('/api/v1/settings/sms-templates')).data,
   });
 
   const { data: permCatalog } = useQuery({
@@ -292,16 +401,43 @@ function SettingsContent() {
       ).data,
   });
 
+  useEffect(() => {
+    if (!effectiveRules || effectiveRules.length === 0) return;
+    const primary = effectiveRules[0]?.effectiveValue || {};
+    if (ruleDomain === 'RENTAL_DEFAULT') {
+      if (primary.tenantsAdvanceDays !== undefined) setRuleAdvanceDays(String(primary.tenantsAdvanceDays));
+      if (primary.burnHouseWarnDays !== undefined) setRuleBurnDays(String(primary.burnHouseWarnDays));
+      return;
+    }
+    const nextMap: Record<string, boolean> = {};
+    for (const [k, v] of Object.entries(primary)) {
+      if (typeof v === 'boolean') nextMap[k] = v;
+    }
+    setRuleToggleMap(nextMap);
+  }, [effectiveRules, ruleDomain]);
+
   const { data: dictTree } = useQuery({
     queryKey: ['dict-tree', profile?.companyId],
     enabled: Boolean(profile && tab === 'dict'),
     queryFn: async () =>
       (
-        await apiRequest<{ categoryCode: string; categoryName: string; items: { id: string; dictCode: string; itemKey: string; itemLabel: string }[] }[]>(
-          '/api/v1/dictionaries/tree',
-        )
+        await apiRequest<
+          {
+            categoryCode: string;
+            categoryName: string;
+            items: { id: string; dictCode: string; itemKey: string; itemLabel: string; isActive: boolean; isSystem: boolean }[];
+          }[]
+        >('/api/v1/dictionaries/tree')
       ).data,
   });
+
+  const allDictCodes = useMemo(() => {
+    const codes = new Set<string>(['house_tag']);
+    for (const cat of dictTree || []) {
+      for (const it of cat.items) codes.add(it.dictCode);
+    }
+    return Array.from(codes);
+  }, [dictTree]);
 
   const { data: quotas } = useQuery({
     queryKey: ['tenant-quotas', profile?.companyId],
@@ -378,19 +514,35 @@ function SettingsContent() {
     if (!profile) return;
     setStatusMsg(null);
     const scopeId = ruleScopeType === 'COMPANY' ? profile.companyId : profile.storeId;
+    const body =
+      ruleDomain === 'RENTAL_DEFAULT'
+        ? {
+            ruleDomain: 'RENTAL_DEFAULT',
+            businessType: 'WHOLE',
+            ruleKey: 'rental_defaults:WHOLE',
+            rulePayload: {
+              tenantsAdvanceDays: Number(ruleAdvanceDays),
+              burnHouseWarnDays: Number(ruleBurnDays),
+            },
+          }
+        : ruleDomain === 'FINANCE_POLICY'
+          ? {
+              ruleDomain: 'FINANCE_POLICY',
+              businessType: null,
+              ruleKey: 'finance_controls',
+              rulePayload: ruleToggleMap,
+            }
+          : {
+              ruleDomain: 'AUDIT_GATE',
+              businessType: null,
+              ruleKey: 'contract_gates',
+              rulePayload: ruleToggleMap,
+            };
     await apiRequest(`/api/v1/rules/${ruleScopeType}/${scopeId}`, {
       method: 'PUT',
-      body: {
-        ruleDomain: 'RENTAL_DEFAULT',
-        businessType: 'WHOLE',
-        ruleKey: 'rental_defaults:WHOLE',
-        rulePayload: {
-          tenantsAdvanceDays: Number(ruleAdvanceDays),
-          burnHouseWarnDays: Number(ruleBurnDays),
-        },
-      },
+      body,
     });
-    setStatusMsg(`已在 ${SCOPE_TIER_LABELS[ruleScopeType]} 保存规则覆写`);
+    setStatusMsg(`已在 ${SCOPE_TIER_LABELS[ruleScopeType]} 保存「${RULE_DOMAIN_LABELS[ruleDomain]}」配置`);
     await queryClient.invalidateQueries({ queryKey: ['rules-effective'] });
   };
 
@@ -436,17 +588,186 @@ function SettingsContent() {
   const handleAddCustomDict = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newDictLabel.trim()) return;
-    await apiRequest('/api/v1/dictionaries/house_tag/items', {
+    const code = selectedDictCode || 'house_tag';
+    await apiRequest(`/api/v1/dictionaries/${code}/items`, {
       method: 'POST',
       body: {
-        itemKey: `tag_${Date.now().toString().slice(-5)}`,
+        itemKey: newDictKey.trim() || `${code}_${Date.now().toString().slice(-5)}`,
         itemLabel: newDictLabel.trim(),
         sortOrder: 50,
       },
     });
+    setNewDictKey('');
     setNewDictLabel('');
-    setStatusMsg('已新增房间特色标签字典项');
+    setStatusMsg(`已为字典组 ${code} 新增词条`);
     await queryClient.invalidateQueries({ queryKey: ['dict-tree'] });
+  };
+
+  const handleToggleDictItem = async (item: { id: string; dictCode: string; isActive: boolean }) => {
+    await apiRequest(`/api/v1/dictionaries/${item.dictCode}/items/${item.id}`, {
+      method: 'PATCH',
+      body: { isActive: !item.isActive },
+    });
+    setStatusMsg(`已${item.isActive ? '停用' : '启用'}字典项`);
+    await queryClient.invalidateQueries({ queryKey: ['dict-tree'] });
+  };
+
+  const handleSaveDictEdit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editDictTarget || !editDictTarget.itemLabel.trim()) return;
+    await apiRequest(`/api/v1/dictionaries/${editDictTarget.dictCode}/items/${editDictTarget.id}`, {
+      method: 'PATCH',
+      body: { itemLabel: editDictTarget.itemLabel.trim() },
+    });
+    setEditDictTarget(null);
+    setStatusMsg('已修改字典展示名称');
+    await queryClient.invalidateQueries({ queryKey: ['dict-tree'] });
+  };
+
+  const handleCreateStore = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cityId = storeForm.cityId || cities?.[0]?.id;
+    if (!cityId) return;
+    await apiRequest('/api/v1/org/stores', {
+      method: 'POST',
+      body: { ...storeForm, cityId },
+    });
+    setStoreModalOpen(false);
+    setStoreForm({ cityId: '', storeCode: '', storeName: '', isHeadquarters: false });
+    setStatusMsg('已新建门店并挂载至城市组织树');
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: ['stores'] }),
+      queryClient.invalidateQueries({ queryKey: ['org-tree'] }),
+    ]);
+  };
+
+  const handleCreateGroup = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const storeId = groupForm.storeId || stores?.[0]?.id;
+    if (!storeId) return;
+    await apiRequest('/api/v1/org/groups', {
+      method: 'POST',
+      body: { storeId, groupName: groupForm.groupName },
+    });
+    setGroupModalOpen(false);
+    setGroupForm({ storeId: '', groupName: '' });
+    setStatusMsg('已新建门店作业分组');
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: ['org-groups'] }),
+      queryClient.invalidateQueries({ queryKey: ['org-tree'] }),
+    ]);
+  };
+
+  const handleCreateCommunity = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cityId = communityForm.cityId || cities?.[0]?.id;
+    if (!cityId) return;
+    await apiRequest('/api/v1/properties/communities', {
+      method: 'POST',
+      body: { ...communityForm, cityId, areaName: communityForm.areaName || null },
+    });
+    setCommunityModalOpen(false);
+    setCommunityForm({ cityId: '', areaName: '', communityName: '', address: '' });
+    setStatusMsg('已录入标准小区档案，可在录房时直接下拉选用');
+    await queryClient.invalidateQueries({ queryKey: ['communities'] });
+  };
+
+  const handleAssignMember = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!memberAssignTarget) return;
+    await apiRequest(`/api/v1/org/members/${memberAssignTarget.id}`, {
+      method: 'PATCH',
+      body: {
+        storeId: memberAssignForm.storeId,
+        groupId: memberAssignForm.groupId || null,
+        positionId: memberAssignForm.positionId,
+        employmentStatus: memberAssignForm.employmentStatus,
+      },
+    });
+    setMemberAssignTarget(null);
+    setStatusMsg('已完成员工调店调岗及在职状态更新');
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: ['org-members'] }),
+      queryClient.invalidateQueries({ queryKey: ['org-tree'] }),
+    ]);
+  };
+
+  const handleCreatePosition = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const res = await apiRequest<{ id: string }>('/api/v1/rbac/positions', {
+      method: 'POST',
+      body: {
+        roleCode: newPosForm.roleCode,
+        roleName: newPosForm.roleName,
+        dataRange: newPosForm.dataRange,
+        authCodes: [AUTH_CODES.LEASE_HOUSING_VIEW, AUTH_CODES.CONTRACT_TREATY_VIEW, AUTH_CODES.FINANCE_BILL_VIEW],
+        fieldMaskingConfig: {},
+        visibleRangePolicy: DEFAULT_VISIBLE_RANGE,
+      },
+    });
+    setCreatePosOpen(false);
+    setSelectedPosId(res.data.id);
+    setNewPosForm({ roleCode: '', roleName: '', dataRange: 'STORE' });
+    setStatusMsg('已新建职位角色，请按需勾选三层权限与可见范围');
+    await queryClient.invalidateQueries({ queryKey: ['rbac-positions'] });
+  };
+
+  const handleToggleSmsTemplate = async (t: SmsTemplateItem) => {
+    await apiRequest(`/api/v1/settings/sms-templates/${t.templateCode}`, {
+      method: 'PUT',
+      body: {
+        modelName: t.modelName,
+        moduleName: t.moduleName,
+        triggerMode: t.triggerMode,
+        content: t.content,
+        isEnabled: !t.isEnabled,
+      },
+    });
+    setStatusMsg(`短信模板「${t.modelName}」已${t.isEnabled ? '停用' : '启用'}`);
+    await queryClient.invalidateQueries({ queryKey: ['sms-templates'] });
+  };
+
+  const handleSaveSmsTemplate = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!smsEditTarget) return;
+    await apiRequest(`/api/v1/settings/sms-templates/${smsEditTarget.templateCode}`, {
+      method: 'PUT',
+      body: {
+        modelName: smsEditTarget.modelName,
+        moduleName: smsEditTarget.moduleName,
+        triggerMode: smsEditTarget.triggerMode,
+        content: smsEditTarget.content,
+        isEnabled: smsEditTarget.isEnabled,
+      },
+    });
+    setSmsEditTarget(null);
+    setStatusMsg('已保存短信模板文案与触发配置');
+    await queryClient.invalidateQueries({ queryKey: ['sms-templates'] });
+  };
+
+  const handleSimulateSms = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!smsSimTarget) return;
+    const res = await apiRequest<{ renderedContent: string; recipientMasked: string }>(
+      '/api/v1/settings/sms-templates/simulate',
+      {
+        method: 'POST',
+        body: {
+          templateCode: smsSimTarget.templateCode,
+          recipientPhone: smsSimPhone,
+          variables: {
+            tenantName: smsSimTenantName,
+            address: smsSimAddress,
+            billTerm: '2026-12期',
+            amount: '2600.00',
+            password: '****',
+          },
+        },
+      },
+    );
+    setSmsSimTarget(null);
+    setStatusMsg(`已模拟发送至 ${res.data.recipientMasked}：${res.data.renderedContent}`);
+    await queryClient.invalidateQueries({ queryKey: ['tenant-quotas'] });
   };
 
   const nodeTypeLabels: Record<string, string> = {
@@ -478,14 +799,40 @@ function SettingsContent() {
             </p>
           </div>
           {tab === 'stores' && hasPermission(AUTH_CODES.SYSTEM_ORG_MANAGE) && (
-            <button
-              type="button"
-              onClick={() => setOnboardOpen(true)}
-              className="mw-btn-primary inline-flex h-[36px] items-center gap-1.5 px-3.5 text-[13px] font-medium"
-            >
-              <Plus className="h-4 w-4" />
-              新增员工入职
-            </button>
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                onClick={() => setCommunityModalOpen(true)}
+                className="mw-btn-secondary inline-flex h-[36px] items-center gap-1 px-3 text-[12px] font-medium"
+              >
+                <Building2 className="h-3.5 w-3.5" />
+                新增小区
+              </button>
+              <button
+                type="button"
+                onClick={() => setGroupModalOpen(true)}
+                className="mw-btn-secondary inline-flex h-[36px] items-center gap-1 px-3 text-[12px] font-medium"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                新建分组
+              </button>
+              <button
+                type="button"
+                onClick={() => setStoreModalOpen(true)}
+                className="mw-btn-secondary inline-flex h-[36px] items-center gap-1 px-3 text-[12px] font-medium"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                新建门店
+              </button>
+              <button
+                type="button"
+                onClick={() => setOnboardOpen(true)}
+                className="mw-btn-primary inline-flex h-[36px] items-center gap-1.5 px-3.5 text-[13px] font-medium"
+              >
+                <Plus className="h-4 w-4" />
+                新增员工入职
+              </button>
+            </div>
           )}
         </div>
 
@@ -494,6 +841,7 @@ function SettingsContent() {
             { id: 'stores', label: '店面设置' },
             { id: 'rbac', label: '员工授权' },
             { id: 'dict', label: '字典设置' },
+            { id: 'sms', label: '短信设置' },
             { id: 'contract', label: '合同设置' },
             { id: 'payment', label: '支付设置' },
             { id: 'rules', label: '业态默认规则' },
@@ -549,25 +897,45 @@ function SettingsContent() {
               <h3 className="mb-3 text-[15px] font-semibold text-[#191b2e]">企业员工与离职资产一键交接</h3>
               <div className="space-y-2.5">
                 {members?.map((m) => (
-                  <div key={m.id} className="flex items-center justify-between rounded-[10px] border border-[#dce4ec] bg-[#f8fbff] p-3 text-[12px]">
+                  <div key={m.id} className="flex flex-wrap items-center justify-between gap-2 rounded-[10px] border border-[#dce4ec] bg-[#f8fbff] p-3 text-[12px]">
                     <div>
                       <div className="font-semibold text-[#191b2e]">
                         {m.displayName} ({m.userNumber})
                       </div>
                       <div className="text-[#647189]">
-                        {m.storeName} · {m.positionName} · {m.employmentStatus === 'ACTIVE' ? '在职' : m.employmentStatus === 'RESIGNED' ? '已离职' : m.employmentStatus}
+                        {m.storeName}
+                        {m.groupName ? ` · ${m.groupName}` : ''} · {m.positionName} ·{' '}
+                        {m.employmentStatus === 'ACTIVE' ? '在职' : m.employmentStatus === 'RESIGNED' ? '已离职' : m.employmentStatus}
                       </div>
                     </div>
-                    {m.employmentStatus === 'ACTIVE' && m.id !== profile?.memberId && (
+                    <div className="flex gap-1.5">
                       <button
                         type="button"
-                        onClick={() => setResignTarget(m)}
-                        className="inline-flex items-center gap-1 whitespace-nowrap rounded-[8px] border border-[#f3c9cb] bg-[#fff6f5] px-2.5 py-1 text-[#a43e42]"
+                        onClick={() => {
+                          setMemberAssignForm({
+                            storeId: m.storeId,
+                            groupId: m.groupId || '',
+                            positionId: m.positionId,
+                            employmentStatus: (m.employmentStatus as typeof memberAssignForm.employmentStatus) || 'ACTIVE',
+                          });
+                          setMemberAssignTarget(m);
+                        }}
+                        className="mw-btn-secondary inline-flex items-center gap-1 whitespace-nowrap px-2.5 py-1 text-[11px]"
                       >
-                        <UserMinus className="h-3 w-3" />
-                        离职交接
+                        <UserCog className="h-3 w-3 text-[#245ce5]" />
+                        调岗调店
                       </button>
-                    )}
+                      {m.employmentStatus === 'ACTIVE' && m.id !== profile?.memberId && (
+                        <button
+                          type="button"
+                          onClick={() => setResignTarget(m)}
+                          className="inline-flex items-center gap-1 whitespace-nowrap rounded-[8px] border border-[#f3c9cb] bg-[#fff6f5] px-2.5 py-1 text-[11px] text-[#a43e42]"
+                        >
+                          <UserMinus className="h-3 w-3" />
+                          离职交接
+                        </button>
+                      )}
+                    </div>
                   </div>
                 ))}
               </div>
@@ -605,16 +973,26 @@ function SettingsContent() {
                   ))}
                 </select>
               </div>
-              {editedPolicy && (
+              <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
-                  onClick={() => void handleSaveRbacPolicy()}
-                  className="mw-btn-primary inline-flex h-[36px] items-center gap-1.5 px-4 text-[13px] font-medium"
+                  onClick={() => setCreatePosOpen(true)}
+                  className="mw-btn-secondary inline-flex h-[36px] items-center gap-1 px-3 text-[12px] font-medium"
                 >
-                  <Save className="h-3.5 w-3.5" />
-                  保存职位三层权限配置
+                  <Plus className="h-3.5 w-3.5" />
+                  新建职位
                 </button>
-              )}
+                {editedPolicy && (
+                  <button
+                    type="button"
+                    onClick={() => void handleSaveRbacPolicy()}
+                    className="mw-btn-primary inline-flex h-[36px] items-center gap-1.5 px-4 text-[13px] font-medium"
+                  >
+                    <Save className="h-3.5 w-3.5" />
+                    保存职位三层权限配置
+                  </button>
+                )}
+              </div>
             </div>
 
             {editedPolicy && (
@@ -747,15 +1125,51 @@ function SettingsContent() {
             </div>
 
             <form onSubmit={(e) => void handleSaveRuleOverride(e)} className="mw-card space-y-4 p-5">
-              <h3 className="text-[15px] font-semibold text-[#191b2e]">写入 {SCOPE_TIER_LABELS[ruleScopeType]} 规则覆写</h3>
-              <div>
-                <label className="text-[12px] font-medium text-[#526077]">租客催租提前天数 (whole)</label>
-                <input value={ruleAdvanceDays} onChange={(e) => setRuleAdvanceDays(e.target.value)} className="mt-1 h-[38px] w-full rounded-[8px] border border-[#dce4ec] px-3 text-[13px]" />
-              </div>
-              <div>
-                <label className="text-[12px] font-medium text-[#526077]">空置烧房预警天数 (whole)</label>
-                <input value={ruleBurnDays} onChange={(e) => setRuleBurnDays(e.target.value)} className="mt-1 h-[38px] w-full rounded-[8px] border border-[#dce4ec] px-3 text-[13px]" />
-              </div>
+              <h3 className="text-[15px] font-semibold text-[#191b2e]">
+                写入 {SCOPE_TIER_LABELS[ruleScopeType]} 「{RULE_DOMAIN_LABELS[ruleDomain]}」覆写
+              </h3>
+              {ruleDomain === 'RENTAL_DEFAULT' && (
+                <>
+                  <div>
+                    <label className="text-[12px] font-medium text-[#526077]">租客催租提前天数 (whole)</label>
+                    <input value={ruleAdvanceDays} onChange={(e) => setRuleAdvanceDays(e.target.value)} className="mt-1 h-[38px] w-full rounded-[8px] border border-[#dce4ec] px-3 text-[13px]" />
+                  </div>
+                  <div>
+                    <label className="text-[12px] font-medium text-[#526077]">空置烧房预警天数 (whole)</label>
+                    <input value={ruleBurnDays} onChange={(e) => setRuleBurnDays(e.target.value)} className="mt-1 h-[38px] w-full rounded-[8px] border border-[#dce4ec] px-3 text-[13px]" />
+                  </div>
+                </>
+              )}
+              {ruleDomain === 'FINANCE_POLICY' && (
+                <div className="space-y-2 rounded-[10px] border border-[#dce4ec] bg-[#f8fbff] p-3.5">
+                  <div className="text-[11px] font-semibold text-[#647189]">财务强控策略 (finance_controls)</div>
+                  {FINANCE_POLICY_ITEMS.map((item) => (
+                    <label key={item.key} className="flex items-center gap-2 text-[12px] text-[#293746]">
+                      <input
+                        type="checkbox"
+                        checked={Boolean(ruleToggleMap[item.key])}
+                        onChange={(e) => setRuleToggleMap({ ...ruleToggleMap, [item.key]: e.target.checked })}
+                      />
+                      {item.label}
+                    </label>
+                  ))}
+                </div>
+              )}
+              {ruleDomain === 'AUDIT_GATE' && (
+                <div className="max-h-72 space-y-2 overflow-y-auto rounded-[10px] border border-[#dce4ec] bg-[#f8fbff] p-3.5">
+                  <div className="text-[11px] font-semibold text-[#647189]">12 维业务审批门控开关 (contract_gates)</div>
+                  {AUDIT_GATE_ITEMS.map((item) => (
+                    <label key={item.key} className="flex items-center gap-2 text-[12px] text-[#293746]">
+                      <input
+                        type="checkbox"
+                        checked={Boolean(ruleToggleMap[item.key])}
+                        onChange={(e) => setRuleToggleMap({ ...ruleToggleMap, [item.key]: e.target.checked })}
+                      />
+                      {item.label}
+                    </label>
+                  ))}
+                </div>
+              )}
               <button type="submit" className="mw-btn-primary px-4 py-2 text-[13px] font-medium">
                 写入覆盖配置
               </button>
@@ -763,18 +1177,35 @@ function SettingsContent() {
           </div>
         )}
 
-        {/* TAB 4: DICTIONARY TREE */}
+        {/* TAB 4: DICTIONARY TREE (ALL 7 CATEGORIES / 29 CODES) */}
         {tab === 'dict' && (
           <div className="mw-card space-y-4 p-5">
-            <form onSubmit={(e) => void handleAddCustomDict(e)} className="flex gap-2">
+            <form onSubmit={(e) => void handleAddCustomDict(e)} className="flex flex-wrap gap-2">
+              <select
+                value={selectedDictCode}
+                onChange={(e) => setSelectedDictCode(e.target.value)}
+                className="h-[38px] rounded-[8px] border border-[#dce4ec] bg-white px-2.5 font-mono text-[12px]"
+              >
+                {allDictCodes.map((code) => (
+                  <option key={code} value={code}>
+                    {code}
+                  </option>
+                ))}
+              </select>
               <input
-                placeholder="为 house_tag (房间特色标签) 新增自定义词条..."
+                placeholder="词条编码 key (可选)"
+                value={newDictKey}
+                onChange={(e) => setNewDictKey(e.target.value)}
+                className="h-[38px] w-40 rounded-[8px] border border-[#dce4ec] px-3 font-mono text-[12px]"
+              />
+              <input
+                placeholder="新增字典展示名称..."
                 value={newDictLabel}
                 onChange={(e) => setNewDictLabel(e.target.value)}
-                className="h-[38px] flex-1 rounded-[8px] border border-[#dce4ec] px-3 text-[13px]"
+                className="h-[38px] flex-1 min-w-[180px] rounded-[8px] border border-[#dce4ec] px-3 text-[13px]"
               />
               <button type="submit" className="mw-btn-primary px-4 py-2 text-[13px] font-medium">
-                新增标签
+                新增字典项
               </button>
             </form>
             <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3">
@@ -783,14 +1214,85 @@ function SettingsContent() {
                   <div className="text-[14px] font-semibold text-[#191b2e]">{cat.categoryName}</div>
                   <div className="mt-2.5 flex flex-wrap gap-1.5">
                     {cat.items.map((it) => (
-                      <span
+                      <div
                         key={it.id}
-                        title={it.dictCode}
-                        className="rounded-full border border-[#dce4ec] bg-white px-2.5 py-0.5 text-[11px] text-[#4f5368]"
+                        title={`${it.dictCode} (${it.itemKey})`}
+                        className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] ${
+                          it.isActive ? 'border-[#dce4ec] bg-white text-[#4f5368]' : 'border-[#f3c9cb] bg-[#fff6f5] text-[#a43e42] line-through'
+                        }`}
                       >
-                        {it.itemLabel}
-                      </span>
+                        <button type="button" onClick={() => void handleToggleDictItem(it)} className="hover:text-[#245ce5]">
+                          {it.itemLabel}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setEditDictTarget({ id: it.id, dictCode: it.dictCode, itemLabel: it.itemLabel })}
+                          className="text-[#8b8fa3] hover:text-[#245ce5]"
+                        >
+                          <Edit3 className="h-2.5 w-2.5" />
+                        </button>
+                      </div>
                     ))}
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {/* TAB: SMS TEMPLATE CENTER */}
+        {tab === 'sms' && (
+          <div className="mw-card space-y-4 p-5">
+            <div>
+              <h2 className="text-[15px] font-semibold text-[#191b2e]">全房通业务短信模板与模拟发送测试中心</h2>
+              <p className="mt-0.5 text-[12px] text-[#647189]">
+                控制电子签约邀请、欠费催收、电表余额预警与门锁密码下发的短信开关与文案（模拟发送会真实扣减短信账号配额）
+              </p>
+            </div>
+            <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+              {smsTemplates?.map((tpl) => (
+                <div key={tpl.templateCode} className="flex flex-col justify-between space-y-3 rounded-[12px] border border-[#dce4ec] bg-[#f8fbff] p-4 text-[12px]">
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5 font-semibold text-[#191b2e]">
+                        <MessageSquare className="h-3.5 w-3.5 text-[#245ce5]" />
+                        {tpl.modelName}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => void handleToggleSmsTemplate(tpl)}
+                        className={`rounded-full px-2.5 py-0.5 text-[10px] font-medium ${
+                          tpl.isEnabled ? 'bg-[#edf8f2] text-[#216c54]' : 'bg-[#f3f6fa] text-[#8b8fa3]'
+                        }`}
+                      >
+                        {tpl.isEnabled ? '已启用 (点击停用)' : '已停用 (点击启用)'}
+                      </button>
+                    </div>
+                    <div className="font-mono text-[11px] text-[#647189]">
+                      {tpl.templateCode} · {tpl.moduleName} ·{' '}
+                      {tpl.triggerMode === 'AUTO_EVENT' ? '事件自动触发' : tpl.triggerMode === 'MANUAL_BATCH' ? '手工批量群发' : '定时巡检'}
+                    </div>
+                    <div className="rounded-[8px] border border-[#dce4ec] bg-white p-2.5 text-[12px] leading-relaxed text-[#293746]">
+                      {tpl.content}
+                    </div>
+                  </div>
+                  <div className="flex justify-end gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setSmsEditTarget(tpl)}
+                      className="mw-btn-secondary inline-flex items-center gap-1 px-2.5 py-1 text-[11px]"
+                    >
+                      <Edit3 className="h-3 w-3" />
+                      编辑模板
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setSmsSimTarget(tpl)}
+                      className="mw-btn-primary inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium"
+                    >
+                      <Send className="h-3 w-3" />
+                      模拟发送测试
+                    </button>
                   </div>
                 </div>
               ))}
@@ -1065,6 +1567,250 @@ function SettingsContent() {
                 <button type="submit" className="mw-btn-primary px-4 py-2 text-[13px] font-medium">
                   确认入职
                 </button>
+              </div>
+            </form>
+          </div>
+        )}
+
+        {/* Create Store Modal */}
+        {storeModalOpen && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#191b2e]/35 p-4">
+            <form onSubmit={(e) => void handleCreateStore(e)} className="w-full max-w-md space-y-3 rounded-[20px] bg-white p-6 shadow-2xl">
+              <h3 className="text-[16px] font-semibold text-[#191b2e]">新建门店组织节点</h3>
+              <div>
+                <label className="text-[12px] text-[#526077]">归属运营城市</label>
+                <select value={storeForm.cityId || cities?.[0]?.id || ''} onChange={(e) => setStoreForm({ ...storeForm, cityId: e.target.value })} className="mt-1 h-[36px] w-full rounded-[8px] border border-[#dce4ec] px-2.5 text-[13px]">
+                  {cities?.map((c) => (
+                    <option key={c.id} value={c.id}>{c.cityName} ({c.cityCode})</option>
+                  ))}
+                </select>
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="text-[12px] text-[#526077]">门店编码</label>
+                  <input required placeholder="如：PD-STORE-02" value={storeForm.storeCode} onChange={(e) => setStoreForm({ ...storeForm, storeCode: e.target.value })} className="mt-1 h-[36px] w-full rounded-[8px] border border-[#dce4ec] px-2.5 text-[13px]" />
+                </div>
+                <div>
+                  <label className="text-[12px] text-[#526077]">门店名称</label>
+                  <input required placeholder="如：张江高科店" value={storeForm.storeName} onChange={(e) => setStoreForm({ ...storeForm, storeName: e.target.value })} className="mt-1 h-[36px] w-full rounded-[8px] border border-[#dce4ec] px-2.5 text-[13px]" />
+                </div>
+              </div>
+              <label className="inline-flex items-center gap-1.5 text-[12px] text-[#4f5368]">
+                <input type="checkbox" checked={storeForm.isHeadquarters} onChange={(e) => setStoreForm({ ...storeForm, isHeadquarters: e.target.checked })} />
+                设为企业直营总部节点
+              </label>
+              <div className="flex justify-end gap-2 pt-2">
+                <button type="button" onClick={() => setStoreModalOpen(false)} className="mw-btn-secondary px-3.5 py-2 text-[13px]">取消</button>
+                <button type="submit" className="mw-btn-primary px-4 py-2 text-[13px] font-medium">确认新建门店</button>
+              </div>
+            </form>
+          </div>
+        )}
+
+        {/* Create Group Modal */}
+        {groupModalOpen && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#191b2e]/35 p-4">
+            <form onSubmit={(e) => void handleCreateGroup(e)} className="w-full max-w-sm space-y-3 rounded-[20px] bg-white p-6 shadow-2xl">
+              <h3 className="text-[16px] font-semibold text-[#191b2e]">新建门店作业分组</h3>
+              <div>
+                <label className="text-[12px] text-[#526077]">归属门店</label>
+                <select value={groupForm.storeId || stores?.[0]?.id || ''} onChange={(e) => setGroupForm({ ...groupForm, storeId: e.target.value })} className="mt-1 h-[36px] w-full rounded-[8px] border border-[#dce4ec] px-2.5 text-[13px]">
+                  {stores?.map((s) => (
+                    <option key={s.id} value={s.id}>{s.storeName}</option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="text-[12px] text-[#526077]">分组名称</label>
+                <input required placeholder="如：陆家嘴管家二组" value={groupForm.groupName} onChange={(e) => setGroupForm({ ...groupForm, groupName: e.target.value })} className="mt-1 h-[36px] w-full rounded-[8px] border border-[#dce4ec] px-2.5 text-[13px]" />
+              </div>
+              <div className="flex justify-end gap-2 pt-2">
+                <button type="button" onClick={() => setGroupModalOpen(false)} className="mw-btn-secondary px-3.5 py-2 text-[13px]">取消</button>
+                <button type="submit" className="mw-btn-primary px-4 py-2 text-[13px] font-medium">确认新建分组</button>
+              </div>
+            </form>
+          </div>
+        )}
+
+        {/* Create Community Modal */}
+        {communityModalOpen && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#191b2e]/35 p-4">
+            <form onSubmit={(e) => void handleCreateCommunity(e)} className="w-full max-w-md space-y-3 rounded-[20px] bg-white p-6 shadow-2xl">
+              <h3 className="text-[16px] font-semibold text-[#191b2e]">录入标准物业小区</h3>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="text-[12px] text-[#526077]">所在城市</label>
+                  <select value={communityForm.cityId || cities?.[0]?.id || ''} onChange={(e) => setCommunityForm({ ...communityForm, cityId: e.target.value })} className="mt-1 h-[36px] w-full rounded-[8px] border border-[#dce4ec] px-2.5 text-[13px]">
+                    {cities?.map((c) => (
+                      <option key={c.id} value={c.id}>{c.cityName}</option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="text-[12px] text-[#526077]">行政区/商圈</label>
+                  <input placeholder="如：浦东新区" value={communityForm.areaName} onChange={(e) => setCommunityForm({ ...communityForm, areaName: e.target.value })} className="mt-1 h-[36px] w-full rounded-[8px] border border-[#dce4ec] px-2.5 text-[13px]" />
+                </div>
+              </div>
+              <div>
+                <label className="text-[12px] text-[#526077]">小区名称</label>
+                <input required placeholder="如：陆家嘴壹号院" value={communityForm.communityName} onChange={(e) => setCommunityForm({ ...communityForm, communityName: e.target.value })} className="mt-1 h-[36px] w-full rounded-[8px] border border-[#dce4ec] px-2.5 text-[13px]" />
+              </div>
+              <div>
+                <label className="text-[12px] text-[#526077]">详细街道门牌地址</label>
+                <input required placeholder="如：银城中路88号" value={communityForm.address} onChange={(e) => setCommunityForm({ ...communityForm, address: e.target.value })} className="mt-1 h-[36px] w-full rounded-[8px] border border-[#dce4ec] px-2.5 text-[13px]" />
+              </div>
+              <div className="flex justify-end gap-2 pt-2">
+                <button type="button" onClick={() => setCommunityModalOpen(false)} className="mw-btn-secondary px-3.5 py-2 text-[13px]">取消</button>
+                <button type="submit" className="mw-btn-primary px-4 py-2 text-[13px] font-medium">保存小区档案</button>
+              </div>
+            </form>
+          </div>
+        )}
+
+        {/* Member Assign / Transfer Modal */}
+        {memberAssignTarget && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#191b2e]/35 p-4">
+            <form onSubmit={(e) => void handleAssignMember(e)} className="w-full max-w-md space-y-3 rounded-[20px] bg-white p-6 shadow-2xl">
+              <h3 className="text-[16px] font-semibold text-[#191b2e]">员工调店调岗 — {memberAssignTarget.displayName}</h3>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="text-[12px] text-[#526077]">调整门店</label>
+                  <select value={memberAssignForm.storeId} onChange={(e) => setMemberAssignForm({ ...memberAssignForm, storeId: e.target.value, groupId: '' })} className="mt-1 h-[36px] w-full rounded-[8px] border border-[#dce4ec] px-2.5 text-[13px]">
+                    {stores?.map((s) => (
+                      <option key={s.id} value={s.id}>{s.storeName}</option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="text-[12px] text-[#526077]">作业分组</label>
+                  <select value={memberAssignForm.groupId} onChange={(e) => setMemberAssignForm({ ...memberAssignForm, groupId: e.target.value })} className="mt-1 h-[36px] w-full rounded-[8px] border border-[#dce4ec] px-2.5 text-[13px]">
+                    <option value="">暂不归属分组</option>
+                    {groups?.filter((g) => g.storeId === memberAssignForm.storeId).map((g) => (
+                      <option key={g.id} value={g.id}>{g.groupName}</option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="text-[12px] text-[#526077]">职位角色</label>
+                  <select value={memberAssignForm.positionId} onChange={(e) => setMemberAssignForm({ ...memberAssignForm, positionId: e.target.value })} className="mt-1 h-[36px] w-full rounded-[8px] border border-[#dce4ec] px-2.5 text-[13px]">
+                    {positions?.map((p) => (
+                      <option key={p.id} value={p.id}>{p.roleName}</option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="text-[12px] text-[#526077]">在职状态</label>
+                  <select value={memberAssignForm.employmentStatus} onChange={(e) => setMemberAssignForm({ ...memberAssignForm, employmentStatus: e.target.value as typeof memberAssignForm.employmentStatus })} className="mt-1 h-[36px] w-full rounded-[8px] border border-[#dce4ec] px-2.5 text-[13px]">
+                    <option value="ACTIVE">在职 (ACTIVE)</option>
+                    <option value="PROBATION">试用期 (PROBATION)</option>
+                    <option value="TRANSFERRED">调任中 (TRANSFERRED)</option>
+                  </select>
+                </div>
+              </div>
+              <div className="flex justify-end gap-2 pt-2">
+                <button type="button" onClick={() => setMemberAssignTarget(null)} className="mw-btn-secondary px-3.5 py-2 text-[13px]">取消</button>
+                <button type="submit" className="mw-btn-primary px-4 py-2 text-[13px] font-medium">保存调岗调店</button>
+              </div>
+            </form>
+          </div>
+        )}
+
+        {/* Create Position Modal */}
+        {createPosOpen && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#191b2e]/35 p-4">
+            <form onSubmit={(e) => void handleCreatePosition(e)} className="w-full max-w-sm space-y-3 rounded-[20px] bg-white p-6 shadow-2xl">
+              <h3 className="text-[16px] font-semibold text-[#191b2e]">新建员工授权职位</h3>
+              <div>
+                <label className="text-[12px] text-[#526077]">职位编码</label>
+                <input required placeholder="如：STORE_CASHIER" value={newPosForm.roleCode} onChange={(e) => setNewPosForm({ ...newPosForm, roleCode: e.target.value })} className="mt-1 h-[36px] w-full rounded-[8px] border border-[#dce4ec] px-2.5 text-[13px]" />
+              </div>
+              <div>
+                <label className="text-[12px] text-[#526077]">职位名称</label>
+                <input required placeholder="如：门店驻场出纳" value={newPosForm.roleName} onChange={(e) => setNewPosForm({ ...newPosForm, roleName: e.target.value })} className="mt-1 h-[36px] w-full rounded-[8px] border border-[#dce4ec] px-2.5 text-[13px]" />
+              </div>
+              <div>
+                <label className="text-[12px] text-[#526077]">默认数据范围</label>
+                <select value={newPosForm.dataRange} onChange={(e) => setNewPosForm({ ...newPosForm, dataRange: e.target.value as typeof newPosForm.dataRange })} className="mt-1 h-[36px] w-full rounded-[8px] border border-[#dce4ec] px-2.5 text-[13px]">
+                  {Object.entries(DATA_RANGE_LABELS).map(([k, lbl]) => (
+                    <option key={k} value={k}>{lbl}</option>
+                  ))}
+                </select>
+              </div>
+              <div className="flex justify-end gap-2 pt-2">
+                <button type="button" onClick={() => setCreatePosOpen(false)} className="mw-btn-secondary px-3.5 py-2 text-[13px]">取消</button>
+                <button type="submit" className="mw-btn-primary px-4 py-2 text-[13px] font-medium">确认创建</button>
+              </div>
+            </form>
+          </div>
+        )}
+
+        {/* Edit Dictionary Item Modal */}
+        {editDictTarget && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#191b2e]/35 p-4">
+            <form onSubmit={(e) => void handleSaveDictEdit(e)} className="w-full max-w-sm space-y-3 rounded-[20px] bg-white p-6 shadow-2xl">
+              <h3 className="text-[16px] font-semibold text-[#191b2e]">修改字典展示名 ({editDictTarget.dictCode})</h3>
+              <input required value={editDictTarget.itemLabel} onChange={(e) => setEditDictTarget({ ...editDictTarget, itemLabel: e.target.value })} className="h-[38px] w-full rounded-[8px] border border-[#dce4ec] px-3 text-[13px]" />
+              <div className="flex justify-end gap-2">
+                <button type="button" onClick={() => setEditDictTarget(null)} className="mw-btn-secondary px-3.5 py-2 text-[13px]">取消</button>
+                <button type="submit" className="mw-btn-primary px-4 py-2 text-[13px] font-medium">保存</button>
+              </div>
+            </form>
+          </div>
+        )}
+
+        {/* Edit SMS Template Modal */}
+        {smsEditTarget && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#191b2e]/35 p-4">
+            <form onSubmit={(e) => void handleSaveSmsTemplate(e)} className="w-full max-w-md space-y-3 rounded-[20px] bg-white p-6 shadow-2xl">
+              <h3 className="text-[16px] font-semibold text-[#191b2e]">编辑短信模板 — {smsEditTarget.templateCode}</h3>
+              <div>
+                <label className="text-[12px] text-[#526077]">模板标题</label>
+                <input required value={smsEditTarget.modelName} onChange={(e) => setSmsEditTarget({ ...smsEditTarget, modelName: e.target.value })} className="mt-1 h-[36px] w-full rounded-[8px] border border-[#dce4ec] px-2.5 text-[13px]" />
+              </div>
+              <div>
+                <label className="text-[12px] text-[#526077]">触发方式</label>
+                <select value={smsEditTarget.triggerMode} onChange={(e) => setSmsEditTarget({ ...smsEditTarget, triggerMode: e.target.value as SmsTemplateItem['triggerMode'] })} className="mt-1 h-[36px] w-full rounded-[8px] border border-[#dce4ec] px-2.5 text-[13px]">
+                  <option value="AUTO_EVENT">事件自动触发</option>
+                  <option value="MANUAL_BATCH">手工批量群发</option>
+                  <option value="SCHEDULED">定时巡检发送</option>
+                </select>
+              </div>
+              <div>
+                <label className="text-[12px] text-[#526077]">短信正文内容（支持 {`{{companyName}} / {{tenantName}} / {{amount}}`} 变量）</label>
+                <textarea rows={4} required value={smsEditTarget.content} onChange={(e) => setSmsEditTarget({ ...smsEditTarget, content: e.target.value })} className="mt-1 w-full rounded-[8px] border border-[#dce4ec] p-2.5 text-[12px]" />
+              </div>
+              <div className="flex justify-end gap-2 pt-2">
+                <button type="button" onClick={() => setSmsEditTarget(null)} className="mw-btn-secondary px-3.5 py-2 text-[13px]">取消</button>
+                <button type="submit" className="mw-btn-primary px-4 py-2 text-[13px] font-medium">保存模板</button>
+              </div>
+            </form>
+          </div>
+        )}
+
+        {/* Simulate SMS Send Modal */}
+        {smsSimTarget && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#191b2e]/35 p-4">
+            <form onSubmit={(e) => void handleSimulateSms(e)} className="w-full max-w-md space-y-3 rounded-[20px] bg-white p-6 shadow-2xl">
+              <h3 className="text-[16px] font-semibold text-[#191b2e]">模拟短信触发发送 — {smsSimTarget.modelName}</h3>
+              <div>
+                <label className="text-[12px] text-[#526077]">测试接收手机号</label>
+                <input required value={smsSimPhone} onChange={(e) => setSmsSimPhone(e.target.value)} className="mt-1 h-[36px] w-full rounded-[8px] border border-[#dce4ec] px-2.5 text-[13px]" />
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="text-[12px] text-[#526077]">租客变量 {`{{tenantName}}`}</label>
+                  <input value={smsSimTenantName} onChange={(e) => setSmsSimTenantName(e.target.value)} className="mt-1 h-[36px] w-full rounded-[8px] border border-[#dce4ec] px-2.5 text-[13px]" />
+                </div>
+                <div>
+                  <label className="text-[12px] text-[#526077]">房源变量 {`{{address}}`}</label>
+                  <input value={smsSimAddress} onChange={(e) => setSmsSimAddress(e.target.value)} className="mt-1 h-[36px] w-full rounded-[8px] border border-[#dce4ec] px-2.5 text-[13px]" />
+                </div>
+              </div>
+              <div className="flex justify-end gap-2 pt-2">
+                <button type="button" onClick={() => setSmsSimTarget(null)} className="mw-btn-secondary px-3.5 py-2 text-[13px]">取消</button>
+                <button type="submit" className="mw-btn-primary px-4 py-2 text-[13px] font-medium">立即模拟发送并核销 1 条配额</button>
               </div>
             </form>
           </div>

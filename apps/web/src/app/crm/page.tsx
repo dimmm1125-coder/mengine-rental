@@ -423,17 +423,23 @@ function CrmContent() {
                           {rc.publicOrPrivate === 1 ? '私客' : '公客'} · {rc.urgencyLevel ? URGENCY_LABELS[rc.urgencyLevel] || rc.urgencyLevel : '一般'}
                         </span>
                       </td>
-                      <td className="whitespace-nowrap px-3 py-2.5">
-                        <div className="flex flex-nowrap gap-1">
-                          <button type="button" onClick={() => void handleCustomerTransition(rc, { followUpNow: true })} className="mw-btn-secondary inline-flex items-center gap-1 px-2 py-1 text-[11px]">
+                      <td className="px-3 py-2.5">
+                        <div className="flex flex-wrap gap-1">
+                          <button type="button" onClick={() => void handleCustomerTransition(rc, { followUpNow: true })} className="mw-btn-secondary inline-flex items-center gap-1 whitespace-nowrap px-1.5 py-0.5 text-[11px]">
                             <PhoneCall className="h-3 w-3" />
                             记跟进
                           </button>
-                          <button type="button" onClick={() => void handleCustomerTransition(rc, { publicOrPrivate: rc.publicOrPrivate === 1 ? 2 : 1 })} className="mw-btn-secondary px-2 py-1 text-[11px]">
+                          <button type="button" onClick={() => void handleCustomerTransition(rc, { publicOrPrivate: rc.publicOrPrivate === 1 ? 2 : 1 })} className="mw-btn-secondary whitespace-nowrap px-1.5 py-0.5 text-[11px]">
                             转{rc.publicOrPrivate === 1 ? '公客' : '私客'}
                           </button>
-                          <Link href="/wechat?tab=viewing" className="mw-btn-primary px-2 py-1 text-[11px]">
+                          <Link href="/wechat?tab=viewing" className="mw-btn-secondary whitespace-nowrap px-1.5 py-0.5 text-[11px]">
                             约看房
+                          </Link>
+                          <Link
+                            href={`/property?prefillName=${encodeURIComponent(rc.clientSurname + (rc.salutation || ''))}`}
+                            className="mw-btn-primary whitespace-nowrap px-1.5 py-0.5 text-[11px]"
+                          >
+                            选房签约
                           </Link>
                         </div>
                       </td>

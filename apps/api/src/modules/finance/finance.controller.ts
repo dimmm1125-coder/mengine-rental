@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Headers, HttpCode, HttpStatus, Param, ParseUUIDPipe, Post, Query } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Headers, HttpCode, HttpStatus, Param, ParseUUIDPipe, Patch, Post, Query } from '@nestjs/common';
 import {
   AUTH_CODES,
   BatchRemindBillsRequestSchema,
@@ -7,9 +7,12 @@ import {
   CreateFinanceBillRequestSchema,
   CreateInvoiceRequestSchema,
   CreateWalletRequestSchema,
+  DeleteFinanceBillRequestSchema,
   FlowAuditTransitionRequestSchema,
   ReverseFlowRequestSchema,
   SettleBillRequestSchema,
+  UpdateFinanceBillRequestSchema,
+  UpdateInvoiceStatusRequestSchema,
 } from '@mengine/contracts';
 import { paginated } from '../../common/http-envelope';
 import { CurrentTenant, RequirePermission, type TenantContext } from '../../common/tenant.context';
@@ -26,6 +29,8 @@ export class FinanceController {
     @CurrentTenant() tenant: TenantContext,
     @Query('tradeDirection') tradeDirection?: string,
     @Query('billStatus') billStatus?: string,
+    @Query('quickFilter') quickFilter?: string,
+    @Query('keyword') keyword?: string,
     @Query('storeId') storeId?: string,
     @Query('startDate') startDate?: string,
     @Query('endDate') endDate?: string,
@@ -36,7 +41,7 @@ export class FinanceController {
     const pageSize = Math.min(100, Math.max(1, Number(pageSizeStr || 20)));
     const { items, total } = await this.financeService.listBills(
       tenant.companyId,
-      { tradeDirection, billStatus, storeId, startDate, endDate },
+      { tradeDirection, billStatus, quickFilter, keyword, storeId, startDate, endDate },
       page,
       pageSize,
     );
@@ -57,6 +62,29 @@ export class FinanceController {
   @RequirePermission(AUTH_CODES.FINANCE_BILL_VIEW)
   getBillDetail(@CurrentTenant() tenant: TenantContext, @Param('billId', ParseUUIDPipe) billId: string) {
     return this.financeService.getBillDetail(tenant.companyId, billId);
+  }
+
+  @Patch('bills/:billId')
+  @RequirePermission(AUTH_CODES.FINANCE_BILL_CREATE)
+  updateBill(
+    @CurrentTenant() tenant: TenantContext,
+    @Param('billId', ParseUUIDPipe) billId: string,
+    @Body(new ZodValidationPipe(UpdateFinanceBillRequestSchema))
+    body: ReturnType<typeof UpdateFinanceBillRequestSchema.parse>,
+  ) {
+    return this.financeService.updateBill(tenant, billId, body);
+  }
+
+  @Delete('bills/:billId')
+  @HttpCode(HttpStatus.OK)
+  @RequirePermission(AUTH_CODES.FINANCE_BILL_CREATE)
+  deleteBill(
+    @CurrentTenant() tenant: TenantContext,
+    @Param('billId', ParseUUIDPipe) billId: string,
+    @Body(new ZodValidationPipe(DeleteFinanceBillRequestSchema))
+    body: ReturnType<typeof DeleteFinanceBillRequestSchema.parse>,
+  ) {
+    return this.financeService.deleteBill(tenant, billId, body);
   }
 
   @Post('bills/:billId/settle')
@@ -199,6 +227,17 @@ export class FinanceController {
     @Body(new ZodValidationPipe(CreateInvoiceRequestSchema)) body: ReturnType<typeof CreateInvoiceRequestSchema.parse>,
   ) {
     return this.financeService.createInvoice(tenant, body);
+  }
+
+  @Patch('invoices/:invoiceId')
+  @RequirePermission(AUTH_CODES.FINANCE_INVOICE_MANAGE)
+  updateInvoiceStatus(
+    @CurrentTenant() tenant: TenantContext,
+    @Param('invoiceId', ParseUUIDPipe) invoiceId: string,
+    @Body(new ZodValidationPipe(UpdateInvoiceStatusRequestSchema))
+    body: ReturnType<typeof UpdateInvoiceStatusRequestSchema.parse>,
+  ) {
+    return this.financeService.updateInvoiceStatus(tenant.companyId, invoiceId, body);
   }
 
   @Get('fee-subjects')

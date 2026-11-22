@@ -3,13 +3,16 @@ import { HttpStatus, Injectable } from '@nestjs/common';
 import { ERROR_CODES } from '@mengine/contracts';
 import { Prisma } from '@mengine/database';
 import {
+  addMoney,
   buildRoomDataScopeWhere,
   encryptPii,
   hmacBlindIndex,
+  maskBankAccount,
   maskPhone,
   projectRoomWithFieldMasking,
   resolveEffectiveRules,
   toMoneyStr,
+  toRateStr,
   type ScopeTier,
 } from '@mengine/domain-rules';
 import { DomainHttpException } from '../../common/http-envelope';
@@ -282,7 +285,7 @@ export class PropertyService {
 
   private buildRoomQueryWhere(
     tenant: TenantContext,
-    filters: { businessType?: string; leaseState?: string; storeId?: string; keyword?: string },
+    filters: { businessType?: string; leaseState?: string; subState?: string; storeId?: string; keyword?: string },
   ): Prisma.RoomWhereInput {
     const scopeWhere = buildRoomDataScopeWhere(tenant) as Prisma.RoomWhereInput;
     const andFilters: Prisma.RoomWhereInput[] = [scopeWhere];
@@ -292,6 +295,13 @@ export class PropertyService {
     if (filters.leaseState) {
       andFilters.push({ leaseState: filters.leaseState as Prisma.EnumRoomLeaseStateFilter });
     }
+    if (filters.subState === 'TREAT_CHECKOUT') andFilters.push({ treatCheckOut: true });
+    else if (filters.subState === 'TREAT_BARTER') andFilters.push({ treatBarter: true });
+    else if (filters.subState === 'TREAT_SUBLEASE') andFilters.push({ treatSublease: true });
+    else if (filters.subState === 'DIRTY') andFilters.push({ isDirty: true });
+    else if (filters.subState === 'CONFIGURING') andFilters.push({ isConfiguring: true });
+    else if (filters.subState === 'FROZEN') andFilters.push({ isFrozen: true });
+
     if (filters.storeId) {
       andFilters.push({ storeId: filters.storeId });
     }
@@ -310,7 +320,7 @@ export class PropertyService {
 
   async listRooms(
     tenant: TenantContext,
-    filters: { businessType?: string; leaseState?: string; storeId?: string; keyword?: string },
+    filters: { businessType?: string; leaseState?: string; subState?: string; storeId?: string; keyword?: string },
     page = 1,
     pageSize = 20,
   ) {
@@ -379,6 +389,9 @@ export class PropertyService {
           isFrozen: true,
           isDirty: true,
           isConfiguring: true,
+          treatCheckOut: true,
+          treatBarter: true,
+          treatSublease: true,
           vacantDays: true,
           pricingAmount: true,
         },
@@ -390,6 +403,10 @@ export class PropertyService {
       let expiredRooms = 0;
       let frozenRooms = 0;
       let dirtyRooms = 0;
+      let configuringRooms = 0;
+      let treatCheckoutRooms = 0;
+      let treatBarterRooms = 0;
+      let treatSubleaseRooms = 0;
       let rentSum = 0;
 
       const byBusinessType: Record<
@@ -416,6 +433,10 @@ export class PropertyService {
         if (r.leaseState === 'EXPIRED') expiredRooms += 1;
         if (r.isFrozen) frozenRooms += 1;
         if (r.isDirty) dirtyRooms += 1;
+        if (r.isConfiguring) configuringRooms += 1;
+        if (r.treatCheckOut) treatCheckoutRooms += 1;
+        if (r.treatBarter) treatBarterRooms += 1;
+        if (r.treatSublease) treatSubleaseRooms += 1;
         rentSum += Number(r.pricingAmount.toString());
 
         const b = byBusinessType[r.businessType];
@@ -438,6 +459,10 @@ export class PropertyService {
         expiredRooms,
         frozenRooms,
         dirtyRooms,
+        configuringRooms,
+        treatCheckoutRooms,
+        treatBarterRooms,
+        treatSubleaseRooms,
         expectedMonthlyRentTotal: toMoneyStr(rentSum.toFixed(2)),
         byBusinessType,
         vacancyBuckets,
@@ -503,12 +528,55 @@ export class PropertyService {
       if (!room) {
         throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, 'Room not found or outside data scope');
       }
+
+      const [devices, earnestBills] = await Promise.all([
+        tx.smartDevice.findMany({
+          where: { roomId: room.id },
+          include: { brand: { select: { brandName: true } } },
+          orderBy: { deviceType: 'asc' },
+        }),
+        tx.financeBill.findMany({
+          where: {
+            roomId: room.id,
+            deletedAt: null,
+            sourceType: 'DEPOSIT_EARNEST',
+            tradeDirection: 'RECEIVABLE',
+            billStatus: { in: ['PENDING', 'PARTIAL', 'SETTLED'] },
+          },
+          select: { id: true, billCode: true, receivableAmount: true, realAmount: true, counterpartyName: true },
+        }),
+      ]);
+
+      let earnestTotal = '0.00';
+      let earnestSettled = '0.00';
+      for (const b of earnestBills) {
+        earnestTotal = addMoney(earnestTotal, b.receivableAmount);
+        earnestSettled = addMoney(earnestSettled, b.realAmount);
+      }
+
       return {
         ...projectRoomWithFieldMasking(room, tenant),
         storeName: room.store.storeName,
         communityId: room.housing.communityId,
         communityName: room.housing.community.communityName,
         address: room.housing.community.address,
+        smartDevices: devices.map((d) => ({
+          id: d.id,
+          deviceType: d.deviceType,
+          deviceSerialNo: d.deviceSerialNo,
+          brandName: d.brand.brandName,
+          onlineState: d.onlineState,
+          relayState: d.relayState,
+          batteryPct: d.batteryPct,
+          surplusQuantity: d.surplusQuantity ? toRateStr(d.surplusQuantity) : null,
+          abnormalCode: d.abnormalCode,
+        })),
+        earnestSummary: {
+          billCount: earnestBills.length,
+          totalAmount: earnestTotal,
+          settledAmount: earnestSettled,
+          latestCounterpartyName: earnestBills[0]?.counterpartyName ?? null,
+        },
       };
     });
   }
@@ -740,6 +808,18 @@ export class PropertyService {
     },
   ) {
     return this.prisma.withTenant(tenant.companyId, async (tx) => {
+      const pHash = hmacBlindIndex(input.counterpartyPhone);
+      const blacklisted = await tx.tenantBlacklist.findFirst({
+        where: { isActive: true, phoneHash: pHash },
+      });
+      if (blacklisted) {
+        throw new DomainHttpException(
+          HttpStatus.CONFLICT,
+          ERROR_CODES.CONFLICT,
+          `人员已被列入企业黑名单 (${blacklisted.personName})：${blacklisted.reason}`,
+        );
+      }
+
       const room = await tx.room.findFirst({
         where: { id: roomId, deletedAt: null },
         include: { housing: { include: { community: true } } },
@@ -809,32 +889,48 @@ export class PropertyService {
         });
       }
 
-      const approvalNo = `SP-DJ-${Date.now().toString().slice(-6)}-${randomUUID().slice(0, 3).toUpperCase()}`;
-      const approval = await tx.approvalInstance.create({
-        data: {
-          companyId: tenant.companyId,
-          approvalNo,
-          bizScene: 'EARNEST_REGISTER',
-          bizEntityType: 'Room',
-          bizEntityId: room.id,
-          requiredAuthCode: 'lease:room:register_deposit',
-          storeId: room.storeId,
-          applicantMemberId: tenant.memberId,
-          auditStatus: 'PENDING',
-          payloadSnapshot: {
-            address: addressSnapshot,
-            counterpartyName: input.counterpartyName,
-            phoneEncryptedPreview: encryptPii(input.counterpartyPhone) ? maskPhone(input.counterpartyPhone) : undefined,
-            phoneHash: hmacBlindIndex(input.counterpartyPhone),
-            depositMoney: input.depositAmount,
-            expectedMoveIn: input.expectedMoveInDate,
+      const gateConfig = await tx.businessRuleConfig.findUnique({
+        where: {
+          companyId_scopeType_scopeId_ruleDomain_ruleKey: {
+            companyId: tenant.companyId,
+            scopeType: 'COMPANY',
+            scopeId: tenant.companyId,
+            ruleDomain: 'AUDIT_GATE',
+            ruleKey: 'contract_gates',
           },
         },
       });
+      const gatePayload = (gateConfig?.rulePayload || {}) as { earnestRegister?: boolean };
+      let approvalId: string | null = null;
+      if (gatePayload.earnestRegister !== false) {
+        const approvalNo = `SP-DJ-${Date.now().toString().slice(-6)}-${randomUUID().slice(0, 3).toUpperCase()}`;
+        const approval = await tx.approvalInstance.create({
+          data: {
+            companyId: tenant.companyId,
+            approvalNo,
+            bizScene: 'EARNEST_REGISTER',
+            bizEntityType: 'Room',
+            bizEntityId: room.id,
+            requiredAuthCode: 'lease:room:register_deposit',
+            storeId: room.storeId,
+            applicantMemberId: tenant.memberId,
+            auditStatus: 'PENDING',
+            payloadSnapshot: {
+              address: addressSnapshot,
+              counterpartyName: input.counterpartyName,
+              phoneEncryptedPreview: encryptPii(input.counterpartyPhone) ? maskPhone(input.counterpartyPhone) : undefined,
+              phoneHash: pHash,
+              depositMoney: input.depositAmount,
+              expectedMoveIn: input.expectedMoveInDate,
+            },
+          },
+        });
+        approvalId = approval.id;
+      }
 
       await appendOutboxEvent(tx, tenant.companyId, 'Room', room.id, 'room.deposit_registered', {
         billId: createdBillId,
-        approvalId: approval.id,
+        approvalId,
         depositAmount: input.depositAmount,
       });
 
@@ -842,8 +938,238 @@ export class PropertyService {
         room: projectRoomWithFieldMasking(updatedRoom, tenant),
         billId: createdBillId,
         billCode,
-        approvalId: approval.id,
+        approvalId,
       };
+    });
+  }
+
+  async refundDeposit(
+    tenant: TenantContext,
+    roomId: string,
+    input: {
+      refundAmount: string;
+      reason: string;
+      refundAccountName?: string | null;
+      refundBankName?: string | null;
+      refundAccountNo?: string | null;
+    },
+  ) {
+    return this.prisma.withTenant(tenant.companyId, async (tx) => {
+      const room = await tx.room.findFirst({
+        where: { id: roomId, deletedAt: null },
+        include: { housing: { include: { community: true } } },
+      });
+      if (!room) {
+        throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, 'Room not found');
+      }
+      if (room.leaseState !== 'RESERVED') {
+        throw new DomainHttpException(
+          HttpStatus.CONFLICT,
+          ERROR_CODES.STATE_TRANSITION_INVALID,
+          '仅已定状态 (RESERVED) 的房间支持发起退定金',
+        );
+      }
+
+      const addressSnapshot = `${room.housing.community.communityName} ${room.housing.doorNumber} ${room.roomNumber}`;
+      const gateConfig = await tx.businessRuleConfig.findUnique({
+        where: {
+          companyId_scopeType_scopeId_ruleDomain_ruleKey: {
+            companyId: tenant.companyId,
+            scopeType: 'COMPANY',
+            scopeId: tenant.companyId,
+            ruleDomain: 'AUDIT_GATE',
+            ruleKey: 'contract_gates',
+          },
+        },
+      });
+      const gatePayload = (gateConfig?.rulePayload || {}) as { earnestRefund?: boolean };
+
+      if (gatePayload.earnestRefund === false) {
+        const subj =
+          (await tx.feeSubject.findFirst({ where: { groupCode: '121', subjectCode: 'earnest' } })) ??
+          (await tx.feeSubject.findFirst({ where: { groupCode: '121' } }));
+        let refundBillId: string | null = null;
+        if (subj) {
+          const bill = await tx.financeBill.create({
+            data: {
+              companyId: tenant.companyId,
+              billCode: `ZD-TD-${Date.now().toString().slice(-6)}-${randomUUID().slice(0, 3).toUpperCase()}`,
+              storeId: room.storeId,
+              housingId: room.housingId,
+              roomId: room.id,
+              sourceType: 'DEPOSIT_EARNEST',
+              tradeDirection: 'PAYABLE',
+              counterpartyType: 'TENANT',
+              counterpartyName: input.refundAccountName || '定金退还租客',
+              propertyAddressSnapshot: addressSnapshot,
+              houseCodeSnapshot: room.houseCode,
+              billTerm: '退还定金结算单',
+              tradeDate: new Date(),
+              receivableAmount: input.refundAmount,
+              realAmount: '0.00',
+              debtAmount: input.refundAmount,
+              billStatus: 'PENDING',
+              salesmanMemberId: tenant.memberId,
+            },
+          });
+          refundBillId = bill.id;
+          await tx.financeBillItem.create({
+            data: {
+              companyId: tenant.companyId,
+              billId: bill.id,
+              billItemCode: `ZDMX-TD-${randomUUID().slice(0, 6).toUpperCase()}`,
+              feeSubjectId: subj.id,
+              level1Code: subj.groupCode,
+              level2Code: subj.subjectCode,
+              tradeDirection: 'PAYABLE',
+              itemTradeDate: new Date(),
+              amount: input.refundAmount,
+              costBearingParty: 'COMPANY',
+              remark: `定金退还：${input.reason}`,
+            },
+          });
+        }
+        await tx.room.update({ where: { id: room.id }, data: { leaseState: 'VACANT', version: { increment: 1 } } });
+        await appendOutboxEvent(tx, tenant.companyId, 'Room', room.id, 'room.deposit_refunded', {
+          refundBillId,
+          refundAmount: input.refundAmount,
+        });
+        return { mode: 'DIRECT_REFUNDED' as const, refundBillId, approvalId: null };
+      }
+
+      const approvalNo = `SP-TD-${Date.now().toString().slice(-6)}-${randomUUID().slice(0, 3).toUpperCase()}`;
+      const approval = await tx.approvalInstance.create({
+        data: {
+          companyId: tenant.companyId,
+          approvalNo,
+          bizScene: 'EARNEST_REFUND',
+          bizEntityType: 'Room',
+          bizEntityId: room.id,
+          requiredAuthCode: 'approval:business:decide',
+          storeId: room.storeId,
+          applicantMemberId: tenant.memberId,
+          auditStatus: 'PENDING',
+          payloadSnapshot: {
+            roomId: room.id,
+            address: addressSnapshot,
+            refundAmount: input.refundAmount,
+            reason: input.reason,
+            refundAccountName: input.refundAccountName ?? null,
+            refundBankName: input.refundBankName ?? null,
+            refundAccountMasked: input.refundAccountNo ? maskBankAccount(input.refundAccountNo) : null,
+          },
+        },
+      });
+      return { mode: 'PENDING_APPROVAL' as const, approvalId: approval.id, approvalNo: approval.approvalNo };
+    });
+  }
+
+  async submitDeliveryApproval(tenant: TenantContext, roomId: string) {
+    return this.prisma.withTenant(tenant.companyId, async (tx) => {
+      const room = await tx.room.findFirst({
+        where: { id: roomId, deletedAt: null },
+        include: { housing: { include: { community: true } } },
+      });
+      if (!room) {
+        throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, 'Room not found');
+      }
+      const assets = await tx.roomDeliveryAsset.findMany({ where: { roomId } });
+      if (assets.length === 0) {
+        throw new DomainHttpException(
+          HttpStatus.BAD_REQUEST,
+          ERROR_CODES.VALIDATION_ERROR,
+          '请先录入至少一条房间交割清单物品再提交审批',
+        );
+      }
+
+      await tx.roomDeliveryAsset.updateMany({ where: { roomId }, data: { isVerified: false } });
+      let totalVal = '0.00';
+      for (const a of assets) {
+        if (a.unitValue) {
+          totalVal = addMoney(totalVal, (Number(a.unitValue.toString()) * a.quantity).toFixed(2));
+        }
+      }
+
+      const addressSnapshot = `${room.housing.community.communityName} ${room.housing.doorNumber} ${room.roomNumber}`;
+      const approvalNo = `SP-JG-${Date.now().toString().slice(-6)}-${randomUUID().slice(0, 3).toUpperCase()}`;
+      const approval = await tx.approvalInstance.create({
+        data: {
+          companyId: tenant.companyId,
+          approvalNo,
+          bizScene: 'DELIVERY_ORDER',
+          bizEntityType: 'Room',
+          bizEntityId: roomId,
+          requiredAuthCode: 'approval:business:decide',
+          storeId: room.storeId,
+          applicantMemberId: tenant.memberId,
+          auditStatus: 'PENDING',
+          payloadSnapshot: {
+            address: addressSnapshot,
+            assetCount: `${assets.length} 项物品（估值 ¥${totalVal}）`,
+            totalValue: totalVal,
+          },
+        },
+      });
+
+      return { approvalId: approval.id, approvalNo: approval.approvalNo, assetCount: assets.length };
+    });
+  }
+
+  async grantCoupon(
+    tenant: TenantContext,
+    roomId: string,
+    input: {
+      contractId?: string | null;
+      billId?: string | null;
+      couponName: string;
+      couponType: 'FIRST_MONTH' | 'CASH';
+      amount: string;
+      reason?: string;
+    },
+  ) {
+    return this.prisma.withTenant(tenant.companyId, async (tx) => {
+      const room = await tx.room.findFirst({
+        where: { id: roomId, deletedAt: null },
+        include: { housing: { include: { community: true } } },
+      });
+      if (!room) {
+        throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, 'Room not found');
+      }
+
+      if (input.billId) {
+        const bill = await tx.financeBill.findFirst({ where: { id: input.billId, deletedAt: null } });
+        if (!bill || bill.billStatus === 'SETTLED' || bill.billStatus === 'CANCELLED') {
+          throw new DomainHttpException(HttpStatus.CONFLICT, ERROR_CODES.STATE_TRANSITION_INVALID, 'Target bill is unavailable for coupon');
+        }
+      }
+
+      const addressSnapshot = `${room.housing.community.communityName} ${room.housing.doorNumber} ${room.roomNumber}`;
+      const approvalNo = `SP-Q-${Date.now().toString().slice(-6)}-${randomUUID().slice(0, 3).toUpperCase()}`;
+      const approval = await tx.approvalInstance.create({
+        data: {
+          companyId: tenant.companyId,
+          approvalNo,
+          bizScene: 'COUPON_GRANT',
+          bizEntityType: input.billId ? 'FinanceBill' : 'Room',
+          bizEntityId: input.billId ?? roomId,
+          requiredAuthCode: 'approval:business:decide',
+          storeId: room.storeId,
+          applicantMemberId: tenant.memberId,
+          auditStatus: 'PENDING',
+          payloadSnapshot: {
+            address: addressSnapshot,
+            couponName: input.couponName,
+            couponType: input.couponType,
+            amount: input.amount,
+            reason: input.reason ?? '门店营销代金券抵扣',
+            roomId,
+            contractId: input.contractId ?? room.activeContractId,
+            billId: input.billId ?? null,
+          },
+        },
+      });
+
+      return { approvalId: approval.id, approvalNo: approval.approvalNo, bizScene: 'COUPON_GRANT' };
     });
   }
 

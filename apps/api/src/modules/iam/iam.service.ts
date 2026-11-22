@@ -232,6 +232,15 @@ export class IamService {
     });
   }
 
+  async listCities(companyId: string) {
+    return this.prisma.withTenant(companyId, async (tx) => {
+      return tx.companyCity.findMany({
+        orderBy: { sortOrder: 'asc' },
+        select: { id: true, cityCode: true, cityName: true },
+      });
+    });
+  }
+
   async listStores(companyId: string, cityId?: string, page = 1, pageSize = 20) {
     return this.prisma.withTenant(companyId, async (tx) => {
       const where = { deletedAt: null, ...(cityId ? { cityId } : {}) };
@@ -486,6 +495,45 @@ export class IamService {
         userNumber: member.userNumber,
         displayName: member.displayName,
         employmentStatus: member.employmentStatus,
+      };
+    });
+  }
+
+  async updateMemberAssignment(
+    companyId: string,
+    memberId: string,
+    input: {
+      storeId?: string;
+      groupId?: string | null;
+      positionId?: string;
+      employmentStatus?: 'PROBATION' | 'ACTIVE' | 'RESIGNED' | 'TRANSFERRED';
+    },
+  ) {
+    return this.prisma.withTenant(companyId, async (tx) => {
+      const existing = await tx.companyMember.findUnique({ where: { id: memberId } });
+      if (!existing) {
+        throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, 'Company member not found');
+      }
+      const updated = await tx.companyMember.update({
+        where: { id: memberId },
+        data: {
+          ...(input.storeId !== undefined ? { storeId: input.storeId } : {}),
+          ...(input.groupId !== undefined ? { groupId: input.groupId } : {}),
+          ...(input.positionId !== undefined ? { positionId: input.positionId } : {}),
+          ...(input.employmentStatus !== undefined ? { employmentStatus: input.employmentStatus } : {}),
+        },
+        include: {
+          store: { select: { storeName: true } },
+          position: { select: { roleName: true } },
+        },
+      });
+      return {
+        id: updated.id,
+        storeId: updated.storeId,
+        storeName: updated.store.storeName,
+        positionId: updated.positionId,
+        positionName: updated.position.roleName,
+        employmentStatus: updated.employmentStatus,
       };
     });
   }

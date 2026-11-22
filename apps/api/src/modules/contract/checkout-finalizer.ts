@@ -1,0 +1,244 @@
+import { randomUUID } from 'node:crypto';
+import { HttpStatus } from '@nestjs/common';
+import { ERROR_CODES } from '@mengine/contracts';
+import { Prisma } from '@mengine/database';
+import {
+  addMoney,
+  calculateCheckoutPreview,
+  encryptPii,
+  maskBankAccount,
+  toDecimal,
+  toMoneyStr,
+  type CheckoutAdjustmentItem,
+} from '@mengine/domain-rules';
+import { DomainHttpException } from '../../common/http-envelope';
+import { appendAuditLog, appendOutboxEvent } from '../../common/outbox.service';
+
+export interface FinalizeCheckoutParams {
+  contractId: string;
+  actualCheckoutDate: string;
+  checkoutTypeCode: string;
+  adjustments?: Array<CheckoutAdjustmentItem & { feeSubjectId?: string }>;
+  refundAccountName?: string | null;
+  refundBankName?: string | null;
+  refundAccountNo?: string | null;
+  refundAccountEncrypted?: string | null;
+  refundAccountMasked?: string | null;
+  expectedVersion?: number;
+}
+
+/**
+ * Computes accrued unpaid debt up to `actualCheckoutDate` (excluding future un-due cycle bills).
+ */
+export async function computeAccruedUnpaidBills(
+  tx: Prisma.TransactionClient,
+  contractId: string,
+  actualCheckoutDate: string,
+) {
+  const checkoutDateObj = new Date(`${actualCheckoutDate}T23:59:59Z`);
+  return tx.financeBill.findMany({
+    where: {
+      contractId,
+      deletedAt: null,
+      billStatus: { in: ['PENDING', 'OVERDUE', 'PARTIAL'] },
+      OR: [
+        { billPeriodStart: { lte: checkoutDateObj } },
+        { AND: [{ billPeriodStart: null }, { tradeDate: { lte: checkoutDateObj } }] },
+      ],
+    },
+    select: {
+      id: true,
+      billCode: true,
+      billTerm: true,
+      tradeDirection: true,
+      receivableAmount: true,
+      debtAmount: true,
+      tradeDate: true,
+    },
+    orderBy: { tradeDate: 'asc' },
+  });
+}
+
+/**
+ * Shared atomic QFT checkout finalization used by both direct checkout and TENANT_CHECKOUT/LANDLORD_CHECKOUT approval execution.
+ */
+export async function finalizeCheckoutInTx(
+  tx: Prisma.TransactionClient,
+  companyId: string,
+  actorMemberId: string,
+  requestId: string | undefined,
+  params: FinalizeCheckoutParams,
+) {
+  const c = await tx.contractTreaty.findFirst({ where: { id: params.contractId, deletedAt: null } });
+  if (!c) {
+    throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, 'Contract not found');
+  }
+  if (params.expectedVersion !== undefined && c.version !== params.expectedVersion) {
+    throw new DomainHttpException(HttpStatus.CONFLICT, ERROR_CODES.VERSION_CONFLICT, 'Contract version mismatch');
+  }
+
+  const checkoutDateCutoff = new Date(`${params.actualCheckoutDate}T23:59:59Z`);
+  const unpaidBills = await computeAccruedUnpaidBills(tx, c.id, params.actualCheckoutDate);
+  const debtSum = unpaidBills.reduce(
+    (acc, b) => (b.tradeDirection === 'RECEIVABLE' ? addMoney(acc, b.debtAmount) : acc),
+    '0.00',
+  );
+
+  const preview = calculateCheckoutPreview({
+    depositMoney: toMoneyStr(c.depositMoney),
+    monthlyRent: toMoneyStr(c.rentPrice),
+    contractStart: c.contractStart.toISOString().slice(0, 10),
+    actualCheckoutDate: params.actualCheckoutDate,
+    unpaidBillDebtSum: debtSum,
+    extraAdjustments: params.adjustments,
+  });
+
+  // Cancel un-due future cycle bills whose period has not yet begun after checkout date
+  await tx.financeBill.updateMany({
+    where: {
+      contractId: c.id,
+      deletedAt: null,
+      sourceType: 'CONTRACT_CYCLE',
+      billStatus: 'PENDING',
+      OR: [
+        { billPeriodStart: { gt: checkoutDateCutoff } },
+        { AND: [{ billPeriodStart: null }, { tradeDate: { gt: checkoutDateCutoff } }] },
+      ],
+    },
+    data: { billStatus: 'CANCELLED', version: { increment: 1 } },
+  });
+
+  const netDec = toDecimal(preview.netRefundOrCollect);
+  if (!netDec.isZero()) {
+    const direction = netDec.isPositive() ? 'PAYABLE' : 'RECEIVABLE';
+    const absAmt = toMoneyStr(netDec.abs());
+    const subj =
+      (await tx.feeSubject.findFirst({ where: { groupCode: '121', subjectCode: 'deposit' } })) ??
+      (await tx.feeSubject.findFirst({ where: { groupCode: '121' } }));
+    if (subj) {
+      const adjNotes = (params.adjustments || [])
+        .map((a) => `${a.label}(${a.direction === 'DEDUCT' ? '扣' : '退'}¥${a.amount})`)
+        .join('、');
+      const bill = await tx.financeBill.create({
+        data: {
+          companyId,
+          billCode: `ZD-TF-${Date.now().toString().slice(-7)}-${randomUUID().slice(0, 3).toUpperCase()}`,
+          storeId: c.storeId,
+          housingId: c.housingId,
+          roomId: c.roomId,
+          contractId: c.id,
+          sourceType: 'CHECKOUT_SETTLEMENT',
+          tradeDirection: direction,
+          counterpartyType: c.rentType === 'TENANT_RECEIVABLE' ? 'TENANT' : 'LANDLORD',
+          counterpartyName: c.counterpartyNameSnapshot,
+          propertyAddressSnapshot: c.propertyAddressSnapshot,
+          houseCodeSnapshot: c.houseCodeSnapshot,
+          billTerm: '退房结算单',
+          tradeDate: new Date(`${params.actualCheckoutDate}T00:00:00Z`),
+          receivableAmount: absAmt,
+          realAmount: '0.00',
+          debtAmount: absAmt,
+          billStatus: 'PENDING',
+          salesmanMemberId: actorMemberId,
+        },
+      });
+      await tx.financeBillItem.create({
+        data: {
+          companyId,
+          billId: bill.id,
+          billItemCode: `ZDMX-TF-${randomUUID().slice(0, 6).toUpperCase()}`,
+          feeSubjectId: subj.id,
+          level1Code: subj.groupCode,
+          level2Code: subj.subjectCode,
+          tradeDirection: direction,
+          itemTradeDate: new Date(`${params.actualCheckoutDate}T00:00:00Z`),
+          amount: absAmt,
+          costBearingParty: direction === 'PAYABLE' ? 'COMPANY' : 'TENANT',
+          remark: `退房结算(${params.checkoutTypeCode})${adjNotes ? `｜调整项: ${adjNotes}` : ''}`.slice(0, 255),
+        },
+      });
+    }
+  }
+
+  const refundSnapshot = params.refundAccountNo
+    ? {
+        refundAccountName: params.refundAccountName ?? c.counterpartyNameSnapshot,
+        refundBankName: params.refundBankName ?? '',
+        refundAccountMasked: maskBankAccount(params.refundAccountNo),
+        refundAccountEncrypted: encryptPii(params.refundAccountNo),
+      }
+    : params.refundAccountMasked
+      ? {
+          refundAccountName: params.refundAccountName ?? c.counterpartyNameSnapshot,
+          refundBankName: params.refundBankName ?? '',
+          refundAccountMasked: params.refundAccountMasked,
+          ...(params.refundAccountEncrypted ? { refundAccountEncrypted: params.refundAccountEncrypted } : {}),
+        }
+      : undefined;
+
+  await tx.contractTreaty.update({
+    where: { id: c.id },
+    data: {
+      contractStatus: 'SETTLED_CLOSED',
+      checkoutAt: new Date(`${params.actualCheckoutDate}T00:00:00Z`),
+      checkoutTypeCode: params.checkoutTypeCode,
+      ...(refundSnapshot ? { refundAccountSnapshot: refundSnapshot as Prisma.InputJsonValue } : {}),
+      version: { increment: 1 },
+    },
+  });
+
+  if (c.rentType === 'TENANT_RECEIVABLE' && c.roomId) {
+    await tx.room.update({
+      where: { id: c.roomId },
+      data: {
+        leaseState: 'VACANT',
+        activeContractId: null,
+        treatCheckOut: false,
+        isDirty: true,
+        version: { increment: 1 },
+      },
+    });
+
+    // Freeze any active lock password authorizations associated with this contract
+    const frozenPwds = await tx.lockPasswordAuth.updateMany({
+      where: { contractId: c.id, status: 'ACTIVE' },
+      data: { status: 'FROZEN', autoFrozen: true },
+    });
+    if (frozenPwds.count > 0) {
+      await appendOutboxEvent(tx, companyId, 'SmartDevice', c.roomId, 'iot.lock_passwords_auto_frozen', {
+        contractId: c.id,
+        roomId: c.roomId,
+        frozenCount: frozenPwds.count,
+      });
+    }
+
+    const elecRule = await tx.utilityRuleConfig.findFirst({
+      where: { utilityType: 'ELECTRICITY_METER', OR: [{ scopeType: 'ROOM', scopeId: c.roomId }, { scopeType: 'COMPANY', scopeId: companyId }] },
+      orderBy: { scopeType: 'desc' },
+    });
+    if (elecRule?.leaseEndClear) {
+      await appendOutboxEvent(tx, companyId, 'Room', c.roomId, 'iot.meter_lease_end_cleared', {
+        contractId: c.id,
+        roomId: c.roomId,
+      });
+    }
+  }
+
+  await appendAuditLog(tx, {
+    companyId,
+    entityType: 'ContractTreaty',
+    entityId: c.id,
+    actionCode: 'CONTRACT_CHECKOUT_EXECUTED',
+    actorMemberId,
+    requestId,
+    afterState: preview,
+  });
+
+  await appendOutboxEvent(tx, companyId, 'ContractTreaty', c.id, 'contract.checked_out', {
+    roomId: c.roomId,
+    actualCheckoutDate: params.actualCheckoutDate,
+    netRefundOrCollect: preview.netRefundOrCollect,
+  });
+
+  return preview;
+}
