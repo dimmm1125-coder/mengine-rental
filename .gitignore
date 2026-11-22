@@ -1,0 +1,25 @@
+captures/*
+!captures/.gitkeep
+*.har
+*.saz
+*.pcap
+*.pcapng
+*.qlog
+evidence/*
+!evidence/.gitkeep
+.DS_Store
+
+# Node / TypeScript / Next.js / NestJS / Prisma
+node_modules/
+.pnpm-store/
+dist/
+.next/
+out/
+coverage/
+.turbo/
+.env
+.env.*
+!.env.example
+*.log
+*.tsbuildinfo
+
