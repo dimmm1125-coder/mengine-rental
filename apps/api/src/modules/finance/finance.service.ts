@@ -1,0 +1,992 @@
+import { randomUUID } from 'node:crypto';
+import { HttpStatus, Injectable } from '@nestjs/common';
+import { AUTH_CODES, ERROR_CODES } from '@mengine/contracts';
+import { Prisma } from '@mengine/database';
+import {
+  addMoney,
+  computeAndValidateFourStagePayout,
+  encryptPii,
+  evaluateFlowAuditTransition,
+  maskBankAccount,
+  subMoney,
+  toDecimal,
+  toMoneyStr,
+  toRateStr,
+  type FlowAuditStageName,
+  type FlowStageStatus,
+} from '@mengine/domain-rules';
+import { DomainHttpException } from '../../common/http-envelope';
+import { appendAuditLog, appendOutboxEvent } from '../../common/outbox.service';
+import type { TenantContext } from '../../common/tenant.context';
+import { TenantPrismaService } from '../../common/tenant-prisma.service';
+
+@Injectable()
+export class FinanceService {
+  constructor(private readonly prisma: TenantPrismaService) {}
+
+  private serializeBill(b: {
+    id: string;
+    billCode: string;
+    contractId: string | null;
+    tradeDirection: string;
+    counterpartyName: string;
+    propertyAddressSnapshot: string | null;
+    tradeDate: Date;
+    receivableAmount: { toString(): string };
+    realAmount: { toString(): string };
+    debtAmount: { toString(): string };
+    lateFeeAmount: { toString(): string };
+    billStatus: string;
+    syncStatus: string;
+    version: number;
+    billTerm: string | null;
+    isOverdue: boolean;
+    overdueDays: number;
+  }) {
+    return {
+      id: b.id,
+      billCode: b.billCode,
+      contractId: b.contractId,
+      tradeDirection: b.tradeDirection,
+      counterpartyName: b.counterpartyName,
+      propertyAddressSnapshot: b.propertyAddressSnapshot,
+      billTerm: b.billTerm,
+      isOverdue: b.isOverdue,
+      overdueDays: b.overdueDays,
+      tradeDate: b.tradeDate.toISOString().slice(0, 10),
+      receivableAmount: toMoneyStr(b.receivableAmount),
+      realAmount: toMoneyStr(b.realAmount),
+      debtAmount: toMoneyStr(b.debtAmount),
+      lateFeeAmount: toMoneyStr(b.lateFeeAmount),
+      billStatus: b.billStatus,
+      syncStatus: b.syncStatus,
+      version: b.version,
+    };
+  }
+
+  private serializeFlow(f: {
+    id: string;
+    serialNumber: string;
+    outTradeNo: string | null;
+    tradeDirection: string;
+    paymentMethodCode: string;
+    natureCode: string;
+    tradeAmount: { toString(): string };
+    companyServiceFee: { toString(): string };
+    tenantServiceFee: { toString(): string };
+    payeeServiceFee: { toString(): string };
+    auditStatus: string;
+    reviewStatus: string;
+    cashierStatus: string;
+    finalAuditStatus: string;
+    ledgerStatus: string;
+    isReversed: boolean;
+    reversedFromFlowId: string | null;
+    reverseReason: string | null;
+    transactionAt: Date;
+    version: number;
+  }) {
+    return {
+      id: f.id,
+      serialNumber: f.serialNumber,
+      outTradeNo: f.outTradeNo,
+      tradeDirection: f.tradeDirection,
+      paymentMethodCode: f.paymentMethodCode,
+      natureCode: f.natureCode,
+      tradeAmount: toMoneyStr(f.tradeAmount),
+      companyServiceFee: toMoneyStr(f.companyServiceFee),
+      tenantServiceFee: toMoneyStr(f.tenantServiceFee),
+      payeeServiceFee: toMoneyStr(f.payeeServiceFee),
+      auditStatus: f.auditStatus,
+      reviewStatus: f.reviewStatus,
+      cashierStatus: f.cashierStatus,
+      finalAuditStatus: f.finalAuditStatus,
+      ledgerStatus: f.ledgerStatus,
+      isReversed: f.isReversed,
+      reversedFromFlowId: f.reversedFromFlowId,
+      reverseReason: f.reverseReason,
+      transactionAt: f.transactionAt.toISOString(),
+      version: f.version,
+    };
+  }
+
+  async listBills(
+    companyId: string,
+    filters: { tradeDirection?: string; billStatus?: string; storeId?: string; startDate?: string; endDate?: string },
+    page = 1,
+    pageSize = 20,
+  ) {
+    return this.prisma.withTenant(companyId, async (tx) => {
+      const where: Prisma.FinanceBillWhereInput = {
+        deletedAt: null,
+        ...(filters.tradeDirection ? { tradeDirection: filters.tradeDirection as Prisma.EnumTradeDirectionFilter } : {}),
+        ...(filters.billStatus ? { billStatus: filters.billStatus as Prisma.EnumBillStatusFilter } : {}),
+        ...(filters.storeId ? { storeId: filters.storeId } : {}),
+        ...(filters.startDate || filters.endDate
+          ? {
+              tradeDate: {
+                ...(filters.startDate ? { gte: new Date(`${filters.startDate}T00:00:00Z`) } : {}),
+                ...(filters.endDate ? { lte: new Date(`${filters.endDate}T23:59:59Z`) } : {}),
+              },
+            }
+          : {}),
+      };
+
+      const [items, total] = await Promise.all([
+        tx.financeBill.findMany({
+          where,
+          orderBy: [{ tradeDate: 'desc' }, { createdAt: 'desc' }],
+          skip: (page - 1) * pageSize,
+          take: pageSize,
+        }),
+        tx.financeBill.count({ where }),
+      ]);
+
+      return { items: items.map((b) => this.serializeBill(b)), total };
+    });
+  }
+
+  async getBillDetail(companyId: string, billId: string) {
+    return this.prisma.withTenant(companyId, async (tx) => {
+      const bill = await tx.financeBill.findFirst({
+        where: { id: billId, deletedAt: null },
+        include: { items: true },
+      });
+      if (!bill) {
+        throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, 'Finance bill not found');
+      }
+      return {
+        ...this.serializeBill(bill),
+        items: bill.items.map((it) => ({
+          id: it.id,
+          billItemCode: it.billItemCode,
+          feeSubjectId: it.feeSubjectId,
+          level1Code: it.level1Code,
+          level2Code: it.level2Code,
+          level3Code: it.level3Code,
+          amount: toMoneyStr(it.amount),
+          realAmount: toMoneyStr(it.realAmount),
+          couponMoney: toMoneyStr(it.couponMoney),
+          earnestMoney: toMoneyStr(it.earnestMoney),
+          discountMoney: toMoneyStr(it.discountMoney),
+          rentFreeMoney: toMoneyStr(it.rentFreeMoney),
+          lateMoney: toMoneyStr(it.lateMoney),
+          costBearingParty: it.costBearingParty,
+        })),
+      };
+    });
+  }
+
+  async createBill(
+    tenant: TenantContext,
+    input: {
+      storeId: string;
+      housingId?: string | null;
+      roomId?: string | null;
+      contractId?: string | null;
+      tradeDirection: 'RECEIVABLE' | 'PAYABLE';
+      sourceType: 'CONTRACT_CYCLE' | 'DEPOSIT_EARNEST' | 'CHECKOUT_SETTLEMENT' | 'WORK_ORDER' | 'UTILITY_METER' | 'MANUAL_ENTRY' | 'OTHER_INCOME_EXPEND';
+      counterpartyType: string;
+      counterpartyName: string;
+      tradeDate: string;
+      items: Array<{
+        feeSubjectId: string;
+        itemTradeDate: string;
+        amount: string;
+        couponMoney: string;
+        earnestMoney: string;
+        discountMoney: string;
+        rentFreeMoney: string;
+        lateMoney: string;
+        costBearingParty: 'COMPANY' | 'TENANT' | 'LANDLORD' | 'SHARED';
+        remark?: string;
+      }>;
+    },
+  ) {
+    const billId = await this.prisma.withTenant(tenant.companyId, async (tx) => {
+      const subjectIds = Array.from(new Set(input.items.map((i) => i.feeSubjectId)));
+      const subjects = await tx.feeSubject.findMany({ where: { id: { in: subjectIds } } });
+      const subjMap = new Map(subjects.map((s) => [s.id, s]));
+
+      let totalReceivable = toDecimal('0.00');
+      let totalLate = toDecimal('0.00');
+      for (const it of input.items) {
+        if (!subjMap.has(it.feeSubjectId)) {
+          throw new DomainHttpException(HttpStatus.BAD_REQUEST, ERROR_CODES.VALIDATION_ERROR, `Unknown feeSubjectId ${it.feeSubjectId}`);
+        }
+        const net = toDecimal(it.amount)
+          .minus(it.couponMoney)
+          .minus(it.earnestMoney)
+          .minus(it.discountMoney)
+          .minus(it.rentFreeMoney);
+        totalReceivable = totalReceivable.plus(net.isNegative() ? 0 : net);
+        totalLate = totalLate.plus(it.lateMoney);
+      }
+
+      const receivableStr = toMoneyStr(totalReceivable);
+      const bill = await tx.financeBill.create({
+        data: {
+          companyId: tenant.companyId,
+          billCode: `ZD-${Date.now().toString().slice(-8)}-${randomUUID().slice(0, 4).toUpperCase()}`,
+          storeId: input.storeId,
+          housingId: input.housingId ?? null,
+          roomId: input.roomId ?? null,
+          contractId: input.contractId ?? null,
+          sourceType: input.sourceType,
+          tradeDirection: input.tradeDirection,
+          counterpartyType: input.counterpartyType,
+          counterpartyName: input.counterpartyName,
+          tradeDate: new Date(`${input.tradeDate}T00:00:00Z`),
+          receivableAmount: receivableStr,
+          realAmount: '0.00',
+          debtAmount: receivableStr,
+          lateFeeAmount: toMoneyStr(totalLate),
+          billStatus: 'PENDING',
+          salesmanMemberId: tenant.memberId,
+        },
+      });
+
+      for (const it of input.items) {
+        const s = subjMap.get(it.feeSubjectId)!;
+        await tx.financeBillItem.create({
+          data: {
+            companyId: tenant.companyId,
+            billId: bill.id,
+            billItemCode: `ZDMX-${randomUUID().slice(0, 8).toUpperCase()}`,
+            feeSubjectId: s.id,
+            level1Code: s.groupCode,
+            level2Code: s.subjectCode,
+            tradeDirection: input.tradeDirection,
+            itemTradeDate: new Date(`${it.itemTradeDate}T00:00:00Z`),
+            amount: it.amount,
+            couponMoney: it.couponMoney,
+            earnestMoney: it.earnestMoney,
+            discountMoney: it.discountMoney,
+            rentFreeMoney: it.rentFreeMoney,
+            lateMoney: it.lateMoney,
+            costBearingParty: it.costBearingParty,
+            remark: it.remark ?? null,
+          },
+        });
+      }
+
+      await appendOutboxEvent(tx, tenant.companyId, 'FinanceBill', bill.id, 'bill.created', {
+        billCode: bill.billCode,
+        receivableAmount: receivableStr,
+      });
+
+      return bill.id;
+    });
+
+    return this.getBillDetail(tenant.companyId, billId);
+  }
+
+  private assertIdempotencyKey(idempotencyKey?: string): string {
+    if (!idempotencyKey || idempotencyKey.trim().length < 16) {
+      throw new DomainHttpException(
+        HttpStatus.BAD_REQUEST,
+        ERROR_CODES.VALIDATION_ERROR,
+        'Idempotency-Key header (>= 16 chars) is required',
+      );
+    }
+    return idempotencyKey.trim();
+  }
+
+  async settleBill(
+    tenant: TenantContext,
+    billId: string,
+    idempotencyKeyHeader: string | undefined,
+    input: {
+      walletId?: string | null;
+      paymentMethodCode: string;
+      tradeAmount: string;
+      outTradeNo?: string | null;
+      transactionAt: string;
+      evidencePictureUrls: string[];
+      version: number;
+    },
+  ) {
+    const idempotencyKey = this.assertIdempotencyKey(idempotencyKeyHeader);
+
+    return this.prisma.withTenant(tenant.companyId, async (tx) => {
+      const existingFlow = await tx.financeFlowRecord.findFirst({
+        where: { idempotencyKey },
+      });
+      if (existingFlow) {
+        return this.serializeFlow(existingFlow);
+      }
+
+      const bill = await tx.financeBill.findFirst({
+        where: { id: billId, deletedAt: null },
+        include: { items: true },
+      });
+      if (!bill) {
+        throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, 'Finance bill not found');
+      }
+      if (bill.version !== input.version) {
+        throw new DomainHttpException(HttpStatus.CONFLICT, ERROR_CODES.VERSION_CONFLICT, 'Bill version mismatch');
+      }
+      if (bill.billStatus === 'SETTLED' || bill.billStatus === 'CANCELLED') {
+        throw new DomainHttpException(HttpStatus.CONFLICT, ERROR_CODES.STATE_TRANSITION_INVALID, `Cannot settle bill in status ${bill.billStatus}`);
+      }
+
+      const payAmt = toDecimal(input.tradeAmount);
+      const currentDebt = toDecimal(bill.debtAmount);
+      if (payAmt.lte(0) || payAmt.gt(currentDebt)) {
+        throw new DomainHttpException(
+          HttpStatus.BAD_REQUEST,
+          ERROR_CODES.VALIDATION_ERROR,
+          `tradeAmount (${payAmt.toFixed(2)}) must be > 0 and <= debtAmount (${currentDebt.toFixed(2)})`,
+        );
+      }
+
+      const flow = await tx.financeFlowRecord.create({
+        data: {
+          companyId: tenant.companyId,
+          serialNumber: `LS-${Date.now().toString().slice(-8)}-${randomUUID().slice(0, 4).toUpperCase()}`,
+          outTradeNo: input.outTradeNo ?? null,
+          walletId: input.walletId ?? null,
+          storeId: bill.storeId,
+          tradeDirection: bill.tradeDirection,
+          paymentMethodCode: input.paymentMethodCode,
+          natureCode: 'NORMAL',
+          tradeAmount: toMoneyStr(payAmt),
+          idempotencyKey,
+          transactionAt: new Date(input.transactionAt),
+        },
+      });
+
+      // Allocate settlement sequentially across bill items
+      let remaining = payAmt;
+      for (const item of bill.items) {
+        if (remaining.lte(0)) break;
+        const itemOutstanding = toDecimal(item.amount).minus(item.realAmount);
+        if (itemOutstanding.lte(0)) continue;
+        const alloc = remaining.gt(itemOutstanding) ? itemOutstanding : remaining;
+        remaining = remaining.minus(alloc);
+
+        await tx.financeFlowAllocation.create({
+          data: {
+            companyId: tenant.companyId,
+            flowId: flow.id,
+            billId: bill.id,
+            billItemId: item.id,
+            allocatedAmount: toMoneyStr(alloc),
+          },
+        });
+        await tx.financeBillItem.update({
+          where: { id: item.id },
+          data: { realAmount: addMoney(item.realAmount, alloc) },
+        });
+      }
+
+      const nextReal = toDecimal(bill.realAmount).plus(payAmt);
+      const nextDebt = toDecimal(bill.receivableAmount).minus(nextReal);
+      const nextStatus = nextDebt.lte(0) ? 'SETTLED' : 'PARTIAL';
+
+      await tx.financeBill.update({
+        where: { id: bill.id },
+        data: {
+          realAmount: toMoneyStr(nextReal),
+          debtAmount: toMoneyStr(nextDebt.isNegative() ? 0 : nextDebt),
+          billStatus: nextStatus,
+          ...(input.evidencePictureUrls.length > 0 ? { evidencePictures: input.evidencePictureUrls } : {}),
+          version: { increment: 1 },
+        },
+      });
+
+      await appendAuditLog(tx, {
+        companyId: tenant.companyId,
+        entityType: 'FinanceBill',
+        entityId: bill.id,
+        actionCode: 'BILL_SETTLED',
+        actorMemberId: tenant.memberId,
+        requestId: tenant.requestId,
+        deltaAmount: toMoneyStr(payAmt),
+        afterState: { flowId: flow.id, nextStatus, debtAmount: toMoneyStr(nextDebt) },
+      });
+
+      await appendOutboxEvent(tx, tenant.companyId, 'FinanceFlowRecord', flow.id, 'flow.settled', {
+        billId: bill.id,
+        tradeAmount: toMoneyStr(payAmt),
+      });
+
+      return this.serializeFlow(flow);
+    });
+  }
+
+  async batchSettleBills(
+    tenant: TenantContext,
+    idempotencyKeyHeader: string | undefined,
+    input: { billIds: string[]; paymentMethodCode: string; transactionAt: string },
+  ) {
+    const baseKey = this.assertIdempotencyKey(idempotencyKeyHeader);
+    const generatedFlowIds: string[] = [];
+
+    await this.prisma.withTenant(tenant.companyId, async (tx) => {
+      const bills = await tx.financeBill.findMany({
+        where: { id: { in: input.billIds }, deletedAt: null },
+        include: { items: true },
+      });
+
+      for (const bill of bills) {
+        const key = `${baseKey}:${bill.id}`;
+        const existing = await tx.financeFlowRecord.findFirst({ where: { idempotencyKey: key } });
+        if (existing) {
+          generatedFlowIds.push(existing.id);
+          continue;
+        }
+        const debt = toDecimal(bill.debtAmount);
+        if (debt.lte(0) || bill.billStatus === 'SETTLED' || bill.billStatus === 'CANCELLED') {
+          continue;
+        }
+
+        const flow = await tx.financeFlowRecord.create({
+          data: {
+            companyId: tenant.companyId,
+            serialNumber: `LS-BAT-${randomUUID().slice(0, 8).toUpperCase()}`,
+            storeId: bill.storeId,
+            tradeDirection: bill.tradeDirection,
+            paymentMethodCode: input.paymentMethodCode,
+            tradeAmount: toMoneyStr(debt),
+            idempotencyKey: key,
+            transactionAt: new Date(input.transactionAt),
+          },
+        });
+
+        for (const item of bill.items) {
+          const out = toDecimal(item.amount).minus(item.realAmount);
+          if (out.gt(0)) {
+            await tx.financeFlowAllocation.create({
+              data: {
+                companyId: tenant.companyId,
+                flowId: flow.id,
+                billId: bill.id,
+                billItemId: item.id,
+                allocatedAmount: toMoneyStr(out),
+              },
+            });
+            await tx.financeBillItem.update({
+              where: { id: item.id },
+              data: { realAmount: toMoneyStr(item.amount) },
+            });
+          }
+        }
+
+        await tx.financeBill.update({
+          where: { id: bill.id },
+          data: { realAmount: bill.receivableAmount, debtAmount: '0.00', billStatus: 'SETTLED', version: { increment: 1 } },
+        });
+        generatedFlowIds.push(flow.id);
+      }
+    });
+
+    return { settledCount: generatedFlowIds.length, generatedFlowIds };
+  }
+
+  async listFlows(
+    companyId: string,
+    filters: { finalAuditStatus?: string; storeId?: string },
+    page = 1,
+    pageSize = 20,
+  ) {
+    return this.prisma.withTenant(companyId, async (tx) => {
+      const where: Prisma.FinanceFlowRecordWhereInput = {
+        ...(filters.finalAuditStatus
+          ? { finalAuditStatus: filters.finalAuditStatus as Prisma.EnumFlowAuditStageStatusFilter }
+          : {}),
+        ...(filters.storeId ? { storeId: filters.storeId } : {}),
+      };
+      const [items, total] = await Promise.all([
+        tx.financeFlowRecord.findMany({
+          where,
+          orderBy: { transactionAt: 'desc' },
+          skip: (page - 1) * pageSize,
+          take: pageSize,
+        }),
+        tx.financeFlowRecord.count({ where }),
+      ]);
+      return { items: items.map((f) => this.serializeFlow(f)), total };
+    });
+  }
+
+  async transitionFlowAuditStage(
+    tenant: TenantContext,
+    flowId: string,
+    input: { stage: FlowAuditStageName; decision: 'APPROVED' | 'REJECTED'; comment?: string | null; version: number },
+  ) {
+    if ((input.stage === 'CASHIER' || input.stage === 'FINAL_AUDIT') && !tenant.isSuperManager) {
+      if (!tenant.authCodes.includes(AUTH_CODES.FINANCE_FLOW_CASHIER_FINAL)) {
+        throw new DomainHttpException(
+          HttpStatus.FORBIDDEN,
+          ERROR_CODES.FORBIDDEN,
+          'Missing finance:flow:cashier_final permission for CASHIER/FINAL_AUDIT stage',
+        );
+      }
+    }
+
+    return this.prisma.withTenant(tenant.companyId, async (tx) => {
+      const flow = await tx.financeFlowRecord.findFirst({
+        where: { id: flowId },
+        include: { allocations: { select: { billId: true } } },
+      });
+      if (!flow) {
+        throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, 'Finance flow not found');
+      }
+      if (flow.version !== input.version) {
+        throw new DomainHttpException(HttpStatus.CONFLICT, ERROR_CODES.VERSION_CONFLICT, 'Flow version mismatch');
+      }
+
+      let nextState;
+      try {
+        nextState = evaluateFlowAuditTransition(
+          {
+            auditStatus: flow.auditStatus as FlowStageStatus,
+            reviewStatus: flow.reviewStatus as FlowStageStatus,
+            cashierStatus: flow.cashierStatus as FlowStageStatus,
+            finalAuditStatus: flow.finalAuditStatus as FlowStageStatus,
+          },
+          input.stage,
+          input.decision,
+        );
+      } catch (err) {
+        throw new DomainHttpException(HttpStatus.CONFLICT, ERROR_CODES.STATE_TRANSITION_INVALID, (err as Error).message);
+      }
+
+      const now = new Date();
+      const updated = await tx.financeFlowRecord.update({
+        where: { id: flow.id },
+        data: {
+          ...nextState,
+          ...(input.stage === 'AUDIT' ? { auditorMemberId: tenant.memberId, auditedAt: now } : {}),
+          ...(input.stage === 'REVIEW' ? { reviewerMemberId: tenant.memberId, reviewedAt: now } : {}),
+          ...(input.stage === 'CASHIER' ? { cashierMemberId: tenant.memberId, cashierConfirmedAt: now } : {}),
+          ...(input.stage === 'FINAL_AUDIT' ? { finalAuditorMemberId: tenant.memberId, finalAuditedAt: now } : {}),
+          version: { increment: 1 },
+        },
+      });
+
+      if (input.stage === 'FINAL_AUDIT') {
+        const billIds = Array.from(new Set(flow.allocations.map((a) => a.billId)));
+        if (billIds.length > 0) {
+          await tx.financeBill.updateMany({
+            where: { id: { in: billIds } },
+            data: { flowAuditStatus: input.decision },
+          });
+        }
+      }
+
+      await appendAuditLog(tx, {
+        companyId: tenant.companyId,
+        entityType: 'FinanceFlowRecord',
+        entityId: flow.id,
+        actionCode: `FLOW_${input.stage}_${input.decision}`,
+        actorMemberId: tenant.memberId,
+        requestId: tenant.requestId,
+        afterState: { ...nextState, comment: input.comment },
+      });
+
+      return this.serializeFlow(updated);
+    });
+  }
+
+  async reverseFlow(
+    tenant: TenantContext,
+    flowId: string,
+    idempotencyKeyHeader: string | undefined,
+    input: { reverseReason: string; version: number },
+  ) {
+    const idempotencyKey = this.assertIdempotencyKey(idempotencyKeyHeader);
+
+    return this.prisma.withTenant(tenant.companyId, async (tx) => {
+      const existingReversal = await tx.financeFlowRecord.findFirst({ where: { idempotencyKey } });
+      if (existingReversal) {
+        return this.serializeFlow(existingReversal);
+      }
+
+      const flow = await tx.financeFlowRecord.findFirst({
+        where: { id: flowId },
+        include: { allocations: true },
+      });
+      if (!flow) {
+        throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, 'Finance flow not found');
+      }
+      if (flow.version !== input.version) {
+        throw new DomainHttpException(HttpStatus.CONFLICT, ERROR_CODES.VERSION_CONFLICT, 'Flow version mismatch');
+      }
+      if (flow.isReversed || flow.natureCode === 'REVERSAL') {
+        throw new DomainHttpException(HttpStatus.CONFLICT, ERROR_CODES.STATE_TRANSITION_INVALID, 'Flow is already reversed');
+      }
+
+      await tx.financeFlowRecord.update({
+        where: { id: flow.id },
+        data: { isReversed: true, reverseReason: input.reverseReason, version: { increment: 1 } },
+      });
+
+      const reversalFlow = await tx.financeFlowRecord.create({
+        data: {
+          companyId: tenant.companyId,
+          serialNumber: `${flow.serialNumber}-REV-${randomUUID().slice(0, 3).toUpperCase()}`,
+          walletId: flow.walletId,
+          storeId: flow.storeId,
+          tradeDirection: flow.tradeDirection,
+          paymentMethodCode: flow.paymentMethodCode,
+          natureCode: 'REVERSAL',
+          tradeAmount: flow.tradeAmount,
+          reversedFromFlowId: flow.id,
+          reverseReason: input.reverseReason,
+          auditStatus: 'APPROVED',
+          reviewStatus: 'APPROVED',
+          cashierStatus: 'APPROVED',
+          finalAuditStatus: 'APPROVED',
+          idempotencyKey,
+          transactionAt: new Date(),
+        },
+      });
+
+      // Reopen affected bills and items
+      const billDeltas = new Map<string, string>();
+      for (const alloc of flow.allocations) {
+        const item = await tx.financeBillItem.findUnique({ where: { id: alloc.billItemId } });
+        if (item) {
+          const itemNextReal = subMoney(item.realAmount, alloc.allocatedAmount);
+          await tx.financeBillItem.update({
+            where: { id: item.id },
+            data: { realAmount: toDecimal(itemNextReal).isNegative() ? '0.00' : itemNextReal },
+          });
+        }
+        billDeltas.set(alloc.billId, addMoney(billDeltas.get(alloc.billId) || '0.00', alloc.allocatedAmount));
+      }
+
+      for (const [billId, reversedAmt] of billDeltas.entries()) {
+        const bill = await tx.financeBill.findUnique({ where: { id: billId } });
+        if (!bill) continue;
+        const nextRealDec = toDecimal(bill.realAmount).minus(reversedAmt);
+        const safeReal = nextRealDec.isNegative() ? toDecimal('0.00') : nextRealDec;
+        const nextDebt = toDecimal(bill.receivableAmount).minus(safeReal);
+        await tx.financeBill.update({
+          where: { id: bill.id },
+          data: {
+            realAmount: toMoneyStr(safeReal),
+            debtAmount: toMoneyStr(nextDebt),
+            billStatus: safeReal.isZero() ? 'PENDING' : 'PARTIAL',
+            flowAuditStatus: 'PENDING',
+            version: { increment: 1 },
+          },
+        });
+      }
+
+      // Emit immutable audit log + mandatory AuditTodoAlert for admin/store manager
+      const alertRecipient = await tx.companyMember.findFirst({
+        where: { employmentStatus: 'ACTIVE', position: { isSuperManager: true } },
+      });
+
+      await tx.auditTodoAlert.create({
+        data: {
+          companyId: tenant.companyId,
+          alertType: 'FLOW_REVERSED',
+          severity: 'CRITICAL',
+          entityType: 'FinanceFlowRecord',
+          entityId: flow.id,
+          summaryText: `资金流水 ${flow.serialNumber} 发生反平账冲正 (${toMoneyStr(flow.tradeAmount)} 元)，原因：${input.reverseReason}`,
+          amountInvolved: flow.tradeAmount,
+          targetMemberId: alertRecipient?.id ?? tenant.memberId,
+          isAcknowledged: false,
+        },
+      });
+
+      await appendAuditLog(tx, {
+        companyId: tenant.companyId,
+        entityType: 'FinanceFlowRecord',
+        entityId: flow.id,
+        actionCode: 'FLOW_REVERSED',
+        actorMemberId: tenant.memberId,
+        requestId: tenant.requestId,
+        deltaAmount: `-${toMoneyStr(flow.tradeAmount)}`,
+        afterState: { reversalFlowId: reversalFlow.id, reverseReason: input.reverseReason },
+      });
+
+      await appendOutboxEvent(tx, tenant.companyId, 'FinanceFlowRecord', flow.id, 'flow.reversed', {
+        reversalFlowId: reversalFlow.id,
+        affectedBillIds: Array.from(billDeltas.keys()),
+      });
+
+      return this.serializeFlow(reversalFlow);
+    });
+  }
+
+  async listPayouts(companyId: string, filters: { orderStatus?: string; batchNo?: string }, page = 1, pageSize = 20) {
+    return this.prisma.withTenant(companyId, async (tx) => {
+      const where: Prisma.EntrustPayoutOrderWhereInput = {
+        ...(filters.orderStatus ? { orderStatus: filters.orderStatus as Prisma.EnumPayoutOrderStatusFilter } : {}),
+        ...(filters.batchNo ? { batchNo: filters.batchNo } : {}),
+      };
+      const [items, total] = await Promise.all([
+        tx.entrustPayoutOrder.findMany({
+          where,
+          orderBy: { createdAt: 'desc' },
+          skip: (page - 1) * pageSize,
+          take: pageSize,
+        }),
+        tx.entrustPayoutOrder.count({ where }),
+      ]);
+      return {
+        items: items.map((p) => ({
+          id: p.id,
+          orderNo: p.orderNo,
+          batchNo: p.batchNo,
+          financeFlowId: p.financeFlowId,
+          shouldAmount: toMoneyStr(p.shouldAmount),
+          platformFee: toMoneyStr(p.platformFee),
+          channelFee: toMoneyStr(p.channelFee),
+          finalNetAmount: toMoneyStr(p.finalNetAmount),
+          payeeName: p.payeeName,
+          bankAccountMasked: p.bankAccountMasked,
+          bankName: p.bankName,
+          orderStatus: p.orderStatus,
+          channelRetMsg: p.channelRetMsg,
+        })),
+        total,
+      };
+    });
+  }
+
+  async submitEntrustPayout(
+    tenant: TenantContext,
+    idempotencyKeyHeader: string | undefined,
+    input: {
+      financeFlowId: string;
+      walletId: string;
+      storeId: string;
+      publicTag: 'PRIVATE_PERSON' | 'CORPORATE_PUBLIC';
+      shouldAmount: string;
+      platformFee: string;
+      channelFee: string;
+      payeeName: string;
+      bankAccountNo: string;
+      bankName: string;
+    },
+  ) {
+    const idempotencyKey = this.assertIdempotencyKey(idempotencyKeyHeader);
+
+    let fourStage;
+    try {
+      fourStage = computeAndValidateFourStagePayout(input.shouldAmount, input.platformFee, input.channelFee);
+    } catch (err) {
+      throw new DomainHttpException(HttpStatus.BAD_REQUEST, ERROR_CODES.FOUR_STAGE_MISMATCH, (err as Error).message);
+    }
+
+    return this.prisma.withTenant(tenant.companyId, async (tx) => {
+      const existing = await tx.entrustPayoutOrder.findFirst({ where: { idempotencyKey } });
+      if (existing) {
+        return {
+          id: existing.id,
+          orderNo: existing.orderNo,
+          batchNo: existing.batchNo,
+          financeFlowId: existing.financeFlowId,
+          shouldAmount: toMoneyStr(existing.shouldAmount),
+          platformFee: toMoneyStr(existing.platformFee),
+          channelFee: toMoneyStr(existing.channelFee),
+          finalNetAmount: toMoneyStr(existing.finalNetAmount),
+          payeeName: existing.payeeName,
+          bankAccountMasked: existing.bankAccountMasked,
+          orderStatus: existing.orderStatus,
+          channelRetMsg: existing.channelRetMsg,
+        };
+      }
+
+      const flow = await tx.financeFlowRecord.findUnique({ where: { id: input.financeFlowId } });
+      if (!flow) {
+        throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, 'Linked financeFlowId not found');
+      }
+
+      const created = await tx.entrustPayoutOrder.create({
+        data: {
+          companyId: tenant.companyId,
+          financeFlowId: flow.id,
+          walletId: input.walletId,
+          storeId: input.storeId,
+          orderNo: `DF-${Date.now().toString().slice(-8)}-${randomUUID().slice(0, 4).toUpperCase()}`,
+          batchNo: `BATCH-${new Date().toISOString().slice(0, 10).replace(/-/g, '')}`,
+          publicTag: input.publicTag,
+          shouldAmount: fourStage.shouldAmount,
+          platformFee: fourStage.platformFee,
+          channelFee: fourStage.channelFee,
+          finalNetAmount: fourStage.finalNetAmount,
+          payeeName: input.payeeName,
+          bankAccountEncrypted: encryptPii(input.bankAccountNo),
+          bankAccountMasked: maskBankAccount(input.bankAccountNo),
+          bankName: input.bankName,
+          orderStatus: 'QUEUED',
+          idempotencyKey,
+        },
+      });
+
+      await appendAuditLog(tx, {
+        companyId: tenant.companyId,
+        entityType: 'EntrustPayoutOrder',
+        entityId: created.id,
+        actionCode: 'ENTRUST_PAYOUT_SUBMITTED',
+        actorMemberId: tenant.memberId,
+        requestId: tenant.requestId,
+        deltaAmount: fourStage.finalNetAmount,
+        afterState: fourStage,
+      });
+
+      return {
+        id: created.id,
+        orderNo: created.orderNo,
+        batchNo: created.batchNo,
+        financeFlowId: created.financeFlowId,
+        shouldAmount: toMoneyStr(created.shouldAmount),
+        platformFee: toMoneyStr(created.platformFee),
+        channelFee: toMoneyStr(created.channelFee),
+        finalNetAmount: toMoneyStr(created.finalNetAmount),
+        payeeName: created.payeeName,
+        bankAccountMasked: created.bankAccountMasked,
+        orderStatus: created.orderStatus,
+        channelRetMsg: created.channelRetMsg,
+      };
+    });
+  }
+
+  async getPayoutSummary(companyId: string) {
+    return this.prisma.withTenant(companyId, async (tx) => {
+      const orders = await tx.entrustPayoutOrder.findMany({
+        select: { shouldAmount: true, platformFee: true, channelFee: true, finalNetAmount: true },
+      });
+      let s = '0.00';
+      let p = '0.00';
+      let c = '0.00';
+      let n = '0.00';
+      for (const o of orders) {
+        s = addMoney(s, o.shouldAmount);
+        p = addMoney(p, o.platformFee);
+        c = addMoney(c, o.channelFee);
+        n = addMoney(n, o.finalNetAmount);
+      }
+      return {
+        totalCount: orders.length,
+        totalShouldAmount: s,
+        totalPlatformFee: p,
+        totalChannelFee: c,
+        totalFinalNetAmount: n,
+      };
+    });
+  }
+
+  async listWallets(companyId: string) {
+    return this.prisma.withTenant(companyId, async (tx) => {
+      const wallets = await tx.paymentMerchantWallet.findMany({ where: { isActive: true } });
+      return wallets.map((w) => ({
+        id: w.id,
+        walletName: w.walletName,
+        legalSubjectId: w.legalSubjectId,
+        motherMerchantNo: w.motherMerchantNo,
+        sonMerchantNo: w.sonMerchantNo,
+        isLedgerEnabled: w.isLedgerEnabled,
+        channelFeeRate: toRateStr(w.channelFeeRate),
+        ableBalance: toMoneyStr(w.ableBalance),
+        freezeBalance: toMoneyStr(w.freezeBalance),
+        settlingAbleBalance: toMoneyStr(w.settlingAbleBalance),
+        settlingFreezeBalance: toMoneyStr(w.settlingFreezeBalance),
+      }));
+    });
+  }
+
+  async createWallet(
+    companyId: string,
+    input: {
+      legalSubjectId: string;
+      walletName: string;
+      motherMerchantNo?: string | null;
+      sonMerchantNo?: string | null;
+      isLedgerEnabled: boolean;
+    },
+  ) {
+    return this.prisma.withTenant(companyId, async (tx) => {
+      const w = await tx.paymentMerchantWallet.create({
+        data: {
+          companyId,
+          legalSubjectId: input.legalSubjectId,
+          walletName: input.walletName,
+          motherMerchantNo: input.motherMerchantNo ?? null,
+          sonMerchantNo: input.sonMerchantNo ?? null,
+          isLedgerEnabled: input.isLedgerEnabled,
+        },
+      });
+      return {
+        id: w.id,
+        walletName: w.walletName,
+        legalSubjectId: w.legalSubjectId,
+        isLedgerEnabled: w.isLedgerEnabled,
+        channelFeeRate: toRateStr(w.channelFeeRate),
+        ableBalance: toMoneyStr(w.ableBalance),
+        freezeBalance: toMoneyStr(w.freezeBalance),
+        settlingAbleBalance: toMoneyStr(w.settlingAbleBalance),
+        settlingFreezeBalance: toMoneyStr(w.settlingFreezeBalance),
+      };
+    });
+  }
+
+  async listInvoices(companyId: string, page = 1, pageSize = 20) {
+    return this.prisma.withTenant(companyId, async (tx) => {
+      const [items, total] = await Promise.all([
+        tx.invoiceRecord.findMany({
+          orderBy: { createdAt: 'desc' },
+          skip: (page - 1) * pageSize,
+          take: pageSize,
+        }),
+        tx.invoiceRecord.count(),
+      ]);
+      return {
+        items: items.map((inv) => ({
+          id: inv.id,
+          invoiceNo: inv.invoiceNo,
+          buyerTitle: inv.buyerTitle,
+          buyerTaxNo: inv.buyerTaxNo,
+          invoiceAmount: toMoneyStr(inv.invoiceAmount),
+          invoiceStatus: inv.invoiceStatus,
+        })),
+        total,
+      };
+    });
+  }
+
+  async createInvoice(
+    tenant: TenantContext,
+    input: { billId?: string | null; buyerTitle: string; buyerTaxNo: string; invoiceType: string; invoiceAmount: string },
+  ) {
+    return this.prisma.withTenant(tenant.companyId, async (tx) => {
+      const inv = await tx.invoiceRecord.create({
+        data: {
+          companyId: tenant.companyId,
+          billId: input.billId ?? null,
+          buyerTitle: input.buyerTitle,
+          buyerTaxNo: input.buyerTaxNo,
+          invoiceType: input.invoiceType,
+          invoiceAmount: input.invoiceAmount,
+          applicantMemberId: tenant.memberId,
+          invoiceStatus: 'APPLIED',
+        },
+      });
+      return {
+        id: inv.id,
+        invoiceNo: inv.invoiceNo,
+        buyerTitle: inv.buyerTitle,
+        buyerTaxNo: inv.buyerTaxNo,
+        invoiceAmount: toMoneyStr(inv.invoiceAmount),
+        invoiceStatus: inv.invoiceStatus,
+      };
+    });
+  }
+
+  async listFeeSubjects(companyId: string, groupCode?: string) {
+    return this.prisma.withTenant(companyId, async (tx) => {
+      return tx.feeSubject.findMany({
+        where: { isActive: true, ...(groupCode ? { groupCode } : {}) },
+        orderBy: [{ sortOrder: 'asc' }, { subjectCode: 'asc' }],
+      });
+    });
+  }
+}

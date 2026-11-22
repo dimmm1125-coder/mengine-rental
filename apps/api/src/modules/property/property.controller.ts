@@ -1,0 +1,229 @@
+import {
+  Body,
+  Controller,
+  Delete,
+  Get,
+  HttpCode,
+  HttpStatus,
+  Param,
+  ParseUUIDPipe,
+  Patch,
+  Post,
+  Put,
+  Query,
+} from '@nestjs/common';
+import {
+  AUTH_CODES,
+  ConfigScopeTypeSchema,
+  CreateCommunityRequestSchema,
+  CreateHousingRequestSchema,
+  CreateRoomRequestSchema,
+  UpdateHousingRequestSchema,
+  UpdateOperationalFlagsRequestSchema,
+  UpdateRoomRequestSchema,
+  UpsertRuleRequestSchema,
+  UpsertViewPreferenceRequestSchema,
+} from '@mengine/contracts';
+import { paginated } from '../../common/http-envelope';
+import { CurrentTenant, RequirePermission, type TenantContext } from '../../common/tenant.context';
+import { ZodValidationPipe } from '../../common/zod-validation.pipe';
+import { PropertyService } from './property.service';
+
+@Controller('api/v1')
+export class PropertyController {
+  constructor(private readonly propertyService: PropertyService) {}
+
+  @Get('properties/communities')
+  @RequirePermission(AUTH_CODES.LEASE_HOUSING_VIEW)
+  listCommunities(
+    @CurrentTenant() tenant: TenantContext,
+    @Query('cityId') cityId?: string,
+    @Query('keyword') keyword?: string,
+  ) {
+    return this.propertyService.listCommunities(tenant.companyId, { cityId, keyword });
+  }
+
+  @Post('properties/communities')
+  @RequirePermission(AUTH_CODES.LEASE_HOUSING_WRITE)
+  createCommunity(
+    @CurrentTenant() tenant: TenantContext,
+    @Body(new ZodValidationPipe(CreateCommunityRequestSchema))
+    body: ReturnType<typeof CreateCommunityRequestSchema.parse>,
+  ) {
+    return this.propertyService.createCommunity(tenant.companyId, body);
+  }
+
+  @Get('housings')
+  @RequirePermission(AUTH_CODES.LEASE_HOUSING_VIEW)
+  async listHousings(
+    @CurrentTenant() tenant: TenantContext,
+    @Query('businessType') businessType?: string,
+    @Query('storeId') storeId?: string,
+    @Query('page') pageStr?: string,
+    @Query('pageSize') pageSizeStr?: string,
+  ) {
+    const page = Math.max(1, Number(pageStr || 1));
+    const pageSize = Math.min(100, Math.max(1, Number(pageSizeStr || 20)));
+    const { items, total } = await this.propertyService.listHousings(tenant, { businessType, storeId }, page, pageSize);
+    return paginated(items, page, pageSize, total);
+  }
+
+  @Post('housings')
+  @RequirePermission(AUTH_CODES.LEASE_HOUSING_WRITE)
+  createHousing(
+    @CurrentTenant() tenant: TenantContext,
+    @Body(new ZodValidationPipe(CreateHousingRequestSchema))
+    body: ReturnType<typeof CreateHousingRequestSchema.parse>,
+  ) {
+    return this.propertyService.createHousingWithRooms(tenant, body);
+  }
+
+  @Get('housings/:housingId')
+  @RequirePermission(AUTH_CODES.LEASE_HOUSING_VIEW)
+  getHousingDetail(@CurrentTenant() tenant: TenantContext, @Param('housingId', ParseUUIDPipe) housingId: string) {
+    return this.propertyService.getHousingDetail(tenant, housingId);
+  }
+
+  @Patch('housings/:housingId')
+  @RequirePermission(AUTH_CODES.LEASE_HOUSING_WRITE)
+  updateHousing(
+    @CurrentTenant() tenant: TenantContext,
+    @Param('housingId', ParseUUIDPipe) housingId: string,
+    @Body(new ZodValidationPipe(UpdateHousingRequestSchema))
+    body: ReturnType<typeof UpdateHousingRequestSchema.parse>,
+  ) {
+    return this.propertyService.updateHousing(tenant, housingId, body);
+  }
+
+  @Get('rooms')
+  @RequirePermission(AUTH_CODES.LEASE_HOUSING_VIEW)
+  async listRooms(
+    @CurrentTenant() tenant: TenantContext,
+    @Query('businessType') businessType?: string,
+    @Query('leaseState') leaseState?: string,
+    @Query('storeId') storeId?: string,
+    @Query('keyword') keyword?: string,
+    @Query('page') pageStr?: string,
+    @Query('pageSize') pageSizeStr?: string,
+  ) {
+    const page = Math.max(1, Number(pageStr || 1));
+    const pageSize = Math.min(100, Math.max(1, Number(pageSizeStr || 20)));
+    const { items, total } = await this.propertyService.listRooms(
+      tenant,
+      { businessType, leaseState, storeId, keyword },
+      page,
+      pageSize,
+    );
+    return paginated(items, page, pageSize, total);
+  }
+
+  @Post('rooms')
+  @RequirePermission(AUTH_CODES.LEASE_HOUSING_WRITE)
+  createRoom(
+    @CurrentTenant() tenant: TenantContext,
+    @Body(new ZodValidationPipe(CreateRoomRequestSchema)) body: ReturnType<typeof CreateRoomRequestSchema.parse>,
+  ) {
+    return this.propertyService.createRoom(tenant, body);
+  }
+
+  @Get('rooms/statistics')
+  @RequirePermission(AUTH_CODES.LEASE_HOUSING_VIEW)
+  getRoomStatistics(
+    @CurrentTenant() tenant: TenantContext,
+    @Query('businessType') businessType?: string,
+    @Query('storeId') storeId?: string,
+  ) {
+    return this.propertyService.getRoomStatistics(tenant, { businessType, storeId });
+  }
+
+  @Get('rooms/:roomId')
+  @RequirePermission(AUTH_CODES.LEASE_HOUSING_VIEW)
+  getRoomDetail(@CurrentTenant() tenant: TenantContext, @Param('roomId', ParseUUIDPipe) roomId: string) {
+    return this.propertyService.getRoomDetail(tenant, roomId);
+  }
+
+  @Patch('rooms/:roomId')
+  @RequirePermission(AUTH_CODES.LEASE_HOUSING_WRITE)
+  updateRoom(
+    @CurrentTenant() tenant: TenantContext,
+    @Param('roomId', ParseUUIDPipe) roomId: string,
+    @Body(new ZodValidationPipe(UpdateRoomRequestSchema)) body: ReturnType<typeof UpdateRoomRequestSchema.parse>,
+  ) {
+    return this.propertyService.updateRoom(tenant, roomId, body);
+  }
+
+  @Post('rooms/:roomId/operational-flags')
+  @HttpCode(HttpStatus.OK)
+  @RequirePermission(AUTH_CODES.LEASE_ROOM_STATE_CHANGE)
+  updateOperationalFlags(
+    @CurrentTenant() tenant: TenantContext,
+    @Param('roomId', ParseUUIDPipe) roomId: string,
+    @Body(new ZodValidationPipe(UpdateOperationalFlagsRequestSchema))
+    body: ReturnType<typeof UpdateOperationalFlagsRequestSchema.parse>,
+  ) {
+    return this.propertyService.updateOperationalFlags(tenant, roomId, body);
+  }
+
+  @Get('rules/effective')
+  @RequirePermission(AUTH_CODES.SYSTEM_RULES_MANAGE)
+  resolveEffectiveRules(
+    @CurrentTenant() tenant: TenantContext,
+    @Query('ruleDomain') ruleDomain: string,
+    @Query('businessType') businessType?: string,
+    @Query('storeId') storeId?: string,
+    @Query('communityId') communityId?: string,
+    @Query('roomId') roomId?: string,
+  ) {
+    return this.propertyService.resolveEffectiveRulesForScope(tenant.companyId, {
+      ruleDomain: ruleDomain || 'RENTAL_DEFAULT',
+      businessType,
+      storeId,
+      communityId,
+      roomId,
+    });
+  }
+
+  @Put('rules/:scopeType/:scopeId')
+  @RequirePermission(AUTH_CODES.SYSTEM_RULES_MANAGE)
+  upsertRule(
+    @CurrentTenant() tenant: TenantContext,
+    @Param('scopeType', new ZodValidationPipe(ConfigScopeTypeSchema))
+    scopeType: ReturnType<typeof ConfigScopeTypeSchema.parse>,
+    @Param('scopeId', ParseUUIDPipe) scopeId: string,
+    @Body(new ZodValidationPipe(UpsertRuleRequestSchema)) body: ReturnType<typeof UpsertRuleRequestSchema.parse>,
+  ) {
+    return this.propertyService.upsertScopedRule(tenant, scopeType, scopeId, body);
+  }
+
+  @Get('views/:viewCode')
+  listViews(@CurrentTenant() tenant: TenantContext, @Param('viewCode') viewCode: string) {
+    return this.propertyService.listViews(tenant, viewCode);
+  }
+
+  @Post('views/:viewCode')
+  createView(
+    @CurrentTenant() tenant: TenantContext,
+    @Param('viewCode') viewCode: string,
+    @Body(new ZodValidationPipe(UpsertViewPreferenceRequestSchema))
+    body: ReturnType<typeof UpsertViewPreferenceRequestSchema.parse>,
+  ) {
+    return this.propertyService.createView(tenant, viewCode, body);
+  }
+
+  @Put('views/:viewCode/:viewId')
+  updateView(
+    @CurrentTenant() tenant: TenantContext,
+    @Param('viewCode') viewCode: string,
+    @Param('viewId', ParseUUIDPipe) viewId: string,
+    @Body(new ZodValidationPipe(UpsertViewPreferenceRequestSchema))
+    body: ReturnType<typeof UpsertViewPreferenceRequestSchema.parse>,
+  ) {
+    return this.propertyService.updateView(tenant, viewCode, viewId, body);
+  }
+
+  @Delete('views/:viewCode/:viewId')
+  @HttpCode(HttpStatus.NO_CONTENT)
+  async deleteView(@CurrentTenant() tenant: TenantContext, @Param('viewId', ParseUUIDPipe) viewId: string) {
+    await this.propertyService.deleteView(tenant, viewId);
+  }
+}

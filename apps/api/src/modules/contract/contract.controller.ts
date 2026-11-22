@@ -1,0 +1,161 @@
+import { Body, Controller, Get, HttpCode, HttpStatus, Param, ParseUUIDPipe, Post, Query } from '@nestjs/common';
+import {
+  AUTH_CODES,
+  ContractSignRequestSchema,
+  CreateContractRequestSchema,
+  CreateContractTemplateRequestSchema,
+  CreateEnterpriseContractRequestSchema,
+  ExecuteCheckoutRequestSchema,
+  RenewContractRequestSchema,
+  RentTypeSchema,
+} from '@mengine/contracts';
+import { paginated } from '../../common/http-envelope';
+import { CurrentTenant, RequirePermission, type TenantContext } from '../../common/tenant.context';
+import { ZodValidationPipe } from '../../common/zod-validation.pipe';
+import { ContractService } from './contract.service';
+
+@Controller('api/v1')
+export class ContractController {
+  constructor(private readonly contractService: ContractService) {}
+
+  @Get('contracts')
+  @RequirePermission(AUTH_CODES.CONTRACT_TREATY_VIEW)
+  async listContracts(
+    @CurrentTenant() tenant: TenantContext,
+    @Query('rentType', new ZodValidationPipe(RentTypeSchema)) rentType: ReturnType<typeof RentTypeSchema.parse>,
+    @Query('businessType') businessType?: string,
+    @Query('contractStatus') contractStatus?: string,
+    @Query('keyword') keyword?: string,
+    @Query('page') pageStr?: string,
+    @Query('pageSize') pageSizeStr?: string,
+  ) {
+    const page = Math.max(1, Number(pageStr || 1));
+    const pageSize = Math.min(100, Math.max(1, Number(pageSizeStr || 20)));
+    const { items, total } = await this.contractService.listContracts(
+      tenant,
+      { rentType, businessType, contractStatus, keyword },
+      page,
+      pageSize,
+    );
+    return paginated(items, page, pageSize, total);
+  }
+
+  @Post('contracts')
+  @RequirePermission(AUTH_CODES.CONTRACT_TREATY_CREATE)
+  createContract(
+    @CurrentTenant() tenant: TenantContext,
+    @Body(new ZodValidationPipe(CreateContractRequestSchema))
+    body: ReturnType<typeof CreateContractRequestSchema.parse>,
+  ) {
+    return this.contractService.createContract(tenant, body);
+  }
+
+  @Get('contracts/summary-counts')
+  @RequirePermission(AUTH_CODES.CONTRACT_TREATY_VIEW)
+  getSummaryCounts(
+    @CurrentTenant() tenant: TenantContext,
+    @Query('rentType', new ZodValidationPipe(RentTypeSchema)) rentType: ReturnType<typeof RentTypeSchema.parse>,
+  ) {
+    return this.contractService.getSummaryCounts(tenant.companyId, rentType);
+  }
+
+  @Get('contracts/:contractId')
+  @RequirePermission(AUTH_CODES.CONTRACT_TREATY_VIEW)
+  getContractDetail(@CurrentTenant() tenant: TenantContext, @Param('contractId', ParseUUIDPipe) contractId: string) {
+    return this.contractService.getContractDetail(tenant, contractId);
+  }
+
+  @Post('contracts/:contractId/sign')
+  @HttpCode(HttpStatus.OK)
+  @RequirePermission(AUTH_CODES.CONTRACT_TREATY_SIGN)
+  signContract(
+    @CurrentTenant() tenant: TenantContext,
+    @Param('contractId', ParseUUIDPipe) contractId: string,
+    @Body(new ZodValidationPipe(ContractSignRequestSchema)) body: ReturnType<typeof ContractSignRequestSchema.parse>,
+  ) {
+    return this.contractService.signContract(tenant, contractId, body);
+  }
+
+  @Post('contracts/:contractId/renew')
+  @RequirePermission(AUTH_CODES.CONTRACT_TREATY_CREATE)
+  renewContract(
+    @CurrentTenant() tenant: TenantContext,
+    @Param('contractId', ParseUUIDPipe) contractId: string,
+    @Body(new ZodValidationPipe(RenewContractRequestSchema))
+    body: ReturnType<typeof RenewContractRequestSchema.parse>,
+  ) {
+    return this.contractService.renewContract(tenant, contractId, body);
+  }
+
+  @Get('contracts/:contractId/checkout-preview')
+  @RequirePermission(AUTH_CODES.CONTRACT_TREATY_CHECKOUT)
+  previewCheckout(
+    @CurrentTenant() tenant: TenantContext,
+    @Param('contractId', ParseUUIDPipe) contractId: string,
+    @Query('actualCheckoutDate') actualCheckoutDate?: string,
+  ) {
+    const date = actualCheckoutDate || new Date().toISOString().slice(0, 10);
+    return this.contractService.previewCheckout(tenant.companyId, contractId, date);
+  }
+
+  @Post('contracts/:contractId/checkout')
+  @HttpCode(HttpStatus.OK)
+  @RequirePermission(AUTH_CODES.CONTRACT_TREATY_CHECKOUT)
+  executeCheckout(
+    @CurrentTenant() tenant: TenantContext,
+    @Param('contractId', ParseUUIDPipe) contractId: string,
+    @Body(new ZodValidationPipe(ExecuteCheckoutRequestSchema))
+    body: ReturnType<typeof ExecuteCheckoutRequestSchema.parse>,
+  ) {
+    return this.contractService.executeCheckout(tenant, contractId, body);
+  }
+
+  @Get('contract-templates')
+  @RequirePermission(AUTH_CODES.CONTRACT_TREATY_VIEW)
+  listTemplates(
+    @CurrentTenant() tenant: TenantContext,
+    @Query('businessType') businessType?: string,
+    @Query('rentType') rentType?: string,
+  ) {
+    return this.contractService.listTemplates(tenant.companyId, { businessType, rentType });
+  }
+
+  @Post('contract-templates')
+  @RequirePermission(AUTH_CODES.CONTRACT_TREATY_CREATE)
+  createTemplate(
+    @CurrentTenant() tenant: TenantContext,
+    @Body(new ZodValidationPipe(CreateContractTemplateRequestSchema))
+    body: ReturnType<typeof CreateContractTemplateRequestSchema.parse>,
+  ) {
+    return this.contractService.createTemplate(tenant.companyId, body);
+  }
+
+  @Get('enterprise-contracts')
+  @RequirePermission(AUTH_CODES.CONTRACT_ENTERPRISE_MANAGE)
+  async listEnterpriseContracts(
+    @CurrentTenant() tenant: TenantContext,
+    @Query('customerState') customerState?: string,
+    @Query('page') pageStr?: string,
+    @Query('pageSize') pageSizeStr?: string,
+  ) {
+    const page = Math.max(1, Number(pageStr || 1));
+    const pageSize = Math.min(100, Math.max(1, Number(pageSizeStr || 20)));
+    const { items, total } = await this.contractService.listEnterpriseContracts(
+      tenant.companyId,
+      customerState,
+      page,
+      pageSize,
+    );
+    return paginated(items, page, pageSize, total);
+  }
+
+  @Post('enterprise-contracts')
+  @RequirePermission(AUTH_CODES.CONTRACT_ENTERPRISE_MANAGE)
+  createEnterpriseContract(
+    @CurrentTenant() tenant: TenantContext,
+    @Body(new ZodValidationPipe(CreateEnterpriseContractRequestSchema))
+    body: ReturnType<typeof CreateEnterpriseContractRequestSchema.parse>,
+  ) {
+    return this.contractService.createEnterpriseContract(tenant, body);
+  }
+}

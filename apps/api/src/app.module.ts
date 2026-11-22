@@ -1,0 +1,38 @@
+import { Module } from '@nestjs/common';
+import { APP_FILTER, APP_GUARD, APP_INTERCEPTOR } from '@nestjs/core';
+import { JwtAuthGuard, RbacGuard } from './common/auth.guards';
+import { GlobalHttpExceptionFilter, ResponseEnvelopeInterceptor } from './common/http-envelope';
+import { TenantPrismaService } from './common/tenant-prisma.service';
+import { ContractController } from './modules/contract/contract.controller';
+import { ContractService } from './modules/contract/contract.service';
+import { FinanceController } from './modules/finance/finance.controller';
+import { FinanceService } from './modules/finance/finance.service';
+import { GovernanceController } from './modules/governance/governance.controller';
+import { GovernanceService } from './modules/governance/governance.service';
+import { IamController } from './modules/iam/iam.controller';
+import { IamService } from './modules/iam/iam.service';
+import { PropertyController } from './modules/property/property.controller';
+import { PropertyService } from './modules/property/property.service';
+
+@Module({
+  controllers: [
+    IamController,
+    PropertyController,
+    ContractController,
+    FinanceController,
+    GovernanceController,
+  ],
+  providers: [
+    TenantPrismaService,
+    IamService,
+    PropertyService,
+    ContractService,
+    FinanceService,
+    GovernanceService,
+    { provide: APP_GUARD, useClass: JwtAuthGuard },
+    { provide: APP_GUARD, useClass: RbacGuard },
+    { provide: APP_INTERCEPTOR, useClass: ResponseEnvelopeInterceptor },
+    { provide: APP_FILTER, useClass: GlobalHttpExceptionFilter },
+  ],
+})
+export class AppModule {}

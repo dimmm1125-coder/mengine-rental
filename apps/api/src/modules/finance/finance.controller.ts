@@ -1,0 +1,208 @@
+import { Body, Controller, Get, Headers, HttpCode, HttpStatus, Param, ParseUUIDPipe, Post, Query } from '@nestjs/common';
+import {
+  AUTH_CODES,
+  BatchSettleBillsRequestSchema,
+  CreateEntrustPayoutRequestSchema,
+  CreateFinanceBillRequestSchema,
+  CreateInvoiceRequestSchema,
+  CreateWalletRequestSchema,
+  FlowAuditTransitionRequestSchema,
+  ReverseFlowRequestSchema,
+  SettleBillRequestSchema,
+} from '@mengine/contracts';
+import { paginated } from '../../common/http-envelope';
+import { CurrentTenant, RequirePermission, type TenantContext } from '../../common/tenant.context';
+import { ZodValidationPipe } from '../../common/zod-validation.pipe';
+import { FinanceService } from './finance.service';
+
+@Controller('api/v1/finance')
+export class FinanceController {
+  constructor(private readonly financeService: FinanceService) {}
+
+  @Get('bills')
+  @RequirePermission(AUTH_CODES.FINANCE_BILL_VIEW)
+  async listBills(
+    @CurrentTenant() tenant: TenantContext,
+    @Query('tradeDirection') tradeDirection?: string,
+    @Query('billStatus') billStatus?: string,
+    @Query('storeId') storeId?: string,
+    @Query('startDate') startDate?: string,
+    @Query('endDate') endDate?: string,
+    @Query('page') pageStr?: string,
+    @Query('pageSize') pageSizeStr?: string,
+  ) {
+    const page = Math.max(1, Number(pageStr || 1));
+    const pageSize = Math.min(100, Math.max(1, Number(pageSizeStr || 20)));
+    const { items, total } = await this.financeService.listBills(
+      tenant.companyId,
+      { tradeDirection, billStatus, storeId, startDate, endDate },
+      page,
+      pageSize,
+    );
+    return paginated(items, page, pageSize, total);
+  }
+
+  @Post('bills')
+  @RequirePermission(AUTH_CODES.FINANCE_BILL_CREATE)
+  createBill(
+    @CurrentTenant() tenant: TenantContext,
+    @Body(new ZodValidationPipe(CreateFinanceBillRequestSchema))
+    body: ReturnType<typeof CreateFinanceBillRequestSchema.parse>,
+  ) {
+    return this.financeService.createBill(tenant, body);
+  }
+
+  @Get('bills/:billId')
+  @RequirePermission(AUTH_CODES.FINANCE_BILL_VIEW)
+  getBillDetail(@CurrentTenant() tenant: TenantContext, @Param('billId', ParseUUIDPipe) billId: string) {
+    return this.financeService.getBillDetail(tenant.companyId, billId);
+  }
+
+  @Post('bills/:billId/settle')
+  @HttpCode(HttpStatus.OK)
+  @RequirePermission(AUTH_CODES.FINANCE_BILL_SETTLE)
+  settleBill(
+    @CurrentTenant() tenant: TenantContext,
+    @Param('billId', ParseUUIDPipe) billId: string,
+    @Headers('idempotency-key') idempotencyKey: string | undefined,
+    @Body(new ZodValidationPipe(SettleBillRequestSchema)) body: ReturnType<typeof SettleBillRequestSchema.parse>,
+  ) {
+    return this.financeService.settleBill(tenant, billId, idempotencyKey, body);
+  }
+
+  @Post('bills/batch-settle')
+  @HttpCode(HttpStatus.OK)
+  @RequirePermission(AUTH_CODES.FINANCE_BILL_SETTLE)
+  batchSettle(
+    @CurrentTenant() tenant: TenantContext,
+    @Headers('idempotency-key') idempotencyKey: string | undefined,
+    @Body(new ZodValidationPipe(BatchSettleBillsRequestSchema))
+    body: ReturnType<typeof BatchSettleBillsRequestSchema.parse>,
+  ) {
+    return this.financeService.batchSettleBills(tenant, idempotencyKey, body);
+  }
+
+  @Get('flows')
+  @RequirePermission(AUTH_CODES.FINANCE_FLOW_VIEW)
+  async listFlows(
+    @CurrentTenant() tenant: TenantContext,
+    @Query('finalAuditStatus') finalAuditStatus?: string,
+    @Query('storeId') storeId?: string,
+    @Query('page') pageStr?: string,
+    @Query('pageSize') pageSizeStr?: string,
+  ) {
+    const page = Math.max(1, Number(pageStr || 1));
+    const pageSize = Math.min(100, Math.max(1, Number(pageSizeStr || 20)));
+    const { items, total } = await this.financeService.listFlows(
+      tenant.companyId,
+      { finalAuditStatus, storeId },
+      page,
+      pageSize,
+    );
+    return paginated(items, page, pageSize, total);
+  }
+
+  @Post('flows/:flowId/audit-transition')
+  @HttpCode(HttpStatus.OK)
+  @RequirePermission(AUTH_CODES.FINANCE_FLOW_AUDIT)
+  transitionFlowAudit(
+    @CurrentTenant() tenant: TenantContext,
+    @Param('flowId', ParseUUIDPipe) flowId: string,
+    @Body(new ZodValidationPipe(FlowAuditTransitionRequestSchema))
+    body: ReturnType<typeof FlowAuditTransitionRequestSchema.parse>,
+  ) {
+    return this.financeService.transitionFlowAuditStage(tenant, flowId, body);
+  }
+
+  @Post('flows/:flowId/reverse')
+  @HttpCode(HttpStatus.OK)
+  @RequirePermission(AUTH_CODES.FINANCE_FLOW_REVERSE)
+  reverseFlow(
+    @CurrentTenant() tenant: TenantContext,
+    @Param('flowId', ParseUUIDPipe) flowId: string,
+    @Headers('idempotency-key') idempotencyKey: string | undefined,
+    @Body(new ZodValidationPipe(ReverseFlowRequestSchema)) body: ReturnType<typeof ReverseFlowRequestSchema.parse>,
+  ) {
+    return this.financeService.reverseFlow(tenant, flowId, idempotencyKey, body);
+  }
+
+  @Get('payouts')
+  @RequirePermission(AUTH_CODES.FINANCE_PAYOUT_MANAGE)
+  async listPayouts(
+    @CurrentTenant() tenant: TenantContext,
+    @Query('orderStatus') orderStatus?: string,
+    @Query('batchNo') batchNo?: string,
+    @Query('page') pageStr?: string,
+    @Query('pageSize') pageSizeStr?: string,
+  ) {
+    const page = Math.max(1, Number(pageStr || 1));
+    const pageSize = Math.min(100, Math.max(1, Number(pageSizeStr || 20)));
+    const { items, total } = await this.financeService.listPayouts(
+      tenant.companyId,
+      { orderStatus, batchNo },
+      page,
+      pageSize,
+    );
+    return paginated(items, page, pageSize, total);
+  }
+
+  @Post('payouts')
+  @RequirePermission(AUTH_CODES.FINANCE_PAYOUT_MANAGE)
+  submitPayout(
+    @CurrentTenant() tenant: TenantContext,
+    @Headers('idempotency-key') idempotencyKey: string | undefined,
+    @Body(new ZodValidationPipe(CreateEntrustPayoutRequestSchema))
+    body: ReturnType<typeof CreateEntrustPayoutRequestSchema.parse>,
+  ) {
+    return this.financeService.submitEntrustPayout(tenant, idempotencyKey, body);
+  }
+
+  @Get('payouts/summary')
+  @RequirePermission(AUTH_CODES.FINANCE_PAYOUT_MANAGE)
+  getPayoutSummary(@CurrentTenant() tenant: TenantContext) {
+    return this.financeService.getPayoutSummary(tenant.companyId);
+  }
+
+  @Get('wallets')
+  @RequirePermission(AUTH_CODES.FINANCE_PAYOUT_MANAGE)
+  listWallets(@CurrentTenant() tenant: TenantContext) {
+    return this.financeService.listWallets(tenant.companyId);
+  }
+
+  @Post('wallets')
+  @RequirePermission(AUTH_CODES.FINANCE_PAYOUT_MANAGE)
+  createWallet(
+    @CurrentTenant() tenant: TenantContext,
+    @Body(new ZodValidationPipe(CreateWalletRequestSchema)) body: ReturnType<typeof CreateWalletRequestSchema.parse>,
+  ) {
+    return this.financeService.createWallet(tenant.companyId, body);
+  }
+
+  @Get('invoices')
+  @RequirePermission(AUTH_CODES.FINANCE_INVOICE_MANAGE)
+  async listInvoices(
+    @CurrentTenant() tenant: TenantContext,
+    @Query('page') pageStr?: string,
+    @Query('pageSize') pageSizeStr?: string,
+  ) {
+    const page = Math.max(1, Number(pageStr || 1));
+    const pageSize = Math.min(100, Math.max(1, Number(pageSizeStr || 20)));
+    const { items, total } = await this.financeService.listInvoices(tenant.companyId, page, pageSize);
+    return paginated(items, page, pageSize, total);
+  }
+
+  @Post('invoices')
+  @RequirePermission(AUTH_CODES.FINANCE_INVOICE_MANAGE)
+  createInvoice(
+    @CurrentTenant() tenant: TenantContext,
+    @Body(new ZodValidationPipe(CreateInvoiceRequestSchema)) body: ReturnType<typeof CreateInvoiceRequestSchema.parse>,
+  ) {
+    return this.financeService.createInvoice(tenant, body);
+  }
+
+  @Get('fee-subjects')
+  @RequirePermission(AUTH_CODES.FINANCE_BILL_VIEW)
+  listFeeSubjects(@CurrentTenant() tenant: TenantContext, @Query('groupCode') groupCode?: string) {
+    return this.financeService.listFeeSubjects(tenant.companyId, groupCode);
+  }
+}
