@@ -18,7 +18,6 @@ import {
   MessageSquare,
   Settings,
   ShieldCheck,
-  Sparkles,
   Users,
   Wallet,
   X,
@@ -26,6 +25,7 @@ import {
 import { AUTH_CODES } from '@mengine/contracts';
 import { apiRequest } from '@/lib/api';
 import { useAuth } from './auth-provider';
+import { MengineLogo } from '@/components/mengine-logo';
 
 interface AuditAlertItem {
   id: string;
@@ -420,10 +420,10 @@ function AppShellInner({ children }: { children: React.ReactNode }) {
         <div className="flex flex-1 flex-col items-center gap-1.5 overflow-y-auto px-1">
           <Link
             href="/dashboard"
-            title="mengine-rental 工作空间"
-            className="mb-1.5 flex h-10 w-10 shrink-0 items-center justify-center rounded-[14px] bg-[#245ce5] text-white shadow-[0_4px_12px_rgba(36,92,229,0.28)]"
+            title="Mengine · 梦擎智慧租住工作空间"
+            className="mb-1.5 flex h-10 w-10 shrink-0 items-center justify-center rounded-[14px] transition hover:bg-[#191b2e]/[0.05]"
           >
-            <Sparkles className="h-5 w-5" />
+            <MengineLogo className="h-[34px] w-[34px]" />
           </Link>
 
           {modules.map((mod) => {

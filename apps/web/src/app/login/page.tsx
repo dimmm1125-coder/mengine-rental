@@ -2,8 +2,9 @@
 
 import React, { useState } from 'react';
 import { useRouter } from 'next/navigation';
-import { Eye, EyeOff, Sparkles } from 'lucide-react';
+import { Eye, EyeOff } from 'lucide-react';
 import { useAuth } from '@/components/auth-provider';
+import { MengineLogo } from '@/components/mengine-logo';
 
 export default function LoginPage() {
   const { login } = useAuth();
@@ -32,9 +33,7 @@ export default function LoginPage() {
     <div className="mw-entry-bg flex min-h-screen flex-col items-center justify-center px-4 py-10">
       {/* Mengine Brand Lockup matching menginework.com */}
       <div className="mb-6 flex items-center gap-3">
-        <div className="flex h-10 w-10 items-center justify-center rounded-2xl bg-[#245ce5] text-white shadow-[0_4px_12px_rgba(36,92,229,0.28)]">
-          <Sparkles className="h-5 w-5" />
-        </div>
+        <MengineLogo className="h-10 w-10 shrink-0" />
         <div>
           <div className="text-[20px] font-semibold tracking-tight text-[#191b2e]">Mengine</div>
           <div className="text-[12px] text-[#526077]">梦擎智慧租住工作空间</div>
