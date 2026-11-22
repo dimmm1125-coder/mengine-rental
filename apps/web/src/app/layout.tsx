@@ -3,8 +3,8 @@ import { AuthProvider } from '@/components/auth-provider';
 import './globals.css';
 
 export const metadata: Metadata = {
-  title: 'mengine-rental | 公寓租赁 SaaS 管理台',
-  description: 'Clean-Room Multi-Tenant Rental Property, Contract, Finance & Governance Platform',
+  title: 'Mengine 租住 · 智慧公寓经营工作台',
+  description: '梦擎多业态智慧公寓经营与账务管理平台',
   icons: { icon: '/favicon.svg' },
 };
 

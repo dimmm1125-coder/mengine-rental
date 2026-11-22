@@ -47,9 +47,9 @@ export const BILL_STATUS_BADGES: Record<string, BadgeStyle> = {
 };
 
 export const READ_SYNC_LABELS: Record<string, string> = {
-  SYNCED: '索引已同步',
-  PENDING_SYNC: '待异步同步',
-  FAILED: '同步异常',
+  SYNCED: '正常',
+  PENDING_SYNC: '待更新',
+  FAILED: '待处理',
 };
 
 export const FLOW_STAGE_BADGES: Record<string, BadgeStyle> = {
@@ -145,14 +145,34 @@ export const SNAPSHOT_KEY_LABELS: Record<string, string> = {
 };
 
 export const FIELD_PERMISSION_LABELS: Array<{ key: string; label: string }> = [
-  { key: 'viewHouseJoePrice', label: '查看业主收房底价 (viewHouseJoePrice)' },
-  { key: 'viewTenantsPhone', label: '查看签约人完整手机号 (viewTenantsPhone)' },
-  { key: 'viewTenantsName', label: '查看签约人完整姓名 (viewTenantsName)' },
-  { key: 'viewIdCard', label: '查看身份证明文 (viewIdCard)' },
-  { key: 'viewLeasePrice', label: '查看出房成交价 (viewLeasePrice)' },
-  { key: 'viewTenantsDepositMoney', label: '查看租客押金 (viewTenantsDepositMoney)' },
-  { key: 'viewHouseDepositMoney', label: '查看业主押金 (viewHouseDepositMoney)' },
+  { key: 'viewHouseJoePrice', label: '查看业主收房底价' },
+  { key: 'viewTenantsPhone', label: '查看签约人完整手机号' },
+  { key: 'viewTenantsName', label: '查看签约人完整姓名' },
+  { key: 'viewIdCard', label: '查看证件原件号' },
+  { key: 'viewLeasePrice', label: '查看出房成交价' },
+  { key: 'viewTenantsDepositMoney', label: '查看租客押金金额' },
+  { key: 'viewHouseDepositMoney', label: '查看业主押金金额' },
 ];
+
+export const INVOICE_STATUS_LABELS: Record<string, string> = {
+  APPLIED: '待开票',
+  ISSUING: '开票中',
+  ISSUED: '已开票',
+  RED_OFFSET: '已红冲',
+  FAILED: '开票失败',
+  CANCELLED: '已取消',
+};
+
+export const AUDIT_ALERT_TYPE_LABELS: Record<string, string> = {
+  FLOW_REVERSED: '流水红冲',
+  BILL_AMOUNT_MODIFIED: '账单改价',
+  BILL_DELETED: '账单作废',
+};
+
+export const ONLINE_STATE_LABELS: Record<string, string> = {
+  ONLINE: '在线',
+  OFFLINE: '离线',
+};
 
 // ============================================================================
 // QFT Extended Parity Badges & Semantic Labels (IoT, WorkOrder, CRM, WeChat, HR)

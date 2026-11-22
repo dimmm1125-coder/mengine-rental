@@ -220,11 +220,11 @@ function ApprovalsContent() {
   return (
     <AppShell>
       <div className="space-y-4">
-        <div className="mw-card flex flex-wrap items-center justify-between gap-3 px-5 py-4">
+        <div className="mw-page-header">
           <div>
-            <h1 className="text-[19px] font-semibold text-[#191b2e]">统一审批与我的待办</h1>
-            <p className="mt-0.5 text-[12px] text-[#647189]">
-              全房通 10 大业务审批页签、储备拿房审批与强确认高敏财务审计待办 · 审批结论实时联动房间与契约状态
+            <h1 className="text-[22px] font-semibold tracking-tight text-[#191b2e]">审批中心</h1>
+            <p className="mt-1 text-[13px] text-[#647189]">
+              统一处理租务审批、储备拿房与高敏财务提醒
             </p>
           </div>
           <div className="flex items-center gap-2">
@@ -254,13 +254,12 @@ function ApprovalsContent() {
           </div>
         </div>
 
-        {/* Top QFT Module Sub-Tabs */}
-        <div className="mw-card flex flex-wrap items-center justify-between gap-3 p-3.5">
-          <div className="flex rounded-[10px] border border-[#dce4ec] bg-[#f3f6fa] p-0.5 text-[12px] font-medium">
+        <div className="mw-glass-toolbar flex flex-wrap items-center justify-between gap-3 p-3">
+          <div className="flex rounded-[10px] border border-[#dce4ec] bg-[#f2f5fb] p-0.5 text-[12px] font-medium">
             {[
-              { id: 'business', label: `业务审批 (10场景 · ${totalPendingCount})` },
+              { id: 'business', label: `业务审批 (${totalPendingCount})` },
               { id: 'reserve', label: `储备拿房审批 (${sceneCounts?.RESERVE_HOUSING ?? 0})` },
-              { id: 'todos', label: '我的待办 (高敏强确认)' },
+              { id: 'todos', label: '高敏待办确认' },
             ].map((t) => (
               <button
                 key={t.id}
@@ -451,7 +450,7 @@ function ApprovalsContent() {
         {gateModalOpen && (
           <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#191b2e]/35 p-4">
             <form onSubmit={(e) => void handleSaveGates(e)} className="w-full max-w-lg space-y-4 rounded-[20px] bg-white p-6 shadow-2xl">
-              <h3 className="text-[16px] font-semibold text-[#191b2e]">全房通业务审批流开启设置 (AUDIT_GATE)</h3>
+              <h3 className="text-[16px] font-semibold text-[#191b2e]">业务审批开关设置</h3>
               <p className="text-[12px] text-[#647189]">
                 开启后，对应签约/退房/退定金/报修单将自动挂起进入审批队列；审批通过后实时联动合同、房态与财务账单。
               </p>

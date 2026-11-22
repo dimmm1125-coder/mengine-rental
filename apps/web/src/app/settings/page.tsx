@@ -505,7 +505,7 @@ function SettingsContent() {
         visibleRangePolicy: editedPolicy,
       },
     });
-    setStatusMsg('职位功能权限 (authCode)、字段脱敏配置与 16 维房态可见策略已保存并生效');
+    setStatusMsg('职位权限与可见范围配置已保存并生效');
     await queryClient.invalidateQueries({ queryKey: ['rbac-position-detail'] });
   };
 
@@ -708,7 +708,7 @@ function SettingsContent() {
     setCreatePosOpen(false);
     setSelectedPosId(res.data.id);
     setNewPosForm({ roleCode: '', roleName: '', dataRange: 'STORE' });
-    setStatusMsg('已新建职位角色，请按需勾选三层权限与可见范围');
+    setStatusMsg('已新建职位角色，请按需勾选权限与可见范围');
     await queryClient.invalidateQueries({ queryKey: ['rbac-positions'] });
   };
 
@@ -791,11 +791,11 @@ function SettingsContent() {
   return (
     <AppShell>
       <div className="space-y-4">
-        <div className="mw-card flex flex-wrap items-center justify-between gap-3 px-5 py-4">
+        <div className="mw-page-header">
           <div>
-            <h1 className="text-[19px] font-semibold text-[#191b2e]">组织权限、配置继承、字典与配额中心</h1>
-            <p className="mt-0.5 text-[12px] text-[#647189]">
-              门店员工混合组织树 · 职位功能码 + 字段脱敏 + 16 维房态可见范围 · 3 级配置继承与 7 大字典体系
+            <h1 className="text-[22px] font-semibold tracking-tight text-[#191b2e]">系统设置</h1>
+            <p className="mt-1 text-[13px] text-[#647189]">
+              配置门店组织、角色权限、字典词条、短信模板与业务规则
             </p>
           </div>
           {tab === 'stores' && hasPermission(AUTH_CODES.SYSTEM_ORG_MANAGE) && (
@@ -836,7 +836,7 @@ function SettingsContent() {
           )}
         </div>
 
-        <div className="mw-card flex flex-wrap gap-1 p-2 text-[12px] font-medium">
+        <div className="mw-glass-toolbar flex flex-wrap gap-1 p-2 text-[12px] font-medium">
           {[
             { id: 'stores', label: '店面设置' },
             { id: 'rbac', label: '员工授权' },
@@ -989,7 +989,7 @@ function SettingsContent() {
                     className="mw-btn-primary inline-flex h-[36px] items-center gap-1.5 px-4 text-[13px] font-medium"
                   >
                     <Save className="h-3.5 w-3.5" />
-                    保存职位三层权限配置
+                    保存职位权限配置
                   </button>
                 )}
               </div>
@@ -998,7 +998,7 @@ function SettingsContent() {
             {editedPolicy && (
               <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
                 <div className="space-y-2.5 rounded-[12px] border border-[#dce4ec] bg-[#f8fbff] p-4">
-                  <div className="text-[12px] font-semibold text-[#191b2e]">Layer 2A：本门店 / 同组流转房态控制（5 项）</div>
+                  <div className="text-[12px] font-semibold text-[#191b2e]">本店同组房态可见范围</div>
                   {VISIBILITY_FLAG_LABELS.filter((f) => f.group === 'SAME').map((flag) => (
                     <label key={flag.key} className="flex items-center gap-2 text-[13px] text-[#4f5368]">
                       <input
@@ -1012,7 +1012,7 @@ function SettingsContent() {
                 </div>
 
                 <div className="space-y-2.5 rounded-[12px] border border-[#dce4ec] bg-[#f8fbff] p-4">
-                  <div className="text-[12px] font-semibold text-[#191b2e]">Layer 2B：跨门店协同房态矩阵（8 项控制开关）</div>
+                  <div className="text-[12px] font-semibold text-[#191b2e]">跨门店协同可见范围</div>
                   {VISIBILITY_FLAG_LABELS.filter((f) => f.group === 'CROSS').map((flag) => (
                     <label key={flag.key} className="flex items-center gap-2 text-[13px] text-[#4f5368]">
                       <input
@@ -1026,7 +1026,7 @@ function SettingsContent() {
                 </div>
 
                 <div className="space-y-2.5 rounded-[12px] border border-[#dce4ec] bg-[#f8fbff] p-4">
-                  <div className="text-[12px] font-semibold text-[#191b2e]">Layer 3：服务端行级敏感字段明文权限</div>
+                  <div className="text-[12px] font-semibold text-[#191b2e]">敏感字段查看权限</div>
                   {FIELD_PERMISSION_LABELS.map((fp) => (
                     <label key={fp.key} className="flex items-center gap-2 text-[13px] text-[#4f5368]">
                       <input
@@ -1040,7 +1040,7 @@ function SettingsContent() {
                 </div>
 
                 <div className="space-y-2.5 rounded-[12px] border border-[#dce4ec] bg-[#f8fbff] p-4">
-                  <div className="text-[12px] font-semibold text-[#191b2e]">Layer 1：功能权限码 (authCode 按模块勾选)</div>
+                  <div className="text-[12px] font-semibold text-[#191b2e]">功能操作权限（按模块勾选）</div>
                   <div className="max-h-60 space-y-2 overflow-y-auto pr-1">
                     {permCatalog?.map((mod) => (
                       <div key={mod.authCode} className="rounded-lg border border-[#dce4ec] bg-white p-2.5">
@@ -1244,7 +1244,7 @@ function SettingsContent() {
         {tab === 'sms' && (
           <div className="mw-card space-y-4 p-5">
             <div>
-              <h2 className="text-[15px] font-semibold text-[#191b2e]">全房通业务短信模板与模拟发送测试中心</h2>
+              <h2 className="text-[15px] font-semibold text-[#191b2e]">业务短信模板与测试发送</h2>
               <p className="mt-0.5 text-[12px] text-[#647189]">
                 控制电子签约邀请、欠费催收、电表余额预警与门锁密码下发的短信开关与文案（模拟发送会真实扣减短信账号配额）
               </p>

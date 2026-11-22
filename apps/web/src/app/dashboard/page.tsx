@@ -106,12 +106,12 @@ export default function DashboardPage() {
   return (
     <AppShell>
       <div className="space-y-5">
-        {/* Header Card */}
-        <div className="mw-card flex flex-wrap items-center justify-between gap-4 px-6 py-5">
+        {/* Open Editorial Header */}
+        <div className="mw-page-header">
           <div>
-            <h1 className="text-[20px] font-semibold text-[#191b2e]">老板经营工作台</h1>
-            <p className="mt-0.5 text-[12px] text-[#647189]">
-              全房通全景驾驶舱 · 汇集各业态出租率、空置天数分段、逾期欠款梯队、智能硬件工况与审批待办
+            <h1 className="text-[22px] font-semibold tracking-tight text-[#191b2e]">经营工作台</h1>
+            <p className="mt-1 text-[13px] text-[#647189]">
+              实时掌握出租率、空置周期、账款逾期与设备运行状态
             </p>
           </div>
           <div className="flex flex-wrap gap-2">
@@ -133,62 +133,68 @@ export default function DashboardPage() {
           </div>
         </div>
 
-        {/* Row 1: 4 Primary KPI Cards */}
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
-          <div className="mw-card p-5">
-            <div className="flex items-center justify-between text-[#647189]">
+        {/* Row 1: 4 Primary KPI Cards (Hero Accent + Elevated Interactive Cards) */}
+        <div className="mw-stagger grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
+          <div className="mw-hero-panel p-5">
+            <div className="flex items-center justify-between text-[#526077]">
               <span className="text-[12px] font-medium">在租出租率</span>
               <span className="rounded-lg bg-[#e4eeff] p-1.5 text-[#185bb1]">
                 <Home className="h-4 w-4" />
               </span>
             </div>
             <div className="mt-2.5 flex items-baseline gap-2">
-              <span className="text-[26px] font-semibold text-[#191b2e] tabular-nums">
+              <span className="text-[28px] font-semibold tracking-tight text-[#191b2e] tabular-nums">
                 {dash?.roomOverview.occupancyRate ?? 0}%
               </span>
               <span className="text-[12px] text-[#647189] tabular-nums">
                 ({dash?.roomOverview.leasedRooms ?? 0} / {dash?.roomOverview.totalRooms ?? 0} 间)
               </span>
             </div>
-            <div className="mt-2.5 whitespace-nowrap text-[11px] text-[#8b8fa3] tabular-nums">
+            <div className="mt-2.5 h-1.5 w-full overflow-hidden rounded-full bg-[#dce6f7]">
+              <div
+                className="mw-bar-fill h-full rounded-full bg-[#245ce5]"
+                style={{ width: `${Math.min(100, dash?.roomOverview.occupancyRate ?? 0)}%` }}
+              />
+            </div>
+            <div className="mt-2 whitespace-nowrap text-[11px] text-[#647189] tabular-nums">
               空置 {dash?.roomOverview.vacantRooms ?? 0} · 已定 {dash?.roomOverview.reservedRooms ?? 0} · 到期{' '}
               {dash?.roomOverview.expiredRooms ?? 0}
             </div>
           </div>
 
-          <div className="mw-card p-5">
+          <div className="mw-card-interactive p-5">
             <div className="flex items-center justify-between text-[#647189]">
               <span className="text-[12px] font-medium">租客合同概况</span>
               <span className="rounded-lg bg-[#e4eeff] p-1.5 text-[#185bb1]">
                 <FileText className="h-4 w-4" />
               </span>
             </div>
-            <div className="mt-2.5 text-[26px] font-semibold text-[#191b2e] tabular-nums">
+            <div className="mt-2.5 text-[28px] font-semibold tracking-tight text-[#191b2e] tabular-nums">
               {dash?.contractSummary.total ?? 0} 份
             </div>
-            <div className="mt-2.5 text-[11px] leading-snug text-[#8b8fa3] tabular-nums">
+            <div className="mt-3 text-[11px] leading-snug text-[#8b8fa3] tabular-nums">
               履约 {dash?.contractSummary.active ?? 0} · 待签 {dash?.contractSummary.toBeSigned ?? 0} · 30天到期{' '}
               {dash?.contractSummary.willExpireIn30Days ?? 0}
             </div>
           </div>
 
-          <div className="mw-card p-5">
+          <div className="mw-card-interactive p-5">
             <div className="flex items-center justify-between text-[#647189]">
               <span className="text-[12px] font-medium">应收未结欠款</span>
               <span className="rounded-lg bg-[#fef7ec] p-1.5 text-[#9a5b10]">
                 <Wallet className="h-4 w-4" />
               </span>
             </div>
-            <div className="mt-2.5 text-[26px] font-semibold text-[#191b2e] tabular-nums">
+            <div className="mt-2.5 text-[28px] font-semibold tracking-tight text-[#191b2e] tabular-nums">
               ¥{dash?.financeSummary.openReceivableDebt ?? '0.00'}
             </div>
-            <div className="mt-2.5 text-[11px] leading-snug text-[#8b8fa3] tabular-nums">
+            <div className="mt-3 text-[11px] leading-snug text-[#8b8fa3] tabular-nums">
               月租盘口 ¥{dash?.roomOverview.expectedMonthlyRentTotal ?? '0.00'} · 已收 ¥
               {dash?.financeSummary.settledReceivable ?? '0.00'}
             </div>
           </div>
 
-          <div className="mw-card p-5">
+          <div className="mw-card-interactive p-5">
             <div className="flex items-center justify-between text-[#647189]">
               <span className="text-[12px] font-medium">智能硬件工况</span>
               <span className="rounded-lg bg-[#edf8f2] p-1.5 text-[#216c54]">
@@ -196,12 +202,15 @@ export default function DashboardPage() {
               </span>
             </div>
             <div className="mt-2.5 flex items-baseline gap-2">
-              <span className="text-[26px] font-semibold text-[#191b2e] tabular-nums">
+              <span className="text-[28px] font-semibold tracking-tight text-[#191b2e] tabular-nums">
                 {dash?.iotSummary.onlineTotal ?? 0}/{dash?.iotSummary.total ?? 0}
               </span>
-              <span className="text-[12px] text-[#216c54]">在线</span>
+              <span className="inline-flex items-center gap-1.5 text-[12px] font-medium text-[#216c54]">
+                <span className="mw-live-dot h-2 w-2 rounded-full bg-[#216c54]" />
+                在线
+              </span>
             </div>
-            <div className="mt-2.5 flex items-center justify-between gap-2 text-[11px] text-[#8b8fa3]">
+            <div className="mt-3 flex items-center justify-between gap-2 text-[11px] text-[#8b8fa3]">
               <span className="truncate">
                 断闸 {dash?.iotSummary.offTotal ?? 0} · 低电 {dash?.iotSummary.lowBatteryTotal ?? 0}
               </span>
@@ -212,7 +221,7 @@ export default function DashboardPage() {
           </div>
         </div>
 
-        {/* Row 2: QFT Business-Type Occupancy + Vacancy & Overdue Alert Buckets */}
+        {/* Row 2: Business-Type Occupancy + Vacancy & Overdue Alert Buckets */}
         <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
           <div className="mw-card p-5">
             <div className="mb-3 flex items-center justify-between">
@@ -226,15 +235,15 @@ export default function DashboardPage() {
                 const stat = dash?.roomOverview.byBusinessType[item.key];
                 const pct = stat && stat.total > 0 ? Math.round((stat.leased / stat.total) * 100) : 0;
                 return (
-                  <Link key={item.key} href={item.href} className="block rounded-[10px] border border-[#dce4ec] bg-[#f8fbff] p-3 transition hover:border-[#3a7af0]">
+                  <Link key={item.key} href={item.href} className="mw-well block rounded-[12px] p-3 transition hover:border-[#3a7af0]/40 hover:bg-white">
                     <div className="flex items-center justify-between text-[12px]">
                       <span className="font-semibold text-[#191b2e]">{item.label}</span>
                       <span className="font-mono text-[#245ce5] tabular-nums">
                         {pct}% ({stat?.leased ?? 0}/{stat?.total ?? 0})
                       </span>
                     </div>
-                    <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-[#e5edf5]">
-                      <div className="h-full rounded-full bg-[#245ce5]" style={{ width: `${pct}%` }} />
+                    <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-[#dfe7f3]">
+                      <div className="mw-bar-fill h-full rounded-full bg-[#245ce5]" style={{ width: `${pct}%` }} />
                     </div>
                     <div className="mt-1.5 text-[11px] text-[#647189]">
                       空置 {stat?.vacant ?? 0} 间 · 已定 {stat?.reserved ?? 0} 间
@@ -257,13 +266,13 @@ export default function DashboardPage() {
                 { label: '16 - 30 天（重点）', val: dash?.roomOverview.vacancyBuckets.d16_30 ?? 0, tone: 'text-[#9a5b10]' },
                 { label: '30 天以上（滞销）', val: dash?.roomOverview.vacancyBuckets.d30plus ?? 0, tone: 'text-[#a43e42]' },
               ].map((b) => (
-                <div key={b.label} className="rounded-[10px] border border-[#dce4ec] bg-[#f8fbff] p-3">
+                <div key={b.label} className="mw-well rounded-[12px] p-3 hover:bg-white">
                   <div className="text-[11px] text-[#647189]">{b.label}</div>
                   <div className={`mt-1 text-[20px] font-semibold tabular-nums ${b.tone}`}>{b.val} 间</div>
                 </div>
               ))}
             </div>
-            <div className="mt-3 flex items-center justify-between rounded-[10px] bg-[#f3f6fa] px-3 py-2 text-[11px] text-[#526077]">
+            <div className="mt-3 flex items-center justify-between rounded-[10px] bg-[#f2f5fb] px-3 py-2 text-[11px] text-[#526077]">
               <span>储备客源跟进中：{dash?.operationsSummary.reserveCustomersFollowing ?? 0} 位</span>
               <Link href="/crm?tab=customers" className="font-medium text-[#245ce5] hover:underline">
                 客源配房 →
@@ -285,13 +294,13 @@ export default function DashboardPage() {
                 { label: '逾期 8 - 15 天', val: dash?.financeSummary.overdueBuckets.d8_15 ?? 0 },
                 { label: '逾期 15 天以上', val: dash?.financeSummary.overdueBuckets.d15plus ?? 0 },
               ].map((b) => (
-                <div key={b.label} className="rounded-[10px] border border-[#f3c9cb]/60 bg-[#fff9f8] p-3">
+                <div key={b.label} className="rounded-[12px] border border-[#f3c9cb]/65 bg-[#fff8f7] p-3 transition hover:bg-[#fff3f2]">
                   <div className="text-[11px] text-[#647189]">{b.label}</div>
                   <div className="mt-1 text-[20px] font-semibold text-[#a43e42] tabular-nums">{b.val} 笔</div>
                 </div>
               ))}
             </div>
-            <div className="mt-3 flex items-center justify-between rounded-[10px] bg-[#f3f6fa] px-3 py-2 text-[11px] text-[#526077]">
+            <div className="mt-3 flex items-center justify-between rounded-[10px] bg-[#f2f5fb] px-3 py-2 text-[11px] text-[#526077]">
               <span className="flex items-center gap-1">
                 <AlertTriangle className="h-3.5 w-3.5 text-[#9a5b10]" />
                 待入账维修工单：{dash?.operationsSummary.unpostedWorkOrders ?? 0} 单

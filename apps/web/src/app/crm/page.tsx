@@ -230,11 +230,11 @@ function CrmContent() {
   return (
     <AppShell>
       <div className="space-y-4">
-        <div className="mw-card flex flex-wrap items-center justify-between gap-3 px-5 py-4">
+        <div className="mw-page-header">
           <div>
-            <h1 className="text-[19px] font-semibold text-[#191b2e]">收房储备盘与客源 CRM 中心</h1>
-            <p className="mt-0.5 text-[12px] text-[#647189]">
-              全房通公私盘保护机制、门牌脱敏储备拿房审批与正式房源一键转化 · 租客求租急切度分级与公私客池流转
+            <h1 className="text-[22px] font-semibold tracking-tight text-[#191b2e]">储备房源与客源</h1>
+            <p className="mt-1 text-[13px] text-[#647189]">
+              统一跟进拿房线索、储备审批转正与意向租客配房
             </p>
           </div>
           <div>
@@ -252,7 +252,7 @@ function CrmContent() {
           </div>
         </div>
 
-        <div className="mw-card flex flex-wrap items-center justify-between gap-3 p-3.5">
+        <div className="mw-glass-toolbar flex flex-wrap items-center justify-between gap-3 p-3">
           <div className="flex rounded-[10px] border border-[#dce4ec] bg-[#f3f6fa] p-0.5 text-[12px] font-medium">
             <button
               type="button"

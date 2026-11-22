@@ -204,11 +204,11 @@ function WeChatContent() {
   return (
     <AppShell>
       <div className="space-y-4">
-        <div className="mw-card flex flex-wrap items-center justify-between gap-3 px-5 py-4">
+        <div className="mw-page-header">
           <div>
-            <h1 className="text-[19px] font-semibold text-[#191b2e]">微信租客端服务与运营闭环</h1>
-            <p className="mt-0.5 text-[12px] text-[#647189]">
-              全房通微信公众号 / 小程序租客触点承接：微信自助报修、双闭环投诉回访、预约带看回填与自助退房转租银行收款收集
+            <h1 className="text-[22px] font-semibold tracking-tight text-[#191b2e]">微信租客服务</h1>
+            <p className="mt-1 text-[13px] text-[#647189]">
+              统一处理微信报修、投诉回访、预约看房与自助退房转租申请
             </p>
           </div>
           {tab === 'viewing' && (
@@ -219,7 +219,7 @@ function WeChatContent() {
           )}
         </div>
 
-        <div className="mw-card flex flex-wrap gap-1 p-2 text-[12px] font-medium">
+        <div className="mw-glass-toolbar flex flex-wrap gap-1 p-2 text-[12px] font-medium">
           {[
             { id: 'repair', label: '微信报修', icon: Wrench },
             { id: 'complain', label: '微信投诉/建议', icon: MessageSquare },

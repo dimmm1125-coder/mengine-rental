@@ -653,12 +653,12 @@ function ContractsContent() {
   return (
     <AppShell>
       <div className="space-y-4">
-        {/* Header */}
-        <div className="mw-card flex flex-wrap items-center justify-between gap-3 px-5 py-4">
+        {/* Open Editorial Header */}
+        <div className="mw-page-header">
           <div>
-            <h1 className="text-[19px] font-semibold text-[#191b2e]">统一双方向合同中心</h1>
-            <p className="mt-0.5 text-[12px] text-[#647189]">
-              统一 ContractTreaty 契约引擎 · 不可变签约地址/价格快照 · 签前/签后双审核门控
+            <h1 className="text-[22px] font-semibold tracking-tight text-[#191b2e]">合同中心</h1>
+            <p className="mt-1 text-[13px] text-[#647189]">
+              集中管理租客合同、房东托管、企业包租与签约归档
             </p>
           </div>
           <div className="flex flex-wrap gap-2">
@@ -704,8 +704,8 @@ function ContractsContent() {
           </div>
         </div>
 
-        {/* Sub-view Switcher & QFT Status Tabs */}
-        <div className="mw-card flex flex-wrap items-center justify-between gap-3 p-3.5">
+        {/* Sub-view Switcher & Status Tabs */}
+        <div className="mw-glass-toolbar flex flex-wrap items-center justify-between gap-3 p-3">
           <div className="flex flex-wrap rounded-[10px] border border-[#dce4ec] bg-[#f3f6fa] p-0.5 text-[12px] font-medium">
             {[
               { id: 'tenant', label: '租客收款合同' },
@@ -755,7 +755,7 @@ function ContractsContent() {
         </div>
 
         {statusNotice && (
-          <div className="flex items-center justify-between rounded-[10px] border border-[#bfe5d2] bg-[#edf8f2] px-4 py-2 text-[12px] text-[#216c54]">
+          <div className="mw-toast-enter flex items-center justify-between rounded-[12px] border border-[#bfe5d2] bg-[#edf8f2] px-4 py-2.5 text-[12px] text-[#216c54]">
             <span>{statusNotice}</span>
             <button type="button" onClick={() => setStatusNotice(null)} className="text-[#216c54]/70 hover:text-[#216c54]">
               关闭
@@ -764,7 +764,7 @@ function ContractsContent() {
         )}
 
         {errorMsg && (
-          <div className="rounded-[10px] border border-[#f3c9cb] bg-[#fff6f5] px-4 py-2 text-[12px] text-[#a43e42]">
+          <div className="mw-toast-enter rounded-[12px] border border-[#f3c9cb] bg-[#fff6f5] px-4 py-2.5 text-[12px] text-[#a43e42]">
             {errorMsg}
           </div>
         )}
@@ -919,7 +919,7 @@ function ContractsContent() {
             <h2 className="mb-3 text-[15px] font-semibold text-[#191b2e]">企业批量包租合同</h2>
             {!enterpriseList || enterpriseList.length === 0 ? (
               <div className="rounded-[12px] border border-dashed border-[#dce4ec] p-8 text-center text-[13px] text-[#8b8fa3]">
-                当前示范企业暂未录入 B2B 企业包租合同（支持按企业批量锁定房源套数与月度统一结算）
+                暂未录入企业包租合同（支持按企业批量锁定房源套数与月度统一结算）
               </div>
             ) : (
               <div className="space-y-2">

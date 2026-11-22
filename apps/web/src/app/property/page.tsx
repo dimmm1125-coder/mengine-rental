@@ -35,7 +35,7 @@ import { AUTH_CODES } from '@mengine/contracts';
 import { AppShell } from '@/components/app-shell';
 import { useAuth } from '@/components/auth-provider';
 import { apiRequest } from '@/lib/api';
-import { BUSINESS_TYPE_LABELS, ROOM_LEASE_BADGES } from '@/lib/labels';
+import { BUSINESS_TYPE_LABELS, IOT_DEVICE_TYPE_LABELS, ONLINE_STATE_LABELS, ROOM_LEASE_BADGES } from '@/lib/labels';
 
 interface RoomRow {
   id: string;
@@ -180,7 +180,7 @@ function PropertyContent() {
 
   const [contractModalRoom, setContractModalRoom] = useState<RoomRow | null>(null);
   const [contractForm, setContractForm] = useState({
-    counterpartyName: prefillName || '张新签（示例）',
+    counterpartyName: prefillName || '张先生',
     counterpartyPhone: prefillPhone || '13988887777',
     contractStart: new Date().toISOString().slice(0, 10),
     contractEnd: `${new Date().getFullYear() + 1}${new Date().toISOString().slice(4, 10)}`,
@@ -211,7 +211,7 @@ function PropertyContent() {
   // Additional QFT Room Drawer Modals
   const [depositModalRoom, setDepositModalRoom] = useState<RoomRow | null>(null);
   const [depositForm, setDepositForm] = useState({
-    counterpartyName: prefillName || '王定金(示例)',
+    counterpartyName: prefillName || '王先生',
     counterpartyPhone: prefillPhone || '13911112222',
     depositAmount: '1000.00',
     expectedMoveInDate: new Date().toISOString().slice(0, 10),
@@ -975,12 +975,12 @@ function PropertyContent() {
   return (
     <AppShell>
       <div className="space-y-4">
-        {/* Header Card */}
-        <div className="mw-card flex flex-wrap items-center justify-between gap-3 px-5 py-4">
+        {/* Open Editorial Header */}
+        <div className="mw-page-header">
           <div>
-            <h1 className="text-[19px] font-semibold text-[#191b2e]">统一多业态房态看板</h1>
-            <p className="mt-0.5 text-[12px] text-[#647189]">
-              全房通运营房态交互 × MengineWork 视觉规范 · 点击任意房间卡片可直接发起签约、退房、快速记账或切换房态
+            <h1 className="text-[22px] font-semibold tracking-tight text-[#191b2e]">房态看板</h1>
+            <p className="mt-1 text-[13px] text-[#647189]">
+              合租、整租与集中式房源一览，点击房间卡片直接办理签约、退房或记账
             </p>
           </div>
           <div className="flex items-center gap-2">
@@ -1005,8 +1005,8 @@ function PropertyContent() {
           </div>
         </div>
 
-        {/* Clickable QFT KPI Filter Strip */}
-        <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4 lg:grid-cols-[repeat(7,minmax(0,1fr))_1.5fr]">
+        {/* Clickable KPI Filter Strip */}
+        <div className="mw-stagger grid grid-cols-2 gap-2.5 sm:grid-cols-4 lg:grid-cols-[repeat(7,minmax(0,1fr))_1.5fr]">
           {[
             { label: '可见总数', val: stats?.totalRooms ?? 0, active: !leaseState && opFilter === 'ALL', onClick: () => { setLeaseState(''); setOpFilter('ALL'); } },
             { label: '空置可租', val: stats?.vacantRooms ?? 0, active: leaseState === 'VACANT', dot: 'bg-[#216c54]', onClick: () => { setLeaseState('VACANT'); setOpFilter('ALL'); } },
@@ -1015,18 +1015,21 @@ function PropertyContent() {
             { label: '合同到期', val: stats?.expiredRooms ?? 0, active: leaseState === 'EXPIRED', dot: 'bg-[#a43e42]', onClick: () => { setLeaseState('EXPIRED'); setOpFilter('ALL'); } },
             { label: '冻结管控', val: stats?.frozenRooms ?? 0, active: opFilter === 'FROZEN', onClick: () => { setLeaseState(''); setOpFilter(opFilter === 'FROZEN' ? 'ALL' : 'FROZEN'); } },
             { label: '脏房待洁', val: stats?.dirtyRooms ?? 0, active: opFilter === 'DIRTY', onClick: () => { setLeaseState(''); setOpFilter(opFilter === 'DIRTY' ? 'ALL' : 'DIRTY'); } },
-            { label: '月租盘口', val: `¥${stats?.expectedMonthlyRentTotal ?? '0.00'}`, active: false, onClick: () => {} },
+            { label: '月租盘口', val: `¥${stats?.expectedMonthlyRentTotal ?? '0.00'}`, active: false, hero: true, onClick: () => {} },
           ].map((k) => (
             <button
               key={k.label}
               type="button"
               onClick={k.onClick}
-              className={`rounded-[12px] border px-3 py-2.5 text-left transition ${
-                k.active
-                  ? 'border-[#245ce5]/50 bg-[#e4eeff]/75 shadow-[0_2px_10px_rgba(36,92,229,0.08)]'
-                  : 'border-[#dce4ec] bg-white hover:border-[#3a7af0]/40'
+              className={`relative overflow-hidden px-3 py-2.5 text-left ${
+                k.hero
+                  ? 'mw-hero-panel'
+                  : k.active
+                    ? 'mw-card-interactive border-[#245ce5]/50 bg-[#e8f0ff]/85 ring-1 ring-[#245ce5]/20'
+                    : 'mw-card-interactive'
               }`}
             >
+              {k.active && <span className="absolute inset-x-0 top-0 h-[2px] bg-[#245ce5]" />}
               <div className="flex items-center gap-1.5 whitespace-nowrap text-[11px] font-medium text-[#647189]">
                 {k.dot && <span className={`h-2 w-2 shrink-0 rounded-full ${k.dot}`} />}
                 {k.label}
@@ -1037,8 +1040,8 @@ function PropertyContent() {
         </div>
 
         {/* Sub-State Quick Chips (待退房 / 待换房 / 待转租 / 配置中) */}
-        <div className="flex flex-wrap items-center gap-2 text-[12px]">
-          <span className="text-[11px] font-medium text-[#8b8fa3]">运营子状态筛选：</span>
+        <div className="flex flex-wrap items-center gap-2 px-0.5 text-[12px]">
+          <span className="text-[11px] font-medium text-[#8b8fa3]">运营子状态：</span>
           {[
             { code: 'TREAT_CHECKOUT' as const, label: `待退房 (${stats?.treatCheckoutRooms ?? 0})` },
             { code: 'TREAT_BARTER' as const, label: `待换房 (${stats?.treatBarterRooms ?? 0})` },
@@ -1049,10 +1052,10 @@ function PropertyContent() {
               key={c.code}
               type="button"
               onClick={() => setOpFilter(opFilter === c.code ? 'ALL' : c.code)}
-              className={`rounded-full border px-3 py-1 transition ${
+              className={`rounded-full border px-3 py-1 transition-all duration-150 ${
                 opFilter === c.code
-                  ? 'border-[#245ce5]/50 bg-[#e4eeff] font-semibold text-[#185bb1]'
-                  : 'border-[#dce4ec] bg-white text-[#526077] hover:bg-[#f3f6fa]'
+                  ? 'border-[#245ce5]/50 bg-[#e4eeff] font-semibold text-[#185bb1] shadow-xs'
+                  : 'border-white/80 bg-white/80 text-[#526077] hover:border-[#c7d3e3] hover:bg-white'
               }`}
             >
               {c.label}
@@ -1065,17 +1068,17 @@ function PropertyContent() {
                 setLeaseState('');
                 setOpFilter('ALL');
               }}
-              className="text-[11px] text-[#245ce5] hover:underline"
+              className="text-[11px] font-medium text-[#245ce5] hover:underline"
             >
               重置筛选
             </button>
           )}
         </div>
 
-        {/* Unified Toolbar: Mode Tabs + Status Filter + Search + Grid/Table View Switcher */}
-        <div className="mw-card flex flex-wrap items-center justify-between gap-3 p-3.5">
+        {/* Frosted Toolbar: Mode Tabs + Store Filter + Search + Grid/Table Switcher */}
+        <div className="mw-glass-toolbar flex flex-wrap items-center justify-between gap-3 p-3">
           <div className="flex flex-wrap items-center gap-2">
-            <div className="flex rounded-[10px] border border-[#dce4ec] bg-[#f3f6fa] p-0.5 text-[12px] font-medium">
+            <div className="flex rounded-[10px] border border-[#dce4ec] bg-[#f2f5fb] p-0.5 text-[12px] font-medium">
               {[
                 { code: '', label: '全部业态' },
                 { code: 'JOINT', label: '合租' },
@@ -1086,7 +1089,7 @@ function PropertyContent() {
                   key={t.code}
                   type="button"
                   onClick={() => handleModeSelect(t.code)}
-                  className={`rounded-[8px] px-3 py-1.5 transition ${
+                  className={`rounded-[8px] px-3 py-1.5 transition-all duration-150 ${
                     businessType === t.code ? 'bg-white text-[#245ce5] shadow-xs font-semibold' : 'text-[#526077] hover:text-[#191b2e]'
                   }`}
                 >
@@ -1099,7 +1102,7 @@ function PropertyContent() {
               <select
                 value={storeFilter}
                 onChange={(e) => setStoreFilter(e.target.value)}
-                className="h-[34px] rounded-[8px] border border-[#dce4ec] bg-white px-2.5 text-[12px] text-[#293746]"
+                className="h-[34px] rounded-[9px] border border-[#dce4ec] bg-white/95 px-2.5 text-[12px] text-[#293746]"
               >
                 <option value="">全部可见门店</option>
                 {stores.map((s) => (
@@ -1117,17 +1120,17 @@ function PropertyContent() {
                 placeholder="搜房源编号 / 小区 / 门牌房号"
                 value={keyword}
                 onChange={(e) => setKeyword(e.target.value)}
-                className="h-[34px] w-full rounded-[8px] border border-[#dce4ec] bg-[#fbfcfe] pl-8 pr-3 text-[12px] text-[#191b2e] focus:border-[#245ce5] focus:outline-none"
+                className="h-[34px] w-full rounded-[9px] border border-[#dce4ec] bg-white/95 pl-8 pr-3 text-[12px] text-[#191b2e] focus:border-[#245ce5] focus:outline-none"
               />
             </div>
           </div>
 
-          {/* Grid vs High-Density Table Switcher */}
-          <div className="flex rounded-[10px] border border-[#dce4ec] bg-[#f3f6fa] p-0.5 text-[12px] font-medium">
+          {/* Grid vs Table Switcher */}
+          <div className="flex rounded-[10px] border border-[#dce4ec] bg-[#f2f5fb] p-0.5 text-[12px] font-medium">
             <button
               type="button"
               onClick={() => setViewMode('grid')}
-              className={`inline-flex items-center gap-1.5 rounded-[8px] px-3 py-1.5 whitespace-nowrap ${
+              className={`inline-flex items-center gap-1.5 rounded-[8px] px-3 py-1.5 whitespace-nowrap transition-all duration-150 ${
                 viewMode === 'grid' ? 'bg-white text-[#245ce5] shadow-xs font-semibold' : 'text-[#526077]'
               }`}
             >
@@ -1137,7 +1140,7 @@ function PropertyContent() {
             <button
               type="button"
               onClick={() => setViewMode('table')}
-              className={`inline-flex items-center gap-1.5 rounded-[8px] px-3 py-1.5 whitespace-nowrap ${
+              className={`inline-flex items-center gap-1.5 rounded-[8px] px-3 py-1.5 whitespace-nowrap transition-all duration-150 ${
                 viewMode === 'table' ? 'bg-white text-[#245ce5] shadow-xs font-semibold' : 'text-[#526077]'
               }`}
             >
@@ -1148,24 +1151,36 @@ function PropertyContent() {
         </div>
 
         {actionError && (
-          <div className="rounded-[10px] border border-[#f3c9cb] bg-[#fff6f5] px-4 py-2 text-[12px] text-[#a43e42]">
+          <div className="mw-toast-enter rounded-[12px] border border-[#f3c9cb] bg-[#fff6f5] px-4 py-2.5 text-[12px] text-[#a43e42]">
             {actionError}
           </div>
         )}
         {statusNotice && (
-          <div className="rounded-[10px] border border-[#bfe5d2] bg-[#edf8f2] px-4 py-2 text-[12px] text-[#216c54]">
+          <div className="mw-toast-enter rounded-[12px] border border-[#bfe5d2] bg-[#edf8f2] px-4 py-2.5 text-[12px] text-[#216c54]">
             {statusNotice}
           </div>
         )}
 
-        {/* VIEW 1: QFT COLOR-CODED ROOM GRID BOARD */}
+        {/* VIEW 1: ROOM GRID BOARD */}
         {viewMode === 'grid' && (
           <div className="space-y-4">
-            {isLoading && <div className="mw-card p-10 text-center text-[13px] text-[#8b8fa3]">正在加载房态图...</div>}
+            {isLoading && (
+              <div className="mw-card space-y-3 p-5">
+                <div className="mw-skeleton h-5 w-48 rounded-md" />
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                  {[0, 1, 2, 3].map((i) => (
+                    <div key={i} className="mw-skeleton h-28 rounded-[12px]" />
+                  ))}
+                </div>
+              </div>
+            )}
             {!isLoading && groupedHousings.length === 0 && (
               <div className="mw-card p-10 text-center text-[13px] text-[#8b8fa3]">当前筛选条件与数据范围下暂无可见房源</div>
             )}
-            {groupedHousings.map((hg) => (
+            {groupedHousings.map((hg) => {
+              const leasedCount = hg.rooms.filter((r) => r.leaseState === 'LEASED').length;
+              const occupancyPct = hg.rooms.length > 0 ? Math.round((leasedCount / hg.rooms.length) * 100) : 0;
+              return (
               <div key={hg.housingId} className="mw-card overflow-hidden p-4">
                 <div className="mb-3 flex flex-wrap items-center justify-between gap-2 border-b border-[#f3f6fa] pb-2.5">
                   <div className="flex items-center gap-2">
@@ -1173,7 +1188,14 @@ function PropertyContent() {
                     <span className="text-[14px] font-semibold text-[#191b2e]">{hg.title}</span>
                     <span className="text-[12px] text-[#8b8fa3]">{hg.subtitle}</span>
                   </div>
-                  <div className="flex items-center gap-2 text-[11px] text-[#647189] tabular-nums">
+                  <div className="flex items-center gap-2.5 text-[11px] text-[#647189] tabular-nums">
+                    <div className="hidden items-center gap-1.5 sm:flex">
+                      <span className="text-[#8b8fa3]">出租率</span>
+                      <div className="h-1.5 w-14 overflow-hidden rounded-full bg-[#e6ecf6]">
+                        <div className="mw-bar-fill h-full rounded-full bg-[#245ce5]" style={{ width: `${occupancyPct}%` }} />
+                      </div>
+                      <span className="font-medium text-[#191b2e]">{occupancyPct}%</span>
+                    </div>
                     <span>
                       共 {hg.rooms.length} 间 · 可租 {hg.rooms.filter((r) => r.leaseState === 'VACANT' && !r.isFrozen).length} 间
                     </span>
@@ -1188,7 +1210,7 @@ function PropertyContent() {
                           });
                           setAddRoomHousing({ housingId: hg.housingId, title: hg.title });
                         }}
-                        className="inline-flex items-center gap-1 rounded-md border border-[#bfd6ff] bg-[#e4eeff] px-2 py-0.5 text-[11px] font-medium text-[#185bb1] hover:bg-[#d5e4ff]"
+                        className="inline-flex items-center gap-1 rounded-md border border-[#bfd6ff] bg-[#e4eeff] px-2 py-0.5 text-[11px] font-medium text-[#185bb1] transition hover:bg-[#d5e4ff]"
                       >
                         <Plus className="h-3 w-3" />
                         加房间
@@ -1199,7 +1221,7 @@ function PropertyContent() {
                         <button
                           type="button"
                           onClick={() => void handleSoftDeleteHousing(hg.housingId)}
-                          className="inline-flex items-center gap-1 rounded-md border border-[#dce4ec] bg-[#f8fbff] px-2 py-0.5 text-[11px] text-[#647189] hover:border-[#f3c9cb] hover:text-[#a43e42]"
+                          className="inline-flex items-center gap-1 rounded-md border border-[#dce4ec] bg-[#f8fbff] px-2 py-0.5 text-[11px] text-[#647189] transition hover:border-[#f3c9cb] hover:text-[#a43e42]"
                         >
                           <Trash2 className="h-3 w-3" />
                           移入回收站
@@ -1217,7 +1239,7 @@ function PropertyContent() {
                         key={r.id}
                         type="button"
                         onClick={() => setSelectedRoom(r)}
-                        className={`group relative flex h-full flex-col overflow-hidden rounded-[12px] border text-left transition ${accent.border} ${accent.cardBg} ${
+                        className={`mw-room-card group relative flex h-full flex-col overflow-hidden rounded-[12px] border text-left ${accent.border} ${accent.cardBg} ${
                           selectedRoom?.id === r.id ? 'ring-2 ring-[#245ce5]' : ''
                         }`}
                       >
@@ -1280,7 +1302,8 @@ function PropertyContent() {
                   })}
                 </div>
               </div>
-            ))}
+              );
+            })}
           </div>
         )}
 
@@ -1455,7 +1478,7 @@ function PropertyContent() {
 
                 {/* QFT State-Driven AvailableActions */}
                 <div>
-                  <div className="mb-2 text-[12px] font-semibold text-[#4f5368]">全房通快捷业务动作（按当前状态与权限裁决）</div>
+                  <div className="mb-2 text-[12px] font-semibold text-[#4f5368]">快捷业务办理</div>
                   <div className="grid grid-cols-2 gap-2">
                     {selectedRoom.availableActions.includes('register_tenant') && (
                       <button
@@ -1762,10 +1785,15 @@ function PropertyContent() {
                         <div key={d.id} className="flex items-center justify-between rounded-[10px] border border-[#dce4ec] bg-[#f8fbff] px-3 py-2 text-[12px]">
                           <div>
                             <div className="font-mono font-semibold text-[#191b2e]">
-                              {d.deviceType} · {d.deviceSerialNo}
+                              {IOT_DEVICE_TYPE_LABELS[d.deviceType] || d.deviceType} · {d.deviceSerialNo}
                             </div>
-                            <div className="text-[11px] text-[#647189]">
-                              {d.brandName} · {d.onlineState}
+                            <div className="flex items-center gap-1 text-[11px] text-[#647189]">
+                              <span>{d.brandName}</span>
+                              <span>·</span>
+                              <span className="inline-flex items-center gap-1">
+                                {d.onlineState === 'ONLINE' && <span className="mw-live-dot h-1.5 w-1.5 rounded-full bg-[#216c54]" />}
+                                {ONLINE_STATE_LABELS[d.onlineState] || d.onlineState}
+                              </span>
                               {d.relayState ? ` · 继电器 ${d.relayState}` : ''}
                               {d.batteryPct !== null ? ` · 电量 ${d.batteryPct}%` : ''}
                             </div>
@@ -1808,7 +1836,7 @@ function PropertyContent() {
 
                 {/* Orthogonal Control Flags */}
                 <div>
-                  <div className="mb-2 text-[12px] font-semibold text-[#4f5368]">房态控制标切换（乐观锁并发校验）</div>
+                  <div className="mb-2 text-[12px] font-semibold text-[#4f5368]">房态标记</div>
                   <div className="flex flex-wrap gap-2">
                     <button
                       type="button"

@@ -42,7 +42,7 @@ export default function LoginPage() {
 
       {/* Centered 400px Elevated Entry Card */}
       <div
-        className="w-full max-w-[400px] rounded-[24px] border border-white/90 bg-white/95 px-10 py-9 backdrop-blur-xl"
+        className="mw-page-enter w-full max-w-[400px] rounded-[24px] border border-white/90 bg-white/95 px-10 py-9 backdrop-blur-xl"
         style={{ boxShadow: 'var(--mw-shadow-entry)' }}
       >
         <h1 className="text-[22px] font-semibold text-[#191b2e]">登录梦擎租住空间</h1>
@@ -64,7 +64,7 @@ export default function LoginPage() {
           <div>
             <div className="flex items-center justify-between">
               <label className="block text-[13px] font-medium text-[#253247]">密码</label>
-              <span className="text-[12px] text-[#245ce5]">Clean-Room 环境</span>
+              <span className="text-[12px] text-[#245ce5]">企业工作空间</span>
             </div>
             <div className="relative mt-1.5">
               <input
@@ -97,13 +97,12 @@ export default function LoginPage() {
             disabled={submitting}
             className="mw-btn-primary h-[48px] w-full rounded-[12px] text-[15px] font-medium disabled:opacity-50"
           >
-            {submitting ? '正在校验与加载租户 RLS 上下文...' : '登录'}
+            {submitting ? '正在登录...' : '登录'}
           </button>
         </form>
 
-        {/* Clean-Room Quick Switcher */}
         <div className="mt-6 border-t border-[#dce4ec] pt-5">
-          <div className="text-center text-[12px] text-[#647189]">快捷示范身份（点击自动填充，零真实 PII）</div>
+          <div className="text-center text-[12px] text-[#647189]">体验账号快捷填充</div>
           <div className="mt-3 grid grid-cols-2 gap-2">
             <button
               type="button"

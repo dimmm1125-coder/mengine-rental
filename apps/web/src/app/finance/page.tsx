@@ -11,6 +11,7 @@ import { apiRequest } from '@/lib/api';
 import {
   BILL_STATUS_BADGES,
   FLOW_STAGE_BADGES,
+  INVOICE_STATUS_LABELS,
   PAYMENT_METHOD_LABELS,
   PAYOUT_STATUS_BADGES,
   READ_SYNC_LABELS,
@@ -641,12 +642,12 @@ function FinanceContent() {
   return (
     <AppShell>
       <div className="space-y-4">
-        {/* Header */}
-        <div className="mw-card flex flex-wrap items-center justify-between gap-3 px-5 py-4">
+        {/* Open Editorial Header */}
+        <div className="mw-page-header">
           <div>
-            <h1 className="text-[19px] font-semibold text-[#191b2e]">财务账单、四级审复流水与代付清算</h1>
-            <p className="mt-0.5 text-[12px] text-[#647189]">
-              全房通 9 态账单筛选与记账逻辑 · Idempotency-Key 幂等平账 · 不可变红冲审计 · 四段净额代付
+            <h1 className="text-[22px] font-semibold tracking-tight text-[#191b2e]">财务中心</h1>
+            <p className="mt-1 text-[13px] text-[#647189]">
+              统一管理应收付账单、资金流水审核、代付清算与电子发票
             </p>
           </div>
           <div className="flex flex-wrap gap-2">
@@ -713,8 +714,8 @@ function FinanceContent() {
           </div>
         </div>
 
-        {/* Sub-Tabs + QFT 9-state bill bar */}
-        <div className="mw-card space-y-3 p-3.5">
+        {/* Sub-Tabs + Bill Status Bar */}
+        <div className="mw-glass-toolbar space-y-3 p-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap gap-1 rounded-[10px] border border-[#dce4ec] bg-[#f3f6fa] p-0.5 text-[12px] font-medium">
               {[
@@ -1354,7 +1355,7 @@ function FinanceContent() {
                     <div className="flex items-center gap-2.5">
                       <div className="text-right font-mono">
                         <div className="font-semibold text-[#191b2e]">¥{inv.invoiceAmount}</div>
-                        <div className="text-[#647189]">{inv.invoiceStatus}</div>
+                        <div className="text-[#647189]">{INVOICE_STATUS_LABELS[inv.invoiceStatus] || inv.invoiceStatus}</div>
                       </div>
                       {(inv.invoiceStatus === 'APPLIED' || inv.invoiceStatus === 'ISSUING') && (
                         <button

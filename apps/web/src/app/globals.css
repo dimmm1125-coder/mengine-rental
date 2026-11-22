@@ -3,12 +3,12 @@
 @tailwind utilities;
 
 :root {
-  --mw-canvas: #f6f7fa;
+  --mw-canvas: #f4f6fb;
   --mw-canvas-admin: #f8fbff;
-  --mw-surface: rgba(255, 255, 255, 0.78);
+  --mw-surface: rgba(255, 255, 255, 0.72);
   --mw-surface-raised: #ffffff;
-  --mw-surface-muted: #f3f6fa;
-  --mw-glass-edge: rgba(255, 255, 255, 0.78);
+  --mw-surface-muted: #f2f5fb;
+  --mw-glass-edge: rgba(255, 255, 255, 0.85);
   --mw-ink: #191b2e;
   --mw-ink-2: #4f5368;
   --mw-ink-3: #8b8fa3;
@@ -20,9 +20,11 @@
   --mw-accent-hover: #2d68dc;
   --mw-selected-bg: #e4eeff;
   --mw-selected-ink: #185bb1;
-  --mw-shadow-entry: 0 1px 0 rgba(255, 255, 255, 0.9) inset, 0 16px 44px rgba(30, 50, 90, 0.1);
-  --mw-shadow-glass: 0 1px 0 rgba(255, 255, 255, 0.9) inset, 0 8px 30px rgba(30, 50, 90, 0.06);
-  --mw-shadow-control: 0 4px 12px rgba(36, 92, 229, 0.18);
+  --mw-shadow-entry: 0 1px 0 rgba(255, 255, 255, 0.92) inset, 0 18px 46px rgba(24, 42, 86, 0.11);
+  --mw-shadow-glass: 0 1px 0 rgba(255, 255, 255, 0.92) inset, 0 10px 32px rgba(25, 42, 86, 0.06);
+  --mw-shadow-card: 0 1px 0 rgba(255, 255, 255, 0.96) inset, 0 1px 2px rgba(20, 32, 60, 0.04), 0 8px 24px rgba(28, 46, 92, 0.045);
+  --mw-shadow-card-hover: 0 1px 0 rgba(255, 255, 255, 0.96) inset, 0 14px 30px rgba(28, 52, 108, 0.085);
+  --mw-shadow-control: 0 1px 0 rgba(255, 255, 255, 0.25) inset, 0 4px 12px rgba(36, 92, 229, 0.2);
 }
 
 body {
@@ -35,68 +37,315 @@ body {
 .mw-entry-bg {
   background-color: #ebf0f8;
   background-image:
-    radial-gradient(circle at 18% 18%, rgba(188, 208, 255, 0.55) 0%, transparent 45%),
-    radial-gradient(circle at 82% 24%, rgba(198, 226, 255, 0.52) 0%, transparent 48%),
+    radial-gradient(circle at 18% 18%, rgba(188, 208, 255, 0.58) 0%, transparent 45%),
+    radial-gradient(circle at 82% 24%, rgba(198, 226, 255, 0.54) 0%, transparent 48%),
     radial-gradient(circle at 50% 88%, rgba(217, 228, 246, 0.65) 0%, transparent 55%);
+  background-attachment: fixed;
 }
 
 .mw-workspace-bg {
   background-color: var(--mw-canvas);
   background-image:
-    radial-gradient(circle at 12% 10%, rgba(188, 208, 255, 0.28) 0%, transparent 42%),
-    radial-gradient(circle at 88% 14%, rgba(198, 226, 255, 0.30) 0%, transparent 44%),
-    radial-gradient(circle at 55% 85%, rgba(198, 214, 255, 0.18) 0%, transparent 50%);
+    radial-gradient(1000px 640px at 4% -6%, rgba(188, 208, 255, 0.34), transparent 60%),
+    radial-gradient(900px 600px at 100% 0%, rgba(198, 226, 255, 0.36), transparent 58%),
+    radial-gradient(900px 700px at 78% 108%, rgba(206, 218, 255, 0.22), transparent 55%);
+  background-attachment: fixed;
 }
 
+/* Layer 1: Floating Frosted Chrome */
 .mw-glass-rail {
-  background: rgba(255, 255, 255, 0.72);
-  backdrop-filter: blur(28px) saturate(1.5);
-  -webkit-backdrop-filter: blur(28px) saturate(1.5);
-  border: 1px solid rgba(255, 255, 255, 0.82);
+  background: rgba(255, 255, 255, 0.54);
+  backdrop-filter: blur(28px) saturate(1.6);
+  -webkit-backdrop-filter: blur(28px) saturate(1.6);
+  border: 1px solid rgba(255, 255, 255, 0.86);
   box-shadow: var(--mw-shadow-glass);
 }
 
 .mw-glass-panel {
-  background: rgba(255, 255, 255, 0.78);
-  backdrop-filter: blur(24px) saturate(1.4);
-  -webkit-backdrop-filter: blur(24px) saturate(1.4);
-  border: 1px solid rgba(220, 228, 236, 0.85);
+  background: rgba(255, 255, 255, 0.68);
+  backdrop-filter: blur(24px) saturate(1.5);
+  -webkit-backdrop-filter: blur(24px) saturate(1.5);
+  border: 1px solid rgba(255, 255, 255, 0.84);
   box-shadow: var(--mw-shadow-glass);
 }
 
-.mw-card {
-  background: #ffffff;
-  border: 1px solid var(--mw-border);
+.mw-glass-toolbar {
+  background: rgba(255, 255, 255, 0.78);
+  backdrop-filter: blur(18px) saturate(1.4);
+  -webkit-backdrop-filter: blur(18px) saturate(1.4);
+  border: 1px solid rgba(255, 255, 255, 0.9);
   border-radius: 14px;
+  box-shadow: 0 1px 0 rgba(255, 255, 255, 0.95) inset, 0 4px 16px rgba(28, 46, 92, 0.04);
 }
 
+/* Open Editorial Page Header on Canvas */
+.mw-page-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 2px 4px;
+}
+
+/* Layer 2: Elevated Content Cards */
+.mw-card {
+  background: rgba(255, 255, 255, 0.96);
+  border: 1px solid rgba(25, 27, 46, 0.075);
+  border-radius: 16px;
+  box-shadow: var(--mw-shadow-card);
+  transition: border-color 180ms ease, box-shadow 220ms cubic-bezier(0.22, 1, 0.36, 1), transform 220ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.mw-card-interactive {
+  background: rgba(255, 255, 255, 0.96);
+  border: 1px solid rgba(25, 27, 46, 0.075);
+  border-radius: 16px;
+  box-shadow: var(--mw-shadow-card);
+  transition: transform 200ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 220ms ease, border-color 180ms ease, background-color 180ms ease;
+}
+.mw-card-interactive:hover {
+  transform: translateY(-2px);
+  border-color: rgba(58, 122, 240, 0.28);
+  box-shadow: var(--mw-shadow-card-hover);
+}
+.mw-card-interactive:active {
+  transform: translateY(0) scale(0.992);
+}
+
+/* Layer 2+: Hero Accent Card */
+.mw-hero-panel {
+  background: linear-gradient(135deg, #ffffff 0%, #f6f9ff 58%, #ebf2ff 100%);
+  border: 1px solid rgba(36, 92, 229, 0.16);
+  border-radius: 16px;
+  box-shadow: 0 1px 0 #ffffff inset, 0 10px 28px rgba(36, 92, 229, 0.08);
+  transition: transform 200ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 220ms ease;
+}
+.mw-hero-panel:hover {
+  transform: translateY(-2px);
+  box-shadow: 0 1px 0 #ffffff inset, 0 14px 32px rgba(36, 92, 229, 0.13);
+}
+
+/* Layer 3: Recessed Wells */
+.mw-well {
+  background: rgba(242, 245, 251, 0.86);
+  border: 1px solid rgba(25, 27, 46, 0.055);
+  box-shadow: inset 0 1px 2px rgba(25, 27, 46, 0.035);
+  transition: background-color 160ms ease, border-color 160ms ease, transform 180ms ease;
+}
+
+/* Tactile Property Room Card */
+.mw-room-card {
+  transition: transform 200ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 200ms ease, border-color 180ms ease, background-color 180ms ease;
+  box-shadow: 0 1px 2px rgba(25, 27, 46, 0.04);
+}
+.mw-room-card:hover {
+  transform: translateY(-2px);
+  box-shadow: 0 10px 24px rgba(28, 46, 92, 0.09);
+}
+.mw-room-card:active {
+  transform: translateY(0) scale(0.986);
+}
+
+/* Table row feedback */
+tbody tr {
+  transition: background-color 140ms ease;
+}
+
+/* Buttons */
 .mw-btn-primary {
   background-color: var(--mw-primary);
   color: #ffffff;
   border-radius: 8px;
   box-shadow: var(--mw-shadow-control);
-  transition: background-color 150ms ease, transform 150ms ease;
+  transition: background-color 150ms ease, transform 160ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 180ms ease;
 }
 .mw-btn-primary:hover:not(:disabled) {
   background-color: var(--mw-primary-hover);
+  transform: translateY(-1px);
+  box-shadow: 0 1px 0 rgba(255, 255, 255, 0.25) inset, 0 6px 16px rgba(36, 92, 229, 0.26);
+}
+.mw-btn-primary:active:not(:disabled) {
+  transform: translateY(0) scale(0.98);
 }
 .mw-btn-primary:focus-visible {
   outline: none;
-  box-shadow: 0 0 0 3px rgba(36, 92, 229, 0.2);
+  box-shadow: 0 0 0 3px rgba(36, 92, 229, 0.22);
 }
 
 .mw-btn-secondary {
-  background-color: #ffffff;
+  background-color: rgba(255, 255, 255, 0.96);
   color: var(--mw-ink-2);
   border: 1px solid var(--mw-border);
   border-radius: 8px;
-  transition: background-color 150ms ease, border-color 150ms ease;
+  box-shadow: 0 1px 2px rgba(25, 27, 46, 0.03);
+  transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease, transform 160ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 160ms ease;
 }
 .mw-btn-secondary:hover:not(:disabled) {
   background-color: var(--mw-surface-muted);
+  border-color: #c7d3e3;
   color: var(--mw-ink);
+  transform: translateY(-1px);
+  box-shadow: 0 4px 10px rgba(25, 27, 46, 0.05);
+}
+.mw-btn-secondary:active:not(:disabled) {
+  transform: translateY(0) scale(0.98);
 }
 
 .tabular-nums {
   font-variant-numeric: tabular-nums;
+}
+
+/* ============================================================================
+ * Choreographed Hardware-Accelerated Motion System
+ * ============================================================================ */
+@keyframes mwFadeSlideUp {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes mwBackdropIn {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes mwDrawerIn {
+  from {
+    opacity: 0;
+    transform: translateX(28px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@keyframes mwModalIn {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.965);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes mwToastIn {
+  from {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes mwBarGrow {
+  from {
+    transform: scaleX(0);
+  }
+  to {
+    transform: scaleX(1);
+  }
+}
+
+@keyframes mwShimmer {
+  0% {
+    background-position: 200% 0;
+  }
+  100% {
+    background-position: -200% 0;
+  }
+}
+
+@keyframes mwLivePulse {
+  0%,
+  100% {
+    box-shadow: 0 0 0 0 rgba(33, 108, 84, 0.38);
+  }
+  65% {
+    box-shadow: 0 0 0 5px rgba(33, 108, 84, 0);
+  }
+}
+
+/* Keep <main class="mw-page-enter"> transform-free so position: fixed drawers/modals stay viewport-anchored */
+.mw-page-enter {
+  animation: mwBackdropIn 220ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
+}
+
+.mw-page-enter .mw-page-header,
+.mw-stagger > * {
+  animation: mwFadeSlideUp 280ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
+}
+.mw-stagger > *:nth-child(1) { animation-delay: 20ms; }
+.mw-stagger > *:nth-child(2) { animation-delay: 52ms; }
+.mw-stagger > *:nth-child(3) { animation-delay: 84ms; }
+.mw-stagger > *:nth-child(4) { animation-delay: 116ms; }
+.mw-stagger > *:nth-child(5) { animation-delay: 148ms; }
+.mw-stagger > *:nth-child(6) { animation-delay: 180ms; }
+.mw-stagger > *:nth-child(7) { animation-delay: 212ms; }
+.mw-stagger > *:nth-child(8) { animation-delay: 244ms; }
+
+.mw-bar-fill {
+  transform-origin: left center;
+  animation: mwBarGrow 540ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
+}
+
+.mw-toast-enter {
+  animation: mwToastIn 220ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
+}
+
+.mw-live-dot {
+  animation: mwLivePulse 2.4s ease-out infinite;
+}
+
+.mw-skeleton {
+  background: linear-gradient(90deg, rgba(235, 240, 248, 0.7) 25%, rgba(255, 255, 255, 0.95) 50%, rgba(235, 240, 248, 0.7) 75%);
+  background-size: 200% 100%;
+  animation: mwShimmer 1.4s ease-in-out infinite;
+}
+
+/* Global Silky Backdrop, Drawer & Modal Motion */
+div.fixed.inset-0.justify-end,
+div.fixed.inset-0.items-center.justify-center {
+  margin: 0 !important;
+  animation: mwBackdropIn 180ms ease-out backwards;
+}
+
+div.fixed.inset-0.justify-end > div {
+  animation: mwDrawerIn 250ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
+}
+
+div.fixed.inset-0.items-center.justify-center > div,
+div.fixed.inset-0.items-center.justify-center > form {
+  animation: mwModalIn 220ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mw-page-enter,
+  .mw-page-enter .mw-page-header,
+  .mw-stagger > *,
+  .mw-bar-fill,
+  .mw-toast-enter,
+  .mw-live-dot,
+  .mw-skeleton,
+  div.fixed.inset-0.justify-end,
+  div.fixed.inset-0.items-center.justify-center,
+  div.fixed.inset-0.justify-end > div,
+  div.fixed.inset-0.items-center.justify-center > div,
+  div.fixed.inset-0.items-center.justify-center > form {
+    animation: none !important;
+  }
 }

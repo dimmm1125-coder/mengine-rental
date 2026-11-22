@@ -155,11 +155,11 @@ function HrContent() {
   return (
     <AppShell>
       <div className="space-y-4">
-        <div className="mw-card flex flex-wrap items-center justify-between gap-3 px-5 py-4">
+        <div className="mw-page-header">
           <div>
-            <h1 className="text-[19px] font-semibold text-[#191b2e]">人事档案与三批分段发薪中心</h1>
-            <p className="mt-0.5 text-[12px] text-[#647189]">
-              全房通组织人效分布、离职资产原子一键交接与薪资扣款欠款抵扣三批次审复发薪引擎
+            <h1 className="text-[22px] font-semibold tracking-tight text-[#191b2e]">人事与薪资</h1>
+            <p className="mt-1 text-[13px] text-[#647189]">
+              管理组织在职花名册、离职交接与薪资审复发放
             </p>
           </div>
           {tab === 'payroll' && (
@@ -170,7 +170,7 @@ function HrContent() {
           )}
         </div>
 
-        <div className="mw-card flex items-center justify-between p-3">
+        <div className="mw-glass-toolbar flex items-center justify-between p-2.5">
           <div className="flex rounded-[10px] border border-[#dce4ec] bg-[#f3f6fa] p-0.5 text-[12px] font-medium">
             <button
               type="button"

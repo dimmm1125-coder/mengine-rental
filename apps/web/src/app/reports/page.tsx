@@ -77,16 +77,16 @@ function ReportsContent() {
   return (
     <AppShell>
       <div className="space-y-4">
-        <div className="mw-card flex flex-wrap items-center justify-between gap-3 px-5 py-4">
+        <div className="mw-page-header">
           <div>
-            <h1 className="text-[19px] font-semibold text-[#191b2e]">运营统计与多维经营分析报表</h1>
-            <p className="mt-0.5 text-[12px] text-[#647189]">
-              全房通四大经营报表中心：门店业态出租率统计、业务员出收房业绩榜、财务收支清算汇总与退房归档台账
+            <h1 className="text-[22px] font-semibold tracking-tight text-[#191b2e]">经营报表</h1>
+            <p className="mt-1 text-[13px] text-[#647189]">
+              按门店与业态汇总出租率、出收房业绩、财务收支与退房台账
             </p>
           </div>
         </div>
 
-        <div className="mw-card flex flex-wrap gap-1 p-2 text-[12px] font-medium">
+        <div className="mw-glass-toolbar flex flex-wrap gap-1 p-2 text-[12px] font-medium">
           {[
             { id: 'operation', label: '运营统计 (门店×业态)', icon: Building2 },
             { id: 'performance', label: '业绩报表 (业务员)', icon: BarChart3 },

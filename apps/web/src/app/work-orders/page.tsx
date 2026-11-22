@@ -220,11 +220,11 @@ export default function WorkOrdersPage() {
   return (
     <AppShell>
       <div className="space-y-4">
-        <div className="mw-card flex flex-wrap items-center justify-between gap-3 px-5 py-4">
+        <div className="mw-page-header">
           <div>
-            <h1 className="text-[19px] font-semibold text-[#191b2e]">全渠道维修保洁工单与财务入账</h1>
-            <p className="mt-0.5 text-[12px] text-[#647189]">
-              全房通租后闭环：微信自助报修前置审核 → 派单接单 (允许直接进门风控) → 施工交差 → 责任定损 → 一键财务入账
+            <h1 className="text-[22px] font-semibold tracking-tight text-[#191b2e]">维修保洁工单</h1>
+            <p className="mt-1 text-[13px] text-[#647189]">
+              承接租客报修、退房保洁派单、定损验收与财务挂账
             </p>
           </div>
           {hasPermission(AUTH_CODES.WORKORDER_REPAIR_MANAGE) && (
@@ -264,7 +264,7 @@ export default function WorkOrdersPage() {
         </div>
 
         {/* Filter Bar */}
-        <div className="mw-card flex flex-wrap items-center justify-between gap-2 p-3 text-[12px]">
+        <div className="mw-glass-toolbar flex flex-wrap items-center justify-between gap-2 p-3 text-[12px]">
           <div className="flex flex-wrap gap-1.5">
             {[
               { k: '', l: '全部渠道' },

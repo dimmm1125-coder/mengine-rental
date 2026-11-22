@@ -279,11 +279,11 @@ export default function IotPage() {
   return (
     <AppShell>
       <div className="space-y-4">
-        <div className="mw-card flex flex-wrap items-center justify-between gap-3 px-5 py-4">
+        <div className="mw-page-header">
           <div>
-            <h1 className="text-[19px] font-semibold text-[#191b2e]">智能硬件与水电联动策略中心</h1>
-            <p className="mt-0.5 text-[12px] text-[#647189]">
-              全房通 5 大品类管理 (门锁 / 电表 / 冷水表 / 热水表 / 采集器) · 支持 32 家硬件品牌目录与欠水费联动断电规则
+            <h1 className="text-[22px] font-semibold tracking-tight text-[#191b2e]">智能硬件</h1>
+            <p className="mt-1 text-[13px] text-[#647189]">
+              统一管理智能门锁、水电表及欠费联控策略
             </p>
           </div>
           <div className="flex flex-wrap gap-2">
@@ -314,7 +314,7 @@ export default function IotPage() {
         </div>
 
         {/* 5 Device Category Tabs + Abnormal Toggle */}
-        <div className="mw-card flex flex-wrap items-center justify-between gap-3 p-3.5">
+        <div className="mw-glass-toolbar flex flex-wrap items-center justify-between gap-3 p-3">
           <div className="flex flex-wrap gap-1 rounded-[10px] border border-[#dce4ec] bg-[#f3f6fa] p-0.5 text-[12px] font-medium">
             {[
               { code: 'SMART_LOCK', label: '智能门锁' },

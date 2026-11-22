@@ -24,6 +24,7 @@ import {
 } from 'lucide-react';
 import { AUTH_CODES } from '@mengine/contracts';
 import { apiRequest } from '@/lib/api';
+import { AUDIT_ALERT_TYPE_LABELS, DATA_RANGE_LABELS } from '@/lib/labels';
 import { useAuth } from './auth-provider';
 import { MengineLogo } from '@/components/mengine-logo';
 
@@ -80,8 +81,9 @@ function AppShellInner({ children }: { children: React.ReactNode }) {
 
   if (loading || !profile) {
     return (
-      <div className="mw-workspace-bg flex min-h-screen items-center justify-center text-sm text-[#4f5368]">
-        正在加载梦擎工作空间与租户 RLS 上下文...
+      <div className="mw-workspace-bg flex min-h-screen flex-col items-center justify-center gap-3 text-sm text-[#4f5368]">
+        <MengineLogo className="h-9 w-9 animate-pulse" />
+        <span className="tracking-tight text-[#526077]">正在进入工作空间...</span>
       </div>
     );
   }
@@ -415,13 +417,13 @@ function AppShellInner({ children }: { children: React.ReactNode }) {
 
   return (
     <div className="mw-workspace-bg flex min-h-screen gap-4 p-3.5 text-[#191b2e]">
-      {/* Left 1: MengineWork Floating Glass Icon Rail */}
+      {/* Left 1: Floating Glass Icon Rail */}
       <aside className="mw-glass-rail sticky top-3.5 flex h-[calc(100vh-28px)] w-[66px] shrink-0 flex-col items-center justify-between rounded-[26px] py-3.5">
         <div className="flex flex-1 flex-col items-center gap-1.5 overflow-y-auto px-1">
           <Link
             href="/dashboard"
             title="Mengine · 梦擎智慧租住工作空间"
-            className="mb-1.5 flex h-10 w-10 shrink-0 items-center justify-center rounded-[14px] transition hover:bg-[#191b2e]/[0.05]"
+            className="mb-1.5 flex h-10 w-10 shrink-0 items-center justify-center rounded-[14px] transition duration-200 hover:scale-105 hover:bg-white/60"
           >
             <MengineLogo className="h-[34px] w-[34px]" />
           </Link>
@@ -434,13 +436,13 @@ function AppShellInner({ children }: { children: React.ReactNode }) {
                 key={mod.key}
                 href={mod.defaultHref}
                 title={mod.label}
-                className={`group flex h-11 w-11 shrink-0 flex-col items-center justify-center gap-0.5 rounded-[12px] text-[10px] font-medium transition ${
+                className={`group flex h-11 w-11 shrink-0 flex-col items-center justify-center gap-0.5 rounded-[14px] text-[10px] font-medium transition-all duration-200 ${
                   isActive
-                    ? 'bg-[#e4eeff] text-[#185bb1] shadow-[0_2px_8px_rgba(36,92,229,0.12)]'
-                    : 'text-[#4f5368] hover:bg-[#191b2e]/[0.05] hover:text-[#191b2e]'
+                    ? 'bg-white text-[#185bb1] shadow-[0_4px_14px_rgba(36,92,229,0.14)] ring-1 ring-[#245ce5]/10'
+                    : 'text-[#4f5368] hover:bg-white/55 hover:text-[#191b2e]'
                 }`}
               >
-                <Icon className="h-[17px] w-[17px]" />
+                <Icon className="h-[17px] w-[17px] transition-transform duration-200 group-hover:scale-110" />
                 <span>{mod.shortLabel}</span>
               </Link>
             );
@@ -449,8 +451,8 @@ function AppShellInner({ children }: { children: React.ReactNode }) {
 
         <div className="flex shrink-0 flex-col items-center gap-1.5 pt-2">
           <div
-            title={profile.isSuperManager ? '超级管理员全企范围' : `受限权限 (${profile.dataRange})`}
-            className="flex h-9 w-9 items-center justify-center rounded-full bg-[#edf8f2] text-[#216c54]"
+            title={profile.isSuperManager ? '全企业数据访问权限' : `数据范围：${DATA_RANGE_LABELS[profile.dataRange] || profile.dataRange}`}
+            className="flex h-9 w-9 items-center justify-center rounded-full bg-[#edf8f2]/90 text-[#216c54] ring-1 ring-[#bfe5d2]"
           >
             <ShieldCheck className="h-4 w-4" />
           </div>
@@ -458,19 +460,19 @@ function AppShellInner({ children }: { children: React.ReactNode }) {
             type="button"
             title="退出登录"
             onClick={() => void logout().then(() => router.push('/login'))}
-            className="flex h-10 w-10 items-center justify-center rounded-[12px] text-[#8b8fa3] hover:bg-[#fff6f5] hover:text-[#a43e42]"
+            className="flex h-10 w-10 items-center justify-center rounded-[12px] text-[#8b8fa3] transition hover:bg-[#fff6f5] hover:text-[#a43e42]"
           >
             <LogOut className="h-4 w-4" />
           </button>
         </div>
       </aside>
 
-      {/* Left 2: QFT Secondary Frosted Sub-Menu Panel */}
-      <aside className="mw-glass-panel sticky top-3.5 hidden h-[calc(100vh-28px)] w-[196px] shrink-0 flex-col justify-between rounded-[20px] p-3.5 lg:flex">
+      {/* Left 2: Secondary Frosted Sub-Menu Panel */}
+      <aside className="mw-glass-panel sticky top-3.5 hidden h-[calc(100vh-28px)] w-[196px] shrink-0 flex-col justify-between rounded-[22px] p-3.5 lg:flex">
         <div>
           <div className="px-2.5 py-2">
-            <div className="text-[11px] font-medium text-[#8b8fa3]">当前业务域</div>
-            <div className="mt-0.5 text-[15px] font-semibold text-[#191b2e]">{activeModule?.label}</div>
+            <div className="text-[11px] font-medium text-[#8b8fa3]">业务导航</div>
+            <div className="mt-0.5 text-[15px] font-semibold tracking-tight text-[#191b2e]">{activeModule?.label}</div>
           </div>
           <nav className="mt-2 space-y-1">
             {activeModule?.subItems.map((sub) => {
@@ -479,48 +481,43 @@ function AppShellInner({ children }: { children: React.ReactNode }) {
                 <Link
                   key={sub.href}
                   href={sub.href}
-                  className={`flex items-center justify-between rounded-[10px] px-3 py-2 text-[13px] font-medium transition ${
+                  className={`flex items-center justify-between rounded-[11px] px-3 py-2 text-[13px] font-medium transition-all duration-150 ${
                     active
-                      ? 'bg-[#e4eeff] text-[#185bb1]'
-                      : 'text-[#4f5368] hover:bg-[#f3f6fa] hover:text-[#191b2e]'
+                      ? 'bg-white/95 text-[#185bb1] shadow-[0_2px_10px_rgba(25,42,86,0.06)] ring-1 ring-[#191b2e]/[0.05]'
+                      : 'text-[#4f5368] hover:bg-white/55 hover:text-[#191b2e]'
                   }`}
                 >
                   <span className="truncate">{sub.label}</span>
+                  {active && <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[#245ce5]" />}
                 </Link>
               );
             })}
           </nav>
-
-          <div className="mt-5 rounded-[12px] border border-[#dce4ec] bg-[#f8fbff] p-3 text-[11px] text-[#596b7d]">
-            <div className="font-semibold text-[#293746]">全房通 9 域功能对齐</div>
-            <div className="mt-1 leading-relaxed">覆盖房态/储备CRM/合同/账务代付/工单/智能水电门锁/微信/人事薪资与报表。</div>
-          </div>
         </div>
 
-        <div className="border-t border-[#dce4ec]/70 pt-3 px-2 text-[11px] text-[#8b8fa3]">
+        <div className="border-t border-[#191b2e]/[0.07] px-2.5 pt-3 text-[11px] text-[#8b8fa3]">
           <div className="flex items-center gap-1.5 whitespace-nowrap font-medium text-[#216c54]">
-            <span className="inline-block h-1.5 w-1.5 shrink-0 rounded-full bg-[#216c54]" />
-            PG16 FORCE RLS 已启用
+            <span className="mw-live-dot inline-block h-1.5 w-1.5 shrink-0 rounded-full bg-[#216c54]" />
+            企业数据隔离正常
           </div>
-          <div className="mt-0.5 truncate">权限范围：{profile.isSuperManager ? '全公司超管' : profile.dataRange}</div>
+          <div className="mt-0.5 truncate text-[#647189]">
+            权限：{profile.isSuperManager ? '全企业管理' : DATA_RANGE_LABELS[profile.dataRange] || profile.dataRange}
+          </div>
         </div>
       </aside>
 
       {/* Main Content Shell */}
       <div className="flex min-w-0 flex-1 flex-col gap-3.5">
-        {/* Top Frosted Command Bar */}
-        <header className="mw-glass-panel flex h-[62px] shrink-0 items-center justify-between rounded-[18px] px-5">
-          <div className="flex items-center gap-3">
-            <div className="flex items-center gap-2 text-[12px] text-[#8b8fa3]">
-              <Building2 className="h-4 w-4 text-[#245ce5]" />
-              <span className="hidden sm:inline">企业租户：</span>
-            </div>
-            <div className="relative">
+        {/* Top Transparent Floating Command Bar */}
+        <header className="flex h-[52px] shrink-0 items-center justify-between px-1">
+          <div className="flex items-center gap-2.5">
+            <div className="relative flex items-center rounded-[12px] border border-white/85 bg-white/75 px-3 py-1 shadow-[0_2px_10px_rgba(25,42,86,0.04)] backdrop-blur-md">
+              <Building2 className="mr-2 h-3.5 w-3.5 shrink-0 text-[#245ce5]" />
               <select
                 aria-label="切换企业"
                 value={profile.companyId}
                 onChange={(e) => void switchCompany(e.target.value)}
-                className="h-[36px] appearance-none rounded-[10px] border border-[#dce4ec] bg-white pl-3 pr-8 text-[13px] font-medium text-[#191b2e] transition focus:border-[#245ce5] focus:outline-none"
+                className="h-[28px] appearance-none bg-transparent pr-6 text-[13px] font-medium text-[#191b2e] focus:outline-none"
               >
                 {profile.availableCompanies.map((c) => (
                   <option key={c.companyId} value={c.companyId}>
@@ -532,12 +529,12 @@ function AppShellInner({ children }: { children: React.ReactNode }) {
             </div>
           </div>
 
-          <div className="flex items-center gap-3">
+          <div className="flex items-center gap-2.5">
             {canAckAlerts && (
               <button
                 type="button"
                 onClick={() => setAlertDrawerOpen(true)}
-                className="mw-btn-secondary flex h-[36px] items-center gap-1.5 px-3 text-[13px] font-medium"
+                className="flex h-[38px] items-center gap-1.5 rounded-[12px] border border-white/85 bg-white/80 px-3 text-[13px] font-medium text-[#293746] shadow-[0_2px_10px_rgba(25,42,86,0.04)] backdrop-blur-md transition hover:-translate-y-0.5 hover:bg-white hover:shadow-[0_6px_14px_rgba(25,42,86,0.07)]"
               >
                 <Bell className="h-4 w-4 text-[#9a5b10]" />
                 <span className="whitespace-nowrap">高敏待办</span>
@@ -549,7 +546,7 @@ function AppShellInner({ children }: { children: React.ReactNode }) {
               </button>
             )}
 
-            <div className="hidden items-center gap-2.5 rounded-[10px] border border-[#dce4ec] bg-[#f8fbff] px-3 py-1 sm:flex">
+            <div className="hidden items-center gap-2.5 rounded-[12px] border border-white/85 bg-white/80 px-3 py-1 shadow-[0_2px_10px_rgba(25,42,86,0.04)] backdrop-blur-md sm:flex">
               <div className="flex h-7 w-7 items-center justify-center rounded-full bg-[#e4eeff] text-[12px] font-semibold text-[#185bb1]">
                 {profile.displayName.slice(0, 1)}
               </div>
@@ -561,7 +558,9 @@ function AppShellInner({ children }: { children: React.ReactNode }) {
           </div>
         </header>
 
-        <main className="min-w-0 flex-1 pb-4">{children}</main>
+        <main key={pathname} className="mw-page-enter min-w-0 flex-1 pb-4">
+          {children}
+        </main>
       </div>
 
       {/* Audit Alert Slide-Over Drawer */}
@@ -591,7 +590,7 @@ function AppShellInner({ children }: { children: React.ReactNode }) {
                 <div key={al.id} className="rounded-[14px] border border-[#f3d9a8] bg-[#fef7ec]/60 p-4">
                   <div className="flex items-center justify-between">
                     <span className="rounded-full border border-[#f3c9cb] bg-[#fff6f5] px-2.5 py-0.5 text-[11px] font-medium text-[#a43e42]">
-                      {al.alertType}
+                      {AUDIT_ALERT_TYPE_LABELS[al.alertType] || al.alertType}
                     </span>
                     <span className="text-[11px] text-[#8b8fa3] tabular-nums">
                       {al.createdAt.slice(0, 16).replace('T', ' ')}
