@@ -33,6 +33,7 @@ import { AUDIT_ALERT_TYPE_LABELS, DATA_RANGE_LABELS } from '@/lib/labels';
 import { useAuth } from './auth-provider';
 import { useWorkspaceTabs } from './workspace-tabs-provider';
 import { MengineLogo } from '@/components/mengine-logo';
+import { MwSelect } from '@/components/mw-select';
 
 interface AuditAlertItem {
   id: string;
@@ -659,22 +660,20 @@ function AppShellInner({ children }: { children: React.ReactNode }) {
           )}
 
           {/* Compact Company Switcher */}
-          <div className="relative flex items-center rounded-[9px] border border-[#dce4ec]/85 bg-white/85 px-2 py-0.5">
-            <Building2 className="mr-1.5 h-3.5 w-3.5 shrink-0 text-[#245ce5]" />
-            <select
-              aria-label="切换企业"
-              value={profile.companyId}
-              onChange={(e) => void switchCompany(e.target.value)}
-              className="h-[26px] max-w-[165px] appearance-none truncate bg-transparent pr-5 text-[12px] font-medium text-[#191b2e] focus:outline-none"
-            >
-              {profile.availableCompanies.map((c) => (
-                <option key={c.companyId} value={c.companyId}>
-                  {c.companyName} ({c.companyCode})
-                </option>
-              ))}
-            </select>
-            <ChevronDown className="pointer-events-none absolute right-2 top-1/2 h-3 w-3 -translate-y-1/2 text-[#647189]" />
-          </div>
+          <MwSelect
+            aria-label="切换企业"
+            size="sm"
+            leadingIcon={<Building2 className="h-3.5 w-3.5 text-[#245ce5]" />}
+            value={profile.companyId}
+            onChange={(e) => void switchCompany(e.target.value)}
+            className="w-[196px]"
+          >
+            {profile.availableCompanies.map((c) => (
+              <option key={c.companyId} value={c.companyId}>
+                {c.companyName} ({c.companyCode})
+              </option>
+            ))}
+          </MwSelect>
 
           {/* User Profile Menu */}
           <div className="relative">

@@ -7,6 +7,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { CalendarClock, CheckCircle2, KeyRound, LogOut, MessageSquare, Plus, ShieldCheck, Wrench } from 'lucide-react';
 import { AppShell } from '@/components/app-shell';
 import { useAuth } from '@/components/auth-provider';
+import { MwSelect } from '@/components/mw-select';
 import { apiRequest } from '@/lib/api';
 import {
   WECHAT_CHECKOUT_STATUS_BADGES,
@@ -427,9 +428,14 @@ function WeChatContent() {
           <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#191b2e]/35 p-4">
             <form onSubmit={(e) => void handleCreateViewing(e)} className="w-full max-w-md space-y-3 rounded-[20px] bg-white p-6 shadow-2xl">
               <h3 className="text-[16px] font-semibold text-[#191b2e]">新增预约看房排期</h3>
-              <select value={vForm.roomId || vacantRooms?.[0]?.id || ''} onChange={(e) => setVForm({ ...vForm, roomId: e.target.value })} className="h-[36px] w-full rounded border border-[#dce4ec] px-2 text-[12px]">
+              <MwSelect
+                size="md"
+                value={vForm.roomId || vacantRooms?.[0]?.id || ''}
+                onChange={(e) => setVForm({ ...vForm, roomId: e.target.value })}
+                className="w-full"
+              >
                 {vacantRooms?.map((r) => <option key={r.id} value={r.id}>{r.communityName} · {r.houseCode} · {r.roomNumber}</option>)}
-              </select>
+              </MwSelect>
               <div className="grid grid-cols-2 gap-2">
                 <input required placeholder="访客姓名" value={vForm.visitorName} onChange={(e) => setVForm({ ...vForm, visitorName: e.target.value })} className="h-[36px] rounded border border-[#dce4ec] px-2 text-[12px]" />
                 <input required placeholder="访客手机" value={vForm.visitorPhone} onChange={(e) => setVForm({ ...vForm, visitorPhone: e.target.value })} className="h-[36px] rounded border border-[#dce4ec] px-2 text-[12px]" />

@@ -7,6 +7,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ArrowRightLeft, Building2, CheckCircle2, PhoneCall, Plus, Send, Users } from 'lucide-react';
 import { AppShell } from '@/components/app-shell';
 import { useAuth } from '@/components/auth-provider';
+import { MwSelect } from '@/components/mw-select';
 import { apiRequest } from '@/lib/api';
 import {
   AUDIT_GATE_LABELS,
@@ -453,15 +454,25 @@ function CrmContent() {
             <form onSubmit={(e) => void handleCreateReserveHousing(e)} className="w-full max-w-md space-y-3 rounded-[20px] bg-white p-6 shadow-2xl">
               <h3 className="text-[16px] font-semibold text-[#191b2e]">录入收房储备线索</h3>
               <div className="grid grid-cols-2 gap-3">
-                <select value={rhForm.businessType} onChange={(e) => setRhForm({ ...rhForm, businessType: e.target.value as typeof rhForm.businessType })} className="h-[36px] rounded border border-[#dce4ec] px-2 text-[12px]">
+                <MwSelect
+                  size="md"
+                  value={rhForm.businessType}
+                  onChange={(e) => setRhForm({ ...rhForm, businessType: e.target.value as typeof rhForm.businessType })}
+                  className="w-full"
+                >
                   <option value="JOINT">合租</option>
                   <option value="WHOLE">整租</option>
                   <option value="CENTRALIZED">集中式</option>
-                </select>
-                <select value={rhForm.plateType} onChange={(e) => setRhForm({ ...rhForm, plateType: e.target.value as typeof rhForm.plateType })} className="h-[36px] rounded border border-[#dce4ec] px-2 text-[12px]">
+                </MwSelect>
+                <MwSelect
+                  size="md"
+                  value={rhForm.plateType}
+                  onChange={(e) => setRhForm({ ...rhForm, plateType: e.target.value as typeof rhForm.plateType })}
+                  className="w-full"
+                >
                   <option value="PRIVATE">私盘保护</option>
                   <option value="PUBLIC">公盘共享</option>
-                </select>
+                </MwSelect>
               </div>
               <input required placeholder="物业地址（门牌可脱敏）" value={rhForm.propertyAddress} onChange={(e) => setRhForm({ ...rhForm, propertyAddress: e.target.value })} className="h-[36px] w-full rounded border border-[#dce4ec] px-2.5 text-[13px]" />
               <div className="grid grid-cols-3 gap-2">
@@ -481,9 +492,14 @@ function CrmContent() {
           <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#191b2e]/35 p-4">
             <form onSubmit={(e) => void handleConvert(e)} className="w-full max-w-md space-y-3 rounded-[20px] bg-white p-6 shadow-2xl">
               <h3 className="text-[16px] font-semibold text-[#191b2e]">储备房源转正 — {convertTarget.propertyAddress}</h3>
-              <select value={convertForm.communityId || communities?.[0]?.id || ''} onChange={(e) => setConvertForm({ ...convertForm, communityId: e.target.value })} className="h-[36px] w-full rounded border border-[#dce4ec] px-2.5 text-[12px]">
+              <MwSelect
+                size="md"
+                value={convertForm.communityId || communities?.[0]?.id || ''}
+                onChange={(e) => setConvertForm({ ...convertForm, communityId: e.target.value })}
+                className="w-full"
+              >
                 {communities?.map((c) => <option key={c.id} value={c.id}>{c.communityName}</option>)}
-              </select>
+              </MwSelect>
               <div className="grid grid-cols-2 gap-3">
                 <input required placeholder="门牌号" value={convertForm.doorNumber} onChange={(e) => setConvertForm({ ...convertForm, doorNumber: e.target.value })} className="h-[36px] rounded border border-[#dce4ec] px-2.5 text-[12px]" />
                 <input required placeholder="房间号" value={convertForm.roomNumber} onChange={(e) => setConvertForm({ ...convertForm, roomNumber: e.target.value })} className="h-[36px] rounded border border-[#dce4ec] px-2.5 text-[12px]" />
@@ -513,11 +529,16 @@ function CrmContent() {
               <div className="grid grid-cols-3 gap-2">
                 <input placeholder="最低预算" value={rcForm.minMoney} onChange={(e) => setRcForm({ ...rcForm, minMoney: e.target.value })} className="h-[36px] rounded border border-[#dce4ec] px-2 font-mono text-[12px]" />
                 <input placeholder="最高预算" value={rcForm.maxMoney} onChange={(e) => setRcForm({ ...rcForm, maxMoney: e.target.value })} className="h-[36px] rounded border border-[#dce4ec] px-2 font-mono text-[12px]" />
-                <select value={rcForm.urgencyLevel} onChange={(e) => setRcForm({ ...rcForm, urgencyLevel: e.target.value })} className="h-[36px] rounded border border-[#dce4ec] px-2 text-[12px]">
+                <MwSelect
+                  size="md"
+                  value={rcForm.urgencyLevel}
+                  onChange={(e) => setRcForm({ ...rcForm, urgencyLevel: e.target.value })}
+                  className="w-full"
+                >
                   <option value="HIGH">紧急入住</option>
                   <option value="MEDIUM">一般需求</option>
                   <option value="LOW">长期观望</option>
-                </select>
+                </MwSelect>
               </div>
               <div className="flex justify-end gap-2 pt-2">
                 <button type="button" onClick={() => setNewCustomerOpen(false)} className="mw-btn-secondary px-3.5 py-2 text-[12px]">取消</button>

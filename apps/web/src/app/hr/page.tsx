@@ -6,6 +6,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Check, Plus, UserMinus, Users, Wallet } from 'lucide-react';
 import { AppShell } from '@/components/app-shell';
 import { useAuth } from '@/components/auth-provider';
+import { MwSelect } from '@/components/mw-select';
 import { apiRequest } from '@/lib/api';
 import { DATA_RANGE_LABELS, FLOW_STAGE_BADGES } from '@/lib/labels';
 
@@ -288,11 +289,16 @@ function HrContent() {
           <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#191b2e]/35 p-4">
             <form onSubmit={(e) => void handleConfirmResign(e)} className="w-full max-w-md space-y-4 rounded-[20px] bg-white p-6 shadow-2xl">
               <h3 className="text-[16px] font-semibold text-[#191b2e]">离职资产交接 — {resignMember.displayName}</h3>
-              <select value={successorId || overview?.members.find((m) => m.id !== resignMember.id)?.id || ''} onChange={(e) => setSuccessorId(e.target.value)} className="h-[38px] w-full rounded border border-[#dce4ec] px-2.5 text-[13px]">
+              <MwSelect
+                size="md"
+                value={successorId || overview?.members.find((m) => m.id !== resignMember.id)?.id || ''}
+                onChange={(e) => setSuccessorId(e.target.value)}
+                className="w-full"
+              >
                 {overview?.members.filter((m) => m.id !== resignMember.id && m.employmentStatus === 'ACTIVE').map((m) => (
                   <option key={m.id} value={m.id}>{m.displayName} ({m.storeName})</option>
                 ))}
-              </select>
+              </MwSelect>
               <div className="flex justify-end gap-2">
                 <button type="button" onClick={() => setResignMember(null)} className="mw-btn-secondary px-3.5 py-2 text-[12px]">取消</button>
                 <button type="submit" className="rounded-[8px] bg-[#a43e42] px-4 py-2 text-[12px] font-medium text-white">确认离职交接</button>
@@ -306,9 +312,14 @@ function HrContent() {
             <form onSubmit={(e) => void handleCreatePayroll(e)} className="w-full max-w-md space-y-3 rounded-[20px] bg-white p-6 shadow-2xl">
               <h3 className="text-[16px] font-semibold text-[#191b2e]">生成月度两段/三段式薪资单</h3>
               <div className="grid grid-cols-2 gap-2">
-                <select value={pForm.memberId || overview?.members?.[0]?.id || ''} onChange={(e) => setPForm({ ...pForm, memberId: e.target.value })} className="h-[36px] rounded border border-[#dce4ec] px-2 text-[12px]">
+                <MwSelect
+                  size="md"
+                  value={pForm.memberId || overview?.members?.[0]?.id || ''}
+                  onChange={(e) => setPForm({ ...pForm, memberId: e.target.value })}
+                  className="w-full"
+                >
                   {overview?.members.map((m) => <option key={m.id} value={m.id}>{m.displayName}</option>)}
-                </select>
+                </MwSelect>
                 <input required value={pForm.salaryMonth} onChange={(e) => setPForm({ ...pForm, salaryMonth: e.target.value })} className="h-[36px] rounded border border-[#dce4ec] px-2 font-mono text-[12px]" />
               </div>
               <div className="grid grid-cols-2 gap-2">

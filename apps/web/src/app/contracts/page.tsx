@@ -22,6 +22,7 @@ import {
 import { AUTH_CODES } from '@mengine/contracts';
 import { AppShell } from '@/components/app-shell';
 import { useAuth } from '@/components/auth-provider';
+import { MwSelect } from '@/components/mw-select';
 import { apiRequest } from '@/lib/api';
 import { AUDIT_GATE_LABELS, BUSINESS_TYPE_LABELS, CONTRACT_STATUS_BADGES } from '@/lib/labels';
 
@@ -1176,32 +1177,34 @@ function ContractsContent() {
               {rentType === 'TENANT_RECEIVABLE' ? (
                 <div>
                   <label className="text-[12px] font-medium text-[#526077]">选择空置房间</label>
-                  <select
+                  <MwSelect
+                    size="md"
                     value={form.roomId || vacantRooms?.[0]?.id || ''}
                     onChange={(e) => setForm({ ...form, roomId: e.target.value })}
-                    className="mt-1 h-[38px] w-full rounded-[8px] border border-[#dce4ec] px-2.5 text-[13px]"
+                    className="mt-1 w-full"
                   >
                     {vacantRooms?.map((r) => (
                       <option key={r.id} value={r.id}>
                         {r.houseCode} · {r.roomNumber} (¥{r.pricingAmount})
                       </option>
                     ))}
-                  </select>
+                  </MwSelect>
                 </div>
               ) : (
                 <div>
                   <label className="text-[12px] font-medium text-[#526077]">选择托管房源</label>
-                  <select
+                  <MwSelect
+                    size="md"
                     value={form.housingId || housingsList?.[0]?.id || ''}
                     onChange={(e) => setForm({ ...form, housingId: e.target.value })}
-                    className="mt-1 h-[38px] w-full rounded-[8px] border border-[#dce4ec] px-2.5 text-[13px]"
+                    className="mt-1 w-full"
                   >
                     {housingsList?.map((h) => (
                       <option key={h.id} value={h.id}>
                         {h.communityName} · {h.houseCode} ({h.doorNumber})
                       </option>
                     ))}
-                  </select>
+                  </MwSelect>
                 </div>
               )}
               <div className="grid grid-cols-2 gap-3">
@@ -1235,12 +1238,17 @@ function ContractsContent() {
                 </div>
                 <div>
                   <label className="text-[12px] font-medium text-[#526077]">付款周期</label>
-                  <select value={form.paymentMethodCode} onChange={(e) => setForm({ ...form, paymentMethodCode: e.target.value })} className="mt-1 h-[36px] w-full rounded-[8px] border border-[#dce4ec] px-2 text-[12px]">
+                  <MwSelect
+                    size="md"
+                    value={form.paymentMethodCode}
+                    onChange={(e) => setForm({ ...form, paymentMethodCode: e.target.value })}
+                    className="mt-1 w-full"
+                  >
                     <option value="monthly">按月付</option>
                     <option value="quarterly">按季付</option>
                     <option value="half_yearly">半年付</option>
                     <option value="yearly">年付</option>
-                  </select>
+                  </MwSelect>
                 </div>
               </div>
               <div className="grid grid-cols-2 gap-3">
@@ -1284,21 +1292,22 @@ function ContractsContent() {
                 </div>
                 {form.otherFees.map((fee, idx) => (
                   <div key={idx} className="mb-1.5 flex items-center gap-1.5">
-                    <select
+                    <MwSelect
+                      size="xs"
                       value={fee.feeSubjectId}
                       onChange={(e) => {
                         const next = [...form.otherFees];
                         next[idx] = { ...fee, feeSubjectId: e.target.value };
                         setForm({ ...form, otherFees: next });
                       }}
-                      className="h-[32px] flex-1 rounded border border-[#dce4ec] bg-white px-2 text-[12px]"
+                      className="flex-1"
                     >
                       {feeSubjects?.map((s) => (
                         <option key={s.id} value={s.id}>
                           {s.subjectName}
                         </option>
                       ))}
-                    </select>
+                    </MwSelect>
                     <input
                       value={fee.amount}
                       onChange={(e) => {
@@ -1345,12 +1354,17 @@ function ContractsContent() {
                 </div>
                 <div>
                   <label className="text-[12px] font-medium text-[#526077]">新周期付款方式</label>
-                  <select value={renewForm.paymentMethodCode} onChange={(e) => setRenewForm({ ...renewForm, paymentMethodCode: e.target.value })} className="mt-1 h-[36px] w-full rounded-[8px] border border-[#dce4ec] px-2 text-[12px]">
+                  <MwSelect
+                    size="md"
+                    value={renewForm.paymentMethodCode}
+                    onChange={(e) => setRenewForm({ ...renewForm, paymentMethodCode: e.target.value })}
+                    className="mt-1 w-full"
+                  >
                     <option value="monthly">按月付</option>
                     <option value="quarterly">按季付</option>
                     <option value="half_yearly">半年付</option>
                     <option value="yearly">年付</option>
-                  </select>
+                  </MwSelect>
                 </div>
               </div>
               <div className="grid grid-cols-3 gap-2">
@@ -1476,12 +1490,17 @@ function ContractsContent() {
                     </div>
                     <div>
                       <label className="text-[12px] font-medium text-[#526077]">退租原因</label>
-                      <select value={checkoutTypeCode} onChange={(e) => setCheckoutTypeCode(e.target.value)} className="mt-1 h-[36px] w-full rounded-[8px] border border-[#dce4ec] px-2 text-[12px]">
+                      <MwSelect
+                        size="md"
+                        value={checkoutTypeCode}
+                        onChange={(e) => setCheckoutTypeCode(e.target.value)}
+                        className="mt-1 w-full"
+                      >
                         <option value="normal_expire">正常到期退房</option>
                         <option value="early_tenant">租客提前退房</option>
                         <option value="breach">违约清退</option>
                         <option value="agreement">双方协商解约</option>
-                      </select>
+                      </MwSelect>
                     </div>
                   </div>
                   {preview && (
@@ -1540,18 +1559,19 @@ function ContractsContent() {
                           }}
                           className="h-[32px] flex-1 rounded border border-[#dce4ec] px-2 text-[12px]"
                         />
-                        <select
+                        <MwSelect
+                          size="xs"
                           value={adj.direction}
                           onChange={(e) => {
                             const next = [...checkoutAdjustments];
                             next[idx] = { ...adj, direction: e.target.value as 'DEDUCT' | 'REFUND' };
                             setCheckoutAdjustments(next);
                           }}
-                          className="h-[32px] rounded border border-[#dce4ec] px-2 text-[12px]"
+                          className="w-[94px]"
                         >
                           <option value="DEDUCT">扣款 (-)</option>
                           <option value="REFUND">退费 (+)</option>
-                        </select>
+                        </MwSelect>
                         <input
                           value={adj.amount}
                           onChange={(e) => {
@@ -1664,18 +1684,19 @@ function ContractsContent() {
               </div>
               <div>
                 <label className="text-[12px] font-medium text-[#526077]">选定空置新房间</label>
-                <select
+                <MwSelect
                   required
+                  size="md"
                   value={exchangeForm.targetRoomId || vacantRooms?.[0]?.id || ''}
                   onChange={(e) => setExchangeForm({ ...exchangeForm, targetRoomId: e.target.value })}
-                  className="mt-1 h-[38px] w-full rounded-[8px] border border-[#dce4ec] px-2.5 text-[13px]"
+                  className="mt-1 w-full"
                 >
                   {vacantRooms?.map((r) => (
                     <option key={r.id} value={r.id}>
                       {r.houseCode} · {r.roomNumber} (¥{r.pricingAmount})
                     </option>
                   ))}
-                </select>
+                </MwSelect>
               </div>
               <div className="grid grid-cols-2 gap-2.5">
                 <div>
@@ -1774,26 +1795,41 @@ function ContractsContent() {
               <div className="grid grid-cols-3 gap-2">
                 <div>
                   <label className="text-[12px] font-medium text-[#526077]">业态</label>
-                  <select value={templateForm.businessType} onChange={(e) => setTemplateForm({ ...templateForm, businessType: e.target.value as 'CENTRALIZED' | 'WHOLE' | 'JOINT' })} className="mt-1 h-[36px] w-full rounded-[8px] border border-[#dce4ec] px-2 text-[12px]">
+                  <MwSelect
+                    size="md"
+                    value={templateForm.businessType}
+                    onChange={(e) => setTemplateForm({ ...templateForm, businessType: e.target.value as 'CENTRALIZED' | 'WHOLE' | 'JOINT' })}
+                    className="mt-1 w-full"
+                  >
                     <option value="CENTRALIZED">集中式</option>
                     <option value="WHOLE">整租</option>
                     <option value="JOINT">合租</option>
-                  </select>
+                  </MwSelect>
                 </div>
                 <div>
                   <label className="text-[12px] font-medium text-[#526077]">合同方向</label>
-                  <select value={templateForm.rentType} onChange={(e) => setTemplateForm({ ...templateForm, rentType: e.target.value as 'TENANT_RECEIVABLE' | 'LANDLORD_PAYABLE' })} className="mt-1 h-[36px] w-full rounded-[8px] border border-[#dce4ec] px-2 text-[12px]">
+                  <MwSelect
+                    size="md"
+                    value={templateForm.rentType}
+                    onChange={(e) => setTemplateForm({ ...templateForm, rentType: e.target.value as 'TENANT_RECEIVABLE' | 'LANDLORD_PAYABLE' })}
+                    className="mt-1 w-full"
+                  >
                     <option value="TENANT_RECEIVABLE">租客合同</option>
                     <option value="LANDLORD_PAYABLE">房东合同</option>
-                  </select>
+                  </MwSelect>
                 </div>
                 <div>
                   <label className="text-[12px] font-medium text-[#526077]">契约类型</label>
-                  <select value={templateForm.contractType} onChange={(e) => setTemplateForm({ ...templateForm, contractType: e.target.value as 'STANDARD_ELECTRONIC' | 'PAPER_ARCHIVE' | 'ENTRUST_MANAGED' })} className="mt-1 h-[36px] w-full rounded-[8px] border border-[#dce4ec] px-2 text-[12px]">
+                  <MwSelect
+                    size="md"
+                    value={templateForm.contractType}
+                    onChange={(e) => setTemplateForm({ ...templateForm, contractType: e.target.value as 'STANDARD_ELECTRONIC' | 'PAPER_ARCHIVE' | 'ENTRUST_MANAGED' })}
+                    className="mt-1 w-full"
+                  >
                     <option value="STANDARD_ELECTRONIC">电子签署</option>
                     <option value="PAPER_ARCHIVE">纸质归档</option>
                     <option value="ENTRUST_MANAGED">房东托管</option>
-                  </select>
+                  </MwSelect>
                 </div>
               </div>
               <div className="flex justify-end gap-2 pt-2">

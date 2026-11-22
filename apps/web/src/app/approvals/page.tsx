@@ -7,6 +7,7 @@ import { Bell, Check, CheckCircle2, RotateCcw, Settings2, X } from 'lucide-react
 import { AUTH_CODES } from '@mengine/contracts';
 import { AppShell } from '@/components/app-shell';
 import { useAuth } from '@/components/auth-provider';
+import { MwSelect } from '@/components/mw-select';
 import { apiRequest } from '@/lib/api';
 import {
   APPROVAL_SCENE_LABELS,
@@ -246,17 +247,19 @@ function ApprovalsContent() {
 
           <div className="flex items-center gap-2">
             {tab !== 'todos' && (
-              <select
+              <MwSelect
+                aria-label="审批状态筛选"
+                size="sm"
                 value={statusFilter}
                 onChange={(e) => setStatusFilter(e.target.value)}
-                className="h-[34px] rounded-[8px] border border-[#dce4ec] bg-white/95 px-2.5 text-[12px] font-medium text-[#191b2e]"
+                className="min-w-[120px]"
               >
                 <option value="PENDING">待我审批</option>
                 <option value="IN_REVIEW">转交/会签中</option>
                 <option value="APPROVED">已通过</option>
                 <option value="REJECTED">已驳回</option>
                 <option value="">全部状态</option>
-              </select>
+              </MwSelect>
             )}
             {hasPermission(AUTH_CODES.SYSTEM_RULES_MANAGE) && (
               <button

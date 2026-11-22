@@ -39,6 +39,7 @@ import {
 import { AUTH_CODES } from '@mengine/contracts';
 import { AppShell } from '@/components/app-shell';
 import { useAuth } from '@/components/auth-provider';
+import { MwSelect } from '@/components/mw-select';
 import { apiRequest } from '@/lib/api';
 import { BUSINESS_TYPE_LABELS, IOT_DEVICE_TYPE_LABELS, ONLINE_STATE_LABELS, ROOM_LEASE_BADGES } from '@/lib/labels';
 
@@ -142,7 +143,15 @@ function PropertyContent() {
   >('ALL');
   const [storeFilter, setStoreFilter] = useState<string>('');
   const [keyword, setKeyword] = useState('');
-  const [viewMode, setViewMode] = useState<'grid' | 'table'>('grid');
+  const [viewModeByMode, setViewModeByMode] = useState<Record<string, 'grid' | 'table'>>({
+    JOINT: 'table',
+    WHOLE: 'table',
+    '': 'table',
+    CENTRALIZED: 'grid',
+  });
+  const viewMode: 'grid' | 'table' = viewModeByMode[businessType] ?? (businessType === 'CENTRALIZED' ? 'grid' : 'table');
+  const setViewMode = (next: 'grid' | 'table') =>
+    setViewModeByMode((prev) => ({ ...prev, [businessType]: next }));
   const [selectedRoom, setSelectedRoom] = useState<RoomRow | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [statusNotice, setStatusNotice] = useState<string | null>(
@@ -1639,11 +1648,12 @@ function PropertyContent() {
 
           <div className="flex items-center gap-2">
             {canManageOrg && stores && (
-              <select
+              <MwSelect
                 aria-label="按门店筛选"
+                size="xs"
                 value={storeFilter}
                 onChange={(e) => setStoreFilter(e.target.value)}
-                className="h-[30px] rounded-[8px] border border-[#dce4ec] bg-white/95 px-2 text-[11.5px] text-[#293746]"
+                className="min-w-[116px]"
               >
                 <option value="">全部门店</option>
                 {stores.map((s) => (
@@ -1651,7 +1661,7 @@ function PropertyContent() {
                     {s.storeName}
                   </option>
                 ))}
-              </select>
+              </MwSelect>
             )}
 
             {subView === 'rooms' && viewMode === 'table' && (
@@ -1669,16 +1679,6 @@ function PropertyContent() {
               <div className="flex rounded-[8px] border border-[#dce4ec] bg-[#f2f5fb] p-0.5 text-[11.5px] font-medium">
                 <button
                   type="button"
-                  onClick={() => setViewMode('grid')}
-                  className={`inline-flex items-center gap-1 rounded-[6px] px-2.5 py-1 whitespace-nowrap transition ${
-                    viewMode === 'grid' ? 'bg-white font-semibold text-[#245ce5] shadow-xs' : 'text-[#526077]'
-                  }`}
-                >
-                  <LayoutGrid className="h-3 w-3" />
-                  房态图
-                </button>
-                <button
-                  type="button"
                   onClick={() => setViewMode('table')}
                   className={`inline-flex items-center gap-1 rounded-[6px] px-2.5 py-1 whitespace-nowrap transition ${
                     viewMode === 'table' ? 'bg-white font-semibold text-[#245ce5] shadow-xs' : 'text-[#526077]'
@@ -1686,6 +1686,16 @@ function PropertyContent() {
                 >
                   <List className="h-3 w-3" />
                   列表
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setViewMode('grid')}
+                  className={`inline-flex items-center gap-1 rounded-[6px] px-2.5 py-1 whitespace-nowrap transition ${
+                    viewMode === 'grid' ? 'bg-white font-semibold text-[#245ce5] shadow-xs' : 'text-[#526077]'
+                  }`}
+                >
+                  <LayoutGrid className="h-3 w-3" />
+                  房态图
                 </button>
               </div>
             )}
@@ -2621,46 +2631,49 @@ function PropertyContent() {
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="text-[12px] font-medium text-[#526077]">业态模式</label>
-                  <select
+                  <MwSelect
+                    size="md"
                     value={housingForm.businessType}
                     onChange={(e) =>
                       setHousingForm({ ...housingForm, businessType: e.target.value as 'CENTRALIZED' | 'WHOLE' | 'JOINT' })
                     }
-                    className="mt-1 h-[38px] w-full rounded-[8px] border border-[#dce4ec] px-2.5 text-[13px]"
+                    className="mt-1 w-full"
                   >
                     <option value="WHOLE">整租</option>
                     <option value="JOINT">合租</option>
                     <option value="CENTRALIZED">集中式</option>
-                  </select>
+                  </MwSelect>
                 </div>
                 <div>
                   <label className="text-[12px] font-medium text-[#526077]">所属门店</label>
-                  <select
+                  <MwSelect
+                    size="md"
                     value={housingForm.storeId || stores?.[0]?.id || profile?.storeId || ''}
                     onChange={(e) => setHousingForm({ ...housingForm, storeId: e.target.value })}
-                    className="mt-1 h-[38px] w-full rounded-[8px] border border-[#dce4ec] px-2.5 text-[13px]"
+                    className="mt-1 w-full"
                   >
                     {stores?.map((s) => (
                       <option key={s.id} value={s.id}>
                         {s.storeName}
                       </option>
                     )) ?? <option value={profile?.storeId}>当前门店</option>}
-                  </select>
+                  </MwSelect>
                 </div>
               </div>
               <div>
                 <label className="text-[12px] font-medium text-[#526077]">所属小区 / 项目</label>
-                <select
+                <MwSelect
+                  size="md"
                   value={housingForm.communityId || communities?.[0]?.id || ''}
                   onChange={(e) => setHousingForm({ ...housingForm, communityId: e.target.value })}
-                  className="mt-1 h-[38px] w-full rounded-[8px] border border-[#dce4ec] px-2.5 text-[13px]"
+                  className="mt-1 w-full"
                 >
                   {communities?.map((c) => (
                     <option key={c.id} value={c.id}>
                       {c.communityName}
                     </option>
                   ))}
-                </select>
+                </MwSelect>
               </div>
               <div className="grid grid-cols-2 gap-3">
                 <div>
@@ -2746,12 +2759,17 @@ function PropertyContent() {
                 </div>
                 <div>
                   <label className="text-[12px] font-medium text-[#526077]">付款周期</label>
-                  <select value={contractForm.paymentMethodCode} onChange={(e) => setContractForm({ ...contractForm, paymentMethodCode: e.target.value })} className="mt-1 h-[36px] w-full rounded-[8px] border border-[#dce4ec] px-2 text-[12px]">
+                  <MwSelect
+                    size="md"
+                    value={contractForm.paymentMethodCode}
+                    onChange={(e) => setContractForm({ ...contractForm, paymentMethodCode: e.target.value })}
+                    className="mt-1 w-full"
+                  >
                     <option value="monthly">按月付</option>
                     <option value="quarterly">按季付</option>
                     <option value="half_yearly">半年付</option>
                     <option value="yearly">年付</option>
-                  </select>
+                  </MwSelect>
                 </div>
               </div>
               <div className="grid grid-cols-2 gap-3">
@@ -2792,21 +2810,22 @@ function PropertyContent() {
                 </div>
                 {contractForm.otherFees.map((f, idx) => (
                   <div key={idx} className="mb-1 flex items-center gap-1.5">
-                    <select
+                    <MwSelect
+                      size="xs"
                       value={f.feeSubjectId}
                       onChange={(e) => {
                         const next = [...contractForm.otherFees];
                         next[idx] = { ...f, feeSubjectId: e.target.value };
                         setContractForm({ ...contractForm, otherFees: next });
                       }}
-                      className="h-[30px] flex-1 rounded border border-[#dce4ec] bg-white px-2 text-[12px]"
+                      className="flex-1"
                     >
                       {feeSubjects?.map((s) => (
                         <option key={s.id} value={s.id}>
                           {s.subjectName}
                         </option>
                       ))}
-                    </select>
+                    </MwSelect>
                     <input
                       value={f.amount}
                       onChange={(e) => {
@@ -2906,11 +2925,16 @@ function PropertyContent() {
                     </div>
                     <div>
                       <label className="text-[12px] font-medium text-[#526077]">退房原因</label>
-                      <select value={checkoutTypeCode} onChange={(e) => setCheckoutTypeCode(e.target.value)} className="mt-1 h-[36px] w-full rounded-[8px] border border-[#dce4ec] px-2 text-[12px]">
+                      <MwSelect
+                        size="md"
+                        value={checkoutTypeCode}
+                        onChange={(e) => setCheckoutTypeCode(e.target.value)}
+                        className="mt-1 w-full"
+                      >
                         <option value="normal_expire">正常到期</option>
                         <option value="early_tenant">提前退房</option>
                         <option value="breach">违约退房</option>
-                      </select>
+                      </MwSelect>
                     </div>
                   </div>
                   {checkoutPreview && (
@@ -2962,18 +2986,19 @@ function PropertyContent() {
                           }}
                           className="h-[30px] flex-1 rounded border border-[#dce4ec] px-2 text-[12px]"
                         />
-                        <select
+                        <MwSelect
+                          size="xs"
                           value={adj.direction}
                           onChange={(e) => {
                             const next = [...checkoutAdjustments];
                             next[idx] = { ...adj, direction: e.target.value as 'DEDUCT' | 'REFUND' };
                             setCheckoutAdjustments(next);
                           }}
-                          className="h-[30px] rounded border border-[#dce4ec] px-1.5 text-[12px]"
+                          className="w-[84px]"
                         >
                           <option value="DEDUCT">扣(-)</option>
                           <option value="REFUND">退(+)</option>
-                        </select>
+                        </MwSelect>
                         <input
                           value={adj.amount}
                           onChange={(e) => {
@@ -3196,11 +3221,16 @@ function PropertyContent() {
               <div className="grid grid-cols-3 gap-2">
                 <div>
                   <label className="text-[12px] font-medium text-[#526077]">费用归属</label>
-                  <select value={woForm.responsibility} onChange={(e) => setWoForm({ ...woForm, responsibility: e.target.value as typeof woForm.responsibility })} className="mt-1 h-[36px] w-full rounded-[8px] border border-[#dce4ec] px-2 text-[12px]">
+                  <MwSelect
+                    size="md"
+                    value={woForm.responsibility}
+                    onChange={(e) => setWoForm({ ...woForm, responsibility: e.target.value as typeof woForm.responsibility })}
+                    className="mt-1 w-full"
+                  >
                     <option value="COMPANY">公司承担</option>
                     <option value="TENANT">租客承担</option>
                     <option value="LANDLORD">房东承担</option>
-                  </select>
+                  </MwSelect>
                 </div>
                 <div>
                   <label className="text-[12px] font-medium text-[#526077]">向租客收费</label>
@@ -3248,7 +3278,13 @@ function PropertyContent() {
               </div>
               <div>
                 <label className="text-[12px] font-medium text-[#526077]">迁入新空置房间</label>
-                <select required value={exchangeForm.targetRoomId} onChange={(e) => setExchangeForm({ ...exchangeForm, targetRoomId: e.target.value })} className="mt-1 h-[38px] w-full rounded-[8px] border border-[#dce4ec] px-2.5 text-[13px]">
+                <MwSelect
+                  required
+                  size="md"
+                  value={exchangeForm.targetRoomId}
+                  onChange={(e) => setExchangeForm({ ...exchangeForm, targetRoomId: e.target.value })}
+                  className="mt-1 w-full"
+                >
                   {(roomsRaw || [])
                     .filter((x) => x.leaseState === 'VACANT' && !x.isFrozen && x.id !== exchangeModalRoom.id)
                     .map((v) => (
@@ -3256,7 +3292,7 @@ function PropertyContent() {
                         {v.communityName} · {v.doorNumber} · {v.roomNumber} (¥{v.pricingAmount}/月)
                       </option>
                     ))}
-                </select>
+                </MwSelect>
               </div>
               <div className="grid grid-cols-2 gap-2.5">
                 <div>
@@ -3406,12 +3442,17 @@ function PropertyContent() {
                 </div>
                 <div>
                   <label className="text-[12px] font-medium text-[#526077]">付款周期</label>
-                  <select value={renewForm.paymentMethodCode} onChange={(e) => setRenewForm({ ...renewForm, paymentMethodCode: e.target.value })} className="mt-1 h-[36px] w-full rounded-[8px] border border-[#dce4ec] px-2 text-[12px]">
+                  <MwSelect
+                    size="md"
+                    value={renewForm.paymentMethodCode}
+                    onChange={(e) => setRenewForm({ ...renewForm, paymentMethodCode: e.target.value })}
+                    className="mt-1 w-full"
+                  >
                     <option value="monthly">按月付</option>
                     <option value="quarterly">按季付</option>
                     <option value="half_yearly">半年付</option>
                     <option value="yearly">年付</option>
-                  </select>
+                  </MwSelect>
                 </div>
               </div>
               <div className="grid grid-cols-3 gap-2">
@@ -3479,10 +3520,15 @@ function PropertyContent() {
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="text-[12px] font-medium text-[#526077]">优惠类型</label>
-                  <select value={couponForm.couponType} onChange={(e) => setCouponForm({ ...couponForm, couponType: e.target.value as 'CASH' | 'FIRST_MONTH' })} className="mt-1 h-[36px] w-full rounded-[8px] border border-[#dce4ec] px-2 text-[12px]">
+                  <MwSelect
+                    size="md"
+                    value={couponForm.couponType}
+                    onChange={(e) => setCouponForm({ ...couponForm, couponType: e.target.value as 'CASH' | 'FIRST_MONTH' })}
+                    className="mt-1 w-full"
+                  >
                     <option value="CASH">现金券直抵账单</option>
                     <option value="FIRST_MONTH">首月特惠券</option>
-                  </select>
+                  </MwSelect>
                 </div>
                 <div>
                   <label className="text-[12px] font-medium text-[#526077]">面额 (元)</label>

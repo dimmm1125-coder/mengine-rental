@@ -6,6 +6,7 @@ import { CheckCircle2, ClipboardCheck, Plus, Receipt, ShieldCheck, Wrench } from
 import { AUTH_CODES } from '@mengine/contracts';
 import { AppShell } from '@/components/app-shell';
 import { useAuth } from '@/components/auth-provider';
+import { MwSelect } from '@/components/mw-select';
 import { apiRequest } from '@/lib/api';
 import {
   CREDIT_POST_LABELS,
@@ -395,29 +396,49 @@ export default function WorkOrdersPage() {
           <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#191b2e]/35 p-4">
             <form onSubmit={(e) => void handleCreate(e)} className="w-full max-w-md space-y-3.5 rounded-[20px] bg-white p-6 shadow-2xl">
               <h3 className="text-[16px] font-semibold text-[#191b2e]">新建维修 / 保洁工单</h3>
-              <select value={form.roomId || rooms?.[0]?.id || ''} onChange={(e) => setForm({ ...form, roomId: e.target.value })} className="h-[36px] w-full rounded border border-[#dce4ec] px-2.5 text-[12px]">
+              <MwSelect
+                size="md"
+                value={form.roomId || rooms?.[0]?.id || ''}
+                onChange={(e) => setForm({ ...form, roomId: e.target.value })}
+                className="w-full"
+              >
                 {rooms?.map((r) => (
                   <option key={r.id} value={r.id}>
                     {r.communityName} · {r.houseCode} · {r.roomNumber}
                   </option>
                 ))}
-              </select>
+              </MwSelect>
               <div className="grid grid-cols-3 gap-2">
-                <select value={form.kind} onChange={(e) => setForm({ ...form, kind: e.target.value as typeof form.kind })} className="h-[36px] rounded border border-[#dce4ec] px-2 text-[12px]">
+                <MwSelect
+                  size="md"
+                  value={form.kind}
+                  onChange={(e) => setForm({ ...form, kind: e.target.value as typeof form.kind })}
+                  className="w-full"
+                >
                   <option value="REPAIR">工程维修</option>
                   <option value="CLEANING">保洁</option>
                   <option value="PATROL">巡房</option>
-                </select>
-                <select value={form.source} onChange={(e) => setForm({ ...form, source: e.target.value as typeof form.source })} className="h-[36px] rounded border border-[#dce4ec] px-2 text-[12px]">
+                </MwSelect>
+                <MwSelect
+                  size="md"
+                  value={form.source}
+                  onChange={(e) => setForm({ ...form, source: e.target.value as typeof form.source })}
+                  className="w-full"
+                >
                   <option value="PC">PC后台</option>
                   <option value="APP">管家App</option>
                   <option value="WECHAT_TENANT">微信报修</option>
-                </select>
-                <select value={form.responsibility} onChange={(e) => setForm({ ...form, responsibility: e.target.value as typeof form.responsibility })} className="h-[36px] rounded border border-[#dce4ec] px-2 text-[12px]">
+                </MwSelect>
+                <MwSelect
+                  size="md"
+                  value={form.responsibility}
+                  onChange={(e) => setForm({ ...form, responsibility: e.target.value as typeof form.responsibility })}
+                  className="w-full"
+                >
                   <option value="COMPANY">公司承担</option>
                   <option value="TENANT">租客承担</option>
                   <option value="LANDLORD">房东承担</option>
-                </select>
+                </MwSelect>
               </div>
               <textarea required rows={3} value={form.description} onChange={(e) => setForm({ ...form, description: e.target.value })} className="w-full rounded border border-[#dce4ec] p-2.5 text-[13px]" />
               <div className="grid grid-cols-2 gap-3">
@@ -446,13 +467,18 @@ export default function WorkOrdersPage() {
           <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#191b2e]/35 p-4">
             <form onSubmit={(e) => void handleConfirmDispatch(e)} className="w-full max-w-sm space-y-3 rounded-[20px] bg-white p-6 shadow-2xl">
               <h3 className="text-[16px] font-semibold text-[#191b2e]">派单指派师傅 — {dispatchTarget.orderNo}</h3>
-              <select value={assigneeId || members?.[0]?.id || ''} onChange={(e) => setAssigneeId(e.target.value)} className="h-[36px] w-full rounded border border-[#dce4ec] px-2.5 text-[12px]">
+              <MwSelect
+                size="md"
+                value={assigneeId || members?.[0]?.id || ''}
+                onChange={(e) => setAssigneeId(e.target.value)}
+                className="w-full"
+              >
                 {members?.map((m) => (
                   <option key={m.id} value={m.id}>
                     {m.displayName} ({m.positionName})
                   </option>
                 ))}
-              </select>
+              </MwSelect>
               <div className="flex justify-end gap-2 pt-2">
                 <button type="button" onClick={() => setDispatchTarget(null)} className="mw-btn-secondary px-3.5 py-2 text-[12px]">取消</button>
                 <button type="submit" className="mw-btn-primary px-4 py-2 text-[12px]">确认派单</button>
@@ -468,12 +494,17 @@ export default function WorkOrdersPage() {
               <div className="grid grid-cols-3 gap-2">
                 <div>
                   <label className="text-[11px] text-[#526077]">责任承担方</label>
-                  <select value={completeForm.responsibility} onChange={(e) => setCompleteForm({ ...completeForm, responsibility: e.target.value as typeof completeForm.responsibility })} className="mt-1 h-[36px] w-full rounded border border-[#dce4ec] px-2 text-[12px]">
+                  <MwSelect
+                    size="md"
+                    value={completeForm.responsibility}
+                    onChange={(e) => setCompleteForm({ ...completeForm, responsibility: e.target.value as typeof completeForm.responsibility })}
+                    className="mt-1 w-full"
+                  >
                     <option value="TENANT">租客承担</option>
                     <option value="LANDLORD">房东承担</option>
                     <option value="COMPANY">公司承担</option>
                     <option value="THIRD_PARTY">物业/质保</option>
-                  </select>
+                  </MwSelect>
                 </div>
                 <div>
                   <label className="text-[11px] text-[#526077]">向租客收费</label>

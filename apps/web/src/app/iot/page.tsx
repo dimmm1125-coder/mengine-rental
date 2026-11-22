@@ -21,6 +21,7 @@ import {
 } from 'lucide-react';
 import { AppShell } from '@/components/app-shell';
 import { useAuth } from '@/components/auth-provider';
+import { MwSelect } from '@/components/mw-select';
 import { apiRequest } from '@/lib/api';
 import { IOT_DEVICE_TYPE_LABELS } from '@/lib/labels';
 
@@ -592,9 +593,14 @@ export default function IotPage() {
                 </button>
               </div>
               <form onSubmit={(e) => void handleCreateVendor(e)} className="flex gap-2 text-[12px]">
-                <select value={vendorForm.brandNo} onChange={(e) => setVendorForm({ ...vendorForm, brandNo: e.target.value })} className="h-[36px] rounded border border-[#dce4ec] px-2">
+                <MwSelect
+                  size="md"
+                  value={vendorForm.brandNo}
+                  onChange={(e) => setVendorForm({ ...vendorForm, brandNo: e.target.value })}
+                  className="min-w-[144px]"
+                >
                   {brands?.map((b) => <option key={b.brandNo} value={b.brandNo}>{b.brandNo} · {b.brandName}</option>)}
-                </select>
+                </MwSelect>
                 <input required value={vendorForm.accountAlias} onChange={(e) => setVendorForm({ ...vendorForm, accountAlias: e.target.value })} className="h-[36px] flex-1 rounded border border-[#dce4ec] px-2" />
                 <button type="submit" className="mw-btn-primary px-3 text-[12px]">新增绑定</button>
               </form>
@@ -618,12 +624,22 @@ export default function IotPage() {
           <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#191b2e]/35 p-4">
             <form onSubmit={(e) => void handleBindDevice(e)} className="w-full max-w-md space-y-3 rounded-[20px] bg-white p-6 shadow-2xl">
               <h3 className="text-[16px] font-semibold text-[#191b2e]">绑定新智能设备 ({IOT_DEVICE_TYPE_LABELS[deviceTypeTab]})</h3>
-              <select value={devForm.vendorAccountId || vendorAccounts?.[0]?.id || ''} onChange={(e) => setDevForm({ ...devForm, vendorAccountId: e.target.value })} className="h-[36px] w-full rounded border border-[#dce4ec] px-2 text-[12px]">
+              <MwSelect
+                size="md"
+                value={devForm.vendorAccountId || vendorAccounts?.[0]?.id || ''}
+                onChange={(e) => setDevForm({ ...devForm, vendorAccountId: e.target.value })}
+                className="w-full"
+              >
                 {vendorAccounts?.map((v) => <option key={v.id} value={v.id}>{v.brandName} · {v.accountAlias}</option>)}
-              </select>
-              <select value={devForm.roomId || rooms?.[0]?.id || ''} onChange={(e) => setDevForm({ ...devForm, roomId: e.target.value })} className="h-[36px] w-full rounded border border-[#dce4ec] px-2 text-[12px]">
+              </MwSelect>
+              <MwSelect
+                size="md"
+                value={devForm.roomId || rooms?.[0]?.id || ''}
+                onChange={(e) => setDevForm({ ...devForm, roomId: e.target.value })}
+                className="w-full"
+              >
                 {rooms?.map((r) => <option key={r.id} value={r.id}>{r.houseCode} · {r.roomNumber}</option>)}
-              </select>
+              </MwSelect>
               <input required placeholder="设备序列号 (SN)" value={devForm.deviceSerialNo} onChange={(e) => setDevForm({ ...devForm, deviceSerialNo: e.target.value })} className="h-[36px] w-full rounded border border-[#dce4ec] px-2.5 font-mono text-[12px]" />
               <input placeholder="设备名称" value={devForm.deviceName} onChange={(e) => setDevForm({ ...devForm, deviceName: e.target.value })} className="h-[36px] w-full rounded border border-[#dce4ec] px-2.5 text-[12px]" />
               <div className="flex justify-end gap-2 pt-2">
@@ -653,13 +669,18 @@ export default function IotPage() {
               <div className="flex flex-wrap items-center gap-3 rounded-[12px] border border-[#dce4ec] bg-[#f8fbff] p-3.5 text-[12px]">
                 <label className="flex items-center gap-2">
                   <span>巡检模拟时段 (0–23点)</span>
-                  <select value={enforceHour} onChange={(e) => setEnforceHour(e.target.value)} className="h-[34px] rounded border border-[#dce4ec] bg-white px-2 font-mono">
+                  <MwSelect
+                    size="sm"
+                    value={enforceHour}
+                    onChange={(e) => setEnforceHour(e.target.value)}
+                    className="min-w-[180px]"
+                  >
                     {[9, 10, 14, 16, 18, 22, 2].map((h) => (
                       <option key={h} value={String(h)}>
                         {h}:00 {h >= 18 || h < 9 ? '(夜间保电时段)' : '(日间可执行时段)'}
                       </option>
                     ))}
-                  </select>
+                  </MwSelect>
                 </label>
                 <label className="inline-flex items-center gap-1.5 font-medium text-[#191b2e]">
                   <input type="checkbox" checked={enforceDryRun} onChange={(e) => setEnforceDryRun(e.target.checked)} />

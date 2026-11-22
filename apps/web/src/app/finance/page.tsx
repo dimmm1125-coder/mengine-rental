@@ -7,6 +7,7 @@ import { Banknote, CheckCircle2, Edit3, FilePlus2, Layers, Plus, RotateCcw, Sear
 import { AUTH_CODES } from '@mengine/contracts';
 import { AppShell } from '@/components/app-shell';
 import { useAuth } from '@/components/auth-provider';
+import { MwSelect } from '@/components/mw-select';
 import { apiRequest } from '@/lib/api';
 import {
   BILL_STATUS_BADGES,
@@ -1048,15 +1049,17 @@ function FinanceContent() {
                 <span className="rounded-full border border-[#f3c9cb] bg-[#fff6f5] px-2.5 py-0.5 text-[#a43e42]">8-15天: {arrearsData?.summary.overdueBuckets.d8_15 ?? 0}</span>
                 <span className="rounded-full border border-[#f3c9cb] bg-[#fff6f5] px-2.5 py-0.5 text-[#a43e42]">15天以上: {arrearsData?.summary.overdueBuckets.d15plus ?? 0}</span>
               </div>
-              <select
+              <MwSelect
+                aria-label="欠款人身份筛选"
+                size="sm"
                 value={arrearsCounterparty}
                 onChange={(e) => setArrearsCounterparty(e.target.value)}
-                className="h-[34px] rounded-[8px] border border-[#dce4ec] bg-white px-2.5 text-[12px]"
+                className="min-w-[144px]"
               >
                 <option value="">全部欠款人身份</option>
                 <option value="TENANT">仅租客欠款</option>
                 <option value="LANDLORD">仅房东欠款</option>
-              </select>
+              </MwSelect>
             </div>
 
             <div className="mw-card overflow-x-auto">
@@ -1465,11 +1468,16 @@ function FinanceContent() {
               </div>
               <div>
                 <label className="text-[12px] font-medium text-[#526077]">收支方式</label>
-                <select value={settleMethod} onChange={(e) => setSettleMethod(e.target.value)} className="mt-1 h-[38px] w-full rounded-[8px] border border-[#dce4ec] px-3 text-[13px]">
+                <MwSelect
+                  size="md"
+                  value={settleMethod}
+                  onChange={(e) => setSettleMethod(e.target.value)}
+                  className="mt-1 w-full"
+                >
                   <option value="wechat_pay">微信线上支付</option>
                   <option value="alipay">支付宝</option>
                   <option value="bank_transfer">银行转账</option>
-                </select>
+                </MwSelect>
               </div>
               <div>
                 <label className="text-[12px] font-medium text-[#526077]">付款回单 / 凭证图片 URL（开启收款凭证策略时必填）</label>
@@ -1500,28 +1508,30 @@ function FinanceContent() {
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="text-[12px] font-medium text-[#526077]">收付方向</label>
-                  <select
+                  <MwSelect
+                    size="md"
                     value={billCreateForm.tradeDirection}
                     onChange={(e) => setBillCreateForm({ ...billCreateForm, tradeDirection: e.target.value as 'RECEIVABLE' | 'PAYABLE' })}
-                    className="mt-1 h-[38px] w-full rounded-[8px] border border-[#dce4ec] px-2.5 text-[13px]"
+                    className="mt-1 w-full"
                   >
                     <option value="RECEIVABLE">应收账单</option>
                     <option value="PAYABLE">应付账单</option>
-                  </select>
+                  </MwSelect>
                 </div>
                 <div>
                   <label className="text-[12px] font-medium text-[#526077]">费用科目</label>
-                  <select
+                  <MwSelect
+                    size="md"
                     value={billCreateForm.feeSubjectId || feeSubjects?.[0]?.id || ''}
                     onChange={(e) => setBillCreateForm({ ...billCreateForm, feeSubjectId: e.target.value })}
-                    className="mt-1 h-[38px] w-full rounded-[8px] border border-[#dce4ec] px-2.5 text-[13px]"
+                    className="mt-1 w-full"
                   >
                     {feeSubjects?.map((s) => (
                       <option key={s.id} value={s.id}>
                         [{s.groupCode}] {s.subjectName}
                       </option>
                     ))}
-                  </select>
+                  </MwSelect>
                 </div>
               </div>
               <div>
@@ -1709,17 +1719,18 @@ function FinanceContent() {
               <h3 className="text-[16px] font-semibold text-[#191b2e]">新增企业支付商户钱包</h3>
               <div>
                 <label className="text-[12px] text-[#526077]">归属签约主体</label>
-                <select
+                <MwSelect
+                  size="md"
                   value={walletForm.legalSubjectId || legalSubjects?.[0]?.id || ''}
                   onChange={(e) => setWalletForm({ ...walletForm, legalSubjectId: e.target.value })}
-                  className="mt-1 h-[38px] w-full rounded-[8px] border border-[#dce4ec] px-2.5 text-[13px]"
+                  className="mt-1 w-full"
                 >
                   {legalSubjects?.map((s) => (
                     <option key={s.id} value={s.id}>
                       {s.subjectName}
                     </option>
                   ))}
-                </select>
+                </MwSelect>
               </div>
               <div>
                 <label className="text-[12px] text-[#526077]">商户钱包名称</label>

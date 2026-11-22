@@ -7,6 +7,7 @@ import { Building2, Edit3, MessageSquare, Plus, RotateCcw, Save, Send, ShieldAle
 import { AUTH_CODES, type VisibleRangePolicyDto } from '@mengine/contracts';
 import { AppShell } from '@/components/app-shell';
 import { useAuth } from '@/components/auth-provider';
+import { MwSelect } from '@/components/mw-select';
 import { apiRequest } from '@/lib/api';
 import {
   DATA_RANGE_LABELS,
@@ -946,28 +947,32 @@ function SettingsContent() {
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="flex flex-wrap items-center gap-3">
                 <label className="text-[13px] font-medium text-[#4f5368]">选择职位：</label>
-                <select
+                <MwSelect
+                  aria-label="选择职位角色"
+                  size="md"
                   value={activePosId}
                   onChange={(e) => setSelectedPosId(e.target.value)}
-                  className="h-[36px] rounded-[8px] border border-[#dce4ec] bg-white px-3 text-[13px]"
+                  className="min-w-[260px]"
                 >
                   {positions?.map((p) => (
                     <option key={p.id} value={p.id}>
                       {p.roleName} ({p.roleCode} · {DATA_RANGE_LABELS[p.dataRange] || p.dataRange})
                     </option>
                   ))}
-                </select>
-                <select
+                </MwSelect>
+                <MwSelect
+                  aria-label="职位数据域"
+                  size="md"
                   value={editedDataRange}
                   onChange={(e) => setEditedDataRange(e.target.value as typeof editedDataRange)}
-                  className="h-[36px] rounded-[8px] border border-[#dce4ec] bg-white px-3 text-[13px]"
+                  className="min-w-[176px]"
                 >
                   {Object.entries(DATA_RANGE_LABELS).map(([k, lbl]) => (
                     <option key={k} value={k}>
                       数据域：{lbl}
                     </option>
                   ))}
-                </select>
+                </MwSelect>
               </div>
               <div className="flex flex-wrap items-center gap-2">
                 <button
@@ -1073,25 +1078,29 @@ function SettingsContent() {
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <h3 className="text-[15px] font-semibold text-[#191b2e]">生效规则解析链 (单间 &gt; 小区 &gt; 门店 &gt; 公司)</h3>
                 <div className="flex gap-2">
-                  <select
+                  <MwSelect
+                    aria-label="规则域筛选"
+                    size="sm"
                     value={ruleDomain}
                     onChange={(e) => setRuleDomain(e.target.value as typeof ruleDomain)}
-                    className="h-[32px] rounded-[8px] border border-[#dce4ec] px-2 text-[12px]"
+                    className="min-w-[144px]"
                   >
                     {(['RENTAL_DEFAULT', 'AUDIT_GATE', 'FINANCE_POLICY'] as const).map((d) => (
                       <option key={d} value={d}>
                         {RULE_DOMAIN_LABELS[d]}
                       </option>
                     ))}
-                  </select>
-                  <select
+                  </MwSelect>
+                  <MwSelect
+                    aria-label="生效层级"
+                    size="sm"
                     value={ruleScopeType}
                     onChange={(e) => setRuleScopeType(e.target.value as 'COMPANY' | 'STORE')}
-                    className="h-[32px] rounded-[8px] border border-[#dce4ec] px-2 text-[12px]"
+                    className="min-w-[144px]"
                   >
                     <option value="COMPANY">仅公司基准层</option>
                     <option value="STORE">当前门店生效值</option>
-                  </select>
+                  </MwSelect>
                 </div>
               </div>
 
@@ -1177,17 +1186,19 @@ function SettingsContent() {
         {tab === 'dict' && (
           <div className="mw-card space-y-4 p-5">
             <form onSubmit={(e) => void handleAddCustomDict(e)} className="flex flex-wrap gap-2">
-              <select
+              <MwSelect
+                aria-label="选择字典分类"
+                size="md"
                 value={selectedDictCode}
                 onChange={(e) => setSelectedDictCode(e.target.value)}
-                className="h-[38px] rounded-[8px] border border-[#dce4ec] bg-white px-2.5 font-mono text-[12px]"
+                className="min-w-[180px]"
               >
                 {allDictCodes.map((code) => (
                   <option key={code} value={code}>
                     {code}
                   </option>
                 ))}
-              </select>
+              </MwSelect>
               <input
                 placeholder="词条编码 key (可选)"
                 value={newDictKey}
@@ -1333,11 +1344,16 @@ function SettingsContent() {
               </div>
               <form onSubmit={(e) => void handleAddCaChannel(e)} className="mt-4 space-y-2.5 rounded-[10px] border border-[#dce4ec] p-3.5 text-[12px]">
                 <div className="font-semibold text-[#191b2e]">新增 CA 电子签章通道</div>
-                <select value={caForm.providerCode} onChange={(e) => setCaForm({ ...caForm, providerCode: e.target.value as typeof caForm.providerCode })} className="h-[36px] w-full rounded border border-[#dce4ec] px-2.5">
+                <MwSelect
+                  size="md"
+                  value={caForm.providerCode}
+                  onChange={(e) => setCaForm({ ...caForm, providerCode: e.target.value as typeof caForm.providerCode })}
+                  className="w-full"
+                >
                   <option value="HUIQIANYUE">慧签约 (HUIQIANYUE)</option>
                   <option value="BESTSIGN">上上签 (BESTSIGN)</option>
                   <option value="INTERNAL_SEAL">内部电子签章</option>
-                </select>
+                </MwSelect>
                 <input placeholder="通道企业 AccountId" value={caForm.externalAccountId} onChange={(e) => setCaForm({ ...caForm, externalAccountId: e.target.value })} className="h-[36px] w-full rounded border border-[#dce4ec] px-2.5" />
                 <button type="submit" className="mw-btn-primary px-3.5 py-1.5 text-[12px]">新增绑定通道</button>
               </form>
@@ -1489,10 +1505,11 @@ function SettingsContent() {
               <h3 className="text-[16px] font-semibold text-[#191b2e]">离职资产原子交接 — {resignTarget.displayName}</h3>
               <div>
                 <label className="text-[12px] font-medium text-[#526077]">选择接任员工</label>
-                <select
+                <MwSelect
+                  size="md"
                   value={successorId || members?.find((m) => m.id !== resignTarget.id)?.id || ''}
                   onChange={(e) => setSuccessorId(e.target.value)}
-                  className="mt-1 h-[38px] w-full rounded-[8px] border border-[#dce4ec] px-3 text-[13px]"
+                  className="mt-1 w-full"
                 >
                   {members
                     ?.filter((m) => m.id !== resignTarget.id && m.employmentStatus === 'ACTIVE')
@@ -1501,7 +1518,7 @@ function SettingsContent() {
                         {m.displayName} ({m.storeName})
                       </option>
                     ))}
-                </select>
+                </MwSelect>
               </div>
               <div className="flex justify-end gap-2">
                 <button type="button" onClick={() => setResignTarget(null)} className="mw-btn-secondary px-3.5 py-2 text-[13px]">
@@ -1537,23 +1554,33 @@ function SettingsContent() {
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="text-[12px] text-[#526077]">归属门店</label>
-                  <select value={onboardForm.storeId || stores?.[0]?.id || ''} onChange={(e) => setOnboardForm({ ...onboardForm, storeId: e.target.value })} className="mt-1 h-[38px] w-full rounded-[8px] border border-[#dce4ec] px-2.5 text-[13px]">
+                  <MwSelect
+                    size="md"
+                    value={onboardForm.storeId || stores?.[0]?.id || ''}
+                    onChange={(e) => setOnboardForm({ ...onboardForm, storeId: e.target.value })}
+                    className="mt-1 w-full"
+                  >
                     {stores?.map((s) => (
                       <option key={s.id} value={s.id}>
                         {s.storeName}
                       </option>
                     ))}
-                  </select>
+                  </MwSelect>
                 </div>
                 <div>
                   <label className="text-[12px] text-[#526077]">职位角色</label>
-                  <select value={onboardForm.positionId || positions?.[0]?.id || ''} onChange={(e) => setOnboardForm({ ...onboardForm, positionId: e.target.value })} className="mt-1 h-[38px] w-full rounded-[8px] border border-[#dce4ec] px-2.5 text-[13px]">
+                  <MwSelect
+                    size="md"
+                    value={onboardForm.positionId || positions?.[0]?.id || ''}
+                    onChange={(e) => setOnboardForm({ ...onboardForm, positionId: e.target.value })}
+                    className="mt-1 w-full"
+                  >
                     {positions?.map((p) => (
                       <option key={p.id} value={p.id}>
                         {p.roleName}
                       </option>
                     ))}
-                  </select>
+                  </MwSelect>
                 </div>
               </div>
               <div className="flex justify-end gap-2 pt-2">
@@ -1575,11 +1602,16 @@ function SettingsContent() {
               <h3 className="text-[16px] font-semibold text-[#191b2e]">新建门店组织节点</h3>
               <div>
                 <label className="text-[12px] text-[#526077]">归属运营城市</label>
-                <select value={storeForm.cityId || cities?.[0]?.id || ''} onChange={(e) => setStoreForm({ ...storeForm, cityId: e.target.value })} className="mt-1 h-[36px] w-full rounded-[8px] border border-[#dce4ec] px-2.5 text-[13px]">
+                <MwSelect
+                  size="md"
+                  value={storeForm.cityId || cities?.[0]?.id || ''}
+                  onChange={(e) => setStoreForm({ ...storeForm, cityId: e.target.value })}
+                  className="mt-1 w-full"
+                >
                   {cities?.map((c) => (
                     <option key={c.id} value={c.id}>{c.cityName} ({c.cityCode})</option>
                   ))}
-                </select>
+                </MwSelect>
               </div>
               <div className="grid grid-cols-2 gap-3">
                 <div>
@@ -1610,11 +1642,16 @@ function SettingsContent() {
               <h3 className="text-[16px] font-semibold text-[#191b2e]">新建门店作业分组</h3>
               <div>
                 <label className="text-[12px] text-[#526077]">归属门店</label>
-                <select value={groupForm.storeId || stores?.[0]?.id || ''} onChange={(e) => setGroupForm({ ...groupForm, storeId: e.target.value })} className="mt-1 h-[36px] w-full rounded-[8px] border border-[#dce4ec] px-2.5 text-[13px]">
+                <MwSelect
+                  size="md"
+                  value={groupForm.storeId || stores?.[0]?.id || ''}
+                  onChange={(e) => setGroupForm({ ...groupForm, storeId: e.target.value })}
+                  className="mt-1 w-full"
+                >
                   {stores?.map((s) => (
                     <option key={s.id} value={s.id}>{s.storeName}</option>
                   ))}
-                </select>
+                </MwSelect>
               </div>
               <div>
                 <label className="text-[12px] text-[#526077]">分组名称</label>
@@ -1636,11 +1673,16 @@ function SettingsContent() {
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="text-[12px] text-[#526077]">所在城市</label>
-                  <select value={communityForm.cityId || cities?.[0]?.id || ''} onChange={(e) => setCommunityForm({ ...communityForm, cityId: e.target.value })} className="mt-1 h-[36px] w-full rounded-[8px] border border-[#dce4ec] px-2.5 text-[13px]">
+                  <MwSelect
+                    size="md"
+                    value={communityForm.cityId || cities?.[0]?.id || ''}
+                    onChange={(e) => setCommunityForm({ ...communityForm, cityId: e.target.value })}
+                    className="mt-1 w-full"
+                  >
                     {cities?.map((c) => (
                       <option key={c.id} value={c.id}>{c.cityName}</option>
                     ))}
-                  </select>
+                  </MwSelect>
                 </div>
                 <div>
                   <label className="text-[12px] text-[#526077]">行政区/商圈</label>
@@ -1671,38 +1713,58 @@ function SettingsContent() {
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="text-[12px] text-[#526077]">调整门店</label>
-                  <select value={memberAssignForm.storeId} onChange={(e) => setMemberAssignForm({ ...memberAssignForm, storeId: e.target.value, groupId: '' })} className="mt-1 h-[36px] w-full rounded-[8px] border border-[#dce4ec] px-2.5 text-[13px]">
+                  <MwSelect
+                    size="md"
+                    value={memberAssignForm.storeId}
+                    onChange={(e) => setMemberAssignForm({ ...memberAssignForm, storeId: e.target.value, groupId: '' })}
+                    className="mt-1 w-full"
+                  >
                     {stores?.map((s) => (
                       <option key={s.id} value={s.id}>{s.storeName}</option>
                     ))}
-                  </select>
+                  </MwSelect>
                 </div>
                 <div>
                   <label className="text-[12px] text-[#526077]">作业分组</label>
-                  <select value={memberAssignForm.groupId} onChange={(e) => setMemberAssignForm({ ...memberAssignForm, groupId: e.target.value })} className="mt-1 h-[36px] w-full rounded-[8px] border border-[#dce4ec] px-2.5 text-[13px]">
+                  <MwSelect
+                    size="md"
+                    value={memberAssignForm.groupId}
+                    onChange={(e) => setMemberAssignForm({ ...memberAssignForm, groupId: e.target.value })}
+                    className="mt-1 w-full"
+                  >
                     <option value="">暂不归属分组</option>
                     {groups?.filter((g) => g.storeId === memberAssignForm.storeId).map((g) => (
                       <option key={g.id} value={g.id}>{g.groupName}</option>
                     ))}
-                  </select>
+                  </MwSelect>
                 </div>
               </div>
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="text-[12px] text-[#526077]">职位角色</label>
-                  <select value={memberAssignForm.positionId} onChange={(e) => setMemberAssignForm({ ...memberAssignForm, positionId: e.target.value })} className="mt-1 h-[36px] w-full rounded-[8px] border border-[#dce4ec] px-2.5 text-[13px]">
+                  <MwSelect
+                    size="md"
+                    value={memberAssignForm.positionId}
+                    onChange={(e) => setMemberAssignForm({ ...memberAssignForm, positionId: e.target.value })}
+                    className="mt-1 w-full"
+                  >
                     {positions?.map((p) => (
                       <option key={p.id} value={p.id}>{p.roleName}</option>
                     ))}
-                  </select>
+                  </MwSelect>
                 </div>
                 <div>
                   <label className="text-[12px] text-[#526077]">在职状态</label>
-                  <select value={memberAssignForm.employmentStatus} onChange={(e) => setMemberAssignForm({ ...memberAssignForm, employmentStatus: e.target.value as typeof memberAssignForm.employmentStatus })} className="mt-1 h-[36px] w-full rounded-[8px] border border-[#dce4ec] px-2.5 text-[13px]">
+                  <MwSelect
+                    size="md"
+                    value={memberAssignForm.employmentStatus}
+                    onChange={(e) => setMemberAssignForm({ ...memberAssignForm, employmentStatus: e.target.value as typeof memberAssignForm.employmentStatus })}
+                    className="mt-1 w-full"
+                  >
                     <option value="ACTIVE">在职 (ACTIVE)</option>
                     <option value="PROBATION">试用期 (PROBATION)</option>
                     <option value="TRANSFERRED">调任中 (TRANSFERRED)</option>
-                  </select>
+                  </MwSelect>
                 </div>
               </div>
               <div className="flex justify-end gap-2 pt-2">
@@ -1728,11 +1790,16 @@ function SettingsContent() {
               </div>
               <div>
                 <label className="text-[12px] text-[#526077]">默认数据范围</label>
-                <select value={newPosForm.dataRange} onChange={(e) => setNewPosForm({ ...newPosForm, dataRange: e.target.value as typeof newPosForm.dataRange })} className="mt-1 h-[36px] w-full rounded-[8px] border border-[#dce4ec] px-2.5 text-[13px]">
+                <MwSelect
+                  size="md"
+                  value={newPosForm.dataRange}
+                  onChange={(e) => setNewPosForm({ ...newPosForm, dataRange: e.target.value as typeof newPosForm.dataRange })}
+                  className="mt-1 w-full"
+                >
                   {Object.entries(DATA_RANGE_LABELS).map(([k, lbl]) => (
                     <option key={k} value={k}>{lbl}</option>
                   ))}
-                </select>
+                </MwSelect>
               </div>
               <div className="flex justify-end gap-2 pt-2">
                 <button type="button" onClick={() => setCreatePosOpen(false)} className="mw-btn-secondary px-3.5 py-2 text-[13px]">取消</button>
@@ -1767,11 +1834,16 @@ function SettingsContent() {
               </div>
               <div>
                 <label className="text-[12px] text-[#526077]">触发方式</label>
-                <select value={smsEditTarget.triggerMode} onChange={(e) => setSmsEditTarget({ ...smsEditTarget, triggerMode: e.target.value as SmsTemplateItem['triggerMode'] })} className="mt-1 h-[36px] w-full rounded-[8px] border border-[#dce4ec] px-2.5 text-[13px]">
+                <MwSelect
+                  size="md"
+                  value={smsEditTarget.triggerMode}
+                  onChange={(e) => setSmsEditTarget({ ...smsEditTarget, triggerMode: e.target.value as SmsTemplateItem['triggerMode'] })}
+                  className="mt-1 w-full"
+                >
                   <option value="AUTO_EVENT">事件自动触发</option>
                   <option value="MANUAL_BATCH">手工批量群发</option>
                   <option value="SCHEDULED">定时巡检发送</option>
-                </select>
+                </MwSelect>
               </div>
               <div>
                 <label className="text-[12px] text-[#526077]">短信正文内容（支持 {`{{companyName}} / {{tenantName}} / {{amount}}`} 变量）</label>

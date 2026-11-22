@@ -186,6 +186,36 @@ body {
   animation: mwToastIn 160ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
 }
 
+/* MengineWork Custom Form Select & Checkbox Accent */
+input[type="checkbox"],
+input[type="radio"] {
+  accent-color: var(--mw-primary);
+}
+
+.mw-select-trigger {
+  background: rgba(255, 255, 255, 0.94);
+  border: 1px solid var(--mw-border);
+  box-shadow: 0 1px 0 rgba(255, 255, 255, 0.9) inset, 0 1px 2px rgba(25, 27, 46, 0.03);
+  transition: border-color 150ms ease, background-color 150ms ease, box-shadow 150ms ease;
+}
+.mw-select-trigger:hover:not(:disabled) {
+  background: #ffffff;
+  border-color: #b6cbe8;
+}
+.mw-select-trigger:focus-visible,
+.mw-select-trigger-open {
+  outline: none;
+  background: #ffffff;
+  border-color: var(--mw-primary);
+  box-shadow: 0 0 0 3px rgba(36, 92, 229, 0.14);
+}
+
+.mw-select-option-active {
+  background: #e4eeff;
+  color: #185bb1;
+  font-weight: 600;
+}
+
 /* Layer 2: Elevated Content Cards */
 .mw-card {
   background: rgba(255, 255, 255, 0.96);
