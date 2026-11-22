@@ -1,0 +1,109 @@
+import path from 'node:path';
+import dotenv from 'dotenv';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import {
+  createRuntimePrismaClient,
+  listUserCompaniesViaRlsHelper,
+  runInTenantTx,
+} from '../src/client';
+import { DEMO_IDS } from '../scripts/seed-demo';
+
+dotenv.config({ path: path.resolve(__dirname, '../../../.env') });
+
+describe('PostgreSQL 16+ FORCE ROW LEVEL SECURITY Isolation Proof (mengine_app NOBYPASSRLS)', () => {
+  const runtimePrisma = createRuntimePrismaClient(process.env.DATABASE_URL);
+
+  beforeAll(async () => {
+    await runtimePrisma.$connect();
+  });
+
+  afterAll(async () => {
+    await runtimePrisma.$disconnect();
+  });
+
+  it('denies all tenant rows when app.current_company_id is unset', async () => {
+    const rooms = await runtimePrisma.room.findMany();
+    const contracts = await runtimePrisma.contractTreaty.findMany();
+    const bills = await runtimePrisma.financeBill.findMany();
+    expect(rooms).toEqual([]);
+    expect(contracts).toEqual([]);
+    expect(bills).toEqual([]);
+  });
+
+  it('isolates Demo Alpha from Demo Beta strictly inside transaction-local RLS context', async () => {
+    const alphaRooms = await runInTenantTx(runtimePrisma, DEMO_IDS.companyAlpha, async (tx) => {
+      return tx.room.findMany();
+    });
+    expect(alphaRooms.length).toBeGreaterThanOrEqual(8);
+    expect(alphaRooms.every((r) => r.companyId === DEMO_IDS.companyAlpha)).toBe(true);
+
+    // Querying Demo Beta's room UUID inside Demo Alpha's transaction MUST return null
+    const crossRead = await runInTenantTx(runtimePrisma, DEMO_IDS.companyAlpha, async (tx) => {
+      return tx.room.findUnique({ where: { id: DEMO_IDS.roomBetaWhole1 } });
+    });
+    expect(crossRead).toBeNull();
+
+    // Global SECURITY DEFINER login helper enumerates both active memberships for multi-company admin
+    const companies = await listUserCompaniesViaRlsHelper(runtimePrisma, DEMO_IDS.userAdmin);
+    const ids = companies.map((c) => c.company_id);
+    expect(ids).toContain(DEMO_IDS.companyAlpha);
+    expect(ids).toContain(DEMO_IDS.companyBeta);
+  });
+
+  it('blocks UPDATE/DELETE on financial_audit_logs for mengine_app', async () => {
+    const created = await runInTenantTx(runtimePrisma, DEMO_IDS.companyAlpha, async (tx) => {
+      return tx.financialAuditLog.create({
+        data: {
+          companyId: DEMO_IDS.companyAlpha,
+          entityType: 'FinanceBill',
+          entityId: DEMO_IDS.billAlphaPending,
+          actionCode: 'RLS_IMMUTABILITY_CHECK',
+          afterState: { ok: true },
+        },
+      });
+    });
+
+    await expect(
+      runInTenantTx(runtimePrisma, DEMO_IDS.companyAlpha, async (tx) => {
+        return tx.financialAuditLog.update({
+          where: { id: created.id },
+          data: { actionCode: 'TAMPERED' },
+        });
+      }),
+    ).rejects.toThrow();
+
+    await expect(
+      runInTenantTx(runtimePrisma, DEMO_IDS.companyAlpha, async (tx) => {
+        return tx.financialAuditLog.delete({
+          where: { id: created.id },
+        });
+      }),
+    ).rejects.toThrow();
+  });
+
+  it('rejects entrust_payout_orders violating 4-stage net conservation CHECK constraint', async () => {
+    await expect(
+      runInTenantTx(runtimePrisma, DEMO_IDS.companyAlpha, async (tx) => {
+        return tx.entrustPayoutOrder.create({
+          data: {
+            companyId: DEMO_IDS.companyAlpha,
+            financeFlowId: DEMO_IDS.flowAlphaPayable,
+            walletId: DEMO_IDS.walletAlpha,
+            storeId: DEMO_IDS.storePudong,
+            orderNo: `DF-BAD-${Date.now()}`,
+            publicTag: 'PRIVATE_PERSON',
+            shouldAmount: '1000.00',
+            platformFee: '50.00',
+            channelFee: '10.00',
+            // Wrong finalNetAmount (999 != 940) -> DB CHECK constraint must reject
+            finalNetAmount: '999.00',
+            payeeName: '测试约束',
+            bankAccountEncrypted: 'v1:00',
+            bankAccountMasked: '**** 0000',
+            bankName: '示例银行',
+          },
+        });
+      }),
+    ).rejects.toThrow(/chk_entrust_payout_4stage_conservation|check constraint/i);
+  });
+});

@@ -226,10 +226,11 @@ BEGIN
   -- 3.4 Default Company-Wide Business Rules (Inheritance Root Layer)
   INSERT INTO "business_rule_configs" ("company_id", "scope_type", "scope_id", "rule_domain", "business_type", "rule_key", "rule_payload")
   VALUES
-    (p_company_id, 'COMPANY', p_company_id, 'RENTAL_DEFAULT', 'WHOLE', 'rental_defaults', '{"tenantsAdvanceDays": 15, "landlordAdvanceDays": 7, "defaultDepositMonths": 1, "alignLandlordExpireDate": false, "burnHouseWarnDays": 30}'::jsonb),
-    (p_company_id, 'COMPANY', p_company_id, 'RENTAL_DEFAULT', 'JOINT', 'rental_defaults', '{"tenantsAdvanceDays": 15, "landlordAdvanceDays": 7, "defaultDepositMonths": 1, "alignLandlordExpireDate": true, "burnHouseWarnDays": 21}'::jsonb),
-    (p_company_id, 'COMPANY', p_company_id, 'AUDIT_GATE',     NULL,    'contract_gates',  '{"tenantsBefore": false, "tenantsAfter": true, "housingBefore": false, "housingAfter": true, "reserveTakeRoomApprove": false}'::jsonb),
-    (p_company_id, 'COMPANY', p_company_id, 'FINANCE_POLICY', NULL,    'finance_controls','{"reviewRequired": true, "auditRequired": true, "cashierRequired": true, "finalAuditRequired": true, "forbidModifyReceivable": true, "forbidDirectDeleteFlow": true, "requireReceiptImage": true}'::jsonb)
+    (p_company_id, 'COMPANY', p_company_id, 'RENTAL_DEFAULT', 'CENTRALIZED', 'rental_defaults:CENTRALIZED', '{"tenantsAdvanceDays": 15, "landlordAdvanceDays": 7, "defaultDepositMonths": 1, "alignLandlordExpireDate": false, "burnHouseWarnDays": 30}'::jsonb),
+    (p_company_id, 'COMPANY', p_company_id, 'RENTAL_DEFAULT', 'WHOLE',       'rental_defaults:WHOLE',       '{"tenantsAdvanceDays": 15, "landlordAdvanceDays": 7, "defaultDepositMonths": 1, "alignLandlordExpireDate": false, "burnHouseWarnDays": 30}'::jsonb),
+    (p_company_id, 'COMPANY', p_company_id, 'RENTAL_DEFAULT', 'JOINT',       'rental_defaults:JOINT',       '{"tenantsAdvanceDays": 15, "landlordAdvanceDays": 7, "defaultDepositMonths": 1, "alignLandlordExpireDate": true, "burnHouseWarnDays": 21}'::jsonb),
+    (p_company_id, 'COMPANY', p_company_id, 'AUDIT_GATE',     NULL,          'contract_gates',  '{"tenantsBefore": false, "tenantsAfter": true, "housingBefore": false, "housingAfter": true, "reserveTakeRoomApprove": false}'::jsonb),
+    (p_company_id, 'COMPANY', p_company_id, 'FINANCE_POLICY', NULL,          'finance_controls','{"reviewRequired": true, "auditRequired": true, "cashierRequired": true, "finalAuditRequired": true, "forbidModifyReceivable": true, "forbidDirectDeleteFlow": true, "requireReceiptImage": true}'::jsonb)
   ON CONFLICT ("company_id", "scope_type", "scope_id", "rule_domain", "rule_key") DO NOTHING;
 
   -- 3.5 Default SuperAdmin Position + Full 16-Flag Visibility Policy

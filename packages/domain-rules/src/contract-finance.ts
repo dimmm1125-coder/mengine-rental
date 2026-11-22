@@ -1,0 +1,158 @@
+import Decimal from 'decimal.js';
+import { toMoneyStr } from './money';
+
+export interface RentStagePreview {
+  payCount: number;
+  startDate: string;
+  endDate: string;
+  dueDate: string;
+  freeRentDays: number;
+  stageAmount: string;
+}
+
+function formatIsoDate(d: Date): string {
+  return d.toISOString().slice(0, 10);
+}
+
+function addMonthsUtc(date: Date, months: number): Date {
+  const res = new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth() + months, date.getUTCDate()));
+  return res;
+}
+
+function addDaysUtc(date: Date, days: number): Date {
+  return new Date(date.getTime() + days * 86_400_000);
+}
+
+/**
+ * Generates installment payment stages for contracts when custom rentStages are not provided.
+ */
+export function generateContractRentStages(input: {
+  contractStart: string;
+  contractEnd: string;
+  rentPrice: string;
+  paymentMethodCode: string;
+  freeRentDays?: number;
+}): RentStagePreview[] {
+  const start = new Date(`${input.contractStart}T00:00:00Z`);
+  const end = new Date(`${input.contractEnd}T00:00:00Z`);
+  if (end < start) {
+    throw new Error('contractEnd must be >= contractStart');
+  }
+
+  const periodMonths =
+    input.paymentMethodCode === 'quarterly'
+      ? 3
+      : input.paymentMethodCode === 'half_yearly'
+        ? 6
+        : input.paymentMethodCode === 'yearly'
+          ? 12
+          : 1;
+
+  const monthlyRent = new Decimal(input.rentPrice);
+  const stages: RentStagePreview[] = [];
+  let cursor = start;
+  let payCount = 1;
+  let remainingFreeDays = input.freeRentDays ?? 0;
+
+  while (cursor <= end && payCount <= 120) {
+    const nextCursor = addMonthsUtc(cursor, periodMonths);
+    const stageEnd = addDaysUtc(nextCursor, -1);
+    const actualEnd = stageEnd > end ? end : stageEnd;
+
+    const totalStageDays = Math.max(1, Math.round((actualEnd.getTime() - cursor.getTime()) / 86_400_000) + 1);
+    const stageFree = Math.min(remainingFreeDays, totalStageDays);
+    remainingFreeDays -= stageFree;
+
+    const grossAmount = monthlyRent.mul(periodMonths);
+    const discountRatio = stageFree > 0 ? new Decimal(totalStageDays - stageFree).div(totalStageDays) : new Decimal(1);
+    const stageAmount = toMoneyStr(grossAmount.mul(discountRatio));
+
+    stages.push({
+      payCount,
+      startDate: formatIsoDate(cursor),
+      endDate: formatIsoDate(actualEnd),
+      dueDate: formatIsoDate(cursor),
+      freeRentDays: stageFree,
+      stageAmount,
+    });
+
+    cursor = nextCursor;
+    payCount += 1;
+  }
+
+  return stages;
+}
+
+export interface CheckoutPreviewResult {
+  depositHeld: string;
+  proratedRentAmount: string;
+  unpaidBillsTotal: string;
+  /** Positive means refund to tenant/payee; negative means tenant still owes company */
+  netRefundOrCollect: string;
+}
+
+export function calculateCheckoutPreview(input: {
+  depositMoney: string;
+  monthlyRent: string;
+  contractStart: string;
+  actualCheckoutDate: string;
+  unpaidBillDebtSum: string;
+}): CheckoutPreviewResult {
+  const start = new Date(`${input.contractStart}T00:00:00Z`);
+  const checkout = new Date(`${input.actualCheckoutDate}T00:00:00Z`);
+  if (checkout < start) {
+    throw new Error('actualCheckoutDate cannot precede contractStart');
+  }
+
+  // Monthly billing cycle day-fraction since start of current 30-day cycle
+  const elapsedDays = Math.max(0, Math.round((checkout.getTime() - start.getTime()) / 86_400_000) % 30);
+  const proratedRent = new Decimal(input.monthlyRent).mul(elapsedDays).div(30);
+  const depositHeld = new Decimal(input.depositMoney);
+  const unpaid = new Decimal(input.unpaidBillDebtSum);
+  const netRefundOrCollect = depositHeld.minus(unpaid).minus(proratedRent);
+
+  return {
+    depositHeld: toMoneyStr(depositHeld),
+    proratedRentAmount: toMoneyStr(proratedRent),
+    unpaidBillsTotal: toMoneyStr(unpaid),
+    netRefundOrCollect: toMoneyStr(netRefundOrCollect),
+  };
+}
+
+export type FlowAuditStageName = 'AUDIT' | 'REVIEW' | 'CASHIER' | 'FINAL_AUDIT';
+export type FlowStageStatus = 'PENDING' | 'APPROVED' | 'REJECTED' | 'SKIPPED';
+
+export interface FlowAuditSnapshot {
+  auditStatus: FlowStageStatus;
+  reviewStatus: FlowStageStatus;
+  cashierStatus: FlowStageStatus;
+  finalAuditStatus: FlowStageStatus;
+}
+
+export function evaluateFlowAuditTransition(
+  current: FlowAuditSnapshot,
+  stage: FlowAuditStageName,
+  decision: 'APPROVED' | 'REJECTED',
+): FlowAuditSnapshot {
+  const next = { ...current };
+  const isOk = (s: FlowStageStatus) => s === 'APPROVED' || s === 'SKIPPED';
+
+  if (stage === 'AUDIT') {
+    if (current.auditStatus !== 'PENDING') throw new Error('AUDIT stage is already finalized');
+    next.auditStatus = decision;
+  } else if (stage === 'REVIEW') {
+    if (!isOk(current.auditStatus)) throw new Error('AUDIT must pass before REVIEW');
+    if (current.reviewStatus !== 'PENDING') throw new Error('REVIEW stage is already finalized');
+    next.reviewStatus = decision;
+  } else if (stage === 'CASHIER') {
+    if (!isOk(current.reviewStatus)) throw new Error('REVIEW must pass before CASHIER');
+    if (current.cashierStatus !== 'PENDING') throw new Error('CASHIER stage is already finalized');
+    next.cashierStatus = decision;
+  } else if (stage === 'FINAL_AUDIT') {
+    if (!isOk(current.cashierStatus)) throw new Error('CASHIER must pass before FINAL_AUDIT');
+    if (current.finalAuditStatus !== 'PENDING') throw new Error('FINAL_AUDIT stage is already finalized');
+    next.finalAuditStatus = decision;
+  }
+
+  return next;
+}

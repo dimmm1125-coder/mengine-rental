@@ -131,7 +131,7 @@ CREATE TABLE "companies" (
     "currency_code" VARCHAR(12) NOT NULL DEFAULT 'CNY',
     "map_provider" VARCHAR(24) NOT NULL DEFAULT 'BAIDU',
     "created_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    "updated_at" TIMESTAMPTZ(6) NOT NULL,
+    "updated_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
 
     CONSTRAINT "companies_pkey" PRIMARY KEY ("id")
 );
@@ -144,7 +144,7 @@ CREATE TABLE "company_feature_flags" (
     "flag_value" VARCHAR(255) NOT NULL,
     "value_type" VARCHAR(24) NOT NULL DEFAULT 'STRING',
     "description" VARCHAR(255),
-    "updated_at" TIMESTAMPTZ(6) NOT NULL,
+    "updated_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
 
     CONSTRAINT "company_feature_flags_pkey" PRIMARY KEY ("id")
 );
@@ -159,7 +159,7 @@ CREATE TABLE "tenant_quota_ledgers" (
     "reserved_amount" INTEGER NOT NULL DEFAULT 0,
     "expires_at" TIMESTAMPTZ(6),
     "version" INTEGER NOT NULL DEFAULT 1,
-    "updated_at" TIMESTAMPTZ(6) NOT NULL,
+    "updated_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
 
     CONSTRAINT "tenant_quota_ledgers_pkey" PRIMARY KEY ("id")
 );
@@ -201,7 +201,7 @@ CREATE TABLE "user_accounts" (
     "last_login_at" TIMESTAMPTZ(6),
     "last_login_ip" VARCHAR(64),
     "created_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    "updated_at" TIMESTAMPTZ(6) NOT NULL,
+    "updated_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
 
     CONSTRAINT "user_accounts_pkey" PRIMARY KEY ("id")
 );
@@ -247,7 +247,7 @@ CREATE TABLE "company_cities" (
     "province_name" VARCHAR(64),
     "sort_order" INTEGER NOT NULL DEFAULT 0,
     "created_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    "updated_at" TIMESTAMPTZ(6) NOT NULL,
+    "updated_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
 
     CONSTRAINT "company_cities_pkey" PRIMARY KEY ("id")
 );
@@ -266,7 +266,7 @@ CREATE TABLE "store_fronts" (
     "sort_order" INTEGER NOT NULL DEFAULT 0,
     "deleted_at" TIMESTAMPTZ(6),
     "created_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    "updated_at" TIMESTAMPTZ(6) NOT NULL,
+    "updated_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
 
     CONSTRAINT "store_fronts_pkey" PRIMARY KEY ("id")
 );
@@ -282,7 +282,7 @@ CREATE TABLE "store_groups" (
     "sort_order" INTEGER NOT NULL DEFAULT 0,
     "deleted_at" TIMESTAMPTZ(6),
     "created_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    "updated_at" TIMESTAMPTZ(6) NOT NULL,
+    "updated_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
 
     CONSTRAINT "store_groups_pkey" PRIMARY KEY ("id")
 );
@@ -300,7 +300,7 @@ CREATE TABLE "position_roles" (
     "field_masking_config" JSONB NOT NULL DEFAULT '{}',
     "deleted_at" TIMESTAMPTZ(6),
     "created_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    "updated_at" TIMESTAMPTZ(6) NOT NULL,
+    "updated_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
 
     CONSTRAINT "position_roles_pkey" PRIMARY KEY ("id")
 );
@@ -339,7 +339,7 @@ CREATE TABLE "visible_range_policies" (
     "other_store_other_treat_barter" BOOLEAN NOT NULL DEFAULT false,
     "other_store_other_treat_sublease" BOOLEAN NOT NULL DEFAULT false,
     "other_store_room_is_freeze" BOOLEAN NOT NULL DEFAULT false,
-    "updated_at" TIMESTAMPTZ(6) NOT NULL,
+    "updated_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
 
     CONSTRAINT "visible_range_policies_pkey" PRIMARY KEY ("id")
 );
@@ -367,7 +367,7 @@ CREATE TABLE "company_members" (
     "referrer_member_id" UUID,
     "data_integrity_pct" INTEGER NOT NULL DEFAULT 100,
     "created_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    "updated_at" TIMESTAMPTZ(6) NOT NULL,
+    "updated_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
 
     CONSTRAINT "company_members_pkey" PRIMARY KEY ("id")
 );
@@ -398,7 +398,7 @@ CREATE TABLE "sys_dictionary_items" (
     "is_active" BOOLEAN NOT NULL DEFAULT true,
     "metadata" JSONB NOT NULL DEFAULT '{}',
     "created_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    "updated_at" TIMESTAMPTZ(6) NOT NULL,
+    "updated_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
 
     CONSTRAINT "sys_dictionary_items_pkey" PRIMARY KEY ("id")
 );
@@ -414,7 +414,7 @@ CREATE TABLE "legal_contract_subjects" (
     "is_default" BOOLEAN NOT NULL DEFAULT false,
     "is_active" BOOLEAN NOT NULL DEFAULT true,
     "created_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    "updated_at" TIMESTAMPTZ(6) NOT NULL,
+    "updated_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
 
     CONSTRAINT "legal_contract_subjects_pkey" PRIMARY KEY ("id")
 );
@@ -430,7 +430,7 @@ CREATE TABLE "business_rule_configs" (
     "rule_key" VARCHAR(80) NOT NULL,
     "rule_payload" JSONB NOT NULL DEFAULT '{}',
     "updated_by_id" UUID,
-    "updated_at" TIMESTAMPTZ(6) NOT NULL,
+    "updated_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
 
     CONSTRAINT "business_rule_configs_pkey" PRIMARY KEY ("id")
 );
@@ -449,7 +449,7 @@ CREATE TABLE "user_view_preferences" (
     "column_config" JSONB NOT NULL DEFAULT '[]',
     "sort_order" INTEGER NOT NULL DEFAULT 0,
     "created_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    "updated_at" TIMESTAMPTZ(6) NOT NULL,
+    "updated_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
 
     CONSTRAINT "user_view_preferences_pkey" PRIMARY KEY ("id")
 );
@@ -467,7 +467,7 @@ CREATE TABLE "property_communities" (
     "longitude" DECIMAL(10,7),
     "deleted_at" TIMESTAMPTZ(6),
     "created_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    "updated_at" TIMESTAMPTZ(6) NOT NULL,
+    "updated_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
 
     CONSTRAINT "property_communities_pkey" PRIMARY KEY ("id")
 );
@@ -499,7 +499,7 @@ CREATE TABLE "housings" (
     "version" INTEGER NOT NULL DEFAULT 1,
     "deleted_at" TIMESTAMPTZ(6),
     "created_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    "updated_at" TIMESTAMPTZ(6) NOT NULL,
+    "updated_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
 
     CONSTRAINT "housings_pkey" PRIMARY KEY ("id")
 );
@@ -544,7 +544,7 @@ CREATE TABLE "rooms" (
     "version" INTEGER NOT NULL DEFAULT 1,
     "deleted_at" TIMESTAMPTZ(6),
     "created_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    "updated_at" TIMESTAMPTZ(6) NOT NULL,
+    "updated_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
 
     CONSTRAINT "rooms_pkey" PRIMARY KEY ("id")
 );
@@ -561,7 +561,7 @@ CREATE TABLE "room_delivery_assets" (
     "condition" VARCHAR(32) NOT NULL DEFAULT 'GOOD',
     "is_verified" BOOLEAN NOT NULL DEFAULT true,
     "remark" VARCHAR(255),
-    "updated_at" TIMESTAMPTZ(6) NOT NULL,
+    "updated_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
 
     CONSTRAINT "room_delivery_assets_pkey" PRIMARY KEY ("id")
 );
@@ -587,7 +587,7 @@ CREATE TABLE "reserve_housings" (
     "follow_up_at" TIMESTAMPTZ(6),
     "deleted_at" TIMESTAMPTZ(6),
     "created_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    "updated_at" TIMESTAMPTZ(6) NOT NULL,
+    "updated_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
 
     CONSTRAINT "reserve_housings_pkey" PRIMARY KEY ("id")
 );
@@ -620,7 +620,7 @@ CREATE TABLE "reserve_customers" (
     "follow_up_at" TIMESTAMPTZ(6),
     "deleted_at" TIMESTAMPTZ(6),
     "created_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    "updated_at" TIMESTAMPTZ(6) NOT NULL,
+    "updated_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
 
     CONSTRAINT "reserve_customers_pkey" PRIMARY KEY ("id")
 );
@@ -640,7 +640,7 @@ CREATE TABLE "viewing_appointments" (
     "result_code" VARCHAR(64),
     "result_remark" VARCHAR(500),
     "created_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    "updated_at" TIMESTAMPTZ(6) NOT NULL,
+    "updated_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
 
     CONSTRAINT "viewing_appointments_pkey" PRIMARY KEY ("id")
 );
@@ -661,7 +661,7 @@ CREATE TABLE "contract_templates" (
     "signer_positions_json" JSONB NOT NULL DEFAULT '[]',
     "is_active" BOOLEAN NOT NULL DEFAULT true,
     "created_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    "updated_at" TIMESTAMPTZ(6) NOT NULL,
+    "updated_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
 
     CONSTRAINT "contract_templates_pkey" PRIMARY KEY ("id")
 );
@@ -680,7 +680,7 @@ CREATE TABLE "ca_signature_channels" (
     "no_ca_sign_enabled" BOOLEAN NOT NULL DEFAULT false,
     "is_active" BOOLEAN NOT NULL DEFAULT true,
     "created_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    "updated_at" TIMESTAMPTZ(6) NOT NULL,
+    "updated_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
 
     CONSTRAINT "ca_signature_channels_pkey" PRIMARY KEY ("id")
 );
@@ -707,7 +707,7 @@ CREATE TABLE "enterprise_contracts" (
     "salesman_member_id" UUID,
     "deleted_at" TIMESTAMPTZ(6),
     "created_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    "updated_at" TIMESTAMPTZ(6) NOT NULL,
+    "updated_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
 
     CONSTRAINT "enterprise_contracts_pkey" PRIMARY KEY ("id")
 );
@@ -768,7 +768,7 @@ CREATE TABLE "contract_treaties" (
     "version" INTEGER NOT NULL DEFAULT 1,
     "deleted_at" TIMESTAMPTZ(6),
     "created_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    "updated_at" TIMESTAMPTZ(6) NOT NULL,
+    "updated_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
 
     CONSTRAINT "contract_treaties_pkey" PRIMARY KEY ("id")
 );
@@ -806,7 +806,7 @@ CREATE TABLE "tenant_blacklists" (
     "created_by_id" UUID,
     "is_active" BOOLEAN NOT NULL DEFAULT true,
     "created_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    "updated_at" TIMESTAMPTZ(6) NOT NULL,
+    "updated_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
 
     CONSTRAINT "tenant_blacklists_pkey" PRIMARY KEY ("id")
 );
@@ -851,7 +851,7 @@ CREATE TABLE "payment_merchant_wallets" (
     "is_active" BOOLEAN NOT NULL DEFAULT true,
     "version" INTEGER NOT NULL DEFAULT 1,
     "created_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    "updated_at" TIMESTAMPTZ(6) NOT NULL,
+    "updated_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
 
     CONSTRAINT "payment_merchant_wallets_pkey" PRIMARY KEY ("id")
 );
@@ -899,7 +899,7 @@ CREATE TABLE "finance_bills" (
     "version" INTEGER NOT NULL DEFAULT 1,
     "deleted_at" TIMESTAMPTZ(6),
     "created_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    "updated_at" TIMESTAMPTZ(6) NOT NULL,
+    "updated_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
 
     CONSTRAINT "finance_bills_pkey" PRIMARY KEY ("id")
 );
@@ -931,7 +931,7 @@ CREATE TABLE "finance_bill_items" (
     "cost_bearing_party" "CostBearingParty" NOT NULL DEFAULT 'TENANT',
     "remark" VARCHAR(255),
     "created_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    "updated_at" TIMESTAMPTZ(6) NOT NULL,
+    "updated_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
 
     CONSTRAINT "finance_bill_items_pkey" PRIMARY KEY ("id")
 );
@@ -975,7 +975,7 @@ CREATE TABLE "finance_flow_records" (
     "sync_status" "ReadSyncStatus" NOT NULL DEFAULT 'PENDING_SYNC',
     "version" INTEGER NOT NULL DEFAULT 1,
     "created_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    "updated_at" TIMESTAMPTZ(6) NOT NULL,
+    "updated_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
 
     CONSTRAINT "finance_flow_records_pkey" PRIMARY KEY ("id")
 );
@@ -1018,7 +1018,7 @@ CREATE TABLE "entrust_payout_orders" (
     "idempotency_key" VARCHAR(128),
     "version" INTEGER NOT NULL DEFAULT 1,
     "created_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    "updated_at" TIMESTAMPTZ(6) NOT NULL,
+    "updated_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
 
     CONSTRAINT "entrust_payout_orders_pkey" PRIMARY KEY ("id")
 );
@@ -1040,7 +1040,7 @@ CREATE TABLE "invoice_records" (
     "issued_at" TIMESTAMPTZ(6),
     "pdf_url" VARCHAR(500),
     "created_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    "updated_at" TIMESTAMPTZ(6) NOT NULL,
+    "updated_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
 
     CONSTRAINT "invoice_records_pkey" PRIMARY KEY ("id")
 );
@@ -1062,7 +1062,7 @@ CREATE TABLE "approval_instances" (
     "version" INTEGER NOT NULL DEFAULT 1,
     "submitted_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
     "decided_at" TIMESTAMPTZ(6),
-    "updated_at" TIMESTAMPTZ(6) NOT NULL,
+    "updated_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
 
     CONSTRAINT "approval_instances_pkey" PRIMARY KEY ("id")
 );
@@ -1105,7 +1105,7 @@ CREATE TABLE "iot_vendor_accounts" (
     "applicable_store_ids" JSONB NOT NULL DEFAULT '[]',
     "auth_status" VARCHAR(32) NOT NULL DEFAULT 'ACTIVE',
     "created_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    "updated_at" TIMESTAMPTZ(6) NOT NULL,
+    "updated_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
 
     CONSTRAINT "iot_vendor_accounts_pkey" PRIMARY KEY ("id")
 );
@@ -1138,7 +1138,7 @@ CREATE TABLE "smart_devices" (
     "butler_member_id" UUID,
     "last_synced_at" TIMESTAMPTZ(6),
     "created_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    "updated_at" TIMESTAMPTZ(6) NOT NULL,
+    "updated_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
 
     CONSTRAINT "smart_devices_pkey" PRIMARY KEY ("id")
 );
@@ -1159,7 +1159,7 @@ CREATE TABLE "lock_password_auths" (
     "valid_start_at" TIMESTAMPTZ(6) NOT NULL,
     "valid_end_at" TIMESTAMPTZ(6) NOT NULL,
     "created_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    "updated_at" TIMESTAMPTZ(6) NOT NULL,
+    "updated_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
 
     CONSTRAINT "lock_password_auths_pkey" PRIMARY KEY ("id")
 );
@@ -1190,7 +1190,7 @@ CREATE TABLE "utility_rule_configs" (
     "max_power_watts" INTEGER,
     "cut_threshold" DECIMAL(14,4) NOT NULL DEFAULT 0,
     "low_alert_threshold" DECIMAL(14,4) NOT NULL DEFAULT 10,
-    "updated_at" TIMESTAMPTZ(6) NOT NULL,
+    "updated_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
 
     CONSTRAINT "utility_rule_configs_pkey" PRIMARY KEY ("id")
 );
@@ -1225,7 +1225,7 @@ CREATE TABLE "repair_work_orders" (
     "tenant_comment_text" VARCHAR(500),
     "version" INTEGER NOT NULL DEFAULT 1,
     "created_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    "updated_at" TIMESTAMPTZ(6) NOT NULL,
+    "updated_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
 
     CONSTRAINT "repair_work_orders_pkey" PRIMARY KEY ("id")
 );
@@ -1246,7 +1246,7 @@ CREATE TABLE "wechat_complains" (
     "result_verifier_id" UUID,
     "closed_at" TIMESTAMPTZ(6),
     "created_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    "updated_at" TIMESTAMPTZ(6) NOT NULL,
+    "updated_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
 
     CONSTRAINT "wechat_complains_pkey" PRIMARY KEY ("id")
 );
@@ -1268,7 +1268,7 @@ CREATE TABLE "checkout_sublease_requests" (
     "butler_member_id" UUID,
     "status" VARCHAR(32) NOT NULL DEFAULT 'PENDING',
     "created_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    "updated_at" TIMESTAMPTZ(6) NOT NULL,
+    "updated_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
 
     CONSTRAINT "checkout_sublease_requests_pkey" PRIMARY KEY ("id")
 );
@@ -1289,7 +1289,7 @@ CREATE TABLE "hr_payroll_batches" (
     "audit_status" "FlowAuditStageStatus" NOT NULL DEFAULT 'PENDING',
     "review_status" "FlowAuditStageStatus" NOT NULL DEFAULT 'PENDING',
     "created_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    "updated_at" TIMESTAMPTZ(6) NOT NULL,
+    "updated_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
 
     CONSTRAINT "hr_payroll_batches_pkey" PRIMARY KEY ("id")
 );

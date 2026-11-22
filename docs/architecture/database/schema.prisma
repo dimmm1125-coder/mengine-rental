@@ -333,7 +333,7 @@ model Company {
   currencyCode String        @default("CNY") @map("currency_code") @db.VarChar(12)
   mapProvider  String        @default("BAIDU") @map("map_provider") @db.VarChar(24)
   createdAt    DateTime      @default(now()) @map("created_at") @db.Timestamptz(6)
-  updatedAt    DateTime      @updatedAt @map("updated_at") @db.Timestamptz(6)
+  updatedAt    DateTime      @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
 
   featureFlags             CompanyFeatureFlag[]
   quotaLedgers             TenantQuotaLedger[]
@@ -395,7 +395,7 @@ model CompanyFeatureFlag {
   flagValue   String   @map("flag_value") @db.VarChar(255)
   valueType   String   @default("STRING") @map("value_type") @db.VarChar(24)
   description String?  @db.VarChar(255)
-  updatedAt   DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+  updatedAt   DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
 
   company Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
 
@@ -413,7 +413,7 @@ model TenantQuotaLedger {
   reservedAmount Int       @default(0) @map("reserved_amount")
   expiresAt      DateTime? @map("expires_at") @db.Timestamptz(6)
   version        Int       @default(1)
-  updatedAt      DateTime  @updatedAt @map("updated_at") @db.Timestamptz(6)
+  updatedAt      DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
 
   company      Company                  @relation(fields: [companyId], references: [id], onDelete: Cascade)
   transactions TenantQuotaTransaction[]
@@ -468,7 +468,7 @@ model UserAccount {
   lastLoginAt         DateTime?         @map("last_login_at") @db.Timestamptz(6)
   lastLoginIp         String?           @map("last_login_ip") @db.VarChar(64)
   createdAt           DateTime          @default(now()) @map("created_at") @db.Timestamptz(6)
-  updatedAt           DateTime          @updatedAt @map("updated_at") @db.Timestamptz(6)
+  updatedAt           DateTime          @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
 
   refreshSessions    RefreshSession[]
   companyMemberships CompanyMember[]
@@ -525,7 +525,7 @@ model CompanyCity {
   provinceName String?  @map("province_name") @db.VarChar(64)
   sortOrder    Int      @default(0) @map("sort_order")
   createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
-  updatedAt    DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+  updatedAt    DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
 
   company             Company             @relation(fields: [companyId], references: [id], onDelete: Cascade)
   storeFronts         StoreFront[]
@@ -549,7 +549,7 @@ model StoreFront {
   sortOrder            Int       @default(0) @map("sort_order")
   deletedAt            DateTime? @map("deleted_at") @db.Timestamptz(6)
   createdAt            DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
-  updatedAt            DateTime  @updatedAt @map("updated_at") @db.Timestamptz(6)
+  updatedAt            DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
 
   company             Company              @relation(fields: [companyId], references: [id], onDelete: Cascade)
   city                CompanyCity          @relation(fields: [cityId], references: [id])
@@ -581,7 +581,7 @@ model StoreGroup {
   sortOrder      Int       @default(0) @map("sort_order")
   deletedAt      DateTime? @map("deleted_at") @db.Timestamptz(6)
   createdAt      DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
-  updatedAt      DateTime  @updatedAt @map("updated_at") @db.Timestamptz(6)
+  updatedAt      DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
 
   company          Company          @relation(fields: [companyId], references: [id], onDelete: Cascade)
   store            StoreFront       @relation(fields: [storeId], references: [id])
@@ -609,7 +609,7 @@ model PositionRole {
   fieldMaskingConfig  Json           @default("{}") @map("field_masking_config")
   deletedAt           DateTime?      @map("deleted_at") @db.Timestamptz(6)
   createdAt           DateTime       @default(now()) @map("created_at") @db.Timestamptz(6)
-  updatedAt           DateTime       @updatedAt @map("updated_at") @db.Timestamptz(6)
+  updatedAt           DateTime       @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
 
   company            Company              @relation(fields: [companyId], references: [id], onDelete: Cascade)
   permissions        PositionPermission[]
@@ -665,7 +665,7 @@ model VisibleRangePolicy {
   otherStoreOtherTreatSublease   Boolean @default(false) @map("other_store_other_treat_sublease")
   otherStoreRoomIsFreeze         Boolean @default(false) @map("other_store_room_is_freeze")
 
-  updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+  updatedAt DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
 
   company  Company      @relation(fields: [companyId], references: [id], onDelete: Cascade)
   position PositionRole @relation(fields: [positionId], references: [id], onDelete: Cascade)
@@ -696,7 +696,7 @@ model CompanyMember {
   referrerMemberId   String?          @map("referrer_member_id") @db.Uuid
   dataIntegrityPct   Int              @default(100) @map("data_integrity_pct")
   createdAt          DateTime         @default(now()) @map("created_at") @db.Timestamptz(6)
-  updatedAt          DateTime         @updatedAt @map("updated_at") @db.Timestamptz(6)
+  updatedAt          DateTime         @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
 
   company      Company         @relation(fields: [companyId], references: [id], onDelete: Cascade)
   user         UserAccount     @relation(fields: [userId], references: [id])
@@ -769,7 +769,7 @@ model SysDictionaryItem {
   isActive     Boolean  @default(true) @map("is_active")
   metadata     Json     @default("{}")
   createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
-  updatedAt    DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+  updatedAt    DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
 
   company    Company               @relation(fields: [companyId], references: [id], onDelete: Cascade)
   category   SysDictionaryCategory @relation(fields: [categoryId], references: [id], onDelete: Cascade)
@@ -791,7 +791,7 @@ model LegalContractSubject {
   isDefault          Boolean   @default(false) @map("is_default")
   isActive           Boolean   @default(true) @map("is_active")
   createdAt          DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
-  updatedAt          DateTime  @updatedAt @map("updated_at") @db.Timestamptz(6)
+  updatedAt          DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
 
   company             Company                 @relation(fields: [companyId], references: [id], onDelete: Cascade)
   contractTemplates   ContractTemplate[]
@@ -815,7 +815,7 @@ model BusinessRuleConfig {
   ruleKey      String          @map("rule_key") @db.VarChar(80)
   rulePayload  Json            @default("{}") @map("rule_payload")
   updatedById  String?         @map("updated_by_id") @db.Uuid
-  updatedAt    DateTime        @updatedAt @map("updated_at") @db.Timestamptz(6)
+  updatedAt    DateTime        @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
 
   company Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
 
@@ -837,7 +837,7 @@ model UserViewPreference {
   columnConfig Json      @default("[]") @map("column_config")
   sortOrder    Int       @default(0) @map("sort_order")
   createdAt    DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
-  updatedAt    DateTime  @updatedAt @map("updated_at") @db.Timestamptz(6)
+  updatedAt    DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
 
   company Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
 
@@ -861,7 +861,7 @@ model PropertyCommunity {
   longitude     Decimal?  @db.Decimal(10, 7)
   deletedAt     DateTime? @map("deleted_at") @db.Timestamptz(6)
   createdAt     DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
-  updatedAt     DateTime  @updatedAt @map("updated_at") @db.Timestamptz(6)
+  updatedAt     DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
 
   company  Company     @relation(fields: [companyId], references: [id], onDelete: Cascade)
   city     CompanyCity @relation(fields: [cityId], references: [id])
@@ -897,7 +897,7 @@ model Housing {
   version             Int             @default(1)
   deletedAt           DateTime?       @map("deleted_at") @db.Timestamptz(6)
   createdAt           DateTime        @default(now()) @map("created_at") @db.Timestamptz(6)
-  updatedAt           DateTime        @updatedAt @map("updated_at") @db.Timestamptz(6)
+  updatedAt           DateTime        @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
 
   company          Company             @relation(fields: [companyId], references: [id], onDelete: Cascade)
   store            StoreFront          @relation(fields: [storeId], references: [id])
@@ -954,7 +954,7 @@ model Room {
   version              Int            @default(1)
   deletedAt            DateTime?      @map("deleted_at") @db.Timestamptz(6)
   createdAt            DateTime       @default(now()) @map("created_at") @db.Timestamptz(6)
-  updatedAt            DateTime       @updatedAt @map("updated_at") @db.Timestamptz(6)
+  updatedAt            DateTime       @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
 
   company                  Company                   @relation(fields: [companyId], references: [id], onDelete: Cascade)
   housing                  Housing                   @relation(fields: [housingId], references: [id])
@@ -988,7 +988,7 @@ model RoomDeliveryAsset {
   condition   String   @default("GOOD") @db.VarChar(32)
   isVerified  Boolean  @default(true) @map("is_verified")
   remark      String?  @db.VarChar(255)
-  updatedAt   DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+  updatedAt   DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
 
   company Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
   room    Room    @relation(fields: [roomId], references: [id], onDelete: Cascade)
@@ -1021,7 +1021,7 @@ model ReserveHousing {
   followUpAt       DateTime?       @map("follow_up_at") @db.Timestamptz(6)
   deletedAt        DateTime?       @map("deleted_at") @db.Timestamptz(6)
   createdAt        DateTime        @default(now()) @map("created_at") @db.Timestamptz(6)
-  updatedAt        DateTime        @updatedAt @map("updated_at") @db.Timestamptz(6)
+  updatedAt        DateTime        @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
 
   company Company     @relation(fields: [companyId], references: [id], onDelete: Cascade)
   store   StoreFront  @relation(fields: [storeId], references: [id])
@@ -1058,7 +1058,7 @@ model ReserveCustomer {
   followUpAt          DateTime?    @map("follow_up_at") @db.Timestamptz(6)
   deletedAt           DateTime?    @map("deleted_at") @db.Timestamptz(6)
   createdAt           DateTime     @default(now()) @map("created_at") @db.Timestamptz(6)
-  updatedAt           DateTime     @updatedAt @map("updated_at") @db.Timestamptz(6)
+  updatedAt           DateTime     @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
 
   company Company     @relation(fields: [companyId], references: [id], onDelete: Cascade)
   store   StoreFront  @relation(fields: [storeId], references: [id])
@@ -1082,7 +1082,7 @@ model ViewingAppointment {
   resultCode       String?  @map("result_code") @db.VarChar(64)
   resultRemark     String?  @map("result_remark") @db.VarChar(500)
   createdAt        DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
-  updatedAt        DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+  updatedAt        DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
 
   company Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
   room    Room    @relation(fields: [roomId], references: [id])
@@ -1110,7 +1110,7 @@ model ContractTemplate {
   signerPositionsJson Json         @default("[]") @map("signer_positions_json")
   isActive            Boolean      @default(true) @map("is_active")
   createdAt           DateTime     @default(now()) @map("created_at") @db.Timestamptz(6)
-  updatedAt           DateTime     @updatedAt @map("updated_at") @db.Timestamptz(6)
+  updatedAt           DateTime     @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
 
   company          Company               @relation(fields: [companyId], references: [id], onDelete: Cascade)
   legalSubject     LegalContractSubject? @relation(fields: [legalSubjectId], references: [id])
@@ -1133,7 +1133,7 @@ model CaSignatureChannel {
   noCaSignEnabled  Boolean             @default(false) @map("no_ca_sign_enabled")
   isActive         Boolean             @default(true) @map("is_active")
   createdAt        DateTime            @default(now()) @map("created_at") @db.Timestamptz(6)
-  updatedAt        DateTime            @updatedAt @map("updated_at") @db.Timestamptz(6)
+  updatedAt        DateTime            @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
 
   company          Company              @relation(fields: [companyId], references: [id], onDelete: Cascade)
   legalSubject     LegalContractSubject @relation(fields: [legalSubjectId], references: [id])
@@ -1164,7 +1164,7 @@ model EnterpriseContract {
   salesmanMemberId    String?   @map("salesman_member_id") @db.Uuid
   deletedAt           DateTime? @map("deleted_at") @db.Timestamptz(6)
   createdAt           DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
-  updatedAt           DateTime  @updatedAt @map("updated_at") @db.Timestamptz(6)
+  updatedAt           DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
 
   company          Company          @relation(fields: [companyId], references: [id], onDelete: Cascade)
   contractTreaties ContractTreaty[]
@@ -1235,7 +1235,7 @@ model ContractTreaty {
   version               Int       @default(1)
   deletedAt             DateTime? @map("deleted_at") @db.Timestamptz(6)
   createdAt             DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
-  updatedAt             DateTime  @updatedAt @map("updated_at") @db.Timestamptz(6)
+  updatedAt             DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
 
   company            Company               @relation(fields: [companyId], references: [id], onDelete: Cascade)
   store              StoreFront            @relation(fields: [storeId], references: [id])
@@ -1297,7 +1297,7 @@ model TenantBlacklist {
   createdById    String?  @map("created_by_id") @db.Uuid
   isActive       Boolean  @default(true) @map("is_active")
   createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
-  updatedAt      DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+  updatedAt      DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
 
   company Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
 
@@ -1355,7 +1355,7 @@ model PaymentMerchantWallet {
   isActive              Boolean  @default(true) @map("is_active")
   version               Int      @default(1)
   createdAt             DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
-  updatedAt             DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+  updatedAt             DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
 
   company             Company              @relation(fields: [companyId], references: [id], onDelete: Cascade)
   legalSubject        LegalContractSubject @relation(fields: [legalSubjectId], references: [id])
@@ -1408,7 +1408,7 @@ model FinanceBill {
   version                 Int            @default(1)
   deletedAt               DateTime?      @map("deleted_at") @db.Timestamptz(6)
   createdAt               DateTime       @default(now()) @map("created_at") @db.Timestamptz(6)
-  updatedAt               DateTime       @updatedAt @map("updated_at") @db.Timestamptz(6)
+  updatedAt               DateTime       @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
 
   company         Company                 @relation(fields: [companyId], references: [id], onDelete: Cascade)
   store           StoreFront              @relation(fields: [storeId], references: [id])
@@ -1454,7 +1454,7 @@ model FinanceBillItem {
   costBearingParty   CostBearingParty @default(TENANT) @map("cost_bearing_party")
   remark             String?          @db.VarChar(255)
   createdAt          DateTime         @default(now()) @map("created_at") @db.Timestamptz(6)
-  updatedAt          DateTime         @updatedAt @map("updated_at") @db.Timestamptz(6)
+  updatedAt          DateTime         @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
 
   company         Company                 @relation(fields: [companyId], references: [id], onDelete: Cascade)
   bill            FinanceBill             @relation(fields: [billId], references: [id], onDelete: Cascade)
@@ -1508,7 +1508,7 @@ model FinanceFlowRecord {
   syncStatus           ReadSyncStatus       @default(PENDING_SYNC) @map("sync_status")
   version              Int                  @default(1)
   createdAt            DateTime             @default(now()) @map("created_at") @db.Timestamptz(6)
-  updatedAt            DateTime             @updatedAt @map("updated_at") @db.Timestamptz(6)
+  updatedAt            DateTime             @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
 
   company             Company                 @relation(fields: [companyId], references: [id], onDelete: Cascade)
   wallet              PaymentMerchantWallet?  @relation(fields: [walletId], references: [id])
@@ -1572,7 +1572,7 @@ model EntrustPayoutOrder {
   idempotencyKey       String?           @map("idempotency_key") @db.VarChar(128)
   version              Int               @default(1)
   createdAt            DateTime          @default(now()) @map("created_at") @db.Timestamptz(6)
-  updatedAt            DateTime          @updatedAt @map("updated_at") @db.Timestamptz(6)
+  updatedAt            DateTime          @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
 
   company      Company               @relation(fields: [companyId], references: [id], onDelete: Cascade)
   financeFlow  FinanceFlowRecord     @relation(fields: [financeFlowId], references: [id])
@@ -1602,7 +1602,7 @@ model InvoiceRecord {
   issuedAt          DateTime?     @map("issued_at") @db.Timestamptz(6)
   pdfUrl            String?       @map("pdf_url") @db.VarChar(500)
   createdAt         DateTime      @default(now()) @map("created_at") @db.Timestamptz(6)
-  updatedAt         DateTime      @updatedAt @map("updated_at") @db.Timestamptz(6)
+  updatedAt         DateTime      @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
 
   company      Company               @relation(fields: [companyId], references: [id], onDelete: Cascade)
   bill         FinanceBill?          @relation(fields: [billId], references: [id])
@@ -1633,7 +1633,7 @@ model ApprovalInstance {
   version           Int              @default(1)
   submittedAt       DateTime         @default(now()) @map("submitted_at") @db.Timestamptz(6)
   decidedAt         DateTime?        @map("decided_at") @db.Timestamptz(6)
-  updatedAt         DateTime         @updatedAt @map("updated_at") @db.Timestamptz(6)
+  updatedAt         DateTime         @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
 
   company   Company              @relation(fields: [companyId], references: [id], onDelete: Cascade)
   applicant CompanyMember        @relation("ApprovalApplicant", fields: [applicantMemberId], references: [id])
@@ -1689,7 +1689,7 @@ model IotVendorAccount {
   applicableStoreIds   Json     @default("[]") @map("applicable_store_ids")
   authStatus           String   @default("ACTIVE") @map("auth_status") @db.VarChar(32)
   createdAt            DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
-  updatedAt            DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+  updatedAt            DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
 
   company Company          @relation(fields: [companyId], references: [id], onDelete: Cascade)
   brand   PlatformIotBrand @relation(fields: [brandId], references: [id])
@@ -1726,7 +1726,7 @@ model SmartDevice {
   butlerMemberId    String?         @map("butler_member_id") @db.Uuid
   lastSyncedAt      DateTime?       @map("last_synced_at") @db.Timestamptz(6)
   createdAt         DateTime        @default(now()) @map("created_at") @db.Timestamptz(6)
-  updatedAt         DateTime        @updatedAt @map("updated_at") @db.Timestamptz(6)
+  updatedAt         DateTime        @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
 
   company       Company            @relation(fields: [companyId], references: [id], onDelete: Cascade)
   vendorAccount IotVendorAccount   @relation(fields: [vendorAccountId], references: [id])
@@ -1757,7 +1757,7 @@ model LockPasswordAuth {
   validStartAt        DateTime  @map("valid_start_at") @db.Timestamptz(6)
   validEndAt          DateTime  @map("valid_end_at") @db.Timestamptz(6)
   createdAt           DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
-  updatedAt           DateTime  @updatedAt @map("updated_at") @db.Timestamptz(6)
+  updatedAt           DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
 
   company Company     @relation(fields: [companyId], references: [id], onDelete: Cascade)
   device  SmartDevice @relation(fields: [deviceId], references: [id], onDelete: Cascade)
@@ -1791,7 +1791,7 @@ model UtilityRuleConfig {
   maxPowerWatts              Int?            @map("max_power_watts")
   cutThreshold               Decimal         @default(0) @map("cut_threshold") @db.Decimal(14, 4)
   lowAlertThreshold          Decimal         @default(10) @map("low_alert_threshold") @db.Decimal(14, 4)
-  updatedAt                  DateTime        @updatedAt @map("updated_at") @db.Timestamptz(6)
+  updatedAt                  DateTime        @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
 
   company Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
 
@@ -1829,7 +1829,7 @@ model RepairWorkOrder {
   tenantCommentText   String?                 @map("tenant_comment_text") @db.VarChar(500)
   version             Int                     @default(1)
   createdAt           DateTime                @default(now()) @map("created_at") @db.Timestamptz(6)
-  updatedAt           DateTime                @updatedAt @map("updated_at") @db.Timestamptz(6)
+  updatedAt           DateTime                @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
 
   company    Company        @relation(fields: [companyId], references: [id], onDelete: Cascade)
   store      StoreFront     @relation(fields: [storeId], references: [id])
@@ -1858,7 +1858,7 @@ model WeChatComplain {
   resultVerifierId    String?   @map("result_verifier_id") @db.Uuid
   closedAt            DateTime? @map("closed_at") @db.Timestamptz(6)
   createdAt           DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
-  updatedAt           DateTime  @updatedAt @map("updated_at") @db.Timestamptz(6)
+  updatedAt           DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
 
   company Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
   room    Room?   @relation(fields: [roomId], references: [id])
@@ -1883,7 +1883,7 @@ model CheckoutSubleaseRequest {
   butlerMemberId        String?   @map("butler_member_id") @db.Uuid
   status                String    @default("PENDING") @db.VarChar(32)
   createdAt             DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
-  updatedAt             DateTime  @updatedAt @map("updated_at") @db.Timestamptz(6)
+  updatedAt             DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
 
   company  Company        @relation(fields: [companyId], references: [id], onDelete: Cascade)
   contract ContractTreaty @relation(fields: [contractId], references: [id])
@@ -1912,7 +1912,7 @@ model HrPayrollBatch {
   auditStatus    FlowAuditStageStatus @default(PENDING) @map("audit_status")
   reviewStatus   FlowAuditStageStatus @default(PENDING) @map("review_status")
   createdAt      DateTime             @default(now()) @map("created_at") @db.Timestamptz(6)
-  updatedAt      DateTime             @updatedAt @map("updated_at") @db.Timestamptz(6)
+  updatedAt      DateTime             @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
 
   company Company       @relation(fields: [companyId], references: [id], onDelete: Cascade)
   member  CompanyMember @relation("PayrollMember", fields: [memberId], references: [id])
