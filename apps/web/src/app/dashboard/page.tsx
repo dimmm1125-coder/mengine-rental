@@ -3,11 +3,21 @@
 import React from 'react';
 import Link from 'next/link';
 import { useQuery } from '@tanstack/react-query';
-import { ArrowRight, Building, ClipboardCheck, FileText, ShieldAlert, Wallet } from 'lucide-react';
+import {
+  ArrowRight,
+  Building2,
+  ClipboardCheck,
+  FilePlus2,
+  FileText,
+  Home,
+  PlusCircle,
+  Wallet,
+} from 'lucide-react';
 import { AUTH_CODES } from '@mengine/contracts';
 import { AppShell } from '@/components/app-shell';
 import { useAuth } from '@/components/auth-provider';
 import { apiRequest } from '@/lib/api';
+import { APPROVAL_SCENE_LABELS, BILL_STATUS_BADGES } from '@/lib/labels';
 
 interface RoomStats {
   totalRooms: number;
@@ -28,6 +38,24 @@ interface ContractCounts {
   expiredCount: number;
 }
 
+interface BillSummary {
+  id: string;
+  billCode: string;
+  tradeDirection: string;
+  counterpartyName: string;
+  propertyAddressSnapshot: string | null;
+  tradeDate: string;
+  debtAmount: string;
+  billStatus: string;
+}
+
+interface ApprovalSummary {
+  id: string;
+  approvalNo: string;
+  bizScene: string;
+  submittedAt: string;
+}
+
 export default function DashboardPage() {
   const { profile, hasPermission } = useAuth();
 
@@ -44,24 +72,23 @@ export default function DashboardPage() {
       (await apiRequest<ContractCounts>('/api/v1/contracts/summary-counts?rentType=TENANT_RECEIVABLE')).data,
   });
 
-  const { data: pendingBills } = useQuery({
+  const { data: bills } = useQuery({
     queryKey: ['dashboard-bills', profile?.companyId],
     enabled: Boolean(profile && hasPermission(AUTH_CODES.FINANCE_BILL_VIEW)),
-    queryFn: async () =>
-      (await apiRequest<{ id: string; billStatus: string; debtAmount: string; tradeDirection: string }[]>(
-        '/api/v1/finance/bills?pageSize=50',
-      )).data,
+    queryFn: async () => (await apiRequest<BillSummary[]>('/api/v1/finance/bills?pageSize=20')).data,
   });
 
-  const { data: pendingApprovals } = useQuery({
+  const { data: approvals } = useQuery({
     queryKey: ['dashboard-approvals', profile?.companyId],
     enabled: Boolean(profile && hasPermission(AUTH_CODES.APPROVAL_BUSINESS_VIEW)),
     queryFn: async () =>
-      (await apiRequest<{ id: string }[]>('/api/v1/approvals?auditStatus=PENDING')).data,
+      (await apiRequest<ApprovalSummary[]>('/api/v1/approvals?auditStatus=PENDING')).data,
   });
 
-  const receivableDebt = (pendingBills || [])
-    .filter((b) => b.tradeDirection === 'RECEIVABLE' && b.billStatus !== 'SETTLED' && b.billStatus !== 'CANCELLED')
+  const openReceivables = (bills || []).filter(
+    (b) => b.tradeDirection === 'RECEIVABLE' && Number(b.debtAmount) > 0 && b.billStatus !== 'CANCELLED',
+  );
+  const receivableDebt = openReceivables
     .reduce((acc, b) => acc + Number(b.debtAmount), 0)
     .toFixed(2);
 
@@ -72,79 +99,184 @@ export default function DashboardPage() {
 
   return (
     <AppShell>
-      <div className="space-y-6">
-        <div className="flex items-center justify-between">
+      <div className="space-y-5">
+        {/* Header */}
+        <div className="mw-card flex flex-wrap items-center justify-between gap-4 px-6 py-5">
           <div>
-            <h1 className="text-xl font-bold text-slate-900">工作台运营总览</h1>
-            <p className="mt-1 text-sm text-slate-500">
-              实时聚合房态、租约、待收付账款与审批队列（受当前租户 RLS 与 16 维数据范围约束）
+            <h1 className="text-[20px] font-semibold text-[#191b2e]">工作台概览</h1>
+            <p className="mt-0.5 text-[13px] text-[#647189]">
+              实时汇集受权范围内的房源出租率、租约状态、待核销账单与审批待办
             </p>
           </div>
-          <Link
-            href="/property"
-            className="flex items-center gap-1.5 rounded-lg bg-indigo-600 px-4 py-2 text-sm font-medium text-white hover:bg-indigo-700"
-          >
-            进入房态看板
-            <ArrowRight className="h-4 w-4" />
-          </Link>
-        </div>
-
-        <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-4">
-          <div className="rounded-xl border border-slate-200 bg-white p-5">
-            <div className="flex items-center justify-between text-slate-500">
-              <span className="text-xs font-medium">可见房间总数 / 出租率</span>
-              <Building className="h-4 w-4 text-indigo-600" />
-            </div>
-            <div className="mt-2 flex items-baseline gap-2">
-              <span className="text-2xl font-bold text-slate-900">{roomStats?.totalRooms ?? 0}</span>
-              <span className="text-sm font-semibold text-emerald-600">{occupancyRate}% 出租</span>
-            </div>
-            <div className="mt-2 text-xs text-slate-500">
-              空置 {roomStats?.vacantRooms ?? 0} · 在租 {roomStats?.leasedRooms ?? 0} · 已定 {roomStats?.reservedRooms ?? 0}
-            </div>
-          </div>
-
-          <div className="rounded-xl border border-slate-200 bg-white p-5">
-            <div className="flex items-center justify-between text-slate-500">
-              <span className="text-xs font-medium">租客合同状态概况</span>
-              <FileText className="h-4 w-4 text-blue-600" />
-            </div>
-            <div className="mt-2 text-2xl font-bold text-slate-900">{contractCounts?.allCount ?? 0} 份</div>
-            <div className="mt-2 text-xs text-slate-500">
-              已签 {contractCounts?.signedCount ?? 0} · 待签 {contractCounts?.toBeSignCount ?? 0} · 快到期 {contractCounts?.willExpireCount ?? 0}
-            </div>
-          </div>
-
-          <div className="rounded-xl border border-slate-200 bg-white p-5">
-            <div className="flex items-center justify-between text-slate-500">
-              <span className="text-xs font-medium">应收未核销欠款总额</span>
-              <Wallet className="h-4 w-4 text-amber-600" />
-            </div>
-            <div className="mt-2 text-2xl font-bold text-slate-900">¥{receivableDebt}</div>
-            <div className="mt-2 text-xs text-slate-500">
-              总预期月租盘口 ¥{roomStats?.expectedMonthlyRentTotal ?? '0.00'}
-            </div>
-          </div>
-
-          <div className="rounded-xl border border-slate-200 bg-white p-5">
-            <div className="flex items-center justify-between text-slate-500">
-              <span className="text-xs font-medium">待审批流程单</span>
-              <ClipboardCheck className="h-4 w-4 text-emerald-600" />
-            </div>
-            <div className="mt-2 text-2xl font-bold text-slate-900">{pendingApprovals?.length ?? 0} 笔</div>
-            <div className="mt-2 text-xs text-slate-500">统一审批引擎覆盖全部 13 类场景</div>
+          <div className="flex flex-wrap gap-2">
+            <Link
+              href="/property"
+              className="mw-btn-primary inline-flex items-center gap-1.5 px-3.5 py-2 text-[13px] font-medium"
+            >
+              <Home className="h-4 w-4" />
+              房态色块看板
+            </Link>
+            <Link
+              href="/contracts?tab=tenant"
+              className="mw-btn-secondary inline-flex items-center gap-1.5 px-3.5 py-2 text-[13px] font-medium"
+            >
+              <FilePlus2 className="h-4 w-4 text-[#245ce5]" />
+              发起租客合同
+            </Link>
+            <Link
+              href="/finance?tab=bills"
+              className="mw-btn-secondary inline-flex items-center gap-1.5 px-3.5 py-2 text-[13px] font-medium"
+            >
+              <PlusCircle className="h-4 w-4 text-[#216c54]" />
+              日常账目核销
+            </Link>
           </div>
         </div>
 
-        <div className="rounded-xl border border-indigo-100 bg-indigo-50/60 p-5">
-          <div className="flex items-start gap-3">
-            <ShieldAlert className="mt-0.5 h-5 w-5 text-indigo-600" />
-            <div className="text-sm text-slate-700">
-              <div className="font-semibold text-slate-900">Phase 1 & Phase 2 安全隔离与领域不变量验证提示</div>
-              <p className="mt-1 leading-relaxed text-slate-600">
-                可点击顶部企业下拉框实时在 <strong>明擎示例公寓（华东）</strong> 与 <strong>明擎示例公寓（华南）</strong> 间切换并验证数据库 RLS 强制隔离；
-                或使用受限管家账号 <code className="rounded bg-white px-1.5 py-0.5 text-xs">agent@demo.local</code> 登录，观察冻结房源与底层收房底价的服务端物理脱敏效果。
-              </p>
+        {/* KPI Cards */}
+        <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-4">
+          <div className="mw-card p-5">
+            <div className="flex items-center justify-between text-[#647189]">
+              <span className="text-[12px] font-medium">可见房源与出租率</span>
+              <span className="rounded-lg bg-[#e4eeff] p-1.5 text-[#245ce5]">
+                <Building2 className="h-4 w-4" />
+              </span>
+            </div>
+            <div className="mt-2.5 flex items-baseline gap-2.5 tabular-nums">
+              <span className="text-[26px] font-semibold text-[#191b2e]">{roomStats?.totalRooms ?? 0} 间</span>
+              <span className="rounded-full border border-[#bfe5d2] bg-[#edf8f2] px-2 py-0.5 text-[11px] font-medium text-[#216c54]">
+                出租率 {occupancyRate}%
+              </span>
+            </div>
+            <div className="mt-2.5 text-[12px] text-[#8b8fa3] tabular-nums">
+              空置 {roomStats?.vacantRooms ?? 0} · 已定 {roomStats?.reservedRooms ?? 0} · 在租{' '}
+              {roomStats?.leasedRooms ?? 0} · 到期 {roomStats?.expiredRooms ?? 0}
+            </div>
+          </div>
+
+          <div className="mw-card p-5">
+            <div className="flex items-center justify-between text-[#647189]">
+              <span className="text-[12px] font-medium">租客合同概况</span>
+              <span className="rounded-lg bg-[#e4eeff] p-1.5 text-[#185bb1]">
+                <FileText className="h-4 w-4" />
+              </span>
+            </div>
+            <div className="mt-2.5 text-[26px] font-semibold text-[#191b2e] tabular-nums">
+              {contractCounts?.allCount ?? 0} 份
+            </div>
+            <div className="mt-2.5 text-[11px] text-[#8b8fa3] tabular-nums whitespace-nowrap overflow-hidden text-ellipsis">
+              待签署 {contractCounts?.toBeSignCount ?? 0} · 已签署 {contractCounts?.signedCount ?? 0} · 30天到期 {contractCounts?.willExpireCount ?? 0}
+            </div>
+          </div>
+
+          <div className="mw-card p-5">
+            <div className="flex items-center justify-between text-[#647189]">
+              <span className="text-[12px] font-medium">应收未结欠款</span>
+              <span className="rounded-lg bg-[#fef7ec] p-1.5 text-[#9a5b10]">
+                <Wallet className="h-4 w-4" />
+              </span>
+            </div>
+            <div className="mt-2.5 text-[26px] font-semibold text-[#191b2e] tabular-nums">¥{receivableDebt}</div>
+            <div className="mt-2.5 text-[11px] text-[#8b8fa3] tabular-nums whitespace-nowrap overflow-hidden text-ellipsis">
+              月租盘口 ¥{roomStats?.expectedMonthlyRentTotal ?? '0.00'}
+            </div>
+          </div>
+
+          <div className="mw-card p-5">
+            <div className="flex items-center justify-between text-[#647189]">
+              <span className="text-[12px] font-medium">待审批流程队列</span>
+              <span className="rounded-lg bg-[#edf8f2] p-1.5 text-[#216c54]">
+                <ClipboardCheck className="h-4 w-4" />
+              </span>
+            </div>
+            <div className="mt-2.5 text-[26px] font-semibold text-[#191b2e] tabular-nums">
+              {approvals?.length ?? 0} 笔
+            </div>
+            <div className="mt-2.5 flex items-center justify-between gap-2 text-[11px] text-[#8b8fa3]">
+              <span className="truncate">13 类业务审核流</span>
+              <Link href="/approvals" className="shrink-0 whitespace-nowrap font-medium text-[#245ce5] hover:underline">
+                去处理 →
+              </Link>
+            </div>
+          </div>
+        </div>
+
+        {/* Lower Two-Column Workbench Panels */}
+        <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+          <div className="mw-card p-5">
+            <div className="mb-3 flex items-center justify-between">
+              <h2 className="text-[15px] font-semibold text-[#191b2e]">近期未结清应收账单</h2>
+              <Link href="/finance?tab=bills" className="inline-flex items-center gap-1 text-[12px] font-medium text-[#245ce5]">
+                全部账单 <ArrowRight className="h-3.5 w-3.5" />
+              </Link>
+            </div>
+            <div className="space-y-2.5">
+              {openReceivables.length === 0 && (
+                <div className="rounded-[10px] border border-dashed border-[#dce4ec] p-6 text-center text-[12px] text-[#8b8fa3]">
+                  暂无待平账应收账单
+                </div>
+              )}
+              {openReceivables.slice(0, 5).map((b) => {
+                const badge = BILL_STATUS_BADGES[b.billStatus] || BILL_STATUS_BADGES.PENDING;
+                return (
+                  <div
+                    key={b.id}
+                    className="flex items-center justify-between rounded-[10px] border border-[#dce4ec]/75 bg-[#f8fbff] px-3.5 py-2.5"
+                  >
+                    <div className="min-w-0">
+                      <div className="truncate text-[13px] font-medium text-[#191b2e]">
+                        {b.counterpartyName} · {b.propertyAddressSnapshot || b.billCode}
+                      </div>
+                      <div className="text-[11px] text-[#8b8fa3] tabular-nums">
+                        {b.billCode} · 应收日 {b.tradeDate}
+                      </div>
+                    </div>
+                    <div className="ml-3 flex shrink-0 items-center gap-2.5">
+                      <span className={badge.className}>{badge.label}</span>
+                      <span className="font-mono text-[13px] font-semibold text-[#191b2e] tabular-nums">
+                        ¥{b.debtAmount}
+                      </span>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="mw-card p-5">
+            <div className="mb-3 flex items-center justify-between">
+              <h2 className="text-[15px] font-semibold text-[#191b2e]">待审批队列摘要</h2>
+              <Link href="/approvals" className="inline-flex items-center gap-1 text-[12px] font-medium text-[#245ce5]">
+                进入审批中心 <ArrowRight className="h-3.5 w-3.5" />
+              </Link>
+            </div>
+            <div className="space-y-2.5">
+              {(!approvals || approvals.length === 0) && (
+                <div className="rounded-[10px] border border-dashed border-[#dce4ec] p-6 text-center text-[12px] text-[#8b8fa3]">
+                  暂无待处理审批单
+                </div>
+              )}
+              {approvals?.slice(0, 5).map((a) => (
+                <div
+                  key={a.id}
+                  className="flex items-center justify-between rounded-[10px] border border-[#dce4ec]/75 bg-[#f8fbff] px-3.5 py-2.5"
+                >
+                  <div>
+                    <div className="text-[13px] font-medium text-[#191b2e]">
+                      {APPROVAL_SCENE_LABELS[a.bizScene] || a.bizScene}
+                    </div>
+                    <div className="font-mono text-[11px] text-[#8b8fa3]">
+                      {a.approvalNo} · {a.submittedAt.slice(0, 16).replace('T', ' ')}
+                    </div>
+                  </div>
+                  <Link
+                    href="/approvals"
+                    className="mw-btn-secondary whitespace-nowrap px-3 py-1 text-[12px] font-medium"
+                  >
+                    立即审核
+                  </Link>
+                </div>
+              ))}
             </div>
           </div>
         </div>

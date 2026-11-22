@@ -1,0 +1,155 @@
+export interface BadgeStyle {
+  label: string;
+  className: string;
+}
+
+const BADGE_BASE = 'inline-flex items-center whitespace-nowrap rounded-full border px-2.5 py-0.5 text-[11px] font-medium';
+
+export const BUSINESS_TYPE_LABELS: Record<string, string> = {
+  CENTRALIZED: '集中式',
+  WHOLE: '整租',
+  JOINT: '合租',
+};
+
+export const ROOM_LEASE_BADGES: Record<string, BadgeStyle> = {
+  VACANT: { label: '空置可租', className: `${BADGE_BASE} border-[#bfe5d2] bg-[#edf8f2] text-[#216c54]` },
+  RESERVED: { label: '已交定金', className: `${BADGE_BASE} border-[#f3d9a8] bg-[#fef7ec] text-[#9a5b10]` },
+  LEASED: { label: '在租中', className: `${BADGE_BASE} border-[#bfd6ff] bg-[#e4eeff] text-[#185bb1]` },
+  EXPIRED: { label: '合同到期', className: `${BADGE_BASE} border-[#f3c9cb] bg-[#fff6f5] text-[#a43e42]` },
+};
+
+export const CONTRACT_STATUS_BADGES: Record<string, BadgeStyle> = {
+  DRAFT: { label: '草稿', className: `${BADGE_BASE} border-[#dce4ec] bg-[#f3f6fa] text-[#526077]` },
+  PENDING_BEFORE_AUDIT: { label: '待签前审', className: `${BADGE_BASE} border-[#f3d9a8] bg-[#fef7ec] text-[#9a5b10]` },
+  TO_BE_SIGNED: { label: '待签署', className: `${BADGE_BASE} border-[#bfd6ff] bg-[#e4eeff] text-[#185bb1]` },
+  PENDING_AFTER_AUDIT: { label: '待签后复核', className: `${BADGE_BASE} border-[#f3d9a8] bg-[#fef7ec] text-[#9a5b10]` },
+  RECTIFYING: { label: '异常整改冻结', className: `${BADGE_BASE} border-[#f3c9cb] bg-[#fff6f5] text-[#a43e42]` },
+  ACTIVE: { label: '履约中', className: `${BADGE_BASE} border-[#bfe5d2] bg-[#edf8f2] text-[#216c54]` },
+  CHECKING_OUT: { label: '退房清算中', className: `${BADGE_BASE} border-[#f3d9a8] bg-[#fef7ec] text-[#9a5b10]` },
+  SETTLED_CLOSED: { label: '已结清归档', className: `${BADGE_BASE} border-[#dce4ec] bg-[#f3f6fa] text-[#526077]` },
+  TERMINATED: { label: '已作废终止', className: `${BADGE_BASE} border-[#f3c9cb] bg-[#fff6f5] text-[#a43e42]` },
+};
+
+export const AUDIT_GATE_LABELS: Record<string, string> = {
+  NOT_REQUIRED: '免审',
+  PENDING: '待审',
+  APPROVED: '通过',
+  REJECTED: '驳回',
+};
+
+export const BILL_STATUS_BADGES: Record<string, BadgeStyle> = {
+  PENDING: { label: '待平账', className: `${BADGE_BASE} border-[#f3d9a8] bg-[#fef7ec] text-[#9a5b10]` },
+  OVERDUE: { label: '已逾期', className: `${BADGE_BASE} border-[#f3c9cb] bg-[#fff6f5] text-[#a43e42]` },
+  PARTIAL: { label: '部分结清', className: `${BADGE_BASE} border-[#bfd6ff] bg-[#e4eeff] text-[#185bb1]` },
+  SETTLED: { label: '已结清', className: `${BADGE_BASE} border-[#bfe5d2] bg-[#edf8f2] text-[#216c54]` },
+  CANCELLED: { label: '已作废', className: `${BADGE_BASE} border-[#dce4ec] bg-[#f3f6fa] text-[#526077]` },
+  BAD_DEBT: { label: '坏账挂起', className: `${BADGE_BASE} border-[#f3c9cb] bg-[#fff6f5] text-[#a43e42]` },
+};
+
+export const READ_SYNC_LABELS: Record<string, string> = {
+  SYNCED: '索引已同步',
+  PENDING_SYNC: '待异步同步',
+  FAILED: '同步异常',
+};
+
+export const FLOW_STAGE_BADGES: Record<string, BadgeStyle> = {
+  PENDING: { label: '待审', className: `${BADGE_BASE} border-[#dce4ec] bg-[#f3f6fa] text-[#526077]` },
+  APPROVED: { label: '已通过', className: `${BADGE_BASE} border-[#bfe5d2] bg-[#edf8f2] text-[#216c54]` },
+  REJECTED: { label: '已驳回', className: `${BADGE_BASE} border-[#f3c9cb] bg-[#fff6f5] text-[#a43e42]` },
+  SKIPPED: { label: '已跳过', className: `${BADGE_BASE} border-[#dce4ec] bg-[#f3f6fa] text-[#8b8fa3]` },
+};
+
+export const PAYOUT_STATUS_BADGES: Record<string, BadgeStyle> = {
+  QUEUED: { label: '排队出款中', className: `${BADGE_BASE} border-[#bfd6ff] bg-[#e4eeff] text-[#185bb1]` },
+  PROCESSING: { label: '通道划拨中', className: `${BADGE_BASE} border-[#f3d9a8] bg-[#fef7ec] text-[#9a5b10]` },
+  SUCCESS: { label: '代付成功', className: `${BADGE_BASE} border-[#bfe5d2] bg-[#edf8f2] text-[#216c54]` },
+  BANK_RETURNED_FAILED: { label: '银行退票失败', className: `${BADGE_BASE} border-[#f3c9cb] bg-[#fff6f5] text-[#a43e42]` },
+  CANCELLED: { label: '已取消', className: `${BADGE_BASE} border-[#dce4ec] bg-[#f3f6fa] text-[#526077]` },
+};
+
+export const APPROVAL_SCENE_LABELS: Record<string, string> = {
+  TENANT_BEFORE_SIGN: '租客租前审',
+  TENANT_AFTER_SIGN: '租客租后审',
+  LANDLORD_BEFORE_SIGN: '房东租前审',
+  LANDLORD_AFTER_SIGN: '房东租后审',
+  TENANT_CHECKOUT: '租客退房审',
+  LANDLORD_CHECKOUT: '房东退房审',
+  DELIVERY_ORDER: '交割单审批',
+  COUPON_GRANT: '代金券审批',
+  EARNEST_REFUND: '定金退款审',
+  EARNEST_REGISTER: '定金登记审',
+  RESERVE_HOUSING: '储备拿房审',
+  REPAIR_PRE_AUDIT: '报修前置审',
+  REPAIR_CREDIT_POST: '维修入账审',
+};
+
+export const APPROVAL_STATUS_BADGES: Record<string, BadgeStyle> = {
+  PENDING: { label: '待审批', className: `${BADGE_BASE} border-[#f3d9a8] bg-[#fef7ec] text-[#9a5b10]` },
+  IN_REVIEW: { label: '会签转交中', className: `${BADGE_BASE} border-[#bfd6ff] bg-[#e4eeff] text-[#185bb1]` },
+  APPROVED: { label: '已通过', className: `${BADGE_BASE} border-[#bfe5d2] bg-[#edf8f2] text-[#216c54]` },
+  REJECTED: { label: '已驳回', className: `${BADGE_BASE} border-[#f3c9cb] bg-[#fff6f5] text-[#a43e42]` },
+  CANCELLED: { label: '已撤销', className: `${BADGE_BASE} border-[#dce4ec] bg-[#f3f6fa] text-[#526077]` },
+};
+
+export const QUOTA_LABELS: Record<string, string> = {
+  ROOM_COUNT: '可用房源间数',
+  SMS_COUNT: '短信发送额度',
+  ELECTRONIC_CONTRACT: '电子合同签署份数',
+  THIRD_PARTY_CONTRACT: '第三方合同份数',
+  IMAGE_COUNT: '房源图床张数',
+  FACE_RECOGNITION: '人脸识别核验次数',
+  REALNAME_CERT: '实名认证次数',
+  ROOM_VIDEO: '房源视频额度',
+  PERSON_REPORT: '流动性申报查验',
+  INVOICE_SUBJECT: '开票主体授权数',
+};
+
+export const DATA_RANGE_LABELS: Record<string, string> = {
+  SELF: '仅本人负责',
+  GROUP: '所在门店分组',
+  STORE: '所属门店',
+  CITY: '同城跨门店',
+  COMPANY: '全企业范围',
+};
+
+export const RULE_DOMAIN_LABELS: Record<string, string> = {
+  RENTAL_DEFAULT: '租赁默认业务参数',
+  REALNAME_VERIFY: '实名与人脸核验策略',
+  CRM_PROTECT: '公私客与盘源保护',
+  FINANCE_POLICY: '财务审复与红冲风控',
+  AUDIT_GATE: '签前/签后双门审核',
+  APPROVAL_WORKFLOW: '审批节点开启配置',
+  LIST_VIEW: '列表默认规则',
+};
+
+export const SCOPE_TIER_LABELS: Record<string, string> = {
+  COMPANY: '企业基准层',
+  STORE: '门店覆写层',
+  COMMUNITY: '小区覆写层',
+  ROOM: '单间覆写层',
+};
+
+export const PAYMENT_METHOD_LABELS: Record<string, string> = {
+  wechat_pay: '微信线上支付',
+  alipay: '支付宝',
+  bank_transfer: '银行对公/对私转账',
+  cash: '现金收讫',
+};
+
+export const SNAPSHOT_KEY_LABELS: Record<string, string> = {
+  contractNo: '合同编号',
+  address: '物业地址',
+  counterpartyName: '签约对象',
+  rentPrice: '月租金 (元)',
+  depositMoney: '押金 (元)',
+};
+
+export const FIELD_PERMISSION_LABELS: Array<{ key: string; label: string }> = [
+  { key: 'viewHouseJoePrice', label: '查看业主收房底价 (viewHouseJoePrice)' },
+  { key: 'viewTenantsPhone', label: '查看签约人完整手机号 (viewTenantsPhone)' },
+  { key: 'viewTenantsName', label: '查看签约人完整姓名 (viewTenantsName)' },
+  { key: 'viewIdCard', label: '查看身份证明文 (viewIdCard)' },
+  { key: 'viewLeasePrice', label: '查看出房成交价 (viewLeasePrice)' },
+  { key: 'viewTenantsDepositMoney', label: '查看租客押金 (viewTenantsDepositMoney)' },
+  { key: 'viewHouseDepositMoney', label: '查看业主押金 (viewHouseDepositMoney)' },
+];

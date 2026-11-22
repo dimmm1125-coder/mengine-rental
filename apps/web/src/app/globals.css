@@ -2,8 +2,101 @@
 @tailwind components;
 @tailwind utilities;
 
+:root {
+  --mw-canvas: #f6f7fa;
+  --mw-canvas-admin: #f8fbff;
+  --mw-surface: rgba(255, 255, 255, 0.78);
+  --mw-surface-raised: #ffffff;
+  --mw-surface-muted: #f3f6fa;
+  --mw-glass-edge: rgba(255, 255, 255, 0.78);
+  --mw-ink: #191b2e;
+  --mw-ink-2: #4f5368;
+  --mw-ink-3: #8b8fa3;
+  --mw-line: rgba(25, 27, 46, 0.08);
+  --mw-border: #dce4ec;
+  --mw-primary: #245ce5;
+  --mw-primary-hover: #1949c7;
+  --mw-accent: #3a7af0;
+  --mw-accent-hover: #2d68dc;
+  --mw-selected-bg: #e4eeff;
+  --mw-selected-ink: #185bb1;
+  --mw-shadow-entry: 0 1px 0 rgba(255, 255, 255, 0.9) inset, 0 16px 44px rgba(30, 50, 90, 0.1);
+  --mw-shadow-glass: 0 1px 0 rgba(255, 255, 255, 0.9) inset, 0 8px 30px rgba(30, 50, 90, 0.06);
+  --mw-shadow-control: 0 4px 12px rgba(36, 92, 229, 0.18);
+}
+
 body {
-  background-color: #f8fafc;
-  color: #0f172a;
-  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", "Microsoft YaHei", sans-serif;
+  background-color: var(--mw-canvas);
+  color: var(--mw-ink);
+  font-family: Inter, -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+
+.mw-entry-bg {
+  background-color: #ebf0f8;
+  background-image:
+    radial-gradient(circle at 18% 18%, rgba(188, 208, 255, 0.55) 0%, transparent 45%),
+    radial-gradient(circle at 82% 24%, rgba(198, 226, 255, 0.52) 0%, transparent 48%),
+    radial-gradient(circle at 50% 88%, rgba(217, 228, 246, 0.65) 0%, transparent 55%);
+}
+
+.mw-workspace-bg {
+  background-color: var(--mw-canvas);
+  background-image:
+    radial-gradient(circle at 12% 10%, rgba(188, 208, 255, 0.28) 0%, transparent 42%),
+    radial-gradient(circle at 88% 14%, rgba(198, 226, 255, 0.30) 0%, transparent 44%),
+    radial-gradient(circle at 55% 85%, rgba(198, 214, 255, 0.18) 0%, transparent 50%);
+}
+
+.mw-glass-rail {
+  background: rgba(255, 255, 255, 0.72);
+  backdrop-filter: blur(28px) saturate(1.5);
+  -webkit-backdrop-filter: blur(28px) saturate(1.5);
+  border: 1px solid rgba(255, 255, 255, 0.82);
+  box-shadow: var(--mw-shadow-glass);
+}
+
+.mw-glass-panel {
+  background: rgba(255, 255, 255, 0.78);
+  backdrop-filter: blur(24px) saturate(1.4);
+  -webkit-backdrop-filter: blur(24px) saturate(1.4);
+  border: 1px solid rgba(220, 228, 236, 0.85);
+  box-shadow: var(--mw-shadow-glass);
+}
+
+.mw-card {
+  background: #ffffff;
+  border: 1px solid var(--mw-border);
+  border-radius: 14px;
+}
+
+.mw-btn-primary {
+  background-color: var(--mw-primary);
+  color: #ffffff;
+  border-radius: 8px;
+  box-shadow: var(--mw-shadow-control);
+  transition: background-color 150ms ease, transform 150ms ease;
+}
+.mw-btn-primary:hover:not(:disabled) {
+  background-color: var(--mw-primary-hover);
+}
+.mw-btn-primary:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 3px rgba(36, 92, 229, 0.2);
+}
+
+.mw-btn-secondary {
+  background-color: #ffffff;
+  color: var(--mw-ink-2);
+  border: 1px solid var(--mw-border);
+  border-radius: 8px;
+  transition: background-color 150ms ease, border-color 150ms ease;
+}
+.mw-btn-secondary:hover:not(:disabled) {
+  background-color: var(--mw-surface-muted);
+  color: var(--mw-ink);
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
 }
