@@ -1,0 +1,2073 @@
+-- CreateSchema
+CREATE SCHEMA IF NOT EXISTS "public";
+
+-- CreateEnum
+CREATE TYPE "CompanyStatus" AS ENUM ('ACTIVE', 'SUSPENDED', 'EXPIRED');
+
+-- CreateEnum
+CREATE TYPE "UserAccountStatus" AS ENUM ('ACTIVE', 'LOCKED', 'DISABLED');
+
+-- CreateEnum
+CREATE TYPE "QuotaType" AS ENUM ('ROOM_COUNT', 'SMS_COUNT', 'ELECTRONIC_CONTRACT', 'THIRD_PARTY_CONTRACT', 'IMAGE_COUNT', 'FACE_RECOGNITION', 'REALNAME_CERT', 'ROOM_VIDEO', 'PERSON_REPORT', 'INVOICE_SUBJECT');
+
+-- CreateEnum
+CREATE TYPE "PermissionOperType" AS ENUM ('MODULE', 'MENU', 'ACTION', 'FIELD');
+
+-- CreateEnum
+CREATE TYPE "DataRangeScope" AS ENUM ('SELF', 'GROUP', 'STORE', 'CITY', 'COMPANY');
+
+-- CreateEnum
+CREATE TYPE "EmploymentStatus" AS ENUM ('PROBATION', 'ACTIVE', 'RESIGNED', 'TRANSFERRED');
+
+-- CreateEnum
+CREATE TYPE "ConfigScopeType" AS ENUM ('COMPANY', 'STORE', 'COMMUNITY', 'ROOM');
+
+-- CreateEnum
+CREATE TYPE "RuleDomain" AS ENUM ('RENTAL_DEFAULT', 'REALNAME_VERIFY', 'CRM_PROTECT', 'FINANCE_POLICY', 'AUDIT_GATE', 'APPROVAL_WORKFLOW', 'LIST_VIEW');
+
+-- CreateEnum
+CREATE TYPE "ViewScope" AS ENUM ('PERSONAL', 'COMPANY');
+
+-- CreateEnum
+CREATE TYPE "BusinessType" AS ENUM ('CENTRALIZED', 'WHOLE', 'JOINT');
+
+-- CreateEnum
+CREATE TYPE "RentType" AS ENUM ('TENANT_RECEIVABLE', 'LANDLORD_PAYABLE');
+
+-- CreateEnum
+CREATE TYPE "RoomLeaseState" AS ENUM ('VACANT', 'RESERVED', 'LEASED', 'EXPIRED');
+
+-- CreateEnum
+CREATE TYPE "ContractType" AS ENUM ('STANDARD_ELECTRONIC', 'PAPER_ARCHIVE', 'ENTRUST_MANAGED', 'SUBLEASE_AGREEMENT', 'ENTERPRISE_BULK');
+
+-- CreateEnum
+CREATE TYPE "ContractNature" AS ENUM ('NEW_SIGN', 'RENEWAL', 'SUBLEASE', 'ROOM_EXCHANGE', 'SUPPLEMENT');
+
+-- CreateEnum
+CREATE TYPE "ContractSignStatus" AS ENUM ('PENDING_SIGN', 'SIGNING_IN_PROGRESS', 'SIGNED', 'REJECTED', 'VOIDED');
+
+-- CreateEnum
+CREATE TYPE "ContractStatus" AS ENUM ('DRAFT', 'PENDING_BEFORE_AUDIT', 'TO_BE_SIGNED', 'PENDING_AFTER_AUDIT', 'RECTIFYING', 'ACTIVE', 'CHECKING_OUT', 'SETTLED_CLOSED', 'TERMINATED');
+
+-- CreateEnum
+CREATE TYPE "AuditGateStatus" AS ENUM ('NOT_REQUIRED', 'PENDING', 'APPROVED', 'REJECTED');
+
+-- CreateEnum
+CREATE TYPE "SignChannelProvider" AS ENUM ('HUIQIANYUE', 'BESTSIGN', 'INTERNAL_SEAL');
+
+-- CreateEnum
+CREATE TYPE "TradeDirection" AS ENUM ('RECEIVABLE', 'PAYABLE');
+
+-- CreateEnum
+CREATE TYPE "BillSourceType" AS ENUM ('CONTRACT_CYCLE', 'DEPOSIT_EARNEST', 'CHECKOUT_SETTLEMENT', 'WORK_ORDER', 'UTILITY_METER', 'MANUAL_ENTRY', 'OTHER_INCOME_EXPEND');
+
+-- CreateEnum
+CREATE TYPE "BillStatus" AS ENUM ('PENDING', 'OVERDUE', 'PARTIAL', 'SETTLED', 'CANCELLED', 'BAD_DEBT');
+
+-- CreateEnum
+CREATE TYPE "CostBearingParty" AS ENUM ('COMPANY', 'TENANT', 'LANDLORD', 'SHARED');
+
+-- CreateEnum
+CREATE TYPE "FlowAuditStageStatus" AS ENUM ('PENDING', 'APPROVED', 'REJECTED', 'SKIPPED');
+
+-- CreateEnum
+CREATE TYPE "LedgerStatus" AS ENUM ('NONE', 'PENDING_SPLIT', 'SPLIT_SUCCESS', 'SPLIT_FAILED');
+
+-- CreateEnum
+CREATE TYPE "PayoutPublicTag" AS ENUM ('PRIVATE_PERSON', 'CORPORATE_PUBLIC');
+
+-- CreateEnum
+CREATE TYPE "PayoutOrderStatus" AS ENUM ('QUEUED', 'PROCESSING', 'SUCCESS', 'BANK_RETURNED_FAILED', 'CANCELLED');
+
+-- CreateEnum
+CREATE TYPE "InvoiceStatus" AS ENUM ('APPLIED', 'ISSUING', 'ISSUED', 'RED_OFFSET', 'FAILED', 'CANCELLED');
+
+-- CreateEnum
+CREATE TYPE "ApprovalBizScene" AS ENUM ('TENANT_BEFORE_SIGN', 'TENANT_AFTER_SIGN', 'LANDLORD_BEFORE_SIGN', 'LANDLORD_AFTER_SIGN', 'TENANT_CHECKOUT', 'LANDLORD_CHECKOUT', 'DELIVERY_ORDER', 'COUPON_GRANT', 'EARNEST_REFUND', 'EARNEST_REGISTER', 'RESERVE_HOUSING', 'REPAIR_PRE_AUDIT', 'REPAIR_CREDIT_POST');
+
+-- CreateEnum
+CREATE TYPE "ApprovalStatus" AS ENUM ('PENDING', 'IN_REVIEW', 'APPROVED', 'REJECTED', 'CANCELLED');
+
+-- CreateEnum
+CREATE TYPE "ApprovalDecision" AS ENUM ('APPROVE', 'REJECT', 'RETURN_FOR_REVISION', 'TRANSFER', 'CANCEL');
+
+-- CreateEnum
+CREATE TYPE "IotDeviceType" AS ENUM ('SMART_LOCK', 'ELECTRICITY_METER', 'COLD_WATER_METER', 'HOT_WATER_METER', 'GATEWAY_COLLECTOR', 'GAS_METER');
+
+-- CreateEnum
+CREATE TYPE "UtilityPayModel" AS ENUM ('PREPAID', 'POSTPAID');
+
+-- CreateEnum
+CREATE TYPE "WorkOrderKind" AS ENUM ('REPAIR', 'CLEANING', 'PATROL');
+
+-- CreateEnum
+CREATE TYPE "WorkOrderSource" AS ENUM ('PC', 'APP', 'WECHAT_TENANT', 'SYSTEM_AUTO');
+
+-- CreateEnum
+CREATE TYPE "WorkOrderStatus" AS ENUM ('SUBMITTED', 'PRE_AUDIT_PENDING', 'DISPATCHED', 'IN_PROGRESS', 'COMPLETED_WAIT_CONFIRM', 'POSTED_TO_FINANCE', 'CLOSED_ARCHIVED', 'CANCELLED');
+
+-- CreateEnum
+CREATE TYPE "WorkOrderResponsibility" AS ENUM ('COMPANY', 'TENANT', 'LANDLORD', 'THIRD_PARTY');
+
+-- CreateEnum
+CREATE TYPE "CreditPostStatus" AS ENUM ('UNPOSTED', 'PENDING_POST', 'POSTED', 'WAIVED');
+
+-- CreateEnum
+CREATE TYPE "OutboxStatus" AS ENUM ('PENDING', 'PROCESSING', 'PUBLISHED', 'DEAD_LETTER');
+
+-- CreateEnum
+CREATE TYPE "ReadSyncStatus" AS ENUM ('SYNCED', 'PENDING_SYNC', 'FAILED');
+
+-- CreateTable
+CREATE TABLE "companies" (
+    "id" UUID NOT NULL DEFAULT gen_random_uuid(),
+    "company_code" VARCHAR(64) NOT NULL,
+    "company_name" VARCHAR(200) NOT NULL,
+    "abbreviation" VARCHAR(80),
+    "logo_url" VARCHAR(500),
+    "status" "CompanyStatus" NOT NULL DEFAULT 'ACTIVE',
+    "use_start_at" TIMESTAMPTZ(6) NOT NULL,
+    "use_end_at" TIMESTAMPTZ(6) NOT NULL,
+    "currency_code" VARCHAR(12) NOT NULL DEFAULT 'CNY',
+    "map_provider" VARCHAR(24) NOT NULL DEFAULT 'BAIDU',
+    "created_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updated_at" TIMESTAMPTZ(6) NOT NULL,
+
+    CONSTRAINT "companies_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "company_feature_flags" (
+    "id" UUID NOT NULL DEFAULT gen_random_uuid(),
+    "company_id" UUID NOT NULL,
+    "flag_key" VARCHAR(120) NOT NULL,
+    "flag_value" VARCHAR(255) NOT NULL,
+    "value_type" VARCHAR(24) NOT NULL DEFAULT 'STRING',
+    "description" VARCHAR(255),
+    "updated_at" TIMESTAMPTZ(6) NOT NULL,
+
+    CONSTRAINT "company_feature_flags_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "tenant_quota_ledgers" (
+    "id" UUID NOT NULL DEFAULT gen_random_uuid(),
+    "company_id" UUID NOT NULL,
+    "quota_type" "QuotaType" NOT NULL,
+    "total_purchased" INTEGER NOT NULL DEFAULT 0,
+    "used_amount" INTEGER NOT NULL DEFAULT 0,
+    "reserved_amount" INTEGER NOT NULL DEFAULT 0,
+    "expires_at" TIMESTAMPTZ(6),
+    "version" INTEGER NOT NULL DEFAULT 1,
+    "updated_at" TIMESTAMPTZ(6) NOT NULL,
+
+    CONSTRAINT "tenant_quota_ledgers_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "tenant_quota_transactions" (
+    "id" UUID NOT NULL DEFAULT gen_random_uuid(),
+    "company_id" UUID NOT NULL,
+    "ledger_id" UUID NOT NULL,
+    "quota_type" "QuotaType" NOT NULL,
+    "delta" INTEGER NOT NULL,
+    "balance_after" INTEGER NOT NULL,
+    "biz_ref_type" VARCHAR(64) NOT NULL,
+    "biz_ref_id" UUID,
+    "operator_member_id" UUID,
+    "remark" VARCHAR(255),
+    "idempotency_key" VARCHAR(128),
+    "created_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+    CONSTRAINT "tenant_quota_transactions_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "user_accounts" (
+    "id" UUID NOT NULL DEFAULT gen_random_uuid(),
+    "username" VARCHAR(64) NOT NULL,
+    "phone_encrypted" VARCHAR(512) NOT NULL,
+    "phone_hash" CHAR(64) NOT NULL,
+    "phone_masked" VARCHAR(32) NOT NULL,
+    "password_hash" VARCHAR(255) NOT NULL,
+    "real_name" VARCHAR(80) NOT NULL,
+    "id_card_encrypted" VARCHAR(512),
+    "id_card_hash" CHAR(64),
+    "avatar_url" VARCHAR(500),
+    "is_platform_admin" BOOLEAN NOT NULL DEFAULT false,
+    "status" "UserAccountStatus" NOT NULL DEFAULT 'ACTIVE',
+    "failed_login_attempts" INTEGER NOT NULL DEFAULT 0,
+    "locked_until" TIMESTAMPTZ(6),
+    "last_login_at" TIMESTAMPTZ(6),
+    "last_login_ip" VARCHAR(64),
+    "created_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updated_at" TIMESTAMPTZ(6) NOT NULL,
+
+    CONSTRAINT "user_accounts_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "refresh_sessions" (
+    "id" UUID NOT NULL DEFAULT gen_random_uuid(),
+    "user_id" UUID NOT NULL,
+    "current_company_id" UUID,
+    "token_hash" CHAR(64) NOT NULL,
+    "terminal_mode" VARCHAR(24) NOT NULL DEFAULT 'PC',
+    "ip_address" VARCHAR(64),
+    "user_agent" VARCHAR(500),
+    "expires_at" TIMESTAMPTZ(6) NOT NULL,
+    "revoked_at" TIMESTAMPTZ(6),
+    "created_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+    CONSTRAINT "refresh_sessions_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "platform_permission_catalog" (
+    "id" UUID NOT NULL DEFAULT gen_random_uuid(),
+    "parent_id" UUID,
+    "module_code" VARCHAR(64) NOT NULL,
+    "auth_code" VARCHAR(128) NOT NULL,
+    "name" VARCHAR(120) NOT NULL,
+    "oper_type" "PermissionOperType" NOT NULL,
+    "route_path" VARCHAR(255),
+    "sort_order" INTEGER NOT NULL DEFAULT 0,
+    "is_active" BOOLEAN NOT NULL DEFAULT true,
+    "created_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+    CONSTRAINT "platform_permission_catalog_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "company_cities" (
+    "id" UUID NOT NULL DEFAULT gen_random_uuid(),
+    "company_id" UUID NOT NULL,
+    "city_code" VARCHAR(32) NOT NULL,
+    "city_name" VARCHAR(64) NOT NULL,
+    "province_name" VARCHAR(64),
+    "sort_order" INTEGER NOT NULL DEFAULT 0,
+    "created_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updated_at" TIMESTAMPTZ(6) NOT NULL,
+
+    CONSTRAINT "company_cities_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "store_fronts" (
+    "id" UUID NOT NULL DEFAULT gen_random_uuid(),
+    "company_id" UUID NOT NULL,
+    "city_id" UUID NOT NULL,
+    "store_code" VARCHAR(64) NOT NULL,
+    "store_name" VARCHAR(120) NOT NULL,
+    "grouping_mode" INTEGER NOT NULL DEFAULT 0,
+    "is_headquarters" BOOLEAN NOT NULL DEFAULT false,
+    "store_manager_member_id" UUID,
+    "default_group_id" UUID,
+    "sort_order" INTEGER NOT NULL DEFAULT 0,
+    "deleted_at" TIMESTAMPTZ(6),
+    "created_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updated_at" TIMESTAMPTZ(6) NOT NULL,
+
+    CONSTRAINT "store_fronts_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "store_groups" (
+    "id" UUID NOT NULL DEFAULT gen_random_uuid(),
+    "company_id" UUID NOT NULL,
+    "store_id" UUID NOT NULL,
+    "parent_group_id" UUID,
+    "group_name" VARCHAR(120) NOT NULL,
+    "leader_member_id" UUID,
+    "sort_order" INTEGER NOT NULL DEFAULT 0,
+    "deleted_at" TIMESTAMPTZ(6),
+    "created_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updated_at" TIMESTAMPTZ(6) NOT NULL,
+
+    CONSTRAINT "store_groups_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "position_roles" (
+    "id" UUID NOT NULL DEFAULT gen_random_uuid(),
+    "company_id" UUID NOT NULL,
+    "role_code" VARCHAR(64) NOT NULL,
+    "role_name" VARCHAR(120) NOT NULL,
+    "description" VARCHAR(255),
+    "is_super_manager" BOOLEAN NOT NULL DEFAULT false,
+    "data_range" "DataRangeScope" NOT NULL DEFAULT 'STORE',
+    "view_housing_data_mode" INTEGER NOT NULL DEFAULT 1,
+    "field_masking_config" JSONB NOT NULL DEFAULT '{}',
+    "deleted_at" TIMESTAMPTZ(6),
+    "created_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updated_at" TIMESTAMPTZ(6) NOT NULL,
+
+    CONSTRAINT "position_roles_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "position_permissions" (
+    "id" UUID NOT NULL DEFAULT gen_random_uuid(),
+    "company_id" UUID NOT NULL,
+    "position_id" UUID NOT NULL,
+    "permission_id" UUID NOT NULL,
+    "auth_code" VARCHAR(128) NOT NULL,
+    "granted_by_member_id" UUID,
+    "created_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+    CONSTRAINT "position_permissions_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "visible_range_policies" (
+    "id" UUID NOT NULL DEFAULT gen_random_uuid(),
+    "company_id" UUID NOT NULL,
+    "position_id" UUID NOT NULL,
+    "view_refine_data_mode" INTEGER NOT NULL DEFAULT 1,
+    "can_see_store_group_ids" JSONB NOT NULL DEFAULT '[]',
+    "can_see_other_deposit_status" BOOLEAN NOT NULL DEFAULT false,
+    "can_see_other_treat_checkout" BOOLEAN NOT NULL DEFAULT false,
+    "can_see_other_treat_barter" BOOLEAN NOT NULL DEFAULT false,
+    "can_see_other_treat_sublease" BOOLEAN NOT NULL DEFAULT false,
+    "can_see_room_is_freeze" BOOLEAN NOT NULL DEFAULT false,
+    "other_store_group_ids" JSONB NOT NULL DEFAULT '[]',
+    "other_store_not_rented" BOOLEAN NOT NULL DEFAULT false,
+    "other_store_oneself_deposit_status" BOOLEAN NOT NULL DEFAULT false,
+    "other_store_oneself_already_rented" BOOLEAN NOT NULL DEFAULT false,
+    "other_store_oneself_already_received" BOOLEAN NOT NULL DEFAULT false,
+    "other_store_other_treat_checkout" BOOLEAN NOT NULL DEFAULT false,
+    "other_store_other_treat_barter" BOOLEAN NOT NULL DEFAULT false,
+    "other_store_other_treat_sublease" BOOLEAN NOT NULL DEFAULT false,
+    "other_store_room_is_freeze" BOOLEAN NOT NULL DEFAULT false,
+    "updated_at" TIMESTAMPTZ(6) NOT NULL,
+
+    CONSTRAINT "visible_range_policies_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "company_members" (
+    "id" UUID NOT NULL DEFAULT gen_random_uuid(),
+    "company_id" UUID NOT NULL,
+    "user_id" UUID NOT NULL,
+    "store_id" UUID NOT NULL,
+    "group_id" UUID,
+    "position_id" UUID NOT NULL,
+    "user_number" VARCHAR(64) NOT NULL,
+    "display_name" VARCHAR(80) NOT NULL,
+    "employment_status" "EmploymentStatus" NOT NULL DEFAULT 'ACTIVE',
+    "is_regular_worker" BOOLEAN NOT NULL DEFAULT true,
+    "hire_date" DATE,
+    "regular_date" DATE,
+    "leave_date" DATE,
+    "leave_reason" VARCHAR(255),
+    "working_years" DECIMAL(5,2),
+    "base_salary" DECIMAL(14,2),
+    "probation_salary" DECIMAL(14,2),
+    "education_level" VARCHAR(32),
+    "referrer_member_id" UUID,
+    "data_integrity_pct" INTEGER NOT NULL DEFAULT 100,
+    "created_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updated_at" TIMESTAMPTZ(6) NOT NULL,
+
+    CONSTRAINT "company_members_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "sys_dictionary_categories" (
+    "id" UUID NOT NULL DEFAULT gen_random_uuid(),
+    "company_id" UUID NOT NULL,
+    "category_code" VARCHAR(64) NOT NULL,
+    "category_name" VARCHAR(80) NOT NULL,
+    "sort_order" INTEGER NOT NULL DEFAULT 0,
+    "created_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+    CONSTRAINT "sys_dictionary_categories_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "sys_dictionary_items" (
+    "id" UUID NOT NULL DEFAULT gen_random_uuid(),
+    "company_id" UUID NOT NULL,
+    "category_id" UUID NOT NULL,
+    "dict_code" VARCHAR(64) NOT NULL,
+    "item_key" VARCHAR(80) NOT NULL,
+    "item_label" VARCHAR(120) NOT NULL,
+    "parent_item_id" UUID,
+    "sort_order" INTEGER NOT NULL DEFAULT 0,
+    "is_system" BOOLEAN NOT NULL DEFAULT false,
+    "is_active" BOOLEAN NOT NULL DEFAULT true,
+    "metadata" JSONB NOT NULL DEFAULT '{}',
+    "created_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updated_at" TIMESTAMPTZ(6) NOT NULL,
+
+    CONSTRAINT "sys_dictionary_items_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "legal_contract_subjects" (
+    "id" UUID NOT NULL DEFAULT gen_random_uuid(),
+    "company_id" UUID NOT NULL,
+    "subject_name" VARCHAR(200) NOT NULL,
+    "credit_code_encrypted" VARCHAR(512),
+    "credit_code_hash" CHAR(64),
+    "legal_person_name" VARCHAR(80),
+    "is_default" BOOLEAN NOT NULL DEFAULT false,
+    "is_active" BOOLEAN NOT NULL DEFAULT true,
+    "created_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updated_at" TIMESTAMPTZ(6) NOT NULL,
+
+    CONSTRAINT "legal_contract_subjects_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "business_rule_configs" (
+    "id" UUID NOT NULL DEFAULT gen_random_uuid(),
+    "company_id" UUID NOT NULL,
+    "scope_type" "ConfigScopeType" NOT NULL,
+    "scope_id" UUID NOT NULL,
+    "rule_domain" "RuleDomain" NOT NULL,
+    "business_type" "BusinessType",
+    "rule_key" VARCHAR(80) NOT NULL,
+    "rule_payload" JSONB NOT NULL DEFAULT '{}',
+    "updated_by_id" UUID,
+    "updated_at" TIMESTAMPTZ(6) NOT NULL,
+
+    CONSTRAINT "business_rule_configs_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "user_view_preferences" (
+    "id" UUID NOT NULL DEFAULT gen_random_uuid(),
+    "company_id" UUID NOT NULL,
+    "view_code" VARCHAR(64) NOT NULL,
+    "scope" "ViewScope" NOT NULL DEFAULT 'PERSONAL',
+    "member_id" UUID,
+    "view_name" VARCHAR(100) NOT NULL,
+    "is_default" BOOLEAN NOT NULL DEFAULT false,
+    "row_height" VARCHAR(16) NOT NULL DEFAULT 'DEFAULT',
+    "filter_config" JSONB NOT NULL DEFAULT '{}',
+    "column_config" JSONB NOT NULL DEFAULT '[]',
+    "sort_order" INTEGER NOT NULL DEFAULT 0,
+    "created_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updated_at" TIMESTAMPTZ(6) NOT NULL,
+
+    CONSTRAINT "user_view_preferences_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "property_communities" (
+    "id" UUID NOT NULL DEFAULT gen_random_uuid(),
+    "company_id" UUID NOT NULL,
+    "city_id" UUID NOT NULL,
+    "area_code" VARCHAR(32),
+    "area_name" VARCHAR(80),
+    "community_name" VARCHAR(160) NOT NULL,
+    "address" VARCHAR(255) NOT NULL,
+    "latitude" DECIMAL(10,7),
+    "longitude" DECIMAL(10,7),
+    "deleted_at" TIMESTAMPTZ(6),
+    "created_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updated_at" TIMESTAMPTZ(6) NOT NULL,
+
+    CONSTRAINT "property_communities_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "housings" (
+    "id" UUID NOT NULL DEFAULT gen_random_uuid(),
+    "company_id" UUID NOT NULL,
+    "store_id" UUID NOT NULL,
+    "group_id" UUID,
+    "community_id" UUID NOT NULL,
+    "business_type" "BusinessType" NOT NULL,
+    "house_code" VARCHAR(64) NOT NULL,
+    "building" VARCHAR(40),
+    "unit_name" VARCHAR(40),
+    "door_number" VARCHAR(40) NOT NULL,
+    "huxing" VARCHAR(64),
+    "bedroom_count" INTEGER NOT NULL DEFAULT 1,
+    "living_room_count" INTEGER NOT NULL DEFAULT 1,
+    "kitchen_count" INTEGER NOT NULL DEFAULT 1,
+    "bathroom_count" INTEGER NOT NULL DEFAULT 1,
+    "total_area_sqm" DECIMAL(10,2),
+    "decoration_state_code" VARCHAR(64),
+    "owner_floor_price" DECIMAL(14,2),
+    "salesman_member_id" UUID,
+    "butler_member_id" UUID,
+    "takeover_audit_status" "AuditGateStatus" NOT NULL DEFAULT 'NOT_REQUIRED',
+    "filing_status_code" VARCHAR(32),
+    "version" INTEGER NOT NULL DEFAULT 1,
+    "deleted_at" TIMESTAMPTZ(6),
+    "created_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updated_at" TIMESTAMPTZ(6) NOT NULL,
+
+    CONSTRAINT "housings_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "rooms" (
+    "id" UUID NOT NULL DEFAULT gen_random_uuid(),
+    "company_id" UUID NOT NULL,
+    "housing_id" UUID NOT NULL,
+    "store_id" UUID NOT NULL,
+    "group_id" UUID,
+    "business_type" "BusinessType" NOT NULL,
+    "house_code" VARCHAR(64) NOT NULL,
+    "room_number" VARCHAR(32) NOT NULL,
+    "child_room_number" VARCHAR(32),
+    "room_type_name" VARCHAR(64),
+    "floor_number" INTEGER,
+    "inside_area_sqm" DECIMAL(10,2),
+    "orientation" VARCHAR(32),
+    "has_private_bath" BOOLEAN NOT NULL DEFAULT false,
+    "has_balcony" BOOLEAN NOT NULL DEFAULT false,
+    "has_air_conditioner" BOOLEAN NOT NULL DEFAULT false,
+    "house_tags" JSONB NOT NULL DEFAULT '[]',
+    "lease_state" "RoomLeaseState" NOT NULL DEFAULT 'VACANT',
+    "is_dirty" BOOLEAN NOT NULL DEFAULT false,
+    "is_configuring" BOOLEAN NOT NULL DEFAULT false,
+    "is_frozen" BOOLEAN NOT NULL DEFAULT false,
+    "treat_checkout" BOOLEAN NOT NULL DEFAULT false,
+    "treat_sublease" BOOLEAN NOT NULL DEFAULT false,
+    "treat_barter" BOOLEAN NOT NULL DEFAULT false,
+    "treat_renewal" BOOLEAN NOT NULL DEFAULT false,
+    "pricing_amount" DECIMAL(14,2) NOT NULL,
+    "low_price_amount" DECIMAL(14,2),
+    "owner_floor_price" DECIMAL(14,2),
+    "active_contract_id" UUID,
+    "salesman_member_id" UUID,
+    "butler_member_id" UUID,
+    "vacant_days" INTEGER NOT NULL DEFAULT 0,
+    "cumulative_vacant_days" INTEGER NOT NULL DEFAULT 0,
+    "burn_house_flag" BOOLEAN NOT NULL DEFAULT false,
+    "weg_arrears_days" INTEGER NOT NULL DEFAULT 0,
+    "version" INTEGER NOT NULL DEFAULT 1,
+    "deleted_at" TIMESTAMPTZ(6),
+    "created_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updated_at" TIMESTAMPTZ(6) NOT NULL,
+
+    CONSTRAINT "rooms_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "room_delivery_assets" (
+    "id" UUID NOT NULL DEFAULT gen_random_uuid(),
+    "company_id" UUID NOT NULL,
+    "room_id" UUID NOT NULL,
+    "item_code" VARCHAR(64) NOT NULL,
+    "item_name" VARCHAR(120) NOT NULL,
+    "quantity" INTEGER NOT NULL DEFAULT 1,
+    "unit_value" DECIMAL(14,2),
+    "condition" VARCHAR(32) NOT NULL DEFAULT 'GOOD',
+    "is_verified" BOOLEAN NOT NULL DEFAULT true,
+    "remark" VARCHAR(255),
+    "updated_at" TIMESTAMPTZ(6) NOT NULL,
+
+    CONSTRAINT "room_delivery_assets_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "reserve_housings" (
+    "id" UUID NOT NULL DEFAULT gen_random_uuid(),
+    "company_id" UUID NOT NULL,
+    "store_id" UUID NOT NULL,
+    "group_id" UUID,
+    "business_type" "BusinessType" NOT NULL,
+    "plate_type" VARCHAR(16) NOT NULL DEFAULT 'PRIVATE',
+    "audit_status" "AuditGateStatus" NOT NULL DEFAULT 'PENDING',
+    "property_address" VARCHAR(255) NOT NULL,
+    "owner_surname" VARCHAR(64),
+    "owner_phone_encrypted" VARCHAR(512),
+    "owner_phone_masked" VARCHAR(32),
+    "source_channel_code" VARCHAR(64),
+    "renovation_state" VARCHAR(64),
+    "expected_price" DECIMAL(14,2),
+    "salesman_member_id" UUID,
+    "follower_member_id" UUID,
+    "follow_up_at" TIMESTAMPTZ(6),
+    "deleted_at" TIMESTAMPTZ(6),
+    "created_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updated_at" TIMESTAMPTZ(6) NOT NULL,
+
+    CONSTRAINT "reserve_housings_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "reserve_customers" (
+    "id" UUID NOT NULL DEFAULT gen_random_uuid(),
+    "company_id" UUID NOT NULL,
+    "store_id" UUID NOT NULL,
+    "group_id" UUID,
+    "client_surname" VARCHAR(64) NOT NULL,
+    "salutation" VARCHAR(24),
+    "phone_encrypted" VARCHAR(512),
+    "phone_hash" CHAR(64),
+    "phone_masked" VARCHAR(32),
+    "seek_rent_address" VARCHAR(255),
+    "business_type" "BusinessType",
+    "demand_type_code" VARCHAR(64),
+    "purpose_code" VARCHAR(64),
+    "source_channel_code" VARCHAR(64),
+    "min_area" DECIMAL(10,2),
+    "max_area" DECIMAL(10,2),
+    "min_money" DECIMAL(14,2),
+    "max_money" DECIMAL(14,2),
+    "urgency_level" VARCHAR(32),
+    "client_state" VARCHAR(32) NOT NULL DEFAULT 'FOLLOWING',
+    "public_or_private" INTEGER NOT NULL DEFAULT 1,
+    "salesman_member_id" UUID,
+    "follower_member_id" UUID,
+    "follow_up_at" TIMESTAMPTZ(6),
+    "deleted_at" TIMESTAMPTZ(6),
+    "created_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updated_at" TIMESTAMPTZ(6) NOT NULL,
+
+    CONSTRAINT "reserve_customers_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "viewing_appointments" (
+    "id" UUID NOT NULL DEFAULT gen_random_uuid(),
+    "company_id" UUID NOT NULL,
+    "room_id" UUID NOT NULL,
+    "agent_member_id" UUID,
+    "visitor_name" VARCHAR(80) NOT NULL,
+    "visitor_phone_masked" VARCHAR(32) NOT NULL,
+    "looking_time" TIMESTAMPTZ(6) NOT NULL,
+    "time_slot" VARCHAR(32),
+    "allow_direct_enter" BOOLEAN NOT NULL DEFAULT false,
+    "channel_source" VARCHAR(64),
+    "result_code" VARCHAR(64),
+    "result_remark" VARCHAR(500),
+    "created_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updated_at" TIMESTAMPTZ(6) NOT NULL,
+
+    CONSTRAINT "viewing_appointments_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "contract_templates" (
+    "id" UUID NOT NULL DEFAULT gen_random_uuid(),
+    "company_id" UUID NOT NULL,
+    "legal_subject_id" UUID,
+    "template_name" VARCHAR(160) NOT NULL,
+    "business_type" "BusinessType" NOT NULL,
+    "rent_type" "RentType" NOT NULL,
+    "contract_type" "ContractType" NOT NULL,
+    "house_type_code" VARCHAR(64),
+    "subject_count" INTEGER NOT NULL DEFAULT 2,
+    "trust_type" INTEGER,
+    "template_content_html" TEXT,
+    "signer_positions_json" JSONB NOT NULL DEFAULT '[]',
+    "is_active" BOOLEAN NOT NULL DEFAULT true,
+    "created_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updated_at" TIMESTAMPTZ(6) NOT NULL,
+
+    CONSTRAINT "contract_templates_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "ca_signature_channels" (
+    "id" UUID NOT NULL DEFAULT gen_random_uuid(),
+    "company_id" UUID NOT NULL,
+    "legal_subject_id" UUID NOT NULL,
+    "provider_code" "SignChannelProvider" NOT NULL,
+    "external_account_id" VARCHAR(128),
+    "seal_type" VARCHAR(64),
+    "seal_url" VARCHAR(500),
+    "enterprise_status" VARCHAR(32) NOT NULL DEFAULT 'UNVERIFIED',
+    "applicable_store_ids" JSONB NOT NULL DEFAULT '[]',
+    "no_ca_sign_enabled" BOOLEAN NOT NULL DEFAULT false,
+    "is_active" BOOLEAN NOT NULL DEFAULT true,
+    "created_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updated_at" TIMESTAMPTZ(6) NOT NULL,
+
+    CONSTRAINT "ca_signature_channels_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "enterprise_contracts" (
+    "id" UUID NOT NULL DEFAULT gen_random_uuid(),
+    "company_id" UUID NOT NULL,
+    "contract_no" VARCHAR(64) NOT NULL,
+    "enterprise_name" VARCHAR(200) NOT NULL,
+    "bundle_count" INTEGER NOT NULL DEFAULT 1,
+    "rent_price_per_period" DECIMAL(14,2) NOT NULL,
+    "deposit_money" DECIMAL(14,2) NOT NULL DEFAULT 0,
+    "deposit_method_code" VARCHAR(64),
+    "payment_method_code" VARCHAR(64),
+    "contract_start" DATE NOT NULL,
+    "contract_end" DATE NOT NULL,
+    "signed_at" TIMESTAMPTZ(6),
+    "customer_state" VARCHAR(32) NOT NULL DEFAULT 'ACTIVE',
+    "contact_name" VARCHAR(80) NOT NULL,
+    "contact_phone_encrypted" VARCHAR(512),
+    "contact_phone_masked" VARCHAR(32),
+    "store_id" UUID,
+    "salesman_member_id" UUID,
+    "deleted_at" TIMESTAMPTZ(6),
+    "created_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updated_at" TIMESTAMPTZ(6) NOT NULL,
+
+    CONSTRAINT "enterprise_contracts_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "contract_treaties" (
+    "id" UUID NOT NULL DEFAULT gen_random_uuid(),
+    "company_id" UUID NOT NULL,
+    "contract_no" VARCHAR(64) NOT NULL,
+    "rent_type" "RentType" NOT NULL,
+    "business_type" "BusinessType" NOT NULL,
+    "contract_type" "ContractType" NOT NULL,
+    "contract_nature" "ContractNature" NOT NULL DEFAULT 'NEW_SIGN',
+    "store_id" UUID NOT NULL,
+    "housing_id" UUID NOT NULL,
+    "room_id" UUID,
+    "enterprise_contract_id" UUID,
+    "template_id" UUID,
+    "legal_subject_id" UUID,
+    "ca_channel_id" UUID,
+    "external_envelope_id" VARCHAR(128),
+    "sign_status" "ContractSignStatus" NOT NULL DEFAULT 'PENDING_SIGN',
+    "contract_status" "ContractStatus" NOT NULL DEFAULT 'DRAFT',
+    "before_audit_status" "AuditGateStatus" NOT NULL DEFAULT 'NOT_REQUIRED',
+    "after_audit_status" "AuditGateStatus" NOT NULL DEFAULT 'NOT_REQUIRED',
+    "property_address_snapshot" VARCHAR(255) NOT NULL,
+    "house_code_snapshot" VARCHAR(64) NOT NULL,
+    "room_number_snapshot" VARCHAR(32),
+    "counterparty_name_snapshot" VARCHAR(120) NOT NULL,
+    "counterparty_phone_encrypted" VARCHAR(512) NOT NULL,
+    "counterparty_phone_hash" CHAR(64) NOT NULL,
+    "counterparty_phone_masked" VARCHAR(32) NOT NULL,
+    "counterparty_id_type" VARCHAR(32) NOT NULL DEFAULT 'ID_CARD',
+    "counterparty_id_encrypted" VARCHAR(512),
+    "counterparty_id_hash" CHAR(64),
+    "contract_start" DATE NOT NULL,
+    "contract_end" DATE NOT NULL,
+    "lease_start" DATE,
+    "lease_end" DATE,
+    "signed_at" TIMESTAMPTZ(6),
+    "checkout_at" TIMESTAMPTZ(6),
+    "checkout_type_code" VARCHAR(64),
+    "rent_price" DECIMAL(14,2) NOT NULL,
+    "deposit_money" DECIMAL(14,2) NOT NULL DEFAULT 0,
+    "payment_method_code" VARCHAR(64),
+    "free_rent_days" INTEGER NOT NULL DEFAULT 0,
+    "non_rental_period_status" VARCHAR(32),
+    "other_expenses_snapshot" JSONB NOT NULL DEFAULT '[]',
+    "withdraw_terms_snapshot" JSONB NOT NULL DEFAULT '[]',
+    "refund_account_snapshot" JSONB,
+    "is_frozen" BOOLEAN NOT NULL DEFAULT false,
+    "is_renewed" BOOLEAN NOT NULL DEFAULT false,
+    "renewed_from_contract_id" UUID,
+    "declared_status" VARCHAR(32),
+    "paper_files_json" JSONB NOT NULL DEFAULT '[]',
+    "salesman_member_id" UUID,
+    "housekeeper_member_id" UUID,
+    "version" INTEGER NOT NULL DEFAULT 1,
+    "deleted_at" TIMESTAMPTZ(6),
+    "created_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updated_at" TIMESTAMPTZ(6) NOT NULL,
+
+    CONSTRAINT "contract_treaties_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "contract_rent_stages" (
+    "id" UUID NOT NULL DEFAULT gen_random_uuid(),
+    "company_id" UUID NOT NULL,
+    "contract_id" UUID NOT NULL,
+    "pay_count" INTEGER NOT NULL,
+    "start_date" DATE NOT NULL,
+    "end_date" DATE NOT NULL,
+    "due_date" DATE NOT NULL,
+    "free_rent_days" INTEGER NOT NULL DEFAULT 0,
+    "stage_amount" DECIMAL(14,2) NOT NULL,
+    "generated_bill_id" UUID,
+    "created_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+    CONSTRAINT "contract_rent_stages_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "tenant_blacklists" (
+    "id" UUID NOT NULL DEFAULT gen_random_uuid(),
+    "company_id" UUID NOT NULL,
+    "person_name" VARCHAR(80) NOT NULL,
+    "phone_encrypted" VARCHAR(512),
+    "phone_hash" CHAR(64),
+    "phone_masked" VARCHAR(32),
+    "id_type" VARCHAR(32) NOT NULL DEFAULT 'ID_CARD',
+    "id_no_encrypted" VARCHAR(512),
+    "id_no_hash" CHAR(64),
+    "gender" VARCHAR(16),
+    "reason" VARCHAR(500) NOT NULL,
+    "created_by_id" UUID,
+    "is_active" BOOLEAN NOT NULL DEFAULT true,
+    "created_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updated_at" TIMESTAMPTZ(6) NOT NULL,
+
+    CONSTRAINT "tenant_blacklists_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "fee_subjects" (
+    "id" UUID NOT NULL DEFAULT gen_random_uuid(),
+    "company_id" UUID NOT NULL,
+    "parent_id" UUID,
+    "level" INTEGER NOT NULL DEFAULT 1,
+    "group_code" VARCHAR(32) NOT NULL,
+    "subject_code" VARCHAR(64) NOT NULL,
+    "subject_name" VARCHAR(120) NOT NULL,
+    "trade_direction" "TradeDirection",
+    "is_system_default" BOOLEAN NOT NULL DEFAULT false,
+    "is_active" BOOLEAN NOT NULL DEFAULT true,
+    "sort_order" INTEGER NOT NULL DEFAULT 0,
+    "created_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+    CONSTRAINT "fee_subjects_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "payment_merchant_wallets" (
+    "id" UUID NOT NULL DEFAULT gen_random_uuid(),
+    "company_id" UUID NOT NULL,
+    "legal_subject_id" UUID NOT NULL,
+    "wallet_name" VARCHAR(120) NOT NULL,
+    "mother_merchant_no" VARCHAR(64),
+    "son_merchant_no" VARCHAR(64),
+    "wechat_auth_status" VARCHAR(32) NOT NULL DEFAULT 'UNBOUND',
+    "alipay_auth_status" VARCHAR(32) NOT NULL DEFAULT 'UNBOUND',
+    "is_credit_enabled" BOOLEAN NOT NULL DEFAULT false,
+    "is_ledger_enabled" BOOLEAN NOT NULL DEFAULT false,
+    "channel_fee_rate" DECIMAL(8,4) NOT NULL DEFAULT 0,
+    "able_balance" DECIMAL(14,2) NOT NULL DEFAULT 0,
+    "freeze_balance" DECIMAL(14,2) NOT NULL DEFAULT 0,
+    "settling_able_balance" DECIMAL(14,2) NOT NULL DEFAULT 0,
+    "settling_freeze_balance" DECIMAL(14,2) NOT NULL DEFAULT 0,
+    "applicable_store_ids" JSONB NOT NULL DEFAULT '[]',
+    "encrypted_credentials" TEXT,
+    "is_active" BOOLEAN NOT NULL DEFAULT true,
+    "version" INTEGER NOT NULL DEFAULT 1,
+    "created_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updated_at" TIMESTAMPTZ(6) NOT NULL,
+
+    CONSTRAINT "payment_merchant_wallets_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "finance_bills" (
+    "id" UUID NOT NULL DEFAULT gen_random_uuid(),
+    "company_id" UUID NOT NULL,
+    "bill_code" VARCHAR(64) NOT NULL,
+    "store_id" UUID NOT NULL,
+    "housing_id" UUID,
+    "room_id" UUID,
+    "contract_id" UUID,
+    "work_order_id" UUID,
+    "source_type" "BillSourceType" NOT NULL,
+    "trade_direction" "TradeDirection" NOT NULL,
+    "counterparty_type" VARCHAR(32) NOT NULL,
+    "counterparty_name" VARCHAR(120) NOT NULL,
+    "property_address_snapshot" VARCHAR(255),
+    "house_code_snapshot" VARCHAR(64),
+    "bill_term" VARCHAR(32),
+    "bill_period_start" DATE,
+    "bill_period_end" DATE,
+    "trade_date" DATE NOT NULL,
+    "receivable_amount" DECIMAL(14,2) NOT NULL,
+    "real_amount" DECIMAL(14,2) NOT NULL DEFAULT 0,
+    "debt_amount" DECIMAL(14,2) NOT NULL DEFAULT 0,
+    "late_fee_amount" DECIMAL(14,2) NOT NULL DEFAULT 0,
+    "service_fee_amount" DECIMAL(14,2) NOT NULL DEFAULT 0,
+    "bill_status" "BillStatus" NOT NULL DEFAULT 'PENDING',
+    "flow_audit_status" "FlowAuditStageStatus" NOT NULL DEFAULT 'PENDING',
+    "is_overdue" BOOLEAN NOT NULL DEFAULT false,
+    "overdue_days" INTEGER NOT NULL DEFAULT 0,
+    "is_bad_debt" BOOLEAN NOT NULL DEFAULT false,
+    "bad_debt_remark" VARCHAR(255),
+    "is_frozen" BOOLEAN NOT NULL DEFAULT false,
+    "is_invalid" BOOLEAN NOT NULL DEFAULT false,
+    "refund_account_snapshot" JSONB,
+    "evidence_pictures" JSONB NOT NULL DEFAULT '[]',
+    "profits_split_json" JSONB NOT NULL DEFAULT '[]',
+    "merits_split_json" JSONB NOT NULL DEFAULT '[]',
+    "salesman_member_id" UUID,
+    "butler_member_id" UUID,
+    "sync_status" "ReadSyncStatus" NOT NULL DEFAULT 'PENDING_SYNC',
+    "version" INTEGER NOT NULL DEFAULT 1,
+    "deleted_at" TIMESTAMPTZ(6),
+    "created_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updated_at" TIMESTAMPTZ(6) NOT NULL,
+
+    CONSTRAINT "finance_bills_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "finance_bill_items" (
+    "id" UUID NOT NULL DEFAULT gen_random_uuid(),
+    "company_id" UUID NOT NULL,
+    "bill_id" UUID NOT NULL,
+    "bill_item_code" VARCHAR(64) NOT NULL,
+    "fee_subject_id" UUID NOT NULL,
+    "level1_code" VARCHAR(32) NOT NULL,
+    "level2_code" VARCHAR(64) NOT NULL,
+    "level3_code" VARCHAR(64),
+    "trade_direction" "TradeDirection" NOT NULL,
+    "item_trade_date" DATE NOT NULL,
+    "period_start" DATE,
+    "period_end" DATE,
+    "amount" DECIMAL(14,2) NOT NULL,
+    "real_amount" DECIMAL(14,2) NOT NULL DEFAULT 0,
+    "coupon_money" DECIMAL(14,2) NOT NULL DEFAULT 0,
+    "earnest_money" DECIMAL(14,2) NOT NULL DEFAULT 0,
+    "arrears_carry_money" DECIMAL(14,2) NOT NULL DEFAULT 0,
+    "discount_money" DECIMAL(14,2) NOT NULL DEFAULT 0,
+    "rent_free_money" DECIMAL(14,2) NOT NULL DEFAULT 0,
+    "unfinance_money" DECIMAL(14,2) NOT NULL DEFAULT 0,
+    "late_money" DECIMAL(14,2) NOT NULL DEFAULT 0,
+    "reduction_late_money" DECIMAL(14,2) NOT NULL DEFAULT 0,
+    "cost_bearing_party" "CostBearingParty" NOT NULL DEFAULT 'TENANT',
+    "remark" VARCHAR(255),
+    "created_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updated_at" TIMESTAMPTZ(6) NOT NULL,
+
+    CONSTRAINT "finance_bill_items_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "finance_flow_records" (
+    "id" UUID NOT NULL DEFAULT gen_random_uuid(),
+    "company_id" UUID NOT NULL,
+    "serial_number" VARCHAR(64) NOT NULL,
+    "out_trade_no" VARCHAR(128),
+    "wallet_id" UUID,
+    "store_id" UUID NOT NULL,
+    "trade_direction" "TradeDirection" NOT NULL,
+    "payment_method_code" VARCHAR(64) NOT NULL,
+    "nature_code" VARCHAR(32) NOT NULL DEFAULT 'NORMAL',
+    "trade_amount" DECIMAL(14,2) NOT NULL,
+    "late_amount" DECIMAL(14,2) NOT NULL DEFAULT 0,
+    "company_service_fee" DECIMAL(14,2) NOT NULL DEFAULT 0,
+    "tenant_service_fee" DECIMAL(14,2) NOT NULL DEFAULT 0,
+    "payee_service_fee" DECIMAL(14,2) NOT NULL DEFAULT 0,
+    "coupon_applied" DECIMAL(14,2) NOT NULL DEFAULT 0,
+    "earnest_applied" DECIMAL(14,2) NOT NULL DEFAULT 0,
+    "audit_status" "FlowAuditStageStatus" NOT NULL DEFAULT 'PENDING',
+    "auditor_member_id" UUID,
+    "audited_at" TIMESTAMPTZ(6),
+    "review_status" "FlowAuditStageStatus" NOT NULL DEFAULT 'PENDING',
+    "reviewer_member_id" UUID,
+    "reviewed_at" TIMESTAMPTZ(6),
+    "cashier_status" "FlowAuditStageStatus" NOT NULL DEFAULT 'PENDING',
+    "cashier_member_id" UUID,
+    "cashier_confirmed_at" TIMESTAMPTZ(6),
+    "final_audit_status" "FlowAuditStageStatus" NOT NULL DEFAULT 'PENDING',
+    "final_auditor_member_id" UUID,
+    "final_audited_at" TIMESTAMPTZ(6),
+    "ledger_status" "LedgerStatus" NOT NULL DEFAULT 'NONE',
+    "is_reversed" BOOLEAN NOT NULL DEFAULT false,
+    "reversed_from_flow_id" UUID,
+    "reverse_reason" VARCHAR(255),
+    "idempotency_key" VARCHAR(128),
+    "transaction_at" TIMESTAMPTZ(6) NOT NULL,
+    "sync_status" "ReadSyncStatus" NOT NULL DEFAULT 'PENDING_SYNC',
+    "version" INTEGER NOT NULL DEFAULT 1,
+    "created_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updated_at" TIMESTAMPTZ(6) NOT NULL,
+
+    CONSTRAINT "finance_flow_records_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "finance_flow_allocations" (
+    "id" UUID NOT NULL DEFAULT gen_random_uuid(),
+    "company_id" UUID NOT NULL,
+    "flow_id" UUID NOT NULL,
+    "bill_id" UUID NOT NULL,
+    "bill_item_id" UUID NOT NULL,
+    "allocated_amount" DECIMAL(14,2) NOT NULL,
+    "created_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+    CONSTRAINT "finance_flow_allocations_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "entrust_payout_orders" (
+    "id" UUID NOT NULL DEFAULT gen_random_uuid(),
+    "company_id" UUID NOT NULL,
+    "finance_flow_id" UUID NOT NULL,
+    "wallet_id" UUID NOT NULL,
+    "legal_subject_id" UUID,
+    "store_id" UUID NOT NULL,
+    "order_no" VARCHAR(64) NOT NULL,
+    "batch_no" VARCHAR(64),
+    "public_tag" "PayoutPublicTag" NOT NULL DEFAULT 'PRIVATE_PERSON',
+    "should_amount" DECIMAL(14,2) NOT NULL,
+    "platform_fee" DECIMAL(14,2) NOT NULL DEFAULT 0,
+    "channel_fee" DECIMAL(14,2) NOT NULL DEFAULT 0,
+    "final_net_amount" DECIMAL(14,2) NOT NULL,
+    "payee_name" VARCHAR(120) NOT NULL,
+    "bank_account_encrypted" VARCHAR(512) NOT NULL,
+    "bank_account_masked" VARCHAR(32) NOT NULL,
+    "bank_name" VARCHAR(120) NOT NULL,
+    "order_status" "PayoutOrderStatus" NOT NULL DEFAULT 'QUEUED',
+    "channel_ret_msg" VARCHAR(255),
+    "actual_paid_at" TIMESTAMPTZ(6),
+    "idempotency_key" VARCHAR(128),
+    "version" INTEGER NOT NULL DEFAULT 1,
+    "created_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updated_at" TIMESTAMPTZ(6) NOT NULL,
+
+    CONSTRAINT "entrust_payout_orders_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "invoice_records" (
+    "id" UUID NOT NULL DEFAULT gen_random_uuid(),
+    "company_id" UUID NOT NULL,
+    "bill_id" UUID,
+    "legal_subject_id" UUID,
+    "invoice_no" VARCHAR(64),
+    "invoice_type" VARCHAR(32) NOT NULL,
+    "business_type" "BusinessType",
+    "buyer_title" VARCHAR(200) NOT NULL,
+    "buyer_tax_no" VARCHAR(64) NOT NULL,
+    "invoice_amount" DECIMAL(14,2) NOT NULL,
+    "applicant_member_id" UUID,
+    "invoice_status" "InvoiceStatus" NOT NULL DEFAULT 'APPLIED',
+    "issued_at" TIMESTAMPTZ(6),
+    "pdf_url" VARCHAR(500),
+    "created_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updated_at" TIMESTAMPTZ(6) NOT NULL,
+
+    CONSTRAINT "invoice_records_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "approval_instances" (
+    "id" UUID NOT NULL DEFAULT gen_random_uuid(),
+    "company_id" UUID NOT NULL,
+    "approval_no" VARCHAR(64) NOT NULL,
+    "biz_scene" "ApprovalBizScene" NOT NULL,
+    "biz_entity_type" VARCHAR(64) NOT NULL,
+    "biz_entity_id" UUID NOT NULL,
+    "required_auth_code" VARCHAR(128) NOT NULL,
+    "store_id" UUID,
+    "applicant_member_id" UUID NOT NULL,
+    "current_step_no" INTEGER NOT NULL DEFAULT 1,
+    "audit_status" "ApprovalStatus" NOT NULL DEFAULT 'PENDING',
+    "payload_snapshot" JSONB NOT NULL DEFAULT '{}',
+    "version" INTEGER NOT NULL DEFAULT 1,
+    "submitted_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "decided_at" TIMESTAMPTZ(6),
+    "updated_at" TIMESTAMPTZ(6) NOT NULL,
+
+    CONSTRAINT "approval_instances_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "approval_step_records" (
+    "id" UUID NOT NULL DEFAULT gen_random_uuid(),
+    "company_id" UUID NOT NULL,
+    "approval_id" UUID NOT NULL,
+    "step_no" INTEGER NOT NULL,
+    "actor_member_id" UUID NOT NULL,
+    "decision" "ApprovalDecision" NOT NULL,
+    "comment" VARCHAR(500),
+    "decided_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+    CONSTRAINT "approval_step_records_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "platform_iot_brands" (
+    "id" UUID NOT NULL DEFAULT gen_random_uuid(),
+    "brand_no" VARCHAR(32) NOT NULL,
+    "brand_name" VARCHAR(120) NOT NULL,
+    "adapter_key" VARCHAR(64) NOT NULL,
+    "supported_device_types" JSONB NOT NULL DEFAULT '[]',
+    "is_active" BOOLEAN NOT NULL DEFAULT true,
+    "created_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+    CONSTRAINT "platform_iot_brands_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "iot_vendor_accounts" (
+    "id" UUID NOT NULL DEFAULT gen_random_uuid(),
+    "company_id" UUID NOT NULL,
+    "brand_id" UUID NOT NULL,
+    "brand_no" VARCHAR(32) NOT NULL,
+    "account_alias" VARCHAR(120) NOT NULL,
+    "encrypted_credentials" TEXT NOT NULL,
+    "applicable_store_ids" JSONB NOT NULL DEFAULT '[]',
+    "auth_status" VARCHAR(32) NOT NULL DEFAULT 'ACTIVE',
+    "created_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updated_at" TIMESTAMPTZ(6) NOT NULL,
+
+    CONSTRAINT "iot_vendor_accounts_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "smart_devices" (
+    "id" UUID NOT NULL DEFAULT gen_random_uuid(),
+    "company_id" UUID NOT NULL,
+    "vendor_account_id" UUID NOT NULL,
+    "brand_id" UUID NOT NULL,
+    "store_id" UUID,
+    "housing_id" UUID,
+    "room_id" UUID,
+    "public_area_code" VARCHAR(64),
+    "device_type" "IotDeviceType" NOT NULL,
+    "brand_no" VARCHAR(32) NOT NULL,
+    "device_serial_no" VARCHAR(128) NOT NULL,
+    "device_name" VARCHAR(120),
+    "online_state" INTEGER NOT NULL DEFAULT 1,
+    "relay_state" INTEGER,
+    "battery_pct" INTEGER,
+    "low_battery_flag" BOOLEAN NOT NULL DEFAULT false,
+    "pay_model" "UtilityPayModel",
+    "unit_price" DECIMAL(14,4),
+    "surplus_quantity" DECIMAL(14,4),
+    "unpaid_quantity" DECIMAL(14,4),
+    "auto_authorize_flag" BOOLEAN NOT NULL DEFAULT true,
+    "abnormal_code" VARCHAR(64),
+    "abnormal_message" VARCHAR(255),
+    "butler_member_id" UUID,
+    "last_synced_at" TIMESTAMPTZ(6),
+    "created_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updated_at" TIMESTAMPTZ(6) NOT NULL,
+
+    CONSTRAINT "smart_devices_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "lock_password_auths" (
+    "id" UUID NOT NULL DEFAULT gen_random_uuid(),
+    "company_id" UUID NOT NULL,
+    "device_id" UUID NOT NULL,
+    "out_password_id" VARCHAR(128),
+    "holder_name" VARCHAR(80) NOT NULL,
+    "auth_mode" INTEGER NOT NULL,
+    "password_type" INTEGER NOT NULL,
+    "credential_encrypted" VARCHAR(512),
+    "status" VARCHAR(32) NOT NULL DEFAULT 'ACTIVE',
+    "auto_frozen" BOOLEAN NOT NULL DEFAULT false,
+    "contract_id" UUID,
+    "valid_start_at" TIMESTAMPTZ(6) NOT NULL,
+    "valid_end_at" TIMESTAMPTZ(6) NOT NULL,
+    "created_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updated_at" TIMESTAMPTZ(6) NOT NULL,
+
+    CONSTRAINT "lock_password_auths_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "utility_rule_configs" (
+    "id" UUID NOT NULL DEFAULT gen_random_uuid(),
+    "company_id" UUID NOT NULL,
+    "scope_type" "ConfigScopeType" NOT NULL,
+    "scope_id" UUID NOT NULL,
+    "utility_type" "IotDeviceType" NOT NULL,
+    "pay_model" "UtilityPayModel" NOT NULL DEFAULT 'PREPAID',
+    "account_mode" VARCHAR(24) NOT NULL DEFAULT 'DEVICE',
+    "base_price" DECIMAL(14,4) NOT NULL,
+    "surcharge_price" DECIMAL(14,4) NOT NULL DEFAULT 0,
+    "hot_water_price" DECIMAL(14,4),
+    "peak_valley_config" JSONB,
+    "public_share_config" JSONB,
+    "lease_start_clear" BOOLEAN NOT NULL DEFAULT true,
+    "lease_end_clear" BOOLEAN NOT NULL DEFAULT true,
+    "contract_expire_power_off" BOOLEAN NOT NULL DEFAULT false,
+    "bill_overdue_power_off" BOOLEAN NOT NULL DEFAULT false,
+    "bill_overdue_days" INTEGER NOT NULL DEFAULT 3,
+    "control_electric_on_water_debt" BOOLEAN NOT NULL DEFAULT false,
+    "low_power_protection_enabled" BOOLEAN NOT NULL DEFAULT true,
+    "protection_start_hour" INTEGER NOT NULL DEFAULT 18,
+    "protection_end_hour" INTEGER NOT NULL DEFAULT 9,
+    "max_power_watts" INTEGER,
+    "cut_threshold" DECIMAL(14,4) NOT NULL DEFAULT 0,
+    "low_alert_threshold" DECIMAL(14,4) NOT NULL DEFAULT 10,
+    "updated_at" TIMESTAMPTZ(6) NOT NULL,
+
+    CONSTRAINT "utility_rule_configs_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "repair_work_orders" (
+    "id" UUID NOT NULL DEFAULT gen_random_uuid(),
+    "company_id" UUID NOT NULL,
+    "order_no" VARCHAR(64) NOT NULL,
+    "store_id" UUID NOT NULL,
+    "room_id" UUID NOT NULL,
+    "kind" "WorkOrderKind" NOT NULL DEFAULT 'REPAIR',
+    "source" "WorkOrderSource" NOT NULL DEFAULT 'PC',
+    "category_code" VARCHAR(64),
+    "description" TEXT NOT NULL,
+    "media_urls" JSONB NOT NULL DEFAULT '[]',
+    "expected_visit_at" TIMESTAMPTZ(6),
+    "direct_enter_repair" BOOLEAN NOT NULL DEFAULT false,
+    "pre_audit_status" "AuditGateStatus" NOT NULL DEFAULT 'NOT_REQUIRED',
+    "order_status" "WorkOrderStatus" NOT NULL DEFAULT 'SUBMITTED',
+    "dispatcher_member_id" UUID,
+    "assignee_member_id" UUID,
+    "confirm_member_id" UUID,
+    "responsibility" "WorkOrderResponsibility" NOT NULL DEFAULT 'COMPANY',
+    "collect_cost" DECIMAL(14,2) NOT NULL DEFAULT 0,
+    "parts_cost" DECIMAL(14,2) NOT NULL DEFAULT 0,
+    "intersection_done" BOOLEAN NOT NULL DEFAULT false,
+    "credit_post_status" "CreditPostStatus" NOT NULL DEFAULT 'UNPOSTED',
+    "finance_bill_id" UUID,
+    "ai_return_visit_flag" BOOLEAN NOT NULL DEFAULT false,
+    "tenant_comment_rating" INTEGER,
+    "tenant_comment_text" VARCHAR(500),
+    "version" INTEGER NOT NULL DEFAULT 1,
+    "created_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updated_at" TIMESTAMPTZ(6) NOT NULL,
+
+    CONSTRAINT "repair_work_orders_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "wechat_complains" (
+    "id" UUID NOT NULL DEFAULT gen_random_uuid(),
+    "company_id" UUID NOT NULL,
+    "room_id" UUID,
+    "complain_kind" VARCHAR(24) NOT NULL DEFAULT 'COMPLAIN',
+    "submitter_name" VARCHAR(80) NOT NULL,
+    "content" TEXT NOT NULL,
+    "is_handled" BOOLEAN NOT NULL DEFAULT false,
+    "handler_member_id" UUID,
+    "handled_at" TIMESTAMPTZ(6),
+    "is_closed" BOOLEAN NOT NULL DEFAULT false,
+    "visit_result_text" VARCHAR(500),
+    "result_verifier_id" UUID,
+    "closed_at" TIMESTAMPTZ(6),
+    "created_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updated_at" TIMESTAMPTZ(6) NOT NULL,
+
+    CONSTRAINT "wechat_complains_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "checkout_sublease_requests" (
+    "id" UUID NOT NULL DEFAULT gen_random_uuid(),
+    "company_id" UUID NOT NULL,
+    "contract_id" UUID NOT NULL,
+    "room_id" UUID NOT NULL,
+    "request_type" VARCHAR(24) NOT NULL,
+    "expected_date" DATE NOT NULL,
+    "reason" VARCHAR(500),
+    "refund_account_name" VARCHAR(120),
+    "refund_bank_name" VARCHAR(120),
+    "refund_branch_name" VARCHAR(160),
+    "refund_account_encrypted" VARCHAR(512),
+    "refund_account_masked" VARCHAR(32),
+    "butler_member_id" UUID,
+    "status" VARCHAR(32) NOT NULL DEFAULT 'PENDING',
+    "created_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updated_at" TIMESTAMPTZ(6) NOT NULL,
+
+    CONSTRAINT "checkout_sublease_requests_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "hr_payroll_batches" (
+    "id" UUID NOT NULL DEFAULT gen_random_uuid(),
+    "company_id" UUID NOT NULL,
+    "member_id" UUID NOT NULL,
+    "salary_month" VARCHAR(7) NOT NULL,
+    "base_salary" DECIMAL(14,2) NOT NULL,
+    "commission_pay" DECIMAL(14,2) NOT NULL DEFAULT 0,
+    "deduct_amount" DECIMAL(14,2) NOT NULL DEFAULT 0,
+    "insurance_amount" DECIMAL(14,2) NOT NULL DEFAULT 0,
+    "tax_amount" DECIMAL(14,2) NOT NULL DEFAULT 0,
+    "net_pay_amount" DECIMAL(14,2) NOT NULL,
+    "payout_splits" JSONB NOT NULL DEFAULT '[]',
+    "audit_status" "FlowAuditStageStatus" NOT NULL DEFAULT 'PENDING',
+    "review_status" "FlowAuditStageStatus" NOT NULL DEFAULT 'PENDING',
+    "created_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updated_at" TIMESTAMPTZ(6) NOT NULL,
+
+    CONSTRAINT "hr_payroll_batches_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "financial_audit_logs" (
+    "id" UUID NOT NULL DEFAULT gen_random_uuid(),
+    "company_id" UUID NOT NULL,
+    "entity_type" VARCHAR(64) NOT NULL,
+    "entity_id" UUID NOT NULL,
+    "action_code" VARCHAR(64) NOT NULL,
+    "actor_member_id" UUID,
+    "request_id" VARCHAR(64),
+    "before_state" JSONB,
+    "after_state" JSONB,
+    "delta_amount" DECIMAL(14,2),
+    "created_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+    CONSTRAINT "financial_audit_logs_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "audit_todo_alerts" (
+    "id" UUID NOT NULL DEFAULT gen_random_uuid(),
+    "company_id" UUID NOT NULL,
+    "alert_type" VARCHAR(64) NOT NULL,
+    "severity" VARCHAR(16) NOT NULL DEFAULT 'HIGH',
+    "entity_type" VARCHAR(64) NOT NULL,
+    "entity_id" UUID NOT NULL,
+    "summary_text" VARCHAR(500) NOT NULL,
+    "amount_involved" DECIMAL(14,2),
+    "target_member_id" UUID NOT NULL,
+    "is_acknowledged" BOOLEAN NOT NULL DEFAULT false,
+    "acknowledged_by_id" UUID,
+    "acknowledged_at" TIMESTAMPTZ(6),
+    "created_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+    CONSTRAINT "audit_todo_alerts_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "domain_outbox_events" (
+    "id" UUID NOT NULL DEFAULT gen_random_uuid(),
+    "company_id" UUID NOT NULL,
+    "aggregate_type" VARCHAR(64) NOT NULL,
+    "aggregate_id" UUID NOT NULL,
+    "event_type" VARCHAR(120) NOT NULL,
+    "payload" JSONB NOT NULL,
+    "status" "OutboxStatus" NOT NULL DEFAULT 'PENDING',
+    "retry_count" INTEGER NOT NULL DEFAULT 0,
+    "next_attempt_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "last_error" VARCHAR(500),
+    "published_at" TIMESTAMPTZ(6),
+    "created_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+    CONSTRAINT "domain_outbox_events_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateIndex
+CREATE UNIQUE INDEX "companies_company_code_key" ON "companies"("company_code");
+
+-- CreateIndex
+CREATE INDEX "company_feature_flags_company_id_idx" ON "company_feature_flags"("company_id");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "company_feature_flags_company_id_flag_key_key" ON "company_feature_flags"("company_id", "flag_key");
+
+-- CreateIndex
+CREATE INDEX "tenant_quota_ledgers_company_id_idx" ON "tenant_quota_ledgers"("company_id");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "tenant_quota_ledgers_company_id_quota_type_key" ON "tenant_quota_ledgers"("company_id", "quota_type");
+
+-- CreateIndex
+CREATE INDEX "tenant_quota_transactions_company_id_quota_type_created_at_idx" ON "tenant_quota_transactions"("company_id", "quota_type", "created_at");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "user_accounts_username_key" ON "user_accounts"("username");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "user_accounts_phone_hash_key" ON "user_accounts"("phone_hash");
+
+-- CreateIndex
+CREATE INDEX "user_accounts_phone_hash_idx" ON "user_accounts"("phone_hash");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "refresh_sessions_token_hash_key" ON "refresh_sessions"("token_hash");
+
+-- CreateIndex
+CREATE INDEX "refresh_sessions_user_id_expires_at_idx" ON "refresh_sessions"("user_id", "expires_at");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "platform_permission_catalog_auth_code_key" ON "platform_permission_catalog"("auth_code");
+
+-- CreateIndex
+CREATE INDEX "platform_permission_catalog_module_code_sort_order_idx" ON "platform_permission_catalog"("module_code", "sort_order");
+
+-- CreateIndex
+CREATE INDEX "company_cities_company_id_idx" ON "company_cities"("company_id");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "company_cities_company_id_city_code_key" ON "company_cities"("company_id", "city_code");
+
+-- CreateIndex
+CREATE INDEX "store_fronts_company_id_city_id_idx" ON "store_fronts"("company_id", "city_id");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "store_fronts_company_id_store_code_key" ON "store_fronts"("company_id", "store_code");
+
+-- CreateIndex
+CREATE INDEX "store_groups_company_id_store_id_idx" ON "store_groups"("company_id", "store_id");
+
+-- CreateIndex
+CREATE INDEX "position_roles_company_id_idx" ON "position_roles"("company_id");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "position_roles_company_id_role_code_key" ON "position_roles"("company_id", "role_code");
+
+-- CreateIndex
+CREATE INDEX "position_permissions_company_id_position_id_idx" ON "position_permissions"("company_id", "position_id");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "position_permissions_position_id_auth_code_key" ON "position_permissions"("position_id", "auth_code");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "visible_range_policies_position_id_key" ON "visible_range_policies"("position_id");
+
+-- CreateIndex
+CREATE INDEX "visible_range_policies_company_id_idx" ON "visible_range_policies"("company_id");
+
+-- CreateIndex
+CREATE INDEX "company_members_company_id_store_id_employment_status_idx" ON "company_members"("company_id", "store_id", "employment_status");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "company_members_company_id_user_id_key" ON "company_members"("company_id", "user_id");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "company_members_company_id_user_number_key" ON "company_members"("company_id", "user_number");
+
+-- CreateIndex
+CREATE INDEX "sys_dictionary_categories_company_id_idx" ON "sys_dictionary_categories"("company_id");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "sys_dictionary_categories_company_id_category_code_key" ON "sys_dictionary_categories"("company_id", "category_code");
+
+-- CreateIndex
+CREATE INDEX "sys_dictionary_items_company_id_category_id_dict_code_idx" ON "sys_dictionary_items"("company_id", "category_id", "dict_code");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "sys_dictionary_items_company_id_dict_code_item_key_key" ON "sys_dictionary_items"("company_id", "dict_code", "item_key");
+
+-- CreateIndex
+CREATE INDEX "legal_contract_subjects_company_id_is_active_idx" ON "legal_contract_subjects"("company_id", "is_active");
+
+-- CreateIndex
+CREATE INDEX "business_rule_configs_company_id_rule_domain_scope_type_idx" ON "business_rule_configs"("company_id", "rule_domain", "scope_type");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "business_rule_configs_company_id_scope_type_scope_id_rule_d_key" ON "business_rule_configs"("company_id", "scope_type", "scope_id", "rule_domain", "rule_key");
+
+-- CreateIndex
+CREATE INDEX "user_view_preferences_company_id_view_code_scope_member_id_idx" ON "user_view_preferences"("company_id", "view_code", "scope", "member_id");
+
+-- CreateIndex
+CREATE INDEX "property_communities_company_id_city_id_area_code_idx" ON "property_communities"("company_id", "city_id", "area_code");
+
+-- CreateIndex
+CREATE INDEX "housings_company_id_store_id_business_type_idx" ON "housings"("company_id", "store_id", "business_type");
+
+-- CreateIndex
+CREATE INDEX "housings_company_id_house_code_idx" ON "housings"("company_id", "house_code");
+
+-- CreateIndex
+CREATE INDEX "rooms_company_id_store_id_business_type_lease_state_idx" ON "rooms"("company_id", "store_id", "business_type", "lease_state");
+
+-- CreateIndex
+CREATE INDEX "rooms_company_id_housing_id_idx" ON "rooms"("company_id", "housing_id");
+
+-- CreateIndex
+CREATE INDEX "rooms_company_id_house_code_idx" ON "rooms"("company_id", "house_code");
+
+-- CreateIndex
+CREATE INDEX "room_delivery_assets_company_id_room_id_idx" ON "room_delivery_assets"("company_id", "room_id");
+
+-- CreateIndex
+CREATE INDEX "reserve_housings_company_id_store_id_audit_status_plate_typ_idx" ON "reserve_housings"("company_id", "store_id", "audit_status", "plate_type");
+
+-- CreateIndex
+CREATE INDEX "reserve_customers_company_id_store_id_client_state_public_o_idx" ON "reserve_customers"("company_id", "store_id", "client_state", "public_or_private");
+
+-- CreateIndex
+CREATE INDEX "viewing_appointments_company_id_room_id_looking_time_idx" ON "viewing_appointments"("company_id", "room_id", "looking_time");
+
+-- CreateIndex
+CREATE INDEX "contract_templates_company_id_business_type_rent_type_is_ac_idx" ON "contract_templates"("company_id", "business_type", "rent_type", "is_active");
+
+-- CreateIndex
+CREATE INDEX "ca_signature_channels_company_id_legal_subject_id_provider__idx" ON "ca_signature_channels"("company_id", "legal_subject_id", "provider_code");
+
+-- CreateIndex
+CREATE INDEX "enterprise_contracts_company_id_customer_state_idx" ON "enterprise_contracts"("company_id", "customer_state");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "enterprise_contracts_company_id_contract_no_key" ON "enterprise_contracts"("company_id", "contract_no");
+
+-- CreateIndex
+CREATE INDEX "contract_treaties_company_id_rent_type_contract_status_idx" ON "contract_treaties"("company_id", "rent_type", "contract_status");
+
+-- CreateIndex
+CREATE INDEX "contract_treaties_company_id_room_id_contract_end_idx" ON "contract_treaties"("company_id", "room_id", "contract_end");
+
+-- CreateIndex
+CREATE INDEX "contract_treaties_company_id_counterparty_phone_hash_idx" ON "contract_treaties"("company_id", "counterparty_phone_hash");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "contract_treaties_company_id_contract_no_key" ON "contract_treaties"("company_id", "contract_no");
+
+-- CreateIndex
+CREATE INDEX "contract_rent_stages_company_id_contract_id_idx" ON "contract_rent_stages"("company_id", "contract_id");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "contract_rent_stages_contract_id_pay_count_key" ON "contract_rent_stages"("contract_id", "pay_count");
+
+-- CreateIndex
+CREATE INDEX "tenant_blacklists_company_id_phone_hash_idx" ON "tenant_blacklists"("company_id", "phone_hash");
+
+-- CreateIndex
+CREATE INDEX "tenant_blacklists_company_id_id_no_hash_idx" ON "tenant_blacklists"("company_id", "id_no_hash");
+
+-- CreateIndex
+CREATE INDEX "fee_subjects_company_id_level_group_code_idx" ON "fee_subjects"("company_id", "level", "group_code");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "fee_subjects_company_id_group_code_subject_code_key" ON "fee_subjects"("company_id", "group_code", "subject_code");
+
+-- CreateIndex
+CREATE INDEX "payment_merchant_wallets_company_id_legal_subject_id_is_act_idx" ON "payment_merchant_wallets"("company_id", "legal_subject_id", "is_active");
+
+-- CreateIndex
+CREATE INDEX "finance_bills_company_id_bill_status_trade_direction_trade__idx" ON "finance_bills"("company_id", "bill_status", "trade_direction", "trade_date");
+
+-- CreateIndex
+CREATE INDEX "finance_bills_company_id_contract_id_idx" ON "finance_bills"("company_id", "contract_id");
+
+-- CreateIndex
+CREATE INDEX "finance_bills_company_id_room_id_idx" ON "finance_bills"("company_id", "room_id");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "finance_bills_company_id_bill_code_key" ON "finance_bills"("company_id", "bill_code");
+
+-- CreateIndex
+CREATE INDEX "finance_bill_items_company_id_bill_id_idx" ON "finance_bill_items"("company_id", "bill_id");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "finance_bill_items_company_id_bill_item_code_key" ON "finance_bill_items"("company_id", "bill_item_code");
+
+-- CreateIndex
+CREATE INDEX "finance_flow_records_company_id_store_id_transaction_at_idx" ON "finance_flow_records"("company_id", "store_id", "transaction_at");
+
+-- CreateIndex
+CREATE INDEX "finance_flow_records_company_id_final_audit_status_ledger_s_idx" ON "finance_flow_records"("company_id", "final_audit_status", "ledger_status");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "finance_flow_records_company_id_serial_number_key" ON "finance_flow_records"("company_id", "serial_number");
+
+-- CreateIndex
+CREATE INDEX "finance_flow_allocations_company_id_bill_id_idx" ON "finance_flow_allocations"("company_id", "bill_id");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "finance_flow_allocations_flow_id_bill_item_id_key" ON "finance_flow_allocations"("flow_id", "bill_item_id");
+
+-- CreateIndex
+CREATE INDEX "entrust_payout_orders_company_id_order_status_batch_no_idx" ON "entrust_payout_orders"("company_id", "order_status", "batch_no");
+
+-- CreateIndex
+CREATE INDEX "entrust_payout_orders_company_id_finance_flow_id_idx" ON "entrust_payout_orders"("company_id", "finance_flow_id");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "entrust_payout_orders_company_id_order_no_key" ON "entrust_payout_orders"("company_id", "order_no");
+
+-- CreateIndex
+CREATE INDEX "invoice_records_company_id_invoice_status_created_at_idx" ON "invoice_records"("company_id", "invoice_status", "created_at");
+
+-- CreateIndex
+CREATE INDEX "approval_instances_company_id_biz_scene_audit_status_idx" ON "approval_instances"("company_id", "biz_scene", "audit_status");
+
+-- CreateIndex
+CREATE INDEX "approval_instances_company_id_biz_entity_type_biz_entity_id_idx" ON "approval_instances"("company_id", "biz_entity_type", "biz_entity_id");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "approval_instances_company_id_approval_no_key" ON "approval_instances"("company_id", "approval_no");
+
+-- CreateIndex
+CREATE INDEX "approval_step_records_company_id_approval_id_step_no_idx" ON "approval_step_records"("company_id", "approval_id", "step_no");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "platform_iot_brands_brand_no_key" ON "platform_iot_brands"("brand_no");
+
+-- CreateIndex
+CREATE INDEX "iot_vendor_accounts_company_id_brand_no_idx" ON "iot_vendor_accounts"("company_id", "brand_no");
+
+-- CreateIndex
+CREATE INDEX "smart_devices_company_id_device_type_room_id_idx" ON "smart_devices"("company_id", "device_type", "room_id");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "smart_devices_company_id_brand_no_device_serial_no_key" ON "smart_devices"("company_id", "brand_no", "device_serial_no");
+
+-- CreateIndex
+CREATE INDEX "lock_password_auths_company_id_device_id_status_idx" ON "lock_password_auths"("company_id", "device_id", "status");
+
+-- CreateIndex
+CREATE INDEX "utility_rule_configs_company_id_utility_type_scope_type_idx" ON "utility_rule_configs"("company_id", "utility_type", "scope_type");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "utility_rule_configs_company_id_scope_type_scope_id_utility_key" ON "utility_rule_configs"("company_id", "scope_type", "scope_id", "utility_type");
+
+-- CreateIndex
+CREATE INDEX "repair_work_orders_company_id_store_id_order_status_credit__idx" ON "repair_work_orders"("company_id", "store_id", "order_status", "credit_post_status");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "repair_work_orders_company_id_order_no_key" ON "repair_work_orders"("company_id", "order_no");
+
+-- CreateIndex
+CREATE INDEX "wechat_complains_company_id_complain_kind_is_handled_is_clo_idx" ON "wechat_complains"("company_id", "complain_kind", "is_handled", "is_closed");
+
+-- CreateIndex
+CREATE INDEX "checkout_sublease_requests_company_id_contract_id_status_idx" ON "checkout_sublease_requests"("company_id", "contract_id", "status");
+
+-- CreateIndex
+CREATE INDEX "hr_payroll_batches_company_id_salary_month_idx" ON "hr_payroll_batches"("company_id", "salary_month");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "hr_payroll_batches_company_id_member_id_salary_month_key" ON "hr_payroll_batches"("company_id", "member_id", "salary_month");
+
+-- CreateIndex
+CREATE INDEX "financial_audit_logs_company_id_entity_type_entity_id_creat_idx" ON "financial_audit_logs"("company_id", "entity_type", "entity_id", "created_at");
+
+-- CreateIndex
+CREATE INDEX "audit_todo_alerts_company_id_target_member_id_is_acknowledg_idx" ON "audit_todo_alerts"("company_id", "target_member_id", "is_acknowledged", "created_at");
+
+-- CreateIndex
+CREATE INDEX "domain_outbox_events_status_next_attempt_at_idx" ON "domain_outbox_events"("status", "next_attempt_at");
+
+-- CreateIndex
+CREATE INDEX "domain_outbox_events_company_id_aggregate_type_aggregate_id_idx" ON "domain_outbox_events"("company_id", "aggregate_type", "aggregate_id");
+
+-- AddForeignKey
+ALTER TABLE "company_feature_flags" ADD CONSTRAINT "company_feature_flags_company_id_fkey" FOREIGN KEY ("company_id") REFERENCES "companies"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "tenant_quota_ledgers" ADD CONSTRAINT "tenant_quota_ledgers_company_id_fkey" FOREIGN KEY ("company_id") REFERENCES "companies"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "tenant_quota_transactions" ADD CONSTRAINT "tenant_quota_transactions_company_id_fkey" FOREIGN KEY ("company_id") REFERENCES "companies"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "tenant_quota_transactions" ADD CONSTRAINT "tenant_quota_transactions_ledger_id_fkey" FOREIGN KEY ("ledger_id") REFERENCES "tenant_quota_ledgers"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "tenant_quota_transactions" ADD CONSTRAINT "tenant_quota_transactions_operator_member_id_fkey" FOREIGN KEY ("operator_member_id") REFERENCES "company_members"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "refresh_sessions" ADD CONSTRAINT "refresh_sessions_user_id_fkey" FOREIGN KEY ("user_id") REFERENCES "user_accounts"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "platform_permission_catalog" ADD CONSTRAINT "platform_permission_catalog_parent_id_fkey" FOREIGN KEY ("parent_id") REFERENCES "platform_permission_catalog"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "company_cities" ADD CONSTRAINT "company_cities_company_id_fkey" FOREIGN KEY ("company_id") REFERENCES "companies"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "store_fronts" ADD CONSTRAINT "store_fronts_company_id_fkey" FOREIGN KEY ("company_id") REFERENCES "companies"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "store_fronts" ADD CONSTRAINT "store_fronts_city_id_fkey" FOREIGN KEY ("city_id") REFERENCES "company_cities"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "store_groups" ADD CONSTRAINT "store_groups_company_id_fkey" FOREIGN KEY ("company_id") REFERENCES "companies"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "store_groups" ADD CONSTRAINT "store_groups_store_id_fkey" FOREIGN KEY ("store_id") REFERENCES "store_fronts"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "store_groups" ADD CONSTRAINT "store_groups_parent_group_id_fkey" FOREIGN KEY ("parent_group_id") REFERENCES "store_groups"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "position_roles" ADD CONSTRAINT "position_roles_company_id_fkey" FOREIGN KEY ("company_id") REFERENCES "companies"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "position_permissions" ADD CONSTRAINT "position_permissions_company_id_fkey" FOREIGN KEY ("company_id") REFERENCES "companies"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "position_permissions" ADD CONSTRAINT "position_permissions_position_id_fkey" FOREIGN KEY ("position_id") REFERENCES "position_roles"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "position_permissions" ADD CONSTRAINT "position_permissions_permission_id_fkey" FOREIGN KEY ("permission_id") REFERENCES "platform_permission_catalog"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "visible_range_policies" ADD CONSTRAINT "visible_range_policies_company_id_fkey" FOREIGN KEY ("company_id") REFERENCES "companies"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "visible_range_policies" ADD CONSTRAINT "visible_range_policies_position_id_fkey" FOREIGN KEY ("position_id") REFERENCES "position_roles"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "company_members" ADD CONSTRAINT "company_members_company_id_fkey" FOREIGN KEY ("company_id") REFERENCES "companies"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "company_members" ADD CONSTRAINT "company_members_user_id_fkey" FOREIGN KEY ("user_id") REFERENCES "user_accounts"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "company_members" ADD CONSTRAINT "company_members_store_id_fkey" FOREIGN KEY ("store_id") REFERENCES "store_fronts"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "company_members" ADD CONSTRAINT "company_members_group_id_fkey" FOREIGN KEY ("group_id") REFERENCES "store_groups"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "company_members" ADD CONSTRAINT "company_members_position_id_fkey" FOREIGN KEY ("position_id") REFERENCES "position_roles"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "company_members" ADD CONSTRAINT "company_members_referrer_member_id_fkey" FOREIGN KEY ("referrer_member_id") REFERENCES "company_members"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "sys_dictionary_categories" ADD CONSTRAINT "sys_dictionary_categories_company_id_fkey" FOREIGN KEY ("company_id") REFERENCES "companies"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "sys_dictionary_items" ADD CONSTRAINT "sys_dictionary_items_company_id_fkey" FOREIGN KEY ("company_id") REFERENCES "companies"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "sys_dictionary_items" ADD CONSTRAINT "sys_dictionary_items_category_id_fkey" FOREIGN KEY ("category_id") REFERENCES "sys_dictionary_categories"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "sys_dictionary_items" ADD CONSTRAINT "sys_dictionary_items_parent_item_id_fkey" FOREIGN KEY ("parent_item_id") REFERENCES "sys_dictionary_items"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "legal_contract_subjects" ADD CONSTRAINT "legal_contract_subjects_company_id_fkey" FOREIGN KEY ("company_id") REFERENCES "companies"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "business_rule_configs" ADD CONSTRAINT "business_rule_configs_company_id_fkey" FOREIGN KEY ("company_id") REFERENCES "companies"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "user_view_preferences" ADD CONSTRAINT "user_view_preferences_company_id_fkey" FOREIGN KEY ("company_id") REFERENCES "companies"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "property_communities" ADD CONSTRAINT "property_communities_company_id_fkey" FOREIGN KEY ("company_id") REFERENCES "companies"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "property_communities" ADD CONSTRAINT "property_communities_city_id_fkey" FOREIGN KEY ("city_id") REFERENCES "company_cities"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "housings" ADD CONSTRAINT "housings_company_id_fkey" FOREIGN KEY ("company_id") REFERENCES "companies"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "housings" ADD CONSTRAINT "housings_store_id_fkey" FOREIGN KEY ("store_id") REFERENCES "store_fronts"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "housings" ADD CONSTRAINT "housings_group_id_fkey" FOREIGN KEY ("group_id") REFERENCES "store_groups"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "housings" ADD CONSTRAINT "housings_community_id_fkey" FOREIGN KEY ("community_id") REFERENCES "property_communities"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "housings" ADD CONSTRAINT "housings_salesman_member_id_fkey" FOREIGN KEY ("salesman_member_id") REFERENCES "company_members"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "housings" ADD CONSTRAINT "housings_butler_member_id_fkey" FOREIGN KEY ("butler_member_id") REFERENCES "company_members"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "rooms" ADD CONSTRAINT "rooms_company_id_fkey" FOREIGN KEY ("company_id") REFERENCES "companies"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "rooms" ADD CONSTRAINT "rooms_housing_id_fkey" FOREIGN KEY ("housing_id") REFERENCES "housings"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "rooms" ADD CONSTRAINT "rooms_store_id_fkey" FOREIGN KEY ("store_id") REFERENCES "store_fronts"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "rooms" ADD CONSTRAINT "rooms_group_id_fkey" FOREIGN KEY ("group_id") REFERENCES "store_groups"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "rooms" ADD CONSTRAINT "rooms_salesman_member_id_fkey" FOREIGN KEY ("salesman_member_id") REFERENCES "company_members"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "rooms" ADD CONSTRAINT "rooms_butler_member_id_fkey" FOREIGN KEY ("butler_member_id") REFERENCES "company_members"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "room_delivery_assets" ADD CONSTRAINT "room_delivery_assets_company_id_fkey" FOREIGN KEY ("company_id") REFERENCES "companies"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "room_delivery_assets" ADD CONSTRAINT "room_delivery_assets_room_id_fkey" FOREIGN KEY ("room_id") REFERENCES "rooms"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "reserve_housings" ADD CONSTRAINT "reserve_housings_company_id_fkey" FOREIGN KEY ("company_id") REFERENCES "companies"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "reserve_housings" ADD CONSTRAINT "reserve_housings_store_id_fkey" FOREIGN KEY ("store_id") REFERENCES "store_fronts"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "reserve_housings" ADD CONSTRAINT "reserve_housings_group_id_fkey" FOREIGN KEY ("group_id") REFERENCES "store_groups"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "reserve_customers" ADD CONSTRAINT "reserve_customers_company_id_fkey" FOREIGN KEY ("company_id") REFERENCES "companies"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "reserve_customers" ADD CONSTRAINT "reserve_customers_store_id_fkey" FOREIGN KEY ("store_id") REFERENCES "store_fronts"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "reserve_customers" ADD CONSTRAINT "reserve_customers_group_id_fkey" FOREIGN KEY ("group_id") REFERENCES "store_groups"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "viewing_appointments" ADD CONSTRAINT "viewing_appointments_company_id_fkey" FOREIGN KEY ("company_id") REFERENCES "companies"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "viewing_appointments" ADD CONSTRAINT "viewing_appointments_room_id_fkey" FOREIGN KEY ("room_id") REFERENCES "rooms"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "contract_templates" ADD CONSTRAINT "contract_templates_company_id_fkey" FOREIGN KEY ("company_id") REFERENCES "companies"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "contract_templates" ADD CONSTRAINT "contract_templates_legal_subject_id_fkey" FOREIGN KEY ("legal_subject_id") REFERENCES "legal_contract_subjects"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "ca_signature_channels" ADD CONSTRAINT "ca_signature_channels_company_id_fkey" FOREIGN KEY ("company_id") REFERENCES "companies"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "ca_signature_channels" ADD CONSTRAINT "ca_signature_channels_legal_subject_id_fkey" FOREIGN KEY ("legal_subject_id") REFERENCES "legal_contract_subjects"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "enterprise_contracts" ADD CONSTRAINT "enterprise_contracts_company_id_fkey" FOREIGN KEY ("company_id") REFERENCES "companies"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "contract_treaties" ADD CONSTRAINT "contract_treaties_company_id_fkey" FOREIGN KEY ("company_id") REFERENCES "companies"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "contract_treaties" ADD CONSTRAINT "contract_treaties_store_id_fkey" FOREIGN KEY ("store_id") REFERENCES "store_fronts"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "contract_treaties" ADD CONSTRAINT "contract_treaties_housing_id_fkey" FOREIGN KEY ("housing_id") REFERENCES "housings"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "contract_treaties" ADD CONSTRAINT "contract_treaties_room_id_fkey" FOREIGN KEY ("room_id") REFERENCES "rooms"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "contract_treaties" ADD CONSTRAINT "contract_treaties_enterprise_contract_id_fkey" FOREIGN KEY ("enterprise_contract_id") REFERENCES "enterprise_contracts"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "contract_treaties" ADD CONSTRAINT "contract_treaties_template_id_fkey" FOREIGN KEY ("template_id") REFERENCES "contract_templates"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "contract_treaties" ADD CONSTRAINT "contract_treaties_legal_subject_id_fkey" FOREIGN KEY ("legal_subject_id") REFERENCES "legal_contract_subjects"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "contract_treaties" ADD CONSTRAINT "contract_treaties_ca_channel_id_fkey" FOREIGN KEY ("ca_channel_id") REFERENCES "ca_signature_channels"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "contract_treaties" ADD CONSTRAINT "contract_treaties_salesman_member_id_fkey" FOREIGN KEY ("salesman_member_id") REFERENCES "company_members"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "contract_treaties" ADD CONSTRAINT "contract_treaties_housekeeper_member_id_fkey" FOREIGN KEY ("housekeeper_member_id") REFERENCES "company_members"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "contract_treaties" ADD CONSTRAINT "contract_treaties_renewed_from_contract_id_fkey" FOREIGN KEY ("renewed_from_contract_id") REFERENCES "contract_treaties"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "contract_rent_stages" ADD CONSTRAINT "contract_rent_stages_company_id_fkey" FOREIGN KEY ("company_id") REFERENCES "companies"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "contract_rent_stages" ADD CONSTRAINT "contract_rent_stages_contract_id_fkey" FOREIGN KEY ("contract_id") REFERENCES "contract_treaties"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "tenant_blacklists" ADD CONSTRAINT "tenant_blacklists_company_id_fkey" FOREIGN KEY ("company_id") REFERENCES "companies"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "fee_subjects" ADD CONSTRAINT "fee_subjects_company_id_fkey" FOREIGN KEY ("company_id") REFERENCES "companies"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "fee_subjects" ADD CONSTRAINT "fee_subjects_parent_id_fkey" FOREIGN KEY ("parent_id") REFERENCES "fee_subjects"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "payment_merchant_wallets" ADD CONSTRAINT "payment_merchant_wallets_company_id_fkey" FOREIGN KEY ("company_id") REFERENCES "companies"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "payment_merchant_wallets" ADD CONSTRAINT "payment_merchant_wallets_legal_subject_id_fkey" FOREIGN KEY ("legal_subject_id") REFERENCES "legal_contract_subjects"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "finance_bills" ADD CONSTRAINT "finance_bills_company_id_fkey" FOREIGN KEY ("company_id") REFERENCES "companies"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "finance_bills" ADD CONSTRAINT "finance_bills_store_id_fkey" FOREIGN KEY ("store_id") REFERENCES "store_fronts"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "finance_bills" ADD CONSTRAINT "finance_bills_housing_id_fkey" FOREIGN KEY ("housing_id") REFERENCES "housings"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "finance_bills" ADD CONSTRAINT "finance_bills_room_id_fkey" FOREIGN KEY ("room_id") REFERENCES "rooms"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "finance_bills" ADD CONSTRAINT "finance_bills_contract_id_fkey" FOREIGN KEY ("contract_id") REFERENCES "contract_treaties"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "finance_bills" ADD CONSTRAINT "finance_bills_salesman_member_id_fkey" FOREIGN KEY ("salesman_member_id") REFERENCES "company_members"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "finance_bills" ADD CONSTRAINT "finance_bills_butler_member_id_fkey" FOREIGN KEY ("butler_member_id") REFERENCES "company_members"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "finance_bill_items" ADD CONSTRAINT "finance_bill_items_company_id_fkey" FOREIGN KEY ("company_id") REFERENCES "companies"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "finance_bill_items" ADD CONSTRAINT "finance_bill_items_bill_id_fkey" FOREIGN KEY ("bill_id") REFERENCES "finance_bills"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "finance_bill_items" ADD CONSTRAINT "finance_bill_items_fee_subject_id_fkey" FOREIGN KEY ("fee_subject_id") REFERENCES "fee_subjects"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "finance_flow_records" ADD CONSTRAINT "finance_flow_records_company_id_fkey" FOREIGN KEY ("company_id") REFERENCES "companies"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "finance_flow_records" ADD CONSTRAINT "finance_flow_records_wallet_id_fkey" FOREIGN KEY ("wallet_id") REFERENCES "payment_merchant_wallets"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "finance_flow_records" ADD CONSTRAINT "finance_flow_records_store_id_fkey" FOREIGN KEY ("store_id") REFERENCES "store_fronts"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "finance_flow_records" ADD CONSTRAINT "finance_flow_records_auditor_member_id_fkey" FOREIGN KEY ("auditor_member_id") REFERENCES "company_members"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "finance_flow_records" ADD CONSTRAINT "finance_flow_records_reviewer_member_id_fkey" FOREIGN KEY ("reviewer_member_id") REFERENCES "company_members"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "finance_flow_records" ADD CONSTRAINT "finance_flow_records_cashier_member_id_fkey" FOREIGN KEY ("cashier_member_id") REFERENCES "company_members"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "finance_flow_records" ADD CONSTRAINT "finance_flow_records_final_auditor_member_id_fkey" FOREIGN KEY ("final_auditor_member_id") REFERENCES "company_members"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "finance_flow_records" ADD CONSTRAINT "finance_flow_records_reversed_from_flow_id_fkey" FOREIGN KEY ("reversed_from_flow_id") REFERENCES "finance_flow_records"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "finance_flow_allocations" ADD CONSTRAINT "finance_flow_allocations_company_id_fkey" FOREIGN KEY ("company_id") REFERENCES "companies"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "finance_flow_allocations" ADD CONSTRAINT "finance_flow_allocations_flow_id_fkey" FOREIGN KEY ("flow_id") REFERENCES "finance_flow_records"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "finance_flow_allocations" ADD CONSTRAINT "finance_flow_allocations_bill_id_fkey" FOREIGN KEY ("bill_id") REFERENCES "finance_bills"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "finance_flow_allocations" ADD CONSTRAINT "finance_flow_allocations_bill_item_id_fkey" FOREIGN KEY ("bill_item_id") REFERENCES "finance_bill_items"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "entrust_payout_orders" ADD CONSTRAINT "entrust_payout_orders_company_id_fkey" FOREIGN KEY ("company_id") REFERENCES "companies"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "entrust_payout_orders" ADD CONSTRAINT "entrust_payout_orders_finance_flow_id_fkey" FOREIGN KEY ("finance_flow_id") REFERENCES "finance_flow_records"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "entrust_payout_orders" ADD CONSTRAINT "entrust_payout_orders_wallet_id_fkey" FOREIGN KEY ("wallet_id") REFERENCES "payment_merchant_wallets"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "entrust_payout_orders" ADD CONSTRAINT "entrust_payout_orders_legal_subject_id_fkey" FOREIGN KEY ("legal_subject_id") REFERENCES "legal_contract_subjects"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "entrust_payout_orders" ADD CONSTRAINT "entrust_payout_orders_store_id_fkey" FOREIGN KEY ("store_id") REFERENCES "store_fronts"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "invoice_records" ADD CONSTRAINT "invoice_records_company_id_fkey" FOREIGN KEY ("company_id") REFERENCES "companies"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "invoice_records" ADD CONSTRAINT "invoice_records_bill_id_fkey" FOREIGN KEY ("bill_id") REFERENCES "finance_bills"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "invoice_records" ADD CONSTRAINT "invoice_records_legal_subject_id_fkey" FOREIGN KEY ("legal_subject_id") REFERENCES "legal_contract_subjects"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "invoice_records" ADD CONSTRAINT "invoice_records_applicant_member_id_fkey" FOREIGN KEY ("applicant_member_id") REFERENCES "company_members"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "approval_instances" ADD CONSTRAINT "approval_instances_company_id_fkey" FOREIGN KEY ("company_id") REFERENCES "companies"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "approval_instances" ADD CONSTRAINT "approval_instances_applicant_member_id_fkey" FOREIGN KEY ("applicant_member_id") REFERENCES "company_members"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "approval_step_records" ADD CONSTRAINT "approval_step_records_company_id_fkey" FOREIGN KEY ("company_id") REFERENCES "companies"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "approval_step_records" ADD CONSTRAINT "approval_step_records_approval_id_fkey" FOREIGN KEY ("approval_id") REFERENCES "approval_instances"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "approval_step_records" ADD CONSTRAINT "approval_step_records_actor_member_id_fkey" FOREIGN KEY ("actor_member_id") REFERENCES "company_members"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "iot_vendor_accounts" ADD CONSTRAINT "iot_vendor_accounts_company_id_fkey" FOREIGN KEY ("company_id") REFERENCES "companies"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "iot_vendor_accounts" ADD CONSTRAINT "iot_vendor_accounts_brand_id_fkey" FOREIGN KEY ("brand_id") REFERENCES "platform_iot_brands"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "smart_devices" ADD CONSTRAINT "smart_devices_company_id_fkey" FOREIGN KEY ("company_id") REFERENCES "companies"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "smart_devices" ADD CONSTRAINT "smart_devices_vendor_account_id_fkey" FOREIGN KEY ("vendor_account_id") REFERENCES "iot_vendor_accounts"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "smart_devices" ADD CONSTRAINT "smart_devices_brand_id_fkey" FOREIGN KEY ("brand_id") REFERENCES "platform_iot_brands"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "smart_devices" ADD CONSTRAINT "smart_devices_store_id_fkey" FOREIGN KEY ("store_id") REFERENCES "store_fronts"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "smart_devices" ADD CONSTRAINT "smart_devices_housing_id_fkey" FOREIGN KEY ("housing_id") REFERENCES "housings"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "smart_devices" ADD CONSTRAINT "smart_devices_room_id_fkey" FOREIGN KEY ("room_id") REFERENCES "rooms"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "smart_devices" ADD CONSTRAINT "smart_devices_butler_member_id_fkey" FOREIGN KEY ("butler_member_id") REFERENCES "company_members"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "lock_password_auths" ADD CONSTRAINT "lock_password_auths_company_id_fkey" FOREIGN KEY ("company_id") REFERENCES "companies"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "lock_password_auths" ADD CONSTRAINT "lock_password_auths_device_id_fkey" FOREIGN KEY ("device_id") REFERENCES "smart_devices"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "utility_rule_configs" ADD CONSTRAINT "utility_rule_configs_company_id_fkey" FOREIGN KEY ("company_id") REFERENCES "companies"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "repair_work_orders" ADD CONSTRAINT "repair_work_orders_company_id_fkey" FOREIGN KEY ("company_id") REFERENCES "companies"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "repair_work_orders" ADD CONSTRAINT "repair_work_orders_store_id_fkey" FOREIGN KEY ("store_id") REFERENCES "store_fronts"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "repair_work_orders" ADD CONSTRAINT "repair_work_orders_room_id_fkey" FOREIGN KEY ("room_id") REFERENCES "rooms"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "repair_work_orders" ADD CONSTRAINT "repair_work_orders_dispatcher_member_id_fkey" FOREIGN KEY ("dispatcher_member_id") REFERENCES "company_members"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "repair_work_orders" ADD CONSTRAINT "repair_work_orders_assignee_member_id_fkey" FOREIGN KEY ("assignee_member_id") REFERENCES "company_members"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "repair_work_orders" ADD CONSTRAINT "repair_work_orders_confirm_member_id_fkey" FOREIGN KEY ("confirm_member_id") REFERENCES "company_members"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "wechat_complains" ADD CONSTRAINT "wechat_complains_company_id_fkey" FOREIGN KEY ("company_id") REFERENCES "companies"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "wechat_complains" ADD CONSTRAINT "wechat_complains_room_id_fkey" FOREIGN KEY ("room_id") REFERENCES "rooms"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "checkout_sublease_requests" ADD CONSTRAINT "checkout_sublease_requests_company_id_fkey" FOREIGN KEY ("company_id") REFERENCES "companies"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "checkout_sublease_requests" ADD CONSTRAINT "checkout_sublease_requests_contract_id_fkey" FOREIGN KEY ("contract_id") REFERENCES "contract_treaties"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "checkout_sublease_requests" ADD CONSTRAINT "checkout_sublease_requests_room_id_fkey" FOREIGN KEY ("room_id") REFERENCES "rooms"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "hr_payroll_batches" ADD CONSTRAINT "hr_payroll_batches_company_id_fkey" FOREIGN KEY ("company_id") REFERENCES "companies"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "hr_payroll_batches" ADD CONSTRAINT "hr_payroll_batches_member_id_fkey" FOREIGN KEY ("member_id") REFERENCES "company_members"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "financial_audit_logs" ADD CONSTRAINT "financial_audit_logs_company_id_fkey" FOREIGN KEY ("company_id") REFERENCES "companies"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "audit_todo_alerts" ADD CONSTRAINT "audit_todo_alerts_company_id_fkey" FOREIGN KEY ("company_id") REFERENCES "companies"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "audit_todo_alerts" ADD CONSTRAINT "audit_todo_alerts_target_member_id_fkey" FOREIGN KEY ("target_member_id") REFERENCES "company_members"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "audit_todo_alerts" ADD CONSTRAINT "audit_todo_alerts_acknowledged_by_id_fkey" FOREIGN KEY ("acknowledged_by_id") REFERENCES "company_members"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "domain_outbox_events" ADD CONSTRAINT "domain_outbox_events_company_id_fkey" FOREIGN KEY ("company_id") REFERENCES "companies"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+

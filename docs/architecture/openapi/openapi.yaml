@@ -1,0 +1,4419 @@
+openapi: 3.1.0
+info:
+  title: mengine-rental Core Platform API
+  version: 1.0.0
+  summary: Clean-Room multi-tenant apartment & housing rental management REST API contract
+  description: |
+    Phase 1 OpenAPI 3.1.0 contract covering the 5 core operational domains:
+    1. IAM, Multi-Company Switching, Org Hierarchy, RBAC & 16-Flag Room Visibility
+    2. Unified Property, Housing/Room State Board, 3-Tier Rule Inheritance & View Preferences
+    3. Unified Contract Engine (Tenant Receivable & Landlord Payable), Checkout & Enterprise Lease
+    4. Finance Ledger (Bills, 3-Tier Fee Subjects, 4-Level Flow Audit, 4-Stage Payouts, Wallets, Invoices)
+    5. Unified Approvals (13 Scenes), System Dictionaries & Mandatory Audit Alerts
+
+    Reserved `x-phase: 2` endpoints are also declared for IoT Hardware & Work Order integration readiness.
+    All monetary values are represented as fixed decimal strings (2 or 4 fraction digits), never IEEE-754 floats.
+  contact:
+    name: mengine-rental Architecture Team
+  license:
+    name: Proprietary
+    identifier: LicenseRef-Proprietary
+
+servers:
+  - url: /
+    description: Relative API base path (local NestJS gateway or reverse proxy)
+  - url: https://{apiHost}
+    description: Deployment environment API gateway
+    variables:
+      apiHost:
+        default: api.mengine-rental.local
+
+security:
+  - bearerAuth: []
+
+tags:
+  - name: IAM & Quotas
+    description: Authentication, multi-company switching, quotas, feature flags, org tree, members & RBAC
+  - name: Property & Rules
+    description: Communities, housings, unified rooms, operational flags, 3-tier rule inheritance & grid views
+  - name: Contracts
+    description: Unified tenant/landlord contracts, e-sign, renewals, checkout settlements, templates & enterprise leases
+  - name: Finance
+    description: Finance bills, flows with 4-level audit & reversal, 4-stage entrust payouts, wallets, invoices & fee subjects
+  - name: Approvals & Governance
+    description: Unified 13-scene approval engine, 7-category dictionary tree & mandatory audit alerts
+  - name: IoT (Reserved)
+    description: Phase 2 reserved smart lock, electricity/water/gas meter & vendor webhook contracts
+  - name: Work Orders (Reserved)
+    description: Phase 2 reserved omni-channel repair/clean work orders & finance posting contracts
+
+paths:
+  # ==========================================================================
+  # 1. IAM, AUTH, QUOTA, ORG & RBAC
+  # ==========================================================================
+  /api/v1/auth/login:
+    post:
+      tags: [IAM & Quotas]
+      operationId: loginWithPassword
+      summary: Authenticate global UserAccount and list accessible active companies
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/LoginRequest"
+      responses:
+        "200":
+          description: Authenticated with active company choices and bound JWT session
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LoginResponseEnvelope"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+
+  /api/v1/auth/switch-company:
+    post:
+      tags: [IAM & Quotas]
+      operationId: switchActiveCompany
+      summary: Switch active tenant company context for multi-company user
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SwitchCompanyRequest"
+      responses:
+        "200":
+          description: Re-issued access and refresh tokens scoped to target company
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AuthTokenResponseEnvelope"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+
+  /api/v1/auth/refresh:
+    post:
+      tags: [IAM & Quotas]
+      operationId: refreshAuthTokens
+      summary: Rotate refresh token and issue fresh short-lived access JWT
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RefreshTokenRequest"
+      responses:
+        "200":
+          description: Rotated token pair
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AuthTokenResponseEnvelope"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+
+  /api/v1/auth/logout:
+    post:
+      tags: [IAM & Quotas]
+      operationId: logoutSession
+      summary: Revoke current refresh session
+      responses:
+        "204":
+          description: Session revoked
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+
+  /api/v1/auth/me:
+    get:
+      tags: [IAM & Quotas]
+      operationId: getCurrentSessionProfile
+      summary: Get active user profile, company context, authCodes and 16-flag visibility policy
+      responses:
+        "200":
+          description: Current authenticated member profile and RBAC capabilities
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AuthProfileEnvelope"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+
+  /api/v1/tenant/quotas:
+    get:
+      tags: [IAM & Quotas]
+      operationId: listTenantQuotas
+      summary: List all 9+ SaaS metered quota buckets for current company
+      x-required-permission: system_code
+      responses:
+        "200":
+          description: Company quota ledgers
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/QuotaLedgerListEnvelope"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+
+  /api/v1/tenant/feature-flags:
+    get:
+      tags: [IAM & Quotas]
+      operationId: listTenantFeatureFlags
+      summary: List company-level feature toggles
+      responses:
+        "200":
+          description: Feature flag key-value list
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FeatureFlagListEnvelope"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+
+  /api/v1/org/stores:
+    get:
+      tags: [IAM & Quotas]
+      operationId: listStores
+      summary: List store fronts with real-time property/staff summary counters
+      x-required-permission: system:org:manage
+      parameters:
+        - name: cityId
+          in: query
+          schema:
+            $ref: "#/components/schemas/Uuid"
+        - $ref: "#/components/parameters/PageQuery"
+        - $ref: "#/components/parameters/PageSizeQuery"
+      responses:
+        "200":
+          description: Paginated store front list
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StoreListEnvelope"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+    post:
+      tags: [IAM & Quotas]
+      operationId: createStore
+      summary: Create a store front under a company city
+      x-required-permission: system:org:manage
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateStoreRequest"
+      responses:
+        "201":
+          description: Created store front
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StoreEnvelope"
+        "400":
+          $ref: "#/components/responses/BadRequestError"
+
+  /api/v1/org/groups:
+    get:
+      tags: [IAM & Quotas]
+      operationId: listStoreGroups
+      summary: List department/store groups filtered by storeId
+      x-required-permission: system:org:manage
+      parameters:
+        - name: storeId
+          in: query
+          schema:
+            $ref: "#/components/schemas/Uuid"
+      responses:
+        "200":
+          description: Store group list
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StoreGroupListEnvelope"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+    post:
+      tags: [IAM & Quotas]
+      operationId: createStoreGroup
+      summary: Create a nested store group under a store
+      x-required-permission: system:org:manage
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateStoreGroupRequest"
+      responses:
+        "201":
+          description: Created store group
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StoreGroupEnvelope"
+        "400":
+          $ref: "#/components/responses/BadRequestError"
+
+  /api/v1/org/tree:
+    get:
+      tags: [IAM & Quotas]
+      operationId: getOrganizationTree
+      summary: Get hybrid recursive org tree (cities -> stores -> groups -> active members)
+      responses:
+        "200":
+          description: Recursive organization tree
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OrgTreeEnvelope"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+
+  /api/v1/org/members:
+    get:
+      tags: [IAM & Quotas]
+      operationId: listCompanyMembers
+      summary: List company staff members with store/position/employment status filters
+      x-required-permission: system:org:manage
+      parameters:
+        - name: storeId
+          in: query
+          schema:
+            $ref: "#/components/schemas/Uuid"
+        - name: employmentStatus
+          in: query
+          schema:
+            $ref: "#/components/schemas/EmploymentStatus"
+        - $ref: "#/components/parameters/PageQuery"
+        - $ref: "#/components/parameters/PageSizeQuery"
+      responses:
+        "200":
+          description: Paginated staff member list
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MemberListEnvelope"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+    post:
+      tags: [IAM & Quotas]
+      operationId: onboardCompanyMember
+      summary: Onboard or link a UserAccount as a CompanyMember
+      x-required-permission: system:org:manage
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateMemberRequest"
+      responses:
+        "201":
+          description: Member onboarded
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MemberEnvelope"
+        "400":
+          $ref: "#/components/responses/BadRequestError"
+
+  /api/v1/org/members/{memberId}/resign-transfer:
+    post:
+      tags: [IAM & Quotas]
+      operationId: resignAndTransferMemberAssets
+      summary: Atomically transfer managed housings, rooms, contracts and work orders to successor on resignation
+      x-required-permission: system:org:manage
+      parameters:
+        - $ref: "#/components/parameters/MemberIdPath"
+        - $ref: "#/components/parameters/IdempotencyKeyHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ResignTransferRequest"
+      responses:
+        "200":
+          description: Assets transferred and member marked RESIGNED
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ResignTransferEnvelope"
+        "400":
+          $ref: "#/components/responses/BadRequestError"
+
+  /api/v1/rbac/positions:
+    get:
+      tags: [IAM & Quotas]
+      operationId: listPositions
+      summary: List company PositionRoles with member counts
+      x-required-permission: system:rbac:manage
+      responses:
+        "200":
+          description: Position roles list
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PositionListEnvelope"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+    post:
+      tags: [IAM & Quotas]
+      operationId: createPosition
+      summary: Create a PositionRole with functional authCodes and 16-flag VisibleRangePolicy
+      x-required-permission: system:rbac:manage
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpsertPositionRequest"
+      responses:
+        "201":
+          description: Position role created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PositionDetailEnvelope"
+        "400":
+          $ref: "#/components/responses/BadRequestError"
+
+  /api/v1/rbac/positions/{positionId}:
+    get:
+      tags: [IAM & Quotas]
+      operationId: getPositionDetail
+      summary: Get full RBAC permission bundle and 16-flag VisibleRangePolicy for a PositionRole
+      x-required-permission: system:rbac:manage
+      parameters:
+        - $ref: "#/components/parameters/PositionIdPath"
+      responses:
+        "200":
+          description: Position detail with permissions and visibility flags
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PositionDetailEnvelope"
+        "404":
+          $ref: "#/components/responses/NotFoundError"
+    put:
+      tags: [IAM & Quotas]
+      operationId: updatePosition
+      summary: Replace PositionRole authCodes, field masking config and 16-flag VisibleRangePolicy
+      x-required-permission: system:rbac:manage
+      parameters:
+        - $ref: "#/components/parameters/PositionIdPath"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpsertPositionRequest"
+      responses:
+        "200":
+          description: Updated position detail
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PositionDetailEnvelope"
+        "400":
+          $ref: "#/components/responses/BadRequestError"
+
+  /api/v1/rbac/permission-catalog:
+    get:
+      tags: [IAM & Quotas]
+      operationId: getPermissionCatalog
+      summary: Get global 10-module permission catalog tree
+      x-required-permission: system:rbac:manage
+      responses:
+        "200":
+          description: Permission catalog tree
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PermissionCatalogEnvelope"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+
+  # ==========================================================================
+  # 2. PROPERTY, UNIFIED ROOM BOARD, 3-TIER RULES & VIEW PREFERENCES
+  # ==========================================================================
+  /api/v1/properties/communities:
+    get:
+      tags: [Property & Rules]
+      operationId: listCommunities
+      summary: List residential communities and centralized apartment projects
+      x-required-permission: lease:housing:view
+      parameters:
+        - name: cityId
+          in: query
+          schema:
+            $ref: "#/components/schemas/Uuid"
+        - name: keyword
+          in: query
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Community list
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CommunityListEnvelope"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+    post:
+      tags: [Property & Rules]
+      operationId: createCommunity
+      summary: Create a property community or apartment project
+      x-required-permission: lease:housing:write
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateCommunityRequest"
+      responses:
+        "201":
+          description: Created community
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CommunityEnvelope"
+        "400":
+          $ref: "#/components/responses/BadRequestError"
+
+  /api/v1/housings:
+    get:
+      tags: [Property & Rules]
+      operationId: listHousings
+      summary: List parent housing units/buildings scoped by VisibleRangePolicy
+      x-required-permission: lease:housing:view
+      parameters:
+        - $ref: "#/components/parameters/BusinessTypeQuery"
+        - name: storeId
+          in: query
+          schema:
+            $ref: "#/components/schemas/Uuid"
+        - $ref: "#/components/parameters/PageQuery"
+        - $ref: "#/components/parameters/PageSizeQuery"
+      responses:
+        "200":
+          description: Paginated housings list
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HousingListEnvelope"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+    post:
+      tags: [Property & Rules]
+      operationId: createHousingWithRooms
+      summary: Create a physical housing unit with initial rooms (checks tenant ROOM_COUNT quota)
+      x-required-permission: lease:housing:write
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateHousingRequest"
+      responses:
+        "201":
+          description: Created housing unit and generated rooms
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HousingEnvelope"
+        "400":
+          $ref: "#/components/responses/BadRequestError"
+
+  /api/v1/housings/{housingId}:
+    get:
+      tags: [Property & Rules]
+      operationId: getHousingDetail
+      summary: Get housing unit detail with rooms, landlord contract summary & delivery assets
+      x-required-permission: lease:housing:view
+      parameters:
+        - $ref: "#/components/parameters/HousingIdPath"
+      responses:
+        "200":
+          description: Housing detail
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HousingEnvelope"
+        "404":
+          $ref: "#/components/responses/NotFoundError"
+    patch:
+      tags: [Property & Rules]
+      operationId: updateHousing
+      summary: Update housing physical attributes or responsible staff
+      x-required-permission: lease:housing:write
+      parameters:
+        - $ref: "#/components/parameters/HousingIdPath"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateHousingRequest"
+      responses:
+        "200":
+          description: Updated housing unit
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HousingEnvelope"
+        "409":
+          $ref: "#/components/responses/ConflictError"
+
+  /api/v1/rooms:
+    get:
+      tags: [Property & Rules]
+      operationId: listRooms
+      summary: Query unified multi-mode rooms (Centralized/Whole/Joint) with 16-flag data scope & field masking
+      x-required-permission: lease:housing:view
+      parameters:
+        - $ref: "#/components/parameters/BusinessTypeQuery"
+        - name: leaseState
+          in: query
+          schema:
+            $ref: "#/components/schemas/RoomLeaseState"
+        - name: storeId
+          in: query
+          schema:
+            $ref: "#/components/schemas/Uuid"
+        - name: keyword
+          in: query
+          schema:
+            type: string
+        - $ref: "#/components/parameters/PageQuery"
+        - $ref: "#/components/parameters/PageSizeQuery"
+      responses:
+        "200":
+          description: Paginated rooms with server-masked fields and availableActions
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RoomListEnvelope"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+    post:
+      tags: [Property & Rules]
+      operationId: createRoom
+      summary: Add a rentable room to an existing housing unit (joint/centralized split)
+      x-required-permission: lease:housing:write
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateRoomRequest"
+      responses:
+        "201":
+          description: Room created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RoomEnvelope"
+        "400":
+          $ref: "#/components/responses/BadRequestError"
+
+  /api/v1/rooms/statistics:
+    get:
+      tags: [Property & Rules]
+      operationId: getRoomBoardStatistics
+      summary: Get live room status & cross-store KPI counters matching DataScopePredicateBuilder
+      x-required-permission: lease:housing:view
+      parameters:
+        - $ref: "#/components/parameters/BusinessTypeQuery"
+        - name: storeId
+          in: query
+          schema:
+            $ref: "#/components/schemas/Uuid"
+      responses:
+        "200":
+          description: Aggregated room board counters
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RoomStatisticsEnvelope"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+
+  /api/v1/rooms/{roomId}:
+    get:
+      tags: [Property & Rules]
+      operationId: getRoomDetail
+      summary: Get single room detail with active contract summary and effective inherited rules
+      x-required-permission: lease:housing:view
+      parameters:
+        - $ref: "#/components/parameters/RoomIdPath"
+      responses:
+        "200":
+          description: Room detail
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RoomEnvelope"
+        "404":
+          $ref: "#/components/responses/NotFoundError"
+    patch:
+      tags: [Property & Rules]
+      operationId: updateRoom
+      summary: Update room pricing, layout metadata or tags (optimistic concurrency)
+      x-required-permission: lease:housing:write
+      parameters:
+        - $ref: "#/components/parameters/RoomIdPath"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateRoomRequest"
+      responses:
+        "200":
+          description: Room updated
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RoomEnvelope"
+        "409":
+          $ref: "#/components/responses/ConflictError"
+
+  /api/v1/rooms/{roomId}/operational-flags:
+    post:
+      tags: [Property & Rules]
+      operationId: updateRoomOperationalFlags
+      summary: Toggle orthogonal operational flags (isDirty, isConfiguring, isFrozen)
+      x-required-permission: lease:room:state_change
+      parameters:
+        - $ref: "#/components/parameters/RoomIdPath"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateOperationalFlagsRequest"
+      responses:
+        "200":
+          description: Updated room state
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RoomEnvelope"
+        "409":
+          $ref: "#/components/responses/ConflictError"
+
+  /api/v1/rules/effective:
+    get:
+      tags: [Property & Rules]
+      operationId: resolveEffectiveRules
+      summary: Resolve 3-tier inherited business or utility rules with sourceScope attribution
+      x-required-permission: system:rules:manage
+      parameters:
+        - name: ruleDomain
+          in: query
+          required: true
+          schema:
+            $ref: "#/components/schemas/RuleDomain"
+        - $ref: "#/components/parameters/BusinessTypeQuery"
+        - name: storeId
+          in: query
+          schema:
+            $ref: "#/components/schemas/Uuid"
+        - name: communityId
+          in: query
+          schema:
+            $ref: "#/components/schemas/Uuid"
+        - name: roomId
+          in: query
+          schema:
+            $ref: "#/components/schemas/Uuid"
+      responses:
+        "200":
+          description: Resolved effective rule payload and inheritance provenance
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EffectiveRulesEnvelope"
+        "400":
+          $ref: "#/components/responses/BadRequestError"
+
+  /api/v1/rules/{scopeType}/{scopeId}:
+    put:
+      tags: [Property & Rules]
+      operationId: upsertScopedRule
+      summary: Create or update rule override at COMPANY, STORE, COMMUNITY or ROOM scope
+      x-required-permission: system:rules:manage
+      parameters:
+        - name: scopeType
+          in: path
+          required: true
+          schema:
+            $ref: "#/components/schemas/ConfigScopeType"
+        - name: scopeId
+          in: path
+          required: true
+          schema:
+            $ref: "#/components/schemas/Uuid"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpsertRuleRequest"
+      responses:
+        "200":
+          description: Scoped rule saved
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ScopedRuleEnvelope"
+        "400":
+          $ref: "#/components/responses/BadRequestError"
+
+  /api/v1/views/{viewCode}:
+    get:
+      tags: [Property & Rules]
+      operationId: listViewPreferences
+      summary: Get personal and company-shared DataGrid views, filters and columns for a screen
+      parameters:
+        - name: viewCode
+          in: path
+          required: true
+          schema:
+            type: string
+            example: ROOM_WHOLE
+      responses:
+        "200":
+          description: Saved view preferences for screen
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ViewPreferenceListEnvelope"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+    post:
+      tags: [Property & Rules]
+      operationId: createViewPreference
+      summary: Save a personal or company-wide grid view configuration
+      parameters:
+        - name: viewCode
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpsertViewPreferenceRequest"
+      responses:
+        "201":
+          description: View preference created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ViewPreferenceEnvelope"
+        "400":
+          $ref: "#/components/responses/BadRequestError"
+
+  /api/v1/views/{viewCode}/{viewId}:
+    put:
+      tags: [Property & Rules]
+      operationId: updateViewPreference
+      summary: Update saved grid filters, frozen columns or default flag
+      parameters:
+        - name: viewCode
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: viewId
+          in: path
+          required: true
+          schema:
+            $ref: "#/components/schemas/Uuid"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpsertViewPreferenceRequest"
+      responses:
+        "200":
+          description: Updated view preference
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ViewPreferenceEnvelope"
+        "404":
+          $ref: "#/components/responses/NotFoundError"
+    delete:
+      tags: [Property & Rules]
+      operationId: deleteViewPreference
+      summary: Delete a non-system saved view preference
+      parameters:
+        - name: viewCode
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: viewId
+          in: path
+          required: true
+          schema:
+            $ref: "#/components/schemas/Uuid"
+      responses:
+        "204":
+          description: View deleted
+        "404":
+          $ref: "#/components/responses/NotFoundError"
+
+  # ==========================================================================
+  # 3. UNIFIED CONTRACTS, TEMPLATES & ENTERPRISE LEASE
+  # ==========================================================================
+  /api/v1/contracts:
+    get:
+      tags: [Contracts]
+      operationId: listContracts
+      summary: List unified tenant or landlord contracts with RBAC & field masking
+      x-required-permission: contract:treaty:view
+      parameters:
+        - name: rentType
+          in: query
+          required: true
+          schema:
+            $ref: "#/components/schemas/RentType"
+        - $ref: "#/components/parameters/BusinessTypeQuery"
+        - name: contractStatus
+          in: query
+          schema:
+            $ref: "#/components/schemas/ContractStatus"
+        - name: keyword
+          in: query
+          schema:
+            type: string
+        - $ref: "#/components/parameters/PageQuery"
+        - $ref: "#/components/parameters/PageSizeQuery"
+      responses:
+        "200":
+          description: Paginated unified contract list
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ContractListEnvelope"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+    post:
+      tags: [Contracts]
+      operationId: createContract
+      summary: Draft or execute a tenant or landlord contract (creates immutable snapshots, stages & initial bills)
+      x-required-permission: contract:treaty:create
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKeyHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateContractRequest"
+      responses:
+        "201":
+          description: Created contract with rent stages and approval gate status
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ContractDetailEnvelope"
+        "409":
+          $ref: "#/components/responses/ConflictError"
+
+  /api/v1/contracts/summary-counts:
+    get:
+      tags: [Contracts]
+      operationId: getContractSummaryCounts
+      summary: Get status tab counts (toBeSigned, signed, willExpire, expired, renewed, nonRental)
+      x-required-permission: contract:treaty:view
+      parameters:
+        - name: rentType
+          in: query
+          required: true
+          schema:
+            $ref: "#/components/schemas/RentType"
+      responses:
+        "200":
+          description: Contract lifecycle tab counts
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ContractCountsEnvelope"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+
+  /api/v1/contracts/{contractId}:
+    get:
+      tags: [Contracts]
+      operationId: getContractDetail
+      summary: Get full contract detail, snapshots, rent stages, bills and audit gate states
+      x-required-permission: contract:treaty:view
+      parameters:
+        - $ref: "#/components/parameters/ContractIdPath"
+      responses:
+        "200":
+          description: Full contract detail
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ContractDetailEnvelope"
+        "404":
+          $ref: "#/components/responses/NotFoundError"
+
+  /api/v1/contracts/{contractId}/sign:
+    post:
+      tags: [Contracts]
+      operationId: initiateOrRecordContractSign
+      summary: Dispatch e-sign via CA channel or upload signed paper contract, checking ELECTRONIC_CONTRACT quota
+      x-required-permission: contract:treaty:sign
+      parameters:
+        - $ref: "#/components/parameters/ContractIdPath"
+        - $ref: "#/components/parameters/IdempotencyKeyHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ContractSignRequest"
+      responses:
+        "200":
+          description: Contract signature status updated (moves to PENDING_AFTER_AUDIT or ACTIVE)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ContractDetailEnvelope"
+        "409":
+          $ref: "#/components/responses/ConflictError"
+
+  /api/v1/contracts/{contractId}/renew:
+    post:
+      tags: [Contracts]
+      operationId: renewContract
+      summary: Create a renewal contract linked via renewedFromContractId
+      x-required-permission: contract:treaty:create
+      parameters:
+        - $ref: "#/components/parameters/ContractIdPath"
+        - $ref: "#/components/parameters/IdempotencyKeyHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RenewContractRequest"
+      responses:
+        "201":
+          description: Renewal contract created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ContractDetailEnvelope"
+        "409":
+          $ref: "#/components/responses/ConflictError"
+
+  /api/v1/contracts/{contractId}/checkout-preview:
+    get:
+      tags: [Contracts]
+      operationId: previewContractCheckout
+      summary: Calculate checkout deposit/rent proration, unpaid bills & refund bank snapshot
+      x-required-permission: contract:treaty:checkout
+      parameters:
+        - $ref: "#/components/parameters/ContractIdPath"
+        - name: actualCheckoutDate
+          in: query
+          required: true
+          schema:
+            type: string
+            format: date
+      responses:
+        "200":
+          description: Checkout financial settlement preview
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CheckoutPreviewEnvelope"
+        "404":
+          $ref: "#/components/responses/NotFoundError"
+
+  /api/v1/contracts/{contractId}/checkout:
+    post:
+      tags: [Contracts]
+      operationId: executeContractCheckout
+      summary: Submit contract checkout/sublease settlement, create final bill & release room state
+      x-required-permission: contract:treaty:checkout
+      parameters:
+        - $ref: "#/components/parameters/ContractIdPath"
+        - $ref: "#/components/parameters/IdempotencyKeyHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ExecuteCheckoutRequest"
+      responses:
+        "200":
+          description: Checkout processed (or queued to approval gate)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ContractDetailEnvelope"
+        "409":
+          $ref: "#/components/responses/ConflictError"
+
+  /api/v1/contract-templates:
+    get:
+      tags: [Contracts]
+      operationId: listContractTemplates
+      summary: List standard and custom contract templates by businessType and rentType
+      x-required-permission: contract:treaty:view
+      parameters:
+        - $ref: "#/components/parameters/BusinessTypeQuery"
+        - name: rentType
+          in: query
+          schema:
+            $ref: "#/components/schemas/RentType"
+      responses:
+        "200":
+          description: Contract templates
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ContractTemplateListEnvelope"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+    post:
+      tags: [Contracts]
+      operationId: createContractTemplate
+      summary: Create a contract template bound to a LegalContractSubject
+      x-required-permission: contract:treaty:create
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateContractTemplateRequest"
+      responses:
+        "201":
+          description: Template created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ContractTemplateEnvelope"
+        "400":
+          $ref: "#/components/responses/BadRequestError"
+
+  /api/v1/enterprise-contracts:
+    get:
+      tags: [Contracts]
+      operationId: listEnterpriseContracts
+      summary: List B2B enterprise bulk-lease agreements
+      x-required-permission: contract:enterprise:manage
+      parameters:
+        - name: customerState
+          in: query
+          schema:
+            type: string
+        - $ref: "#/components/parameters/PageQuery"
+        - $ref: "#/components/parameters/PageSizeQuery"
+      responses:
+        "200":
+          description: Paginated enterprise contracts
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EnterpriseContractListEnvelope"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+    post:
+      tags: [Contracts]
+      operationId: createEnterpriseContract
+      summary: Create a B2B enterprise bulk-lease contract
+      x-required-permission: contract:enterprise:manage
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateEnterpriseContractRequest"
+      responses:
+        "201":
+          description: Enterprise contract created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EnterpriseContractEnvelope"
+        "400":
+          $ref: "#/components/responses/BadRequestError"
+
+  # ==========================================================================
+  # 4. FINANCE BILLS, FLOWS (4-LEVEL AUDIT), PAYOUTS, WALLETS & INVOICES
+  # ==========================================================================
+  /api/v1/finance/bills:
+    get:
+      tags: [Finance]
+      operationId: listFinanceBills
+      summary: Query receivable/payable bills with status tabs, overdue filter & syncStatus indicator
+      x-required-permission: finance:bill:view
+      parameters:
+        - name: tradeDirection
+          in: query
+          schema:
+            $ref: "#/components/schemas/TradeDirection"
+        - name: billStatus
+          in: query
+          schema:
+            $ref: "#/components/schemas/BillStatus"
+        - name: storeId
+          in: query
+          schema:
+            $ref: "#/components/schemas/Uuid"
+        - name: startDate
+          in: query
+          schema:
+            type: string
+            format: date
+        - name: endDate
+          in: query
+          schema:
+            type: string
+            format: date
+        - $ref: "#/components/parameters/PageQuery"
+        - $ref: "#/components/parameters/PageSizeQuery"
+      responses:
+        "200":
+          description: Paginated bill summaries
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FinanceBillListEnvelope"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+    post:
+      tags: [Finance]
+      operationId: createFinanceBill
+      summary: Create a manual or derived finance bill with explicit 3-tier fee subject line items
+      x-required-permission: finance:bill:create
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKeyHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateFinanceBillRequest"
+      responses:
+        "201":
+          description: Created bill with line items and outbox sync event
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FinanceBillDetailEnvelope"
+        "400":
+          $ref: "#/components/responses/BadRequestError"
+
+  /api/v1/finance/bills/{billId}:
+    get:
+      tags: [Finance]
+      operationId: getFinanceBillDetail
+      summary: Get full bill detail including 44-field line items, deductions, allocations & splits
+      x-required-permission: finance:bill:view
+      parameters:
+        - $ref: "#/components/parameters/BillIdPath"
+      responses:
+        "200":
+          description: Full finance bill detail
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FinanceBillDetailEnvelope"
+        "404":
+          $ref: "#/components/responses/NotFoundError"
+
+  /api/v1/finance/bills/{billId}/settle:
+    post:
+      tags: [Finance]
+      operationId: settleFinanceBill
+      summary: Settle full or partial bill amount, generate FinanceFlowRecord and update bill status
+      x-required-permission: finance:bill:settle
+      parameters:
+        - $ref: "#/components/parameters/BillIdPath"
+        - $ref: "#/components/parameters/IdempotencyKeyHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SettleBillRequest"
+      responses:
+        "200":
+          description: Settlement recorded and flow generated
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FinanceFlowEnvelope"
+        "409":
+          $ref: "#/components/responses/ConflictError"
+
+  /api/v1/finance/bills/batch-settle:
+    post:
+      tags: [Finance]
+      operationId: batchSettleFinanceBills
+      summary: Atomically settle multiple bills into consolidated cash flow record(s)
+      x-required-permission: finance:bill:settle
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKeyHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/BatchSettleBillsRequest"
+      responses:
+        "200":
+          description: Batch settlement result
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BatchSettleEnvelope"
+        "409":
+          $ref: "#/components/responses/ConflictError"
+
+  /api/v1/finance/flows:
+    get:
+      tags: [Finance]
+      operationId: listFinanceFlows
+      summary: List real payment cash flows with 4-level audit state and 3-party service fee splits
+      x-required-permission: finance:flow:view
+      parameters:
+        - name: finalAuditStatus
+          in: query
+          schema:
+            $ref: "#/components/schemas/FlowAuditStageStatus"
+        - name: storeId
+          in: query
+          schema:
+            $ref: "#/components/schemas/Uuid"
+        - $ref: "#/components/parameters/PageQuery"
+        - $ref: "#/components/parameters/PageSizeQuery"
+      responses:
+        "200":
+          description: Paginated cash flow records
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FinanceFlowListEnvelope"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+
+  /api/v1/finance/flows/{flowId}/audit-transition:
+    post:
+      tags: [Finance]
+      operationId: transitionFlowAuditStage
+      summary: Advance 4-level audit chain (AUDIT -> REVIEW -> CASHIER -> FINAL_AUDIT)
+      x-required-permission: finance:flow:audit
+      parameters:
+        - $ref: "#/components/parameters/FlowIdPath"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/FlowAuditTransitionRequest"
+      responses:
+        "200":
+          description: Flow audit stage transitioned
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FinanceFlowEnvelope"
+        "409":
+          $ref: "#/components/responses/ConflictError"
+
+  /api/v1/finance/flows/{flowId}/reverse:
+    post:
+      tags: [Finance]
+      operationId: reverseFinanceFlow
+      summary: Create immutable negative reversal flow, restore bill debtAmount & emit mandatory AuditTodoAlert
+      x-required-permission: finance:flow:reverse
+      parameters:
+        - $ref: "#/components/parameters/FlowIdPath"
+        - $ref: "#/components/parameters/IdempotencyKeyHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ReverseFlowRequest"
+      responses:
+        "200":
+          description: Reversal flow recorded and bills reopened
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FinanceFlowEnvelope"
+        "409":
+          $ref: "#/components/responses/ConflictError"
+
+  /api/v1/finance/payouts:
+    get:
+      tags: [Finance]
+      operationId: listEntrustPayouts
+      summary: List landlord/refund entrust payout orders with 4-stage net payout decomposition
+      x-required-permission: finance:payout:manage
+      parameters:
+        - name: orderStatus
+          in: query
+          schema:
+            $ref: "#/components/schemas/PayoutOrderStatus"
+        - name: batchNo
+          in: query
+          schema:
+            type: string
+        - $ref: "#/components/parameters/PageQuery"
+        - $ref: "#/components/parameters/PageSizeQuery"
+      responses:
+        "200":
+          description: Paginated entrust payout orders
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EntrustPayoutListEnvelope"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+    post:
+      tags: [Finance]
+      operationId: submitEntrustPayout
+      summary: Submit entrust payout order bound to a payable flow (enforces should - platformFee - channelFee = net)
+      x-required-permission: finance:payout:manage
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKeyHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateEntrustPayoutRequest"
+      responses:
+        "201":
+          description: Entrust payout queued
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EntrustPayoutEnvelope"
+        "400":
+          $ref: "#/components/responses/BadRequestError"
+
+  /api/v1/finance/payouts/summary:
+    get:
+      tags: [Finance]
+      operationId: getEntrustPayoutSummary
+      summary: Aggregate total shouldAmount, platformFee, channelFee and net payout totals
+      x-required-permission: finance:payout:manage
+      responses:
+        "200":
+          description: Entrust payout totals
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EntrustPayoutSummaryEnvelope"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+
+  /api/v1/finance/wallets:
+    get:
+      tags: [Finance]
+      operationId: listMerchantWallets
+      summary: List sub-merchant payment wallets with 4-dimension balances and store routing
+      x-required-permission: finance:payout:manage
+      responses:
+        "200":
+          description: Payment merchant wallets
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WalletListEnvelope"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+    post:
+      tags: [Finance]
+      operationId: createMerchantWallet
+      summary: Register a payment merchant wallet bound to LegalContractSubject and storeIds
+      x-required-permission: finance:payout:manage
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateWalletRequest"
+      responses:
+        "201":
+          description: Wallet registered
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WalletEnvelope"
+        "400":
+          $ref: "#/components/responses/BadRequestError"
+
+  /api/v1/finance/invoices:
+    get:
+      tags: [Finance]
+      operationId: listInvoices
+      summary: List electronic/paper invoice records
+      x-required-permission: finance:invoice:manage
+      parameters:
+        - $ref: "#/components/parameters/PageQuery"
+        - $ref: "#/components/parameters/PageSizeQuery"
+      responses:
+        "200":
+          description: Paginated invoice records
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/InvoiceListEnvelope"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+    post:
+      tags: [Finance]
+      operationId: createInvoiceApplication
+      summary: Submit an electronic invoice request for a settled bill
+      x-required-permission: finance:invoice:manage
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateInvoiceRequest"
+      responses:
+        "201":
+          description: Invoice application created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/InvoiceEnvelope"
+        "400":
+          $ref: "#/components/responses/BadRequestError"
+
+  /api/v1/finance/fee-subjects:
+    get:
+      tags: [Finance]
+      operationId: getFeeSubjectTree
+      summary: Get 3-tier standardized fee subject tree across the 7 subject groups
+      x-required-permission: finance:bill:view
+      parameters:
+        - name: groupCode
+          in: query
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Hierarchical fee subject catalog
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FeeSubjectListEnvelope"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+
+  # ==========================================================================
+  # 5. UNIFIED APPROVALS, DICTIONARIES & MANDATORY AUDIT ALERTS
+  # ==========================================================================
+  /api/v1/approvals:
+    get:
+      tags: [Approvals & Governance]
+      operationId: listApprovals
+      summary: List unified approval queue across all 13 business approval scenes
+      x-required-permission: approval:business:view
+      parameters:
+        - name: bizScene
+          in: query
+          schema:
+            $ref: "#/components/schemas/ApprovalBizScene"
+        - name: auditStatus
+          in: query
+          schema:
+            $ref: "#/components/schemas/ApprovalStatus"
+        - $ref: "#/components/parameters/PageQuery"
+        - $ref: "#/components/parameters/PageSizeQuery"
+      responses:
+        "200":
+          description: Paginated unified approval instances
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApprovalListEnvelope"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+
+  /api/v1/approvals/{approvalId}:
+    get:
+      tags: [Approvals & Governance]
+      operationId: getApprovalDetail
+      summary: Get approval instance payload snapshot and step decision history
+      x-required-permission: approval:business:view
+      parameters:
+        - $ref: "#/components/parameters/ApprovalIdPath"
+      responses:
+        "200":
+          description: Approval detail
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApprovalDetailEnvelope"
+        "404":
+          $ref: "#/components/responses/NotFoundError"
+
+  /api/v1/approvals/{approvalId}/decision:
+    post:
+      tags: [Approvals & Governance]
+      operationId: submitApprovalDecision
+      summary: Approve, reject or return an approval instance and propagate state transition to target domain entity
+      x-required-permission: approval:business:decide
+      parameters:
+        - $ref: "#/components/parameters/ApprovalIdPath"
+        - $ref: "#/components/parameters/IdempotencyKeyHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ApprovalDecisionRequest"
+      responses:
+        "200":
+          description: Decision recorded and linked entity updated
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApprovalDetailEnvelope"
+        "409":
+          $ref: "#/components/responses/ConflictError"
+
+  /api/v1/dictionaries/tree:
+    get:
+      tags: [Approvals & Governance]
+      operationId: getDictionaryTree
+      summary: Get company 7-category dictionary tree covering 29+ system dictCodes
+      responses:
+        "200":
+          description: Complete category-to-item dictionary tree
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DictionaryTreeEnvelope"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+
+  /api/v1/dictionaries/{dictCode}/items:
+    post:
+      tags: [Approvals & Governance]
+      operationId: createDictionaryItem
+      summary: Add a custom dictionary item under a dictCode
+      x-required-permission: system:dictionary:manage
+      parameters:
+        - name: dictCode
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateDictionaryItemRequest"
+      responses:
+        "201":
+          description: Dictionary item created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DictionaryItemEnvelope"
+        "400":
+          $ref: "#/components/responses/BadRequestError"
+
+  /api/v1/dictionaries/{dictCode}/items/{itemId}:
+    patch:
+      tags: [Approvals & Governance]
+      operationId: updateDictionaryItem
+      summary: Update label, sortOrder or active flag on a dictionary item
+      x-required-permission: system:dictionary:manage
+      parameters:
+        - name: dictCode
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: itemId
+          in: path
+          required: true
+          schema:
+            $ref: "#/components/schemas/Uuid"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateDictionaryItemRequest"
+      responses:
+        "200":
+          description: Dictionary item updated
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DictionaryItemEnvelope"
+        "404":
+          $ref: "#/components/responses/NotFoundError"
+
+  /api/v1/audit-alerts:
+    get:
+      tags: [Approvals & Governance]
+      operationId: listAuditTodoAlerts
+      summary: List mandatory-read financial/contract mutation alerts assigned to current member
+      x-required-permission: approval:audit_alert:ack
+      parameters:
+        - name: isAcknowledged
+          in: query
+          schema:
+            type: boolean
+      responses:
+        "200":
+          description: Audit todo alert queue
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AuditAlertListEnvelope"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+
+  /api/v1/audit-alerts/{alertId}/acknowledge:
+    post:
+      tags: [Approvals & Governance]
+      operationId: acknowledgeAuditTodoAlert
+      summary: Record explicit user acknowledgment of a high-priority audit alert
+      x-required-permission: approval:audit_alert:ack
+      parameters:
+        - name: alertId
+          in: path
+          required: true
+          schema:
+            $ref: "#/components/schemas/Uuid"
+      responses:
+        "200":
+          description: Alert acknowledged
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AuditAlertEnvelope"
+        "404":
+          $ref: "#/components/responses/NotFoundError"
+
+  # ==========================================================================
+  # 6. RESERVED PHASE-2 EXTENSIONS (IoT & WORK ORDERS)
+  # ==========================================================================
+  /api/v1/iot/devices:
+    get:
+      tags: [IoT (Reserved)]
+      x-phase: 2
+      operationId: listSmartDevicesReserved
+      summary: "[Phase 2 Reserved] List unified smart locks, electricity, water, gas meters & gateways"
+      x-required-permission: iot:device:manage
+      parameters:
+        - name: deviceType
+          in: query
+          schema:
+            $ref: "#/components/schemas/IotDeviceType"
+        - $ref: "#/components/parameters/PageQuery"
+        - $ref: "#/components/parameters/PageSizeQuery"
+      responses:
+        "200":
+          description: Smart device list
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SmartDeviceListEnvelope"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+        "501":
+          $ref: "#/components/responses/NotImplementedError"
+
+  /api/v1/iot/devices/{deviceId}/commands:
+    post:
+      tags: [IoT (Reserved)]
+      x-phase: 2
+      operationId: sendIotDeviceCommandReserved
+      summary: "[Phase 2 Reserved] Dispatch lock password issue/freeze or meter relay/recharge command"
+      x-required-permission: iot:device:manage
+      parameters:
+        - name: deviceId
+          in: path
+          required: true
+          schema:
+            $ref: "#/components/schemas/Uuid"
+        - $ref: "#/components/parameters/IdempotencyKeyHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/IotCommandRequest"
+      responses:
+        "202":
+          description: Command accepted into Outbox queue
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AcceptedCommandEnvelope"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+        "501":
+          $ref: "#/components/responses/NotImplementedError"
+
+  /api/v1/iot/webhooks/{brandNo}:
+    post:
+      tags: [IoT (Reserved)]
+      x-phase: 2
+      operationId: receiveIotVendorWebhookReserved
+      summary: "[Phase 2 Reserved] Verified signed telemetry & event webhook receiver per hardware brand"
+      security: []
+      parameters:
+        - name: brandNo
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: true
+      responses:
+        "200":
+          description: Webhook acknowledged
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SimpleSuccessEnvelope"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+
+  /api/v1/work-orders:
+    get:
+      tags: [Work Orders (Reserved)]
+      x-phase: 2
+      operationId: listWorkOrdersReserved
+      summary: "[Phase 2 Reserved] List omni-channel repair & cleaning work orders"
+      x-required-permission: workorder:repair:manage
+      parameters:
+        - name: orderStatus
+          in: query
+          schema:
+            type: string
+        - $ref: "#/components/parameters/PageQuery"
+        - $ref: "#/components/parameters/PageSizeQuery"
+      responses:
+        "200":
+          description: Work order list
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WorkOrderListEnvelope"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+        "501":
+          $ref: "#/components/responses/NotImplementedError"
+    post:
+      tags: [Work Orders (Reserved)]
+      x-phase: 2
+      operationId: createWorkOrderReserved
+      summary: "[Phase 2 Reserved] Create repair/cleaning order with directEnterRepair & responsibility"
+      x-required-permission: workorder:repair:manage
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateWorkOrderRequest"
+      responses:
+        "201":
+          description: Work order created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WorkOrderEnvelope"
+        "400":
+          $ref: "#/components/responses/BadRequestError"
+        "501":
+          $ref: "#/components/responses/NotImplementedError"
+
+  /api/v1/work-orders/{orderId}/post-to-finance:
+    post:
+      tags: [Work Orders (Reserved)]
+      x-phase: 2
+      operationId: postWorkOrderToFinanceReserved
+      summary: "[Phase 2 Reserved] Post confirmed repair cost responsibility to FinanceBill"
+      x-required-permission: workorder:repair:manage
+      parameters:
+        - name: orderId
+          in: path
+          required: true
+          schema:
+            $ref: "#/components/schemas/Uuid"
+        - $ref: "#/components/parameters/IdempotencyKeyHeader"
+      responses:
+        "200":
+          description: Finance bill generated and linked
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FinanceBillDetailEnvelope"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+        "501":
+          $ref: "#/components/responses/NotImplementedError"
+
+# ============================================================================
+# COMPONENTS: SECURITY, PARAMETERS, RESPONSES & SCHEMAS (OPENAPI 3.1.0)
+# ============================================================================
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+
+  parameters:
+    PageQuery:
+      name: page
+      in: query
+      schema:
+        type: integer
+        minimum: 1
+        default: 1
+    PageSizeQuery:
+      name: pageSize
+      in: query
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 100
+        default: 20
+    BusinessTypeQuery:
+      name: businessType
+      in: query
+      schema:
+        $ref: "#/components/schemas/BusinessType"
+    IdempotencyKeyHeader:
+      name: Idempotency-Key
+      in: header
+      required: true
+      description: Client-generated UUIDv4/v7 preventing duplicate financial or state-changing writes
+      schema:
+        type: string
+        minLength: 16
+        maxLength: 128
+    MemberIdPath:
+      name: memberId
+      in: path
+      required: true
+      schema:
+        $ref: "#/components/schemas/Uuid"
+    PositionIdPath:
+      name: positionId
+      in: path
+      required: true
+      schema:
+        $ref: "#/components/schemas/Uuid"
+    HousingIdPath:
+      name: housingId
+      in: path
+      required: true
+      schema:
+        $ref: "#/components/schemas/Uuid"
+    RoomIdPath:
+      name: roomId
+      in: path
+      required: true
+      schema:
+        $ref: "#/components/schemas/Uuid"
+    ContractIdPath:
+      name: contractId
+      in: path
+      required: true
+      schema:
+        $ref: "#/components/schemas/Uuid"
+    BillIdPath:
+      name: billId
+      in: path
+      required: true
+      schema:
+        $ref: "#/components/schemas/Uuid"
+    FlowIdPath:
+      name: flowId
+      in: path
+      required: true
+      schema:
+        $ref: "#/components/schemas/Uuid"
+    ApprovalIdPath:
+      name: approvalId
+      in: path
+      required: true
+      schema:
+        $ref: "#/components/schemas/Uuid"
+
+  responses:
+    BadRequestError:
+      description: Validation failed or malformed payload
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    UnauthorizedError:
+      description: Missing, expired or revoked authentication credentials
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    ForbiddenError:
+      description: Missing RBAC authCode permission or outside DataScope visibility
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    NotFoundError:
+      description: Resource does not exist within current tenant RLS context
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    ConflictError:
+      description: Optimistic concurrency version conflict or state machine violation
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    NotImplementedError:
+      description: Reserved Phase 2 endpoint not active in Phase 1
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+
+  schemas:
+    # ------------------------------------------------------------------------
+    # Primitives & Common Envelopes
+    # ------------------------------------------------------------------------
+    Uuid:
+      type: string
+      format: uuid
+    DecimalMoney:
+      type: string
+      pattern: "^-?\\d+(\\.\\d{2})$"
+      description: Fixed 2-decimal monetary string (e.g. "1500.00")
+      example: "1500.00"
+    DecimalRate:
+      type: string
+      pattern: "^-?\\d+(\\.\\d{1,4})$"
+      description: Fixed up-to-4-decimal rate or utility unit price string
+      example: "0.7800"
+    PaginationMeta:
+      type: object
+      required: [page, pageSize, total]
+      properties:
+        page:
+          type: integer
+        pageSize:
+          type: integer
+        total:
+          type: integer
+    ResponseMeta:
+      type: object
+      required: [requestId, timestamp]
+      properties:
+        requestId:
+          type: string
+        timestamp:
+          type: string
+          format: date-time
+        pagination:
+          anyOf:
+            - $ref: "#/components/schemas/PaginationMeta"
+            - type: "null"
+    ErrorDetail:
+      type: object
+      required: [code, message]
+      properties:
+        code:
+          type: string
+        message:
+          type: string
+        details:
+          type: array
+          items:
+            type: object
+            additionalProperties: true
+    ErrorResponse:
+      type: object
+      required: [success, error, meta]
+      properties:
+        success:
+          type: boolean
+          const: false
+        error:
+          $ref: "#/components/schemas/ErrorDetail"
+        meta:
+          $ref: "#/components/schemas/ResponseMeta"
+    SimpleSuccessEnvelope:
+      type: object
+      required: [success, meta]
+      properties:
+        success:
+          type: boolean
+          const: true
+        meta:
+          $ref: "#/components/schemas/ResponseMeta"
+    FieldPermissionMap:
+      type: object
+      additionalProperties:
+        type: boolean
+      description: Server-evaluated UI hints corresponding to physically masked fields
+
+    # ------------------------------------------------------------------------
+    # Shared Enums
+    # ------------------------------------------------------------------------
+    BusinessType:
+      type: string
+      enum: [CENTRALIZED, WHOLE, JOINT]
+    RentType:
+      type: string
+      enum: [TENANT_RECEIVABLE, LANDLORD_PAYABLE]
+    RoomLeaseState:
+      type: string
+      enum: [VACANT, RESERVED, LEASED, EXPIRED]
+    EmploymentStatus:
+      type: string
+      enum: [PROBATION, ACTIVE, RESIGNED, TRANSFERRED]
+    DataRangeScope:
+      type: string
+      enum: [SELF, GROUP, STORE, CITY, COMPANY]
+    ConfigScopeType:
+      type: string
+      enum: [COMPANY, STORE, COMMUNITY, ROOM]
+    RuleDomain:
+      type: string
+      enum: [RENTAL_DEFAULT, REALNAME_VERIFY, CRM_PROTECT, FINANCE_POLICY, AUDIT_GATE, APPROVAL_WORKFLOW, LIST_VIEW]
+    ContractStatus:
+      type: string
+      enum: [DRAFT, PENDING_BEFORE_AUDIT, TO_BE_SIGNED, PENDING_AFTER_AUDIT, RECTIFYING, ACTIVE, CHECKING_OUT, SETTLED_CLOSED, TERMINATED]
+    TradeDirection:
+      type: string
+      enum: [RECEIVABLE, PAYABLE]
+    BillStatus:
+      type: string
+      enum: [PENDING, OVERDUE, PARTIAL, SETTLED, CANCELLED, BAD_DEBT]
+    FlowAuditStageStatus:
+      type: string
+      enum: [PENDING, APPROVED, REJECTED, SKIPPED]
+    PayoutOrderStatus:
+      type: string
+      enum: [QUEUED, PROCESSING, SUCCESS, BANK_RETURNED_FAILED, CANCELLED]
+    ApprovalBizScene:
+      type: string
+      enum:
+        - TENANT_BEFORE_SIGN
+        - TENANT_AFTER_SIGN
+        - LANDLORD_BEFORE_SIGN
+        - LANDLORD_AFTER_SIGN
+        - TENANT_CHECKOUT
+        - LANDLORD_CHECKOUT
+        - DELIVERY_ORDER
+        - COUPON_GRANT
+        - EARNEST_REFUND
+        - EARNEST_REGISTER
+        - RESERVE_HOUSING
+        - REPAIR_PRE_AUDIT
+        - REPAIR_CREDIT_POST
+    ApprovalStatus:
+      type: string
+      enum: [PENDING, IN_REVIEW, APPROVED, REJECTED, CANCELLED]
+    IotDeviceType:
+      type: string
+      enum: [SMART_LOCK, ELECTRICITY_METER, COLD_WATER_METER, HOT_WATER_METER, GATEWAY_COLLECTOR, GAS_METER]
+
+    # ------------------------------------------------------------------------
+    # IAM, Auth & RBAC Schemas
+    # ------------------------------------------------------------------------
+    LoginRequest:
+      type: object
+      required: [account, password]
+      properties:
+        account:
+          type: string
+          description: Username or phone number
+        password:
+          type: string
+          format: password
+        companyId:
+          anyOf:
+            - $ref: "#/components/schemas/Uuid"
+            - type: "null"
+        terminalMode:
+          type: string
+          default: PC
+    SwitchCompanyRequest:
+      type: object
+      required: [companyId]
+      properties:
+        companyId:
+          $ref: "#/components/schemas/Uuid"
+    RefreshTokenRequest:
+      type: object
+      required: [refreshToken]
+      properties:
+        refreshToken:
+          type: string
+    CompanySummary:
+      type: object
+      required: [companyId, companyCode, companyName]
+      properties:
+        companyId:
+          $ref: "#/components/schemas/Uuid"
+        companyCode:
+          type: string
+        companyName:
+          type: string
+        memberId:
+          $ref: "#/components/schemas/Uuid"
+    AuthTokenPayload:
+      type: object
+      required: [accessToken, refreshToken, expiresInSeconds, activeCompanyId]
+      properties:
+        accessToken:
+          type: string
+        refreshToken:
+          type: string
+        expiresInSeconds:
+          type: integer
+        activeCompanyId:
+          $ref: "#/components/schemas/Uuid"
+    LoginResponseData:
+      type: object
+      required: [tokens, availableCompanies]
+      properties:
+        tokens:
+          $ref: "#/components/schemas/AuthTokenPayload"
+        availableCompanies:
+          type: array
+          items:
+            $ref: "#/components/schemas/CompanySummary"
+    LoginResponseEnvelope:
+      type: object
+      required: [success, data, meta]
+      properties:
+        success:
+          type: boolean
+          const: true
+        data:
+          $ref: "#/components/schemas/LoginResponseData"
+        meta:
+          $ref: "#/components/schemas/ResponseMeta"
+    AuthTokenResponseEnvelope:
+      type: object
+      required: [success, data, meta]
+      properties:
+        success:
+          type: boolean
+          const: true
+        data:
+          $ref: "#/components/schemas/AuthTokenPayload"
+        meta:
+          $ref: "#/components/schemas/ResponseMeta"
+    VisibleRangePolicyDto:
+      type: object
+      required:
+        - viewRefineDataMode
+        - canSeeStoreGroupIds
+        - canSeeOtherDepositStatus
+        - canSeeOtherTreatCheckOut
+        - canSeeOtherTreatBarter
+        - canSeeOtherTreatSublease
+        - canSeeRoomIsFreeze
+        - otherStoreGroupIds
+        - otherStoreNotRented
+        - otherStoreOneselfDepositStatus
+        - otherStoreOneselfAlreadyRented
+        - otherStoreOneselfAlreadyRecv
+        - otherStoreOtherTreatCheckOut
+        - otherStoreOtherTreatBarter
+        - otherStoreOtherTreatSublease
+        - otherStoreRoomIsFreeze
+      properties:
+        viewRefineDataMode:
+          type: integer
+          enum: [1, 2, 3]
+        canSeeStoreGroupIds:
+          type: array
+          items:
+            $ref: "#/components/schemas/Uuid"
+        canSeeOtherDepositStatus:
+          type: boolean
+        canSeeOtherTreatCheckOut:
+          type: boolean
+        canSeeOtherTreatBarter:
+          type: boolean
+        canSeeOtherTreatSublease:
+          type: boolean
+        canSeeRoomIsFreeze:
+          type: boolean
+        otherStoreGroupIds:
+          type: array
+          items:
+            $ref: "#/components/schemas/Uuid"
+        otherStoreNotRented:
+          type: boolean
+        otherStoreOneselfDepositStatus:
+          type: boolean
+        otherStoreOneselfAlreadyRented:
+          type: boolean
+        otherStoreOneselfAlreadyRecv:
+          type: boolean
+        otherStoreOtherTreatCheckOut:
+          type: boolean
+        otherStoreOtherTreatBarter:
+          type: boolean
+        otherStoreOtherTreatSublease:
+          type: boolean
+        otherStoreRoomIsFreeze:
+          type: boolean
+    AuthProfileData:
+      type: object
+      required: [userId, memberId, companyId, displayName, phoneMasked, authCodes, visibleRangePolicy]
+      properties:
+        userId:
+          $ref: "#/components/schemas/Uuid"
+        memberId:
+          $ref: "#/components/schemas/Uuid"
+        companyId:
+          $ref: "#/components/schemas/Uuid"
+        displayName:
+          type: string
+        phoneMasked:
+          type: string
+        storeId:
+          $ref: "#/components/schemas/Uuid"
+        positionId:
+          $ref: "#/components/schemas/Uuid"
+        authCodes:
+          type: array
+          items:
+            type: string
+        visibleRangePolicy:
+          $ref: "#/components/schemas/VisibleRangePolicyDto"
+    AuthProfileEnvelope:
+      type: object
+      required: [success, data, meta]
+      properties:
+        success:
+          type: boolean
+          const: true
+        data:
+          $ref: "#/components/schemas/AuthProfileData"
+        meta:
+          $ref: "#/components/schemas/ResponseMeta"
+    QuotaLedgerDto:
+      type: object
+      required: [id, quotaType, totalPurchased, usedAmount, reservedAmount]
+      properties:
+        id:
+          $ref: "#/components/schemas/Uuid"
+        quotaType:
+          type: string
+        totalPurchased:
+          type: integer
+        usedAmount:
+          type: integer
+        reservedAmount:
+          type: integer
+        expiresAt:
+          type: ["string", "null"]
+          format: date-time
+    QuotaLedgerListEnvelope:
+      type: object
+      required: [success, data, meta]
+      properties:
+        success:
+          type: boolean
+          const: true
+        data:
+          type: array
+          items:
+            $ref: "#/components/schemas/QuotaLedgerDto"
+        meta:
+          $ref: "#/components/schemas/ResponseMeta"
+    FeatureFlagDto:
+      type: object
+      required: [flagKey, flagValue, valueType]
+      properties:
+        flagKey:
+          type: string
+        flagValue:
+          type: string
+        valueType:
+          type: string
+    FeatureFlagListEnvelope:
+      type: object
+      required: [success, data, meta]
+      properties:
+        success:
+          type: boolean
+          const: true
+        data:
+          type: array
+          items:
+            $ref: "#/components/schemas/FeatureFlagDto"
+        meta:
+          $ref: "#/components/schemas/ResponseMeta"
+    StoreDto:
+      type: object
+      required: [id, cityId, storeCode, storeName, isHeadquarters]
+      properties:
+        id:
+          $ref: "#/components/schemas/Uuid"
+        cityId:
+          $ref: "#/components/schemas/Uuid"
+        storeCode:
+          type: string
+        storeName:
+          type: string
+        isHeadquarters:
+          type: boolean
+        staffCount:
+          type: integer
+        totalRooms:
+          type: integer
+        vacantRooms:
+          type: integer
+    CreateStoreRequest:
+      type: object
+      required: [cityId, storeCode, storeName]
+      properties:
+        cityId:
+          $ref: "#/components/schemas/Uuid"
+        storeCode:
+          type: string
+        storeName:
+          type: string
+        isHeadquarters:
+          type: boolean
+          default: false
+    StoreEnvelope:
+      type: object
+      required: [success, data, meta]
+      properties:
+        success:
+          type: boolean
+          const: true
+        data:
+          $ref: "#/components/schemas/StoreDto"
+        meta:
+          $ref: "#/components/schemas/ResponseMeta"
+    StoreListEnvelope:
+      type: object
+      required: [success, data, meta]
+      properties:
+        success:
+          type: boolean
+          const: true
+        data:
+          type: array
+          items:
+            $ref: "#/components/schemas/StoreDto"
+        meta:
+          $ref: "#/components/schemas/ResponseMeta"
+    StoreGroupDto:
+      type: object
+      required: [id, storeId, groupName]
+      properties:
+        id:
+          $ref: "#/components/schemas/Uuid"
+        storeId:
+          $ref: "#/components/schemas/Uuid"
+        parentGroupId:
+          type: ["string", "null"]
+          format: uuid
+        groupName:
+          type: string
+    CreateStoreGroupRequest:
+      type: object
+      required: [storeId, groupName]
+      properties:
+        storeId:
+          $ref: "#/components/schemas/Uuid"
+        parentGroupId:
+          type: ["string", "null"]
+          format: uuid
+        groupName:
+          type: string
+    StoreGroupEnvelope:
+      type: object
+      required: [success, data, meta]
+      properties:
+        success:
+          type: boolean
+          const: true
+        data:
+          $ref: "#/components/schemas/StoreGroupDto"
+        meta:
+          $ref: "#/components/schemas/ResponseMeta"
+    StoreGroupListEnvelope:
+      type: object
+      required: [success, data, meta]
+      properties:
+        success:
+          type: boolean
+          const: true
+        data:
+          type: array
+          items:
+            $ref: "#/components/schemas/StoreGroupDto"
+        meta:
+          $ref: "#/components/schemas/ResponseMeta"
+    OrgTreeNode:
+      type: object
+      required: [nodeType, id, label, children]
+      properties:
+        nodeType:
+          type: string
+          enum: [CITY, STORE, GROUP, MEMBER]
+        id:
+          $ref: "#/components/schemas/Uuid"
+        label:
+          type: string
+        children:
+          type: array
+          items:
+            $ref: "#/components/schemas/OrgTreeNode"
+    OrgTreeEnvelope:
+      type: object
+      required: [success, data, meta]
+      properties:
+        success:
+          type: boolean
+          const: true
+        data:
+          type: array
+          items:
+            $ref: "#/components/schemas/OrgTreeNode"
+        meta:
+          $ref: "#/components/schemas/ResponseMeta"
+    MemberDto:
+      type: object
+      required: [id, userId, storeId, positionId, userNumber, displayName, employmentStatus]
+      properties:
+        id:
+          $ref: "#/components/schemas/Uuid"
+        userId:
+          $ref: "#/components/schemas/Uuid"
+        storeId:
+          $ref: "#/components/schemas/Uuid"
+        groupId:
+          type: ["string", "null"]
+          format: uuid
+        positionId:
+          $ref: "#/components/schemas/Uuid"
+        userNumber:
+          type: string
+        displayName:
+          type: string
+        employmentStatus:
+          $ref: "#/components/schemas/EmploymentStatus"
+    CreateMemberRequest:
+      type: object
+      required: [phone, realName, storeId, positionId, userNumber]
+      properties:
+        phone:
+          type: string
+        realName:
+          type: string
+        storeId:
+          $ref: "#/components/schemas/Uuid"
+        groupId:
+          type: ["string", "null"]
+          format: uuid
+        positionId:
+          $ref: "#/components/schemas/Uuid"
+        userNumber:
+          type: string
+    MemberEnvelope:
+      type: object
+      required: [success, data, meta]
+      properties:
+        success:
+          type: boolean
+          const: true
+        data:
+          $ref: "#/components/schemas/MemberDto"
+        meta:
+          $ref: "#/components/schemas/ResponseMeta"
+    MemberListEnvelope:
+      type: object
+      required: [success, data, meta]
+      properties:
+        success:
+          type: boolean
+          const: true
+        data:
+          type: array
+          items:
+            $ref: "#/components/schemas/MemberDto"
+        meta:
+          $ref: "#/components/schemas/ResponseMeta"
+    ResignTransferRequest:
+      type: object
+      required: [successorMemberId, leaveDate]
+      properties:
+        successorMemberId:
+          $ref: "#/components/schemas/Uuid"
+        leaveDate:
+          type: string
+          format: date
+        leaveReason:
+          type: ["string", "null"]
+    ResignTransferEnvelope:
+      type: object
+      required: [success, data, meta]
+      properties:
+        success:
+          type: boolean
+          const: true
+        data:
+          type: object
+          required: [transferredHousings, transferredRooms, transferredContracts, transferredWorkOrders]
+          properties:
+            transferredHousings:
+              type: integer
+            transferredRooms:
+              type: integer
+            transferredContracts:
+              type: integer
+            transferredWorkOrders:
+              type: integer
+        meta:
+          $ref: "#/components/schemas/ResponseMeta"
+    PositionDto:
+      type: object
+      required: [id, roleCode, roleName, isSuperManager, dataRange]
+      properties:
+        id:
+          $ref: "#/components/schemas/Uuid"
+        roleCode:
+          type: string
+        roleName:
+          type: string
+        isSuperManager:
+          type: boolean
+        dataRange:
+          $ref: "#/components/schemas/DataRangeScope"
+        memberCount:
+          type: integer
+    PositionDetailDto:
+      allOf:
+        - $ref: "#/components/schemas/PositionDto"
+        - type: object
+          required: [authCodes, fieldMaskingConfig, visibleRangePolicy]
+          properties:
+            authCodes:
+              type: array
+              items:
+                type: string
+            fieldMaskingConfig:
+              $ref: "#/components/schemas/FieldPermissionMap"
+            visibleRangePolicy:
+              $ref: "#/components/schemas/VisibleRangePolicyDto"
+    UpsertPositionRequest:
+      type: object
+      required: [roleCode, roleName, dataRange, authCodes, visibleRangePolicy]
+      properties:
+        roleCode:
+          type: string
+        roleName:
+          type: string
+        dataRange:
+          $ref: "#/components/schemas/DataRangeScope"
+        authCodes:
+          type: array
+          items:
+            type: string
+        fieldMaskingConfig:
+          $ref: "#/components/schemas/FieldPermissionMap"
+        visibleRangePolicy:
+          $ref: "#/components/schemas/VisibleRangePolicyDto"
+    PositionListEnvelope:
+      type: object
+      required: [success, data, meta]
+      properties:
+        success:
+          type: boolean
+          const: true
+        data:
+          type: array
+          items:
+            $ref: "#/components/schemas/PositionDto"
+        meta:
+          $ref: "#/components/schemas/ResponseMeta"
+    PositionDetailEnvelope:
+      type: object
+      required: [success, data, meta]
+      properties:
+        success:
+          type: boolean
+          const: true
+        data:
+          $ref: "#/components/schemas/PositionDetailDto"
+        meta:
+          $ref: "#/components/schemas/ResponseMeta"
+    PermissionCatalogNode:
+      type: object
+      required: [authCode, name, moduleCode, operType, children]
+      properties:
+        authCode:
+          type: string
+        name:
+          type: string
+        moduleCode:
+          type: string
+        operType:
+          type: string
+          enum: [MODULE, MENU, ACTION, FIELD]
+        children:
+          type: array
+          items:
+            $ref: "#/components/schemas/PermissionCatalogNode"
+    PermissionCatalogEnvelope:
+      type: object
+      required: [success, data, meta]
+      properties:
+        success:
+          type: boolean
+          const: true
+        data:
+          type: array
+          items:
+            $ref: "#/components/schemas/PermissionCatalogNode"
+        meta:
+          $ref: "#/components/schemas/ResponseMeta"
+
+    # ------------------------------------------------------------------------
+    # Property, Housing, Room, Rules & Views Schemas
+    # ------------------------------------------------------------------------
+    CommunityDto:
+      type: object
+      required: [id, cityId, communityName, address]
+      properties:
+        id:
+          $ref: "#/components/schemas/Uuid"
+        cityId:
+          $ref: "#/components/schemas/Uuid"
+        areaName:
+          type: ["string", "null"]
+        communityName:
+          type: string
+        address:
+          type: string
+    CreateCommunityRequest:
+      type: object
+      required: [cityId, communityName, address]
+      properties:
+        cityId:
+          $ref: "#/components/schemas/Uuid"
+        areaName:
+          type: ["string", "null"]
+        communityName:
+          type: string
+        address:
+          type: string
+    CommunityEnvelope:
+      type: object
+      required: [success, data, meta]
+      properties:
+        success:
+          type: boolean
+          const: true
+        data:
+          $ref: "#/components/schemas/CommunityDto"
+        meta:
+          $ref: "#/components/schemas/ResponseMeta"
+    CommunityListEnvelope:
+      type: object
+      required: [success, data, meta]
+      properties:
+        success:
+          type: boolean
+          const: true
+        data:
+          type: array
+          items:
+            $ref: "#/components/schemas/CommunityDto"
+        meta:
+          $ref: "#/components/schemas/ResponseMeta"
+    HousingDto:
+      type: object
+      required: [id, storeId, communityId, businessType, houseCode, doorNumber, version]
+      properties:
+        id:
+          $ref: "#/components/schemas/Uuid"
+        storeId:
+          $ref: "#/components/schemas/Uuid"
+        communityId:
+          $ref: "#/components/schemas/Uuid"
+        businessType:
+          $ref: "#/components/schemas/BusinessType"
+        houseCode:
+          type: string
+        doorNumber:
+          type: string
+        huxing:
+          type: ["string", "null"]
+        ownerFloorPrice:
+          anyOf:
+            - $ref: "#/components/schemas/DecimalMoney"
+            - type: "null"
+        version:
+          type: integer
+    CreateHousingRequest:
+      type: object
+      required: [storeId, communityId, businessType, houseCode, doorNumber, roomCount]
+      properties:
+        storeId:
+          $ref: "#/components/schemas/Uuid"
+        communityId:
+          $ref: "#/components/schemas/Uuid"
+        businessType:
+          $ref: "#/components/schemas/BusinessType"
+        houseCode:
+          type: string
+        doorNumber:
+          type: string
+        roomCount:
+          type: integer
+          minimum: 1
+        defaultPricingAmount:
+          $ref: "#/components/schemas/DecimalMoney"
+    UpdateHousingRequest:
+      type: object
+      required: [version]
+      properties:
+        doorNumber:
+          type: string
+        ownerFloorPrice:
+          anyOf:
+            - $ref: "#/components/schemas/DecimalMoney"
+            - type: "null"
+        version:
+          type: integer
+    HousingEnvelope:
+      type: object
+      required: [success, data, meta]
+      properties:
+        success:
+          type: boolean
+          const: true
+        data:
+          $ref: "#/components/schemas/HousingDto"
+        meta:
+          $ref: "#/components/schemas/ResponseMeta"
+    HousingListEnvelope:
+      type: object
+      required: [success, data, meta]
+      properties:
+        success:
+          type: boolean
+          const: true
+        data:
+          type: array
+          items:
+            $ref: "#/components/schemas/HousingDto"
+        meta:
+          $ref: "#/components/schemas/ResponseMeta"
+    RoomDto:
+      type: object
+      required:
+        - id
+        - housingId
+        - storeId
+        - businessType
+        - houseCode
+        - roomNumber
+        - leaseState
+        - isDirty
+        - isConfiguring
+        - isFrozen
+        - pricingAmount
+        - availableActions
+        - _fieldPermissions
+        - version
+      properties:
+        id:
+          $ref: "#/components/schemas/Uuid"
+        housingId:
+          $ref: "#/components/schemas/Uuid"
+        storeId:
+          $ref: "#/components/schemas/Uuid"
+        businessType:
+          $ref: "#/components/schemas/BusinessType"
+        houseCode:
+          type: string
+        roomNumber:
+          type: string
+        leaseState:
+          $ref: "#/components/schemas/RoomLeaseState"
+        isDirty:
+          type: boolean
+        isConfiguring:
+          type: boolean
+        isFrozen:
+          type: boolean
+        treatCheckOut:
+          type: boolean
+        treatSublease:
+          type: boolean
+        treatBarter:
+          type: boolean
+        pricingAmount:
+          $ref: "#/components/schemas/DecimalMoney"
+        ownerFloorPrice:
+          anyOf:
+            - $ref: "#/components/schemas/DecimalMoney"
+            - type: "null"
+        activeTenantNameMasked:
+          type: ["string", "null"]
+        activeTenantPhoneMasked:
+          type: ["string", "null"]
+        vacantDays:
+          type: integer
+        availableActions:
+          type: array
+          items:
+            type: string
+        _fieldPermissions:
+          $ref: "#/components/schemas/FieldPermissionMap"
+        version:
+          type: integer
+    CreateRoomRequest:
+      type: object
+      required: [housingId, roomNumber, pricingAmount]
+      properties:
+        housingId:
+          $ref: "#/components/schemas/Uuid"
+        roomNumber:
+          type: string
+        pricingAmount:
+          $ref: "#/components/schemas/DecimalMoney"
+        floorNumber:
+          type: ["integer", "null"]
+    UpdateRoomRequest:
+      type: object
+      required: [version]
+      properties:
+        pricingAmount:
+          $ref: "#/components/schemas/DecimalMoney"
+        lowPriceAmount:
+          anyOf:
+            - $ref: "#/components/schemas/DecimalMoney"
+            - type: "null"
+        version:
+          type: integer
+    UpdateOperationalFlagsRequest:
+      type: object
+      required: [version]
+      properties:
+        isDirty:
+          type: boolean
+        isConfiguring:
+          type: boolean
+        isFrozen:
+          type: boolean
+        version:
+          type: integer
+    RoomStatisticsDto:
+      type: object
+      required: [totalRooms, vacantRooms, reservedRooms, leasedRooms, expiredRooms, frozenRooms]
+      properties:
+        totalRooms:
+          type: integer
+        vacantRooms:
+          type: integer
+        reservedRooms:
+          type: integer
+        leasedRooms:
+          type: integer
+        expiredRooms:
+          type: integer
+        frozenRooms:
+          type: integer
+        dirtyRooms:
+          type: integer
+        expectedMonthlyRentTotal:
+          $ref: "#/components/schemas/DecimalMoney"
+    RoomEnvelope:
+      type: object
+      required: [success, data, meta]
+      properties:
+        success:
+          type: boolean
+          const: true
+        data:
+          $ref: "#/components/schemas/RoomDto"
+        meta:
+          $ref: "#/components/schemas/ResponseMeta"
+    RoomListEnvelope:
+      type: object
+      required: [success, data, meta]
+      properties:
+        success:
+          type: boolean
+          const: true
+        data:
+          type: array
+          items:
+            $ref: "#/components/schemas/RoomDto"
+        meta:
+          $ref: "#/components/schemas/ResponseMeta"
+    RoomStatisticsEnvelope:
+      type: object
+      required: [success, data, meta]
+      properties:
+        success:
+          type: boolean
+          const: true
+        data:
+          $ref: "#/components/schemas/RoomStatisticsDto"
+        meta:
+          $ref: "#/components/schemas/ResponseMeta"
+    EffectiveRuleEntry:
+      type: object
+      required: [ruleKey, effectiveValue, sourceScope]
+      properties:
+        ruleKey:
+          type: string
+        effectiveValue:
+          type: object
+          additionalProperties: true
+        sourceScope:
+          $ref: "#/components/schemas/ConfigScopeType"
+    EffectiveRulesEnvelope:
+      type: object
+      required: [success, data, meta]
+      properties:
+        success:
+          type: boolean
+          const: true
+        data:
+          type: array
+          items:
+            $ref: "#/components/schemas/EffectiveRuleEntry"
+        meta:
+          $ref: "#/components/schemas/ResponseMeta"
+    UpsertRuleRequest:
+      type: object
+      required: [ruleDomain, ruleKey, rulePayload]
+      properties:
+        ruleDomain:
+          $ref: "#/components/schemas/RuleDomain"
+        businessType:
+          anyOf:
+            - $ref: "#/components/schemas/BusinessType"
+            - type: "null"
+        ruleKey:
+          type: string
+        rulePayload:
+          type: object
+          additionalProperties: true
+    ScopedRuleEnvelope:
+      type: object
+      required: [success, data, meta]
+      properties:
+        success:
+          type: boolean
+          const: true
+        data:
+          type: object
+          required: [id, scopeType, scopeId, ruleDomain, ruleKey, rulePayload]
+          properties:
+            id:
+              $ref: "#/components/schemas/Uuid"
+            scopeType:
+              $ref: "#/components/schemas/ConfigScopeType"
+            scopeId:
+              $ref: "#/components/schemas/Uuid"
+            ruleDomain:
+              $ref: "#/components/schemas/RuleDomain"
+            ruleKey:
+              type: string
+            rulePayload:
+              type: object
+              additionalProperties: true
+        meta:
+          $ref: "#/components/schemas/ResponseMeta"
+    ViewPreferenceDto:
+      type: object
+      required: [id, viewCode, scope, viewName, isDefault, rowHeight, filterConfig, columnConfig]
+      properties:
+        id:
+          $ref: "#/components/schemas/Uuid"
+        viewCode:
+          type: string
+        scope:
+          type: string
+          enum: [PERSONAL, COMPANY]
+        viewName:
+          type: string
+        isDefault:
+          type: boolean
+        rowHeight:
+          type: string
+          enum: [COMPACT, DEFAULT, RELAXED]
+        filterConfig:
+          type: object
+          additionalProperties: true
+        columnConfig:
+          type: array
+          items:
+            type: object
+            additionalProperties: true
+    UpsertViewPreferenceRequest:
+      type: object
+      required: [scope, viewName, isDefault, filterConfig, columnConfig]
+      properties:
+        scope:
+          type: string
+          enum: [PERSONAL, COMPANY]
+        viewName:
+          type: string
+        isDefault:
+          type: boolean
+        rowHeight:
+          type: string
+          enum: [COMPACT, DEFAULT, RELAXED]
+        filterConfig:
+          type: object
+          additionalProperties: true
+        columnConfig:
+          type: array
+          items:
+            type: object
+            additionalProperties: true
+    ViewPreferenceEnvelope:
+      type: object
+      required: [success, data, meta]
+      properties:
+        success:
+          type: boolean
+          const: true
+        data:
+          $ref: "#/components/schemas/ViewPreferenceDto"
+        meta:
+          $ref: "#/components/schemas/ResponseMeta"
+    ViewPreferenceListEnvelope:
+      type: object
+      required: [success, data, meta]
+      properties:
+        success:
+          type: boolean
+          const: true
+        data:
+          type: array
+          items:
+            $ref: "#/components/schemas/ViewPreferenceDto"
+        meta:
+          $ref: "#/components/schemas/ResponseMeta"
+
+    # ------------------------------------------------------------------------
+    # Contracts, Rent Stages, Checkout & Enterprise Lease Schemas
+    # ------------------------------------------------------------------------
+    ContractRentStageDto:
+      type: object
+      required: [payCount, startDate, endDate, dueDate, freeRentDays, stageAmount]
+      properties:
+        payCount:
+          type: integer
+        startDate:
+          type: string
+          format: date
+        endDate:
+          type: string
+          format: date
+        dueDate:
+          type: string
+          format: date
+        freeRentDays:
+          type: integer
+        stageAmount:
+          $ref: "#/components/schemas/DecimalMoney"
+    ContractSummaryDto:
+      type: object
+      required:
+        - id
+        - contractNo
+        - rentType
+        - businessType
+        - contractStatus
+        - propertyAddressSnapshot
+        - counterpartyNameSnapshot
+        - counterpartyPhoneMasked
+        - contractStart
+        - contractEnd
+        - rentPrice
+        - depositMoney
+        - _fieldPermissions
+        - version
+      properties:
+        id:
+          $ref: "#/components/schemas/Uuid"
+        contractNo:
+          type: string
+        rentType:
+          $ref: "#/components/schemas/RentType"
+        businessType:
+          $ref: "#/components/schemas/BusinessType"
+        contractStatus:
+          $ref: "#/components/schemas/ContractStatus"
+        signStatus:
+          type: string
+        beforeAuditStatus:
+          type: string
+        afterAuditStatus:
+          type: string
+        propertyAddressSnapshot:
+          type: string
+        roomNumberSnapshot:
+          type: ["string", "null"]
+        counterpartyNameSnapshot:
+          type: string
+        counterpartyPhoneMasked:
+          type: string
+        contractStart:
+          type: string
+          format: date
+        contractEnd:
+          type: string
+          format: date
+        rentPrice:
+          $ref: "#/components/schemas/DecimalMoney"
+        depositMoney:
+          $ref: "#/components/schemas/DecimalMoney"
+        isFrozen:
+          type: boolean
+        isRenewed:
+          type: boolean
+        _fieldPermissions:
+          $ref: "#/components/schemas/FieldPermissionMap"
+        version:
+          type: integer
+    ContractDetailDto:
+      allOf:
+        - $ref: "#/components/schemas/ContractSummaryDto"
+        - type: object
+          required: [rentStages]
+          properties:
+            rentStages:
+              type: array
+              items:
+                $ref: "#/components/schemas/ContractRentStageDto"
+    CreateContractRequest:
+      type: object
+      required:
+        - rentType
+        - businessType
+        - housingId
+        - counterpartyName
+        - counterpartyPhone
+        - contractStart
+        - contractEnd
+        - rentPrice
+        - depositMoney
+      properties:
+        rentType:
+          $ref: "#/components/schemas/RentType"
+        businessType:
+          $ref: "#/components/schemas/BusinessType"
+        housingId:
+          $ref: "#/components/schemas/Uuid"
+        roomId:
+          type: ["string", "null"]
+          format: uuid
+        templateId:
+          type: ["string", "null"]
+          format: uuid
+        counterpartyName:
+          type: string
+        counterpartyPhone:
+          type: string
+        counterpartyIdType:
+          type: string
+          default: ID_CARD
+        counterpartyIdNumber:
+          type: ["string", "null"]
+        contractStart:
+          type: string
+          format: date
+        contractEnd:
+          type: string
+          format: date
+        rentPrice:
+          $ref: "#/components/schemas/DecimalMoney"
+        depositMoney:
+          $ref: "#/components/schemas/DecimalMoney"
+        paymentMethodCode:
+          type: string
+        rentStages:
+          type: array
+          items:
+            $ref: "#/components/schemas/ContractRentStageDto"
+    ContractSignRequest:
+      type: object
+      required: [signMode]
+      properties:
+        signMode:
+          type: string
+          enum: [ELECTRONIC_CA, PAPER_UPLOAD]
+        caChannelId:
+          type: ["string", "null"]
+          format: uuid
+        paperFileUrls:
+          type: array
+          items:
+            type: string
+    RenewContractRequest:
+      type: object
+      required: [newContractEnd, newRentPrice]
+      properties:
+        newContractEnd:
+          type: string
+          format: date
+        newRentPrice:
+          $ref: "#/components/schemas/DecimalMoney"
+        version:
+          type: integer
+    CheckoutPreviewDto:
+      type: object
+      required: [contractId, depositHeld, proratedRentAmount, unpaidBillsTotal, netRefundOrCollect]
+      properties:
+        contractId:
+          $ref: "#/components/schemas/Uuid"
+        depositHeld:
+          $ref: "#/components/schemas/DecimalMoney"
+        proratedRentAmount:
+          $ref: "#/components/schemas/DecimalMoney"
+        unpaidBillsTotal:
+          $ref: "#/components/schemas/DecimalMoney"
+        netRefundOrCollect:
+          $ref: "#/components/schemas/DecimalMoney"
+    ExecuteCheckoutRequest:
+      type: object
+      required: [actualCheckoutDate, checkoutTypeCode, version]
+      properties:
+        actualCheckoutDate:
+          type: string
+          format: date
+        checkoutTypeCode:
+          type: string
+        refundAccountName:
+          type: ["string", "null"]
+        refundBankName:
+          type: ["string", "null"]
+        refundAccountNo:
+          type: ["string", "null"]
+        version:
+          type: integer
+    ContractListEnvelope:
+      type: object
+      required: [success, data, meta]
+      properties:
+        success:
+          type: boolean
+          const: true
+        data:
+          type: array
+          items:
+            $ref: "#/components/schemas/ContractSummaryDto"
+        meta:
+          $ref: "#/components/schemas/ResponseMeta"
+    ContractDetailEnvelope:
+      type: object
+      required: [success, data, meta]
+      properties:
+        success:
+          type: boolean
+          const: true
+        data:
+          $ref: "#/components/schemas/ContractDetailDto"
+        meta:
+          $ref: "#/components/schemas/ResponseMeta"
+    ContractCountsEnvelope:
+      type: object
+      required: [success, data, meta]
+      properties:
+        success:
+          type: boolean
+          const: true
+        data:
+          type: object
+          required: [allCount, toBeSignCount, signedCount, willExpireCount, expiredCount]
+          properties:
+            allCount:
+              type: integer
+            toBeSignCount:
+              type: integer
+            signedCount:
+              type: integer
+            willExpireCount:
+              type: integer
+            expiredCount:
+              type: integer
+            renewedCount:
+              type: integer
+        meta:
+          $ref: "#/components/schemas/ResponseMeta"
+    CheckoutPreviewEnvelope:
+      type: object
+      required: [success, data, meta]
+      properties:
+        success:
+          type: boolean
+          const: true
+        data:
+          $ref: "#/components/schemas/CheckoutPreviewDto"
+        meta:
+          $ref: "#/components/schemas/ResponseMeta"
+    ContractTemplateDto:
+      type: object
+      required: [id, templateName, businessType, rentType, isActive]
+      properties:
+        id:
+          $ref: "#/components/schemas/Uuid"
+        templateName:
+          type: string
+        businessType:
+          $ref: "#/components/schemas/BusinessType"
+        rentType:
+          $ref: "#/components/schemas/RentType"
+        legalSubjectId:
+          type: ["string", "null"]
+          format: uuid
+        isActive:
+          type: boolean
+    CreateContractTemplateRequest:
+      type: object
+      required: [templateName, businessType, rentType, contractType]
+      properties:
+        templateName:
+          type: string
+        businessType:
+          $ref: "#/components/schemas/BusinessType"
+        rentType:
+          $ref: "#/components/schemas/RentType"
+        contractType:
+          type: string
+        legalSubjectId:
+          type: ["string", "null"]
+          format: uuid
+    ContractTemplateEnvelope:
+      type: object
+      required: [success, data, meta]
+      properties:
+        success:
+          type: boolean
+          const: true
+        data:
+          $ref: "#/components/schemas/ContractTemplateDto"
+        meta:
+          $ref: "#/components/schemas/ResponseMeta"
+    ContractTemplateListEnvelope:
+      type: object
+      required: [success, data, meta]
+      properties:
+        success:
+          type: boolean
+          const: true
+        data:
+          type: array
+          items:
+            $ref: "#/components/schemas/ContractTemplateDto"
+        meta:
+          $ref: "#/components/schemas/ResponseMeta"
+    EnterpriseContractDto:
+      type: object
+      required: [id, contractNo, enterpriseName, bundleCount, rentPricePerPeriod, customerState]
+      properties:
+        id:
+          $ref: "#/components/schemas/Uuid"
+        contractNo:
+          type: string
+        enterpriseName:
+          type: string
+        bundleCount:
+          type: integer
+        rentPricePerPeriod:
+          $ref: "#/components/schemas/DecimalMoney"
+        customerState:
+          type: string
+    CreateEnterpriseContractRequest:
+      type: object
+      required: [enterpriseName, bundleCount, rentPricePerPeriod, contractStart, contractEnd, contactName]
+      properties:
+        enterpriseName:
+          type: string
+        bundleCount:
+          type: integer
+          minimum: 1
+        rentPricePerPeriod:
+          $ref: "#/components/schemas/DecimalMoney"
+        depositMoney:
+          $ref: "#/components/schemas/DecimalMoney"
+        contractStart:
+          type: string
+          format: date
+        contractEnd:
+          type: string
+          format: date
+        contactName:
+          type: string
+    EnterpriseContractEnvelope:
+      type: object
+      required: [success, data, meta]
+      properties:
+        success:
+          type: boolean
+          const: true
+        data:
+          $ref: "#/components/schemas/EnterpriseContractDto"
+        meta:
+          $ref: "#/components/schemas/ResponseMeta"
+    EnterpriseContractListEnvelope:
+      type: object
+      required: [success, data, meta]
+      properties:
+        success:
+          type: boolean
+          const: true
+        data:
+          type: array
+          items:
+            $ref: "#/components/schemas/EnterpriseContractDto"
+        meta:
+          $ref: "#/components/schemas/ResponseMeta"
+
+    # ------------------------------------------------------------------------
+    # Finance Bills, Flows, Payouts, Wallets & Invoices Schemas
+    # ------------------------------------------------------------------------
+    FinanceBillItemDto:
+      type: object
+      required:
+        - id
+        - billItemCode
+        - feeSubjectId
+        - level1Code
+        - level2Code
+        - amount
+        - realAmount
+        - couponMoney
+        - earnestMoney
+        - discountMoney
+        - rentFreeMoney
+        - lateMoney
+        - costBearingParty
+      properties:
+        id:
+          $ref: "#/components/schemas/Uuid"
+        billItemCode:
+          type: string
+        feeSubjectId:
+          $ref: "#/components/schemas/Uuid"
+        level1Code:
+          type: string
+        level2Code:
+          type: string
+        level3Code:
+          type: ["string", "null"]
+        amount:
+          $ref: "#/components/schemas/DecimalMoney"
+        realAmount:
+          $ref: "#/components/schemas/DecimalMoney"
+        couponMoney:
+          $ref: "#/components/schemas/DecimalMoney"
+        earnestMoney:
+          $ref: "#/components/schemas/DecimalMoney"
+        discountMoney:
+          $ref: "#/components/schemas/DecimalMoney"
+        rentFreeMoney:
+          $ref: "#/components/schemas/DecimalMoney"
+        lateMoney:
+          $ref: "#/components/schemas/DecimalMoney"
+        costBearingParty:
+          type: string
+          enum: [COMPANY, TENANT, LANDLORD, SHARED]
+    FinanceBillDto:
+      type: object
+      required:
+        - id
+        - billCode
+        - tradeDirection
+        - counterpartyName
+        - tradeDate
+        - receivableAmount
+        - realAmount
+        - debtAmount
+        - lateFeeAmount
+        - billStatus
+        - syncStatus
+        - version
+      properties:
+        id:
+          $ref: "#/components/schemas/Uuid"
+        billCode:
+          type: string
+        contractId:
+          type: ["string", "null"]
+          format: uuid
+        tradeDirection:
+          $ref: "#/components/schemas/TradeDirection"
+        counterpartyName:
+          type: string
+        propertyAddressSnapshot:
+          type: ["string", "null"]
+        tradeDate:
+          type: string
+          format: date
+        receivableAmount:
+          $ref: "#/components/schemas/DecimalMoney"
+        realAmount:
+          $ref: "#/components/schemas/DecimalMoney"
+        debtAmount:
+          $ref: "#/components/schemas/DecimalMoney"
+        lateFeeAmount:
+          $ref: "#/components/schemas/DecimalMoney"
+        billStatus:
+          $ref: "#/components/schemas/BillStatus"
+        syncStatus:
+          type: string
+          enum: [SYNCED, PENDING_SYNC, FAILED]
+        version:
+          type: integer
+    FinanceBillDetailDto:
+      allOf:
+        - $ref: "#/components/schemas/FinanceBillDto"
+        - type: object
+          required: [items]
+          properties:
+            items:
+              type: array
+              items:
+                $ref: "#/components/schemas/FinanceBillItemDto"
+    CreateFinanceBillItemInput:
+      type: object
+      required: [feeSubjectId, itemTradeDate, amount]
+      properties:
+        feeSubjectId:
+          $ref: "#/components/schemas/Uuid"
+        itemTradeDate:
+          type: string
+          format: date
+        amount:
+          $ref: "#/components/schemas/DecimalMoney"
+        couponMoney:
+          $ref: "#/components/schemas/DecimalMoney"
+        discountMoney:
+          $ref: "#/components/schemas/DecimalMoney"
+        costBearingParty:
+          type: string
+          enum: [COMPANY, TENANT, LANDLORD, SHARED]
+    CreateFinanceBillRequest:
+      type: object
+      required: [storeId, tradeDirection, sourceType, counterpartyType, counterpartyName, tradeDate, items]
+      properties:
+        storeId:
+          $ref: "#/components/schemas/Uuid"
+        contractId:
+          type: ["string", "null"]
+          format: uuid
+        tradeDirection:
+          $ref: "#/components/schemas/TradeDirection"
+        sourceType:
+          type: string
+        counterpartyType:
+          type: string
+        counterpartyName:
+          type: string
+        tradeDate:
+          type: string
+          format: date
+        items:
+          type: array
+          minItems: 1
+          items:
+            $ref: "#/components/schemas/CreateFinanceBillItemInput"
+    SettleBillRequest:
+      type: object
+      required: [paymentMethodCode, tradeAmount, transactionAt, version]
+      properties:
+        walletId:
+          type: ["string", "null"]
+          format: uuid
+        paymentMethodCode:
+          type: string
+        tradeAmount:
+          $ref: "#/components/schemas/DecimalMoney"
+        outTradeNo:
+          type: ["string", "null"]
+        transactionAt:
+          type: string
+          format: date-time
+        evidencePictureUrls:
+          type: array
+          items:
+            type: string
+        version:
+          type: integer
+    BatchSettleBillsRequest:
+      type: object
+      required: [billIds, paymentMethodCode, transactionAt]
+      properties:
+        billIds:
+          type: array
+          minItems: 1
+          items:
+            $ref: "#/components/schemas/Uuid"
+        paymentMethodCode:
+          type: string
+        transactionAt:
+          type: string
+          format: date-time
+    FinanceFlowDto:
+      type: object
+      required:
+        - id
+        - serialNumber
+        - tradeDirection
+        - tradeAmount
+        - companyServiceFee
+        - tenantServiceFee
+        - payeeServiceFee
+        - auditStatus
+        - reviewStatus
+        - cashierStatus
+        - finalAuditStatus
+        - ledgerStatus
+        - isReversed
+        - transactionAt
+        - version
+      properties:
+        id:
+          $ref: "#/components/schemas/Uuid"
+        serialNumber:
+          type: string
+        outTradeNo:
+          type: ["string", "null"]
+        tradeDirection:
+          $ref: "#/components/schemas/TradeDirection"
+        paymentMethodCode:
+          type: string
+        tradeAmount:
+          $ref: "#/components/schemas/DecimalMoney"
+        companyServiceFee:
+          $ref: "#/components/schemas/DecimalMoney"
+        tenantServiceFee:
+          $ref: "#/components/schemas/DecimalMoney"
+        payeeServiceFee:
+          $ref: "#/components/schemas/DecimalMoney"
+        auditStatus:
+          $ref: "#/components/schemas/FlowAuditStageStatus"
+        reviewStatus:
+          $ref: "#/components/schemas/FlowAuditStageStatus"
+        cashierStatus:
+          $ref: "#/components/schemas/FlowAuditStageStatus"
+        finalAuditStatus:
+          $ref: "#/components/schemas/FlowAuditStageStatus"
+        ledgerStatus:
+          type: string
+          enum: [NONE, PENDING_SPLIT, SPLIT_SUCCESS, SPLIT_FAILED]
+        isReversed:
+          type: boolean
+        transactionAt:
+          type: string
+          format: date-time
+        version:
+          type: integer
+    FlowAuditTransitionRequest:
+      type: object
+      required: [stage, decision, version]
+      properties:
+        stage:
+          type: string
+          enum: [AUDIT, REVIEW, CASHIER, FINAL_AUDIT]
+        decision:
+          type: string
+          enum: [APPROVED, REJECTED]
+        comment:
+          type: ["string", "null"]
+        version:
+          type: integer
+    ReverseFlowRequest:
+      type: object
+      required: [reverseReason, version]
+      properties:
+        reverseReason:
+          type: string
+          minLength: 4
+        version:
+          type: integer
+    EntrustPayoutDto:
+      type: object
+      required:
+        - id
+        - orderNo
+        - financeFlowId
+        - shouldAmount
+        - platformFee
+        - channelFee
+        - finalNetAmount
+        - payeeName
+        - bankAccountMasked
+        - orderStatus
+      properties:
+        id:
+          $ref: "#/components/schemas/Uuid"
+        orderNo:
+          type: string
+        batchNo:
+          type: ["string", "null"]
+        financeFlowId:
+          $ref: "#/components/schemas/Uuid"
+        shouldAmount:
+          $ref: "#/components/schemas/DecimalMoney"
+        platformFee:
+          $ref: "#/components/schemas/DecimalMoney"
+        channelFee:
+          $ref: "#/components/schemas/DecimalMoney"
+        finalNetAmount:
+          $ref: "#/components/schemas/DecimalMoney"
+        payeeName:
+          type: string
+        bankAccountMasked:
+          type: string
+        orderStatus:
+          $ref: "#/components/schemas/PayoutOrderStatus"
+        channelRetMsg:
+          type: ["string", "null"]
+    CreateEntrustPayoutRequest:
+      type: object
+      required: [financeFlowId, walletId, storeId, publicTag, shouldAmount, platformFee, channelFee, payeeName, bankAccountNo, bankName]
+      properties:
+        financeFlowId:
+          $ref: "#/components/schemas/Uuid"
+        walletId:
+          $ref: "#/components/schemas/Uuid"
+        storeId:
+          $ref: "#/components/schemas/Uuid"
+        publicTag:
+          type: string
+          enum: [PRIVATE_PERSON, CORPORATE_PUBLIC]
+        shouldAmount:
+          $ref: "#/components/schemas/DecimalMoney"
+        platformFee:
+          $ref: "#/components/schemas/DecimalMoney"
+        channelFee:
+          $ref: "#/components/schemas/DecimalMoney"
+        payeeName:
+          type: string
+        bankAccountNo:
+          type: string
+        bankName:
+          type: string
+    FinanceBillListEnvelope:
+      type: object
+      required: [success, data, meta]
+      properties:
+        success:
+          type: boolean
+          const: true
+        data:
+          type: array
+          items:
+            $ref: "#/components/schemas/FinanceBillDto"
+        meta:
+          $ref: "#/components/schemas/ResponseMeta"
+    FinanceBillDetailEnvelope:
+      type: object
+      required: [success, data, meta]
+      properties:
+        success:
+          type: boolean
+          const: true
+        data:
+          $ref: "#/components/schemas/FinanceBillDetailDto"
+        meta:
+          $ref: "#/components/schemas/ResponseMeta"
+    FinanceFlowEnvelope:
+      type: object
+      required: [success, data, meta]
+      properties:
+        success:
+          type: boolean
+          const: true
+        data:
+          $ref: "#/components/schemas/FinanceFlowDto"
+        meta:
+          $ref: "#/components/schemas/ResponseMeta"
+    FinanceFlowListEnvelope:
+      type: object
+      required: [success, data, meta]
+      properties:
+        success:
+          type: boolean
+          const: true
+        data:
+          type: array
+          items:
+            $ref: "#/components/schemas/FinanceFlowDto"
+        meta:
+          $ref: "#/components/schemas/ResponseMeta"
+    BatchSettleEnvelope:
+      type: object
+      required: [success, data, meta]
+      properties:
+        success:
+          type: boolean
+          const: true
+        data:
+          type: object
+          required: [settledCount, generatedFlowIds]
+          properties:
+            settledCount:
+              type: integer
+            generatedFlowIds:
+              type: array
+              items:
+                $ref: "#/components/schemas/Uuid"
+        meta:
+          $ref: "#/components/schemas/ResponseMeta"
+    EntrustPayoutEnvelope:
+      type: object
+      required: [success, data, meta]
+      properties:
+        success:
+          type: boolean
+          const: true
+        data:
+          $ref: "#/components/schemas/EntrustPayoutDto"
+        meta:
+          $ref: "#/components/schemas/ResponseMeta"
+    EntrustPayoutListEnvelope:
+      type: object
+      required: [success, data, meta]
+      properties:
+        success:
+          type: boolean
+          const: true
+        data:
+          type: array
+          items:
+            $ref: "#/components/schemas/EntrustPayoutDto"
+        meta:
+          $ref: "#/components/schemas/ResponseMeta"
+    EntrustPayoutSummaryEnvelope:
+      type: object
+      required: [success, data, meta]
+      properties:
+        success:
+          type: boolean
+          const: true
+        data:
+          type: object
+          required: [totalCount, totalShouldAmount, totalPlatformFee, totalChannelFee, totalFinalNetAmount]
+          properties:
+            totalCount:
+              type: integer
+            totalShouldAmount:
+              $ref: "#/components/schemas/DecimalMoney"
+            totalPlatformFee:
+              $ref: "#/components/schemas/DecimalMoney"
+            totalChannelFee:
+              $ref: "#/components/schemas/DecimalMoney"
+            totalFinalNetAmount:
+              $ref: "#/components/schemas/DecimalMoney"
+        meta:
+          $ref: "#/components/schemas/ResponseMeta"
+    WalletDto:
+      type: object
+      required: [id, walletName, legalSubjectId, isLedgerEnabled, ableBalance, freezeBalance, settlingAbleBalance, settlingFreezeBalance]
+      properties:
+        id:
+          $ref: "#/components/schemas/Uuid"
+        walletName:
+          type: string
+        legalSubjectId:
+          $ref: "#/components/schemas/Uuid"
+        isLedgerEnabled:
+          type: boolean
+        channelFeeRate:
+          $ref: "#/components/schemas/DecimalRate"
+        ableBalance:
+          $ref: "#/components/schemas/DecimalMoney"
+        freezeBalance:
+          $ref: "#/components/schemas/DecimalMoney"
+        settlingAbleBalance:
+          $ref: "#/components/schemas/DecimalMoney"
+        settlingFreezeBalance:
+          $ref: "#/components/schemas/DecimalMoney"
+    CreateWalletRequest:
+      type: object
+      required: [legalSubjectId, walletName]
+      properties:
+        legalSubjectId:
+          $ref: "#/components/schemas/Uuid"
+        walletName:
+          type: string
+        motherMerchantNo:
+          type: ["string", "null"]
+        sonMerchantNo:
+          type: ["string", "null"]
+        isLedgerEnabled:
+          type: boolean
+          default: false
+    WalletEnvelope:
+      type: object
+      required: [success, data, meta]
+      properties:
+        success:
+          type: boolean
+          const: true
+        data:
+          $ref: "#/components/schemas/WalletDto"
+        meta:
+          $ref: "#/components/schemas/ResponseMeta"
+    WalletListEnvelope:
+      type: object
+      required: [success, data, meta]
+      properties:
+        success:
+          type: boolean
+          const: true
+        data:
+          type: array
+          items:
+            $ref: "#/components/schemas/WalletDto"
+        meta:
+          $ref: "#/components/schemas/ResponseMeta"
+    InvoiceDto:
+      type: object
+      required: [id, buyerTitle, buyerTaxNo, invoiceAmount, invoiceStatus]
+      properties:
+        id:
+          $ref: "#/components/schemas/Uuid"
+        invoiceNo:
+          type: ["string", "null"]
+        buyerTitle:
+          type: string
+        buyerTaxNo:
+          type: string
+        invoiceAmount:
+          $ref: "#/components/schemas/DecimalMoney"
+        invoiceStatus:
+          type: string
+    CreateInvoiceRequest:
+      type: object
+      required: [buyerTitle, buyerTaxNo, invoiceType, invoiceAmount]
+      properties:
+        billId:
+          type: ["string", "null"]
+          format: uuid
+        buyerTitle:
+          type: string
+        buyerTaxNo:
+          type: string
+        invoiceType:
+          type: string
+        invoiceAmount:
+          $ref: "#/components/schemas/DecimalMoney"
+    InvoiceEnvelope:
+      type: object
+      required: [success, data, meta]
+      properties:
+        success:
+          type: boolean
+          const: true
+        data:
+          $ref: "#/components/schemas/InvoiceDto"
+        meta:
+          $ref: "#/components/schemas/ResponseMeta"
+    InvoiceListEnvelope:
+      type: object
+      required: [success, data, meta]
+      properties:
+        success:
+          type: boolean
+          const: true
+        data:
+          type: array
+          items:
+            $ref: "#/components/schemas/InvoiceDto"
+        meta:
+          $ref: "#/components/schemas/ResponseMeta"
+    FeeSubjectDto:
+      type: object
+      required: [id, level, groupCode, subjectCode, subjectName]
+      properties:
+        id:
+          $ref: "#/components/schemas/Uuid"
+        parentId:
+          type: ["string", "null"]
+          format: uuid
+        level:
+          type: integer
+        groupCode:
+          type: string
+        subjectCode:
+          type: string
+        subjectName:
+          type: string
+    FeeSubjectListEnvelope:
+      type: object
+      required: [success, data, meta]
+      properties:
+        success:
+          type: boolean
+          const: true
+        data:
+          type: array
+          items:
+            $ref: "#/components/schemas/FeeSubjectDto"
+        meta:
+          $ref: "#/components/schemas/ResponseMeta"
+
+    # ------------------------------------------------------------------------
+    # Approvals, Dictionaries & Audit Alerts Schemas
+    # ------------------------------------------------------------------------
+    ApprovalDto:
+      type: object
+      required: [id, approvalNo, bizScene, bizEntityType, bizEntityId, requiredAuthCode, auditStatus, currentStepNo, submittedAt, version]
+      properties:
+        id:
+          $ref: "#/components/schemas/Uuid"
+        approvalNo:
+          type: string
+        bizScene:
+          $ref: "#/components/schemas/ApprovalBizScene"
+        bizEntityType:
+          type: string
+        bizEntityId:
+          $ref: "#/components/schemas/Uuid"
+        requiredAuthCode:
+          type: string
+        auditStatus:
+          $ref: "#/components/schemas/ApprovalStatus"
+        currentStepNo:
+          type: integer
+        payloadSnapshot:
+          type: object
+          additionalProperties: true
+        submittedAt:
+          type: string
+          format: date-time
+        version:
+          type: integer
+    ApprovalDecisionRequest:
+      type: object
+      required: [decision, version]
+      properties:
+        decision:
+          type: string
+          enum: [APPROVE, REJECT, RETURN_FOR_REVISION, TRANSFER]
+        comment:
+          type: ["string", "null"]
+        version:
+          type: integer
+    ApprovalDetailEnvelope:
+      type: object
+      required: [success, data, meta]
+      properties:
+        success:
+          type: boolean
+          const: true
+        data:
+          $ref: "#/components/schemas/ApprovalDto"
+        meta:
+          $ref: "#/components/schemas/ResponseMeta"
+    ApprovalListEnvelope:
+      type: object
+      required: [success, data, meta]
+      properties:
+        success:
+          type: boolean
+          const: true
+        data:
+          type: array
+          items:
+            $ref: "#/components/schemas/ApprovalDto"
+        meta:
+          $ref: "#/components/schemas/ResponseMeta"
+    DictionaryItemDto:
+      type: object
+      required: [id, dictCode, itemKey, itemLabel, sortOrder, isActive]
+      properties:
+        id:
+          $ref: "#/components/schemas/Uuid"
+        dictCode:
+          type: string
+        itemKey:
+          type: string
+        itemLabel:
+          type: string
+        sortOrder:
+          type: integer
+        isActive:
+          type: boolean
+    DictionaryCategoryDto:
+      type: object
+      required: [categoryCode, categoryName, items]
+      properties:
+        categoryCode:
+          type: string
+        categoryName:
+          type: string
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/DictionaryItemDto"
+    CreateDictionaryItemRequest:
+      type: object
+      required: [itemKey, itemLabel]
+      properties:
+        itemKey:
+          type: string
+        itemLabel:
+          type: string
+        sortOrder:
+          type: integer
+          default: 10
+    UpdateDictionaryItemRequest:
+      type: object
+      properties:
+        itemLabel:
+          type: string
+        sortOrder:
+          type: integer
+        isActive:
+          type: boolean
+    DictionaryTreeEnvelope:
+      type: object
+      required: [success, data, meta]
+      properties:
+        success:
+          type: boolean
+          const: true
+        data:
+          type: array
+          items:
+            $ref: "#/components/schemas/DictionaryCategoryDto"
+        meta:
+          $ref: "#/components/schemas/ResponseMeta"
+    DictionaryItemEnvelope:
+      type: object
+      required: [success, data, meta]
+      properties:
+        success:
+          type: boolean
+          const: true
+        data:
+          $ref: "#/components/schemas/DictionaryItemDto"
+        meta:
+          $ref: "#/components/schemas/ResponseMeta"
+    AuditAlertDto:
+      type: object
+      required: [id, alertType, severity, entityType, entityId, summaryText, isAcknowledged, createdAt]
+      properties:
+        id:
+          $ref: "#/components/schemas/Uuid"
+        alertType:
+          type: string
+        severity:
+          type: string
+          enum: [LOW, MEDIUM, HIGH, CRITICAL]
+        entityType:
+          type: string
+        entityId:
+          $ref: "#/components/schemas/Uuid"
+        summaryText:
+          type: string
+        amountInvolved:
+          anyOf:
+            - $ref: "#/components/schemas/DecimalMoney"
+            - type: "null"
+        isAcknowledged:
+          type: boolean
+        createdAt:
+          type: string
+          format: date-time
+    AuditAlertEnvelope:
+      type: object
+      required: [success, data, meta]
+      properties:
+        success:
+          type: boolean
+          const: true
+        data:
+          $ref: "#/components/schemas/AuditAlertDto"
+        meta:
+          $ref: "#/components/schemas/ResponseMeta"
+    AuditAlertListEnvelope:
+      type: object
+      required: [success, data, meta]
+      properties:
+        success:
+          type: boolean
+          const: true
+        data:
+          type: array
+          items:
+            $ref: "#/components/schemas/AuditAlertDto"
+        meta:
+          $ref: "#/components/schemas/ResponseMeta"
+
+    # ------------------------------------------------------------------------
+    # Reserved Phase-2 Extension Schemas (IoT & Work Orders)
+    # ------------------------------------------------------------------------
+    SmartDeviceDto:
+      type: object
+      required: [id, deviceType, brandNo, deviceSerialNo, onlineState]
+      properties:
+        id:
+          $ref: "#/components/schemas/Uuid"
+        roomId:
+          type: ["string", "null"]
+          format: uuid
+        deviceType:
+          $ref: "#/components/schemas/IotDeviceType"
+        brandNo:
+          type: string
+        deviceSerialNo:
+          type: string
+        onlineState:
+          type: integer
+        surplusQuantity:
+          anyOf:
+            - $ref: "#/components/schemas/DecimalRate"
+            - type: "null"
+    SmartDeviceListEnvelope:
+      type: object
+      required: [success, data, meta]
+      properties:
+        success:
+          type: boolean
+          const: true
+        data:
+          type: array
+          items:
+            $ref: "#/components/schemas/SmartDeviceDto"
+        meta:
+          $ref: "#/components/schemas/ResponseMeta"
+    IotCommandRequest:
+      type: object
+      required: [commandType]
+      properties:
+        commandType:
+          type: string
+          enum: [ISSUE_PASSWORD, FREEZE_PASSWORD, UNLOCK, RELAY_ON, RELAY_OFF, RECHARGE]
+        payload:
+          type: object
+          additionalProperties: true
+    AcceptedCommandEnvelope:
+      type: object
+      required: [success, data, meta]
+      properties:
+        success:
+          type: boolean
+          const: true
+        data:
+          type: object
+          required: [outboxEventId, status]
+          properties:
+            outboxEventId:
+              $ref: "#/components/schemas/Uuid"
+            status:
+              type: string
+        meta:
+          $ref: "#/components/schemas/ResponseMeta"
+    WorkOrderDto:
+      type: object
+      required: [id, orderNo, roomId, kind, orderStatus, directEnterRepair, responsibility, creditPostStatus]
+      properties:
+        id:
+          $ref: "#/components/schemas/Uuid"
+        orderNo:
+          type: string
+        roomId:
+          $ref: "#/components/schemas/Uuid"
+        kind:
+          type: string
+          enum: [REPAIR, CLEANING, PATROL]
+        orderStatus:
+          type: string
+        directEnterRepair:
+          type: boolean
+        responsibility:
+          type: string
+          enum: [COMPANY, TENANT, LANDLORD, THIRD_PARTY]
+        creditPostStatus:
+          type: string
+          enum: [UNPOSTED, PENDING_POST, POSTED, WAIVED]
+        collectCost:
+          $ref: "#/components/schemas/DecimalMoney"
+    CreateWorkOrderRequest:
+      type: object
+      required: [roomId, kind, description, directEnterRepair]
+      properties:
+        roomId:
+          $ref: "#/components/schemas/Uuid"
+        kind:
+          type: string
+          enum: [REPAIR, CLEANING, PATROL]
+        description:
+          type: string
+        directEnterRepair:
+          type: boolean
+    WorkOrderEnvelope:
+      type: object
+      required: [success, data, meta]
+      properties:
+        success:
+          type: boolean
+          const: true
+        data:
+          $ref: "#/components/schemas/WorkOrderDto"
+        meta:
+          $ref: "#/components/schemas/ResponseMeta"
+    WorkOrderListEnvelope:
+      type: object
+      required: [success, data, meta]
+      properties:
+        success:
+          type: boolean
+          const: true
+        data:
+          type: array
+          items:
+            $ref: "#/components/schemas/WorkOrderDto"
+        meta:
+          $ref: "#/components/schemas/ResponseMeta"
