@@ -1,5 +1,6 @@
 import type { Metadata } from 'next';
 import { AuthProvider } from '@/components/auth-provider';
+import { WorkspaceTabsProvider } from '@/components/workspace-tabs-provider';
 import './globals.css';
 
 export const metadata: Metadata = {
@@ -12,7 +13,9 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
   return (
     <html lang="zh-CN">
       <body>
-        <AuthProvider>{children}</AuthProvider>
+        <AuthProvider>
+          <WorkspaceTabsProvider>{children}</WorkspaceTabsProvider>
+        </AuthProvider>
       </body>
     </html>
   );

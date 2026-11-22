@@ -219,56 +219,53 @@ export default function WorkOrdersPage() {
 
   return (
     <AppShell>
-      <div className="space-y-4">
-        <div className="mw-page-header">
-          <div>
-            <h1 className="text-[22px] font-semibold tracking-tight text-[#191b2e]">维修保洁工单</h1>
-            <p className="mt-1 text-[13px] text-[#647189]">
-              承接租客报修、退房保洁派单、定损验收与财务挂账
-            </p>
-          </div>
-          {hasPermission(AUTH_CODES.WORKORDER_REPAIR_MANAGE) && (
-            <button type="button" onClick={() => setCreateOpen(true)} className="mw-btn-primary inline-flex h-[36px] items-center gap-1.5 px-3.5 text-[13px] font-medium">
-              <Plus className="h-4 w-4" />
-              新建维修/保洁工单
-            </button>
-          )}
-        </div>
+      <div className="space-y-3">
+        <h1 className="sr-only">维修保洁工单</h1>
 
-        {/* Source & Financial Cost Strip */}
-        <div className="grid grid-cols-2 gap-3 lg:grid-cols-5">
-          <div className="mw-card p-3.5">
-            <div className="text-[11px] text-[#647189]">全部工单总量</div>
-            <div className="mt-1 text-[20px] font-semibold text-[#191b2e] tabular-nums">{summary?.total ?? 0} 单</div>
+        {/* QFT VToolbar: Left WorkOrder Kind Tabs | Right Summary Badges + Create CTA */}
+        <div className="mw-qft-toolbar mw-page-header">
+          <div className="flex flex-wrap gap-1 rounded-[10px] border border-[#dce4ec] bg-[#f2f5fb] p-0.5 text-[12px] font-medium">
+            {[
+              { k: '', l: `全部工单 (${summary?.total ?? 0})` },
+              { k: 'REPAIR', l: '工程维修' },
+              { k: 'CLEANING', l: '退租保洁' },
+              { k: 'PATROL', l: '巡房' },
+            ].map((s) => (
+              <button
+                key={s.k}
+                type="button"
+                onClick={() => setKindFilter(s.k)}
+                className={`whitespace-nowrap rounded-[8px] px-3 py-1.5 transition ${
+                  kindFilter === s.k ? 'bg-white font-semibold text-[#245ce5] shadow-xs' : 'text-[#526077] hover:text-[#191b2e]'
+                }`}
+              >
+                {s.l}
+              </button>
+            ))}
           </div>
-          <div className="mw-card p-3.5">
-            <div className="text-[11px] text-[#647189]">微信租客报修</div>
-            <div className="mt-1 text-[20px] font-semibold text-[#245ce5] tabular-nums">{summary?.bySource.WECHAT_TENANT ?? 0} 单</div>
-          </div>
-          <div className="mw-card p-3.5">
-            <div className="text-[11px] text-[#647189]">PC / 管家App登记</div>
-            <div className="mt-1 text-[20px] font-semibold text-[#191b2e] tabular-nums">
-              {(summary?.bySource.PC ?? 0) + (summary?.bySource.APP ?? 0)} 单
-            </div>
-          </div>
-          <div className="mw-card p-3.5">
-            <div className="text-[11px] text-[#647189]">待核准入账工单</div>
-            <div className="mt-1 text-[20px] font-semibold text-[#9a5b10] tabular-nums">{summary?.unpostedCount ?? 0} 单</div>
-          </div>
-          <div className="mw-card p-3.5">
-            <div className="text-[11px] text-[#647189]">收客 vs 配件合计</div>
-            <div className="mt-1 font-mono text-[14px] font-semibold text-[#216c54] tabular-nums">
-              ¥{summary?.collectTotal ?? '0.00'} / ¥{summary?.partsTotal ?? '0.00'}
-            </div>
+
+          <div className="flex flex-wrap items-center gap-2 text-[12px]">
+            <span className="rounded-full bg-[#fef7ec] px-2.5 py-1 font-medium text-[#9a5b10] tabular-nums">
+              待入账 {summary?.unpostedCount ?? 0} 单
+            </span>
+            <span className="hidden rounded-full bg-white px-2.5 py-1 font-mono text-[#216c54] tabular-nums sm:inline">
+              收 ¥{summary?.collectTotal ?? '0.00'} / 料 ¥{summary?.partsTotal ?? '0.00'}
+            </span>
+            {hasPermission(AUTH_CODES.WORKORDER_REPAIR_MANAGE) && (
+              <button type="button" onClick={() => setCreateOpen(true)} className="mw-btn-primary inline-flex h-[34px] items-center gap-1.5 px-3 text-[12px] font-medium">
+                <Plus className="h-3.5 w-3.5" />
+                新建工单
+              </button>
+            )}
           </div>
         </div>
 
-        {/* Filter Bar */}
-        <div className="mw-glass-toolbar flex flex-wrap items-center justify-between gap-2 p-3 text-[12px]">
-          <div className="flex flex-wrap gap-1.5">
+        {/* Source Channel Filter Strip */}
+        <div className="mw-qft-statusbar">
+          <div className="flex flex-wrap gap-1.5 text-[11.5px]">
             {[
               { k: '', l: '全部渠道' },
-              { k: 'WECHAT_TENANT', l: '微信报修' },
+              { k: 'WECHAT_TENANT', l: `微信报修 (${summary?.bySource.WECHAT_TENANT ?? 0})` },
               { k: 'PC', l: 'PC后台' },
               { k: 'APP', l: '管家App' },
             ].map((s) => (
@@ -276,18 +273,19 @@ export default function WorkOrdersPage() {
                 key={s.k}
                 type="button"
                 onClick={() => setSourceFilter(s.k)}
-                className={`rounded-full border px-3 py-1 ${sourceFilter === s.k ? 'border-[#245ce5]/40 bg-[#e4eeff] font-semibold text-[#185bb1]' : 'border-[#dce4ec] bg-white text-[#526077]'}`}
+                className={`rounded-full border px-3 py-1 transition ${
+                  sourceFilter === s.k
+                    ? 'border-[#245ce5]/45 bg-[#e4eeff] font-semibold text-[#185bb1]'
+                    : 'border-white/90 bg-white/85 text-[#526077] hover:border-[#c7d3e3] hover:bg-white'
+                }`}
               >
                 {s.l}
               </button>
             ))}
           </div>
-          <select value={kindFilter} onChange={(e) => setKindFilter(e.target.value)} className="h-[34px] rounded-[8px] border border-[#dce4ec] bg-white px-2.5 text-[12px]">
-            <option value="">全部工单类型</option>
-            <option value="REPAIR">工程维修</option>
-            <option value="CLEANING">退租/日常保洁</option>
-            <option value="PATROL">巡房</option>
-          </select>
+          <span className="text-[11.5px] text-[#8b8fa3] tabular-nums">
+            共 {orders?.length ?? 0} 条记录
+          </span>
         </div>
 
         {errorMsg && <div className="rounded-[10px] border border-[#f3c9cb] bg-[#fff6f5] px-4 py-2 text-[12px] text-[#a43e42]">{errorMsg}</div>}

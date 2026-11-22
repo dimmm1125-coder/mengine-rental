@@ -1,6 +1,6 @@
 'use client';
 
-import React, { Suspense, useEffect, useState } from 'react';
+import React, { Suspense, useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
@@ -10,12 +10,17 @@ import {
   Building2,
   CheckCircle2,
   ChevronDown,
+  ChevronRight,
   ClipboardCheck,
   FileText,
   Home,
   LayoutDashboard,
   LogOut,
   MessageSquare,
+  PanelLeftClose,
+  PanelLeftOpen,
+  Pin,
+  QrCode,
   Settings,
   ShieldCheck,
   Users,
@@ -26,6 +31,7 @@ import { AUTH_CODES } from '@mengine/contracts';
 import { apiRequest } from '@/lib/api';
 import { AUDIT_ALERT_TYPE_LABELS, DATA_RANGE_LABELS } from '@/lib/labels';
 import { useAuth } from './auth-provider';
+import { useWorkspaceTabs } from './workspace-tabs-provider';
 import { MengineLogo } from '@/components/mengine-logo';
 
 interface AuditAlertItem {
@@ -44,11 +50,10 @@ interface SubMenuItem {
   label: string;
   href: string;
   match: (pathname: string, search: URLSearchParams) => boolean;
-  badge?: string;
 }
 
 interface PrimaryModule {
-  key: 'dashboard' | 'lease' | 'contract' | 'finance' | 'approval' | 'wechat' | 'hr' | 'reports' | 'settings';
+  key: 'dashboard' | 'lease' | 'finance' | 'approval' | 'contract' | 'hr' | 'wechat' | 'reports' | 'settings';
   label: string;
   shortLabel: string;
   icon: React.ComponentType<{ className?: string }>;
@@ -60,17 +65,53 @@ interface PrimaryModule {
 
 function AppShellInner({ children }: { children: React.ReactNode }) {
   const { profile, loading, switchCompany, logout, hasPermission } = useAuth();
+  const {
+    tabs,
+    activeKey,
+    sidebarCollapsed,
+    toggleSidebar,
+    closeTab,
+    togglePinTab,
+    closeOtherTabs,
+    closeRightTabs,
+    closeAllTabs,
+  } = useWorkspaceTabs();
   const pathname = usePathname();
   const searchParams = useSearchParams();
   const router = useRouter();
   const queryClient = useQueryClient();
+
   const [alertDrawerOpen, setAlertDrawerOpen] = useState(false);
+  const [qrModalOpen, setQrModalOpen] = useState(false);
+  const [tabActionsOpen, setTabActionsOpen] = useState(false);
+  const [userMenuOpen, setUserMenuOpen] = useState(false);
+  const [contextMenu, setContextMenu] = useState<{ key: string; x: number; y: number } | null>(null);
+  const [openModuleKeys, setOpenModuleKeys] = useState<string[]>(['lease']);
+  const [flyout, setFlyout] = useState<{ key: string; top: number } | null>(null);
+  const flyoutTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
     if (!loading && !profile) {
       router.replace('/login');
     }
   }, [loading, profile, router]);
+
+  useEffect(() => {
+    const closePopovers = () => {
+      setContextMenu(null);
+      setTabActionsOpen(false);
+      setUserMenuOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') closePopovers();
+    };
+    window.addEventListener('click', closePopovers);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('click', closePopovers);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, []);
 
   const canAckAlerts = hasPermission(AUTH_CODES.APPROVAL_AUDIT_ALERT_ACK);
   const { data: alerts } = useQuery({
@@ -79,40 +120,26 @@ function AppShellInner({ children }: { children: React.ReactNode }) {
     queryFn: async () => (await apiRequest<AuditAlertItem[]>('/api/v1/audit-alerts?isAcknowledged=false')).data,
   });
 
-  if (loading || !profile) {
-    return (
-      <div className="mw-workspace-bg flex min-h-screen flex-col items-center justify-center gap-3 text-sm text-[#4f5368]">
-        <MengineLogo className="h-9 w-9 animate-pulse" />
-        <span className="tracking-tight text-[#526077]">正在进入工作空间...</span>
-      </div>
-    );
-  }
-
   const rawModules: PrimaryModule[] = [
     {
       key: 'dashboard',
-      label: '工作台概览',
-      shortLabel: '工作台',
+      label: '工作台',
+      shortLabel: '工作',
       icon: LayoutDashboard,
       defaultHref: '/dashboard',
       show: true,
       matchPath: (p) => p === '/dashboard',
-      subItems: [
-        { label: '经营数据看板', href: '/dashboard', match: (p) => p === '/dashboard' },
-      ],
+      subItems: [{ label: '经营数据看板', href: '/dashboard', match: (p) => p === '/dashboard' }],
     },
     {
       key: 'lease',
       label: '租赁管理',
       shortLabel: '租赁',
       icon: Home,
-      defaultHref: '/property',
+      defaultHref: '/property?mode=JOINT',
       show: hasPermission(AUTH_CODES.LEASE_HOUSING_VIEW),
       matchPath: (p) =>
-        p.startsWith('/property') ||
-        p.startsWith('/crm') ||
-        p.startsWith('/work-orders') ||
-        p.startsWith('/iot'),
+        p.startsWith('/property') || p.startsWith('/crm') || p.startsWith('/work-orders') || p.startsWith('/iot'),
       subItems: [
         {
           label: '合租管理',
@@ -153,37 +180,6 @@ function AppShellInner({ children }: { children: React.ReactNode }) {
           label: '智能硬件',
           href: '/iot',
           match: (p) => p.startsWith('/iot'),
-        },
-      ],
-    },
-    {
-      key: 'contract',
-      label: '合同管理',
-      shortLabel: '合同',
-      icon: FileText,
-      defaultHref: '/contracts?tab=tenant',
-      show: hasPermission(AUTH_CODES.CONTRACT_TREATY_VIEW),
-      matchPath: (p) => p.startsWith('/contracts'),
-      subItems: [
-        {
-          label: '租客合同',
-          href: '/contracts?tab=tenant',
-          match: (p, sp) => p.startsWith('/contracts') && (!sp.get('tab') || sp.get('tab') === 'tenant'),
-        },
-        {
-          label: '房东合同',
-          href: '/contracts?tab=landlord',
-          match: (p, sp) => p.startsWith('/contracts') && sp.get('tab') === 'landlord',
-        },
-        {
-          label: '企业包租合同',
-          href: '/contracts?tab=enterprise',
-          match: (p, sp) => p.startsWith('/contracts') && sp.get('tab') === 'enterprise',
-        },
-        {
-          label: '电子合同模板',
-          href: '/contracts?tab=templates',
-          match: (p, sp) => p.startsWith('/contracts') && sp.get('tab') === 'templates',
         },
       ],
     },
@@ -255,6 +251,58 @@ function AppShellInner({ children }: { children: React.ReactNode }) {
       ],
     },
     {
+      key: 'contract',
+      label: '合同管理',
+      shortLabel: '合同',
+      icon: FileText,
+      defaultHref: '/contracts?tab=tenant',
+      show: hasPermission(AUTH_CODES.CONTRACT_TREATY_VIEW),
+      matchPath: (p) => p.startsWith('/contracts'),
+      subItems: [
+        {
+          label: '租客合同',
+          href: '/contracts?tab=tenant',
+          match: (p, sp) => p.startsWith('/contracts') && (!sp.get('tab') || sp.get('tab') === 'tenant'),
+        },
+        {
+          label: '房东合同',
+          href: '/contracts?tab=landlord',
+          match: (p, sp) => p.startsWith('/contracts') && sp.get('tab') === 'landlord',
+        },
+        {
+          label: '企业包租合同',
+          href: '/contracts?tab=enterprise',
+          match: (p, sp) => p.startsWith('/contracts') && sp.get('tab') === 'enterprise',
+        },
+        {
+          label: '电子合同模板',
+          href: '/contracts?tab=templates',
+          match: (p, sp) => p.startsWith('/contracts') && sp.get('tab') === 'templates',
+        },
+      ],
+    },
+    {
+      key: 'hr',
+      label: '人事行政',
+      shortLabel: '人事',
+      icon: Users,
+      defaultHref: '/hr?tab=staff',
+      show: hasPermission(AUTH_CODES.SYSTEM_ORG_MANAGE) || hasPermission(AUTH_CODES.MODULE_HR),
+      matchPath: (p) => p.startsWith('/hr'),
+      subItems: [
+        {
+          label: '人事管理',
+          href: '/hr?tab=staff',
+          match: (p, sp) => p.startsWith('/hr') && (!sp.get('tab') || sp.get('tab') === 'staff'),
+        },
+        {
+          label: '薪资管理',
+          href: '/hr?tab=payroll',
+          match: (p, sp) => p.startsWith('/hr') && sp.get('tab') === 'payroll',
+        },
+      ],
+    },
+    {
       key: 'wechat',
       label: '微信管理',
       shortLabel: '微信',
@@ -282,27 +330,6 @@ function AppShellInner({ children }: { children: React.ReactNode }) {
           label: '退房转租',
           href: '/wechat?tab=checkout',
           match: (p, sp) => p.startsWith('/wechat') && sp.get('tab') === 'checkout',
-        },
-      ],
-    },
-    {
-      key: 'hr',
-      label: '人事行政',
-      shortLabel: '人事',
-      icon: Users,
-      defaultHref: '/hr?tab=staff',
-      show: hasPermission(AUTH_CODES.SYSTEM_ORG_MANAGE) || hasPermission(AUTH_CODES.MODULE_HR),
-      matchPath: (p) => p.startsWith('/hr'),
-      subItems: [
-        {
-          label: '人事管理',
-          href: '/hr?tab=staff',
-          match: (p, sp) => p.startsWith('/hr') && (!sp.get('tab') || sp.get('tab') === 'staff'),
-        },
-        {
-          label: '薪资管理',
-          href: '/hr?tab=payroll',
-          match: (p, sp) => p.startsWith('/hr') && sp.get('tab') === 'payroll',
         },
       ],
     },
@@ -405,163 +432,578 @@ function AppShellInner({ children }: { children: React.ReactNode }) {
   ];
 
   const modules = rawModules.filter((m) => m.show);
-
   const activeModule = modules.find((m) => m.matchPath(pathname)) || modules[0];
+
+  useEffect(() => {
+    if (activeModule?.key) {
+      setOpenModuleKeys((prev) => (prev.includes(activeModule.key) ? prev : [...prev, activeModule.key]));
+    }
+  }, [activeModule?.key]);
+
+  if (loading || !profile) {
+    return (
+      <div className="mw-workspace-bg flex min-h-screen flex-col items-center justify-center gap-3 text-sm text-[#4f5368]">
+        <MengineLogo className="h-9 w-9 animate-pulse" />
+        <span className="tracking-tight text-[#526077]">正在进入工作空间...</span>
+      </div>
+    );
+  }
 
   const handleAcknowledge = async (id: string) => {
     await apiRequest(`/api/v1/audit-alerts/${id}/acknowledge`, { method: 'POST' });
     await queryClient.invalidateQueries({ queryKey: ['audit-alerts'] });
   };
 
+  const toggleModuleOpen = (mod: PrimaryModule) => {
+    if (mod.subItems.length <= 1) {
+      router.push(mod.defaultHref);
+      return;
+    }
+    setOpenModuleKeys((prev) =>
+      prev.includes(mod.key) ? prev.filter((k) => k !== mod.key) : [...prev, mod.key],
+    );
+  };
+
+  const showFlyout = (key: string, el: HTMLElement) => {
+    if (!sidebarCollapsed) return;
+    if (flyoutTimerRef.current) clearTimeout(flyoutTimerRef.current);
+    const rect = el.getBoundingClientRect();
+    setFlyout({ key, top: Math.min(Math.max(58, rect.top - 4), window.innerHeight - 280) });
+  };
+
+  const scheduleHideFlyout = () => {
+    if (flyoutTimerRef.current) clearTimeout(flyoutTimerRef.current);
+    flyoutTimerRef.current = setTimeout(() => setFlyout(null), 160);
+  };
+
+  const cancelHideFlyout = () => {
+    if (flyoutTimerRef.current) clearTimeout(flyoutTimerRef.current);
+  };
+
   const unackedCount = alerts?.length ?? 0;
+  const activeCompany = profile.availableCompanies.find((c) => c.companyId === profile.companyId);
+  const contextTab = contextMenu ? tabs.find((t) => t.key === contextMenu.key) : null;
+  const flyoutModule = flyout ? modules.find((m) => m.key === flyout.key) : null;
 
   return (
-    <div className="mw-workspace-bg flex min-h-screen gap-4 p-3.5 text-[#191b2e]">
-      {/* Left 1: Floating Glass Icon Rail */}
-      <aside className="mw-glass-rail sticky top-3.5 flex h-[calc(100vh-28px)] w-[66px] shrink-0 flex-col items-center justify-between rounded-[26px] py-3.5">
-        <div className="flex flex-1 flex-col items-center gap-1.5 overflow-y-auto px-1">
-          <Link
-            href="/dashboard"
-            title="Mengine · 梦擎智慧租住工作空间"
-            className="mb-1.5 flex h-10 w-10 shrink-0 items-center justify-center rounded-[14px] transition duration-200 hover:scale-105 hover:bg-white/60"
-          >
-            <MengineLogo className="h-[34px] w-[34px]" />
-          </Link>
+    <div className="mw-workspace-bg flex min-h-screen flex-col text-[#191b2e]">
+      {/* Top Full-Width QFT AppHeader */}
+      <header className="mw-glass-header sticky top-0 z-30 flex h-[52px] shrink-0 items-center">
+        {/* Left Logo Slot aligned with Sidebar Width */}
+        <Link
+          href="/dashboard"
+          title="Mengine 租住 · 回到首页"
+          className={`flex h-full shrink-0 items-center border-r border-[#dce4ec]/70 transition-[width] duration-200 hover:bg-white/50 ${
+            sidebarCollapsed ? 'w-[64px] justify-center' : 'w-[188px] gap-2.5 px-3.5'
+          }`}
+        >
+          <MengineLogo className="h-[30px] w-[30px] shrink-0" />
+          {!sidebarCollapsed && (
+            <div className="min-w-0 leading-tight">
+              <div className="truncate text-[13.5px] font-semibold tracking-tight text-[#191b2e]">Mengine 租住</div>
+              <div className="truncate text-[10px] text-[#8b8fa3]">智慧公寓工作台</div>
+            </div>
+          )}
+        </Link>
 
-          {modules.map((mod) => {
-            const Icon = mod.icon;
-            const isActive = mod.key === activeModule?.key;
-            return (
-              <Link
-                key={mod.key}
-                href={mod.defaultHref}
-                title={mod.label}
-                className={`group flex h-11 w-11 shrink-0 flex-col items-center justify-center gap-0.5 rounded-[14px] text-[10px] font-medium transition-all duration-200 ${
-                  isActive
-                    ? 'bg-white text-[#185bb1] shadow-[0_4px_14px_rgba(36,92,229,0.14)] ring-1 ring-[#245ce5]/10'
-                    : 'text-[#4f5368] hover:bg-white/55 hover:text-[#191b2e]'
-                }`}
+        {/* Center Multi-Tab Strip (HeaderTabs) */}
+        <div className="relative flex min-w-0 flex-1 items-center gap-1 px-2">
+          <div className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto py-1">
+            {tabs.map((t) => {
+              const isActive = t.key === activeKey;
+              return (
+                <div
+                  key={t.key}
+                  onClick={() => router.push(t.href)}
+                  onContextMenu={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    const x = Math.min(e.clientX, window.innerWidth - 170);
+                    const y = Math.min(e.clientY, window.innerHeight - 180);
+                    setContextMenu({ key: t.key, x, y });
+                  }}
+                  title={t.title}
+                  className={`group mw-tab-item ${isActive ? 'mw-tab-item-active' : ''}`}
+                >
+                  {t.system ? (
+                    <Home className={`h-3.5 w-3.5 shrink-0 ${isActive ? 'text-[#245ce5]' : 'text-[#647189]'}`} />
+                  ) : t.pinned ? (
+                    <Pin className={`h-3 w-3 shrink-0 ${isActive ? 'text-[#245ce5]' : 'text-[#8b8fa3]'}`} />
+                  ) : null}
+                  <span>{t.title}</span>
+                  {!t.system && (
+                    <button
+                      type="button"
+                      aria-label={`关闭 ${t.title}`}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        closeTab(t.key);
+                      }}
+                      className={`rounded p-0.5 transition ${
+                        isActive
+                          ? 'text-[#647189] hover:bg-[#e4eeff] hover:text-[#185bb1]'
+                          : 'text-[#8b8fa3] opacity-70 hover:bg-[#dce4ec]/60 hover:text-[#191b2e] group-hover:opacity-100'
+                      }`}
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+
+          {/* Tab Actions Dropdown */}
+          <div className="relative shrink-0">
+            <button
+              type="button"
+              aria-label="页签操作菜单"
+              onClick={(e) => {
+                e.stopPropagation();
+                setTabActionsOpen((v) => !v);
+                setContextMenu(null);
+                setUserMenuOpen(false);
+              }}
+              className="flex h-7 w-7 items-center justify-center rounded-lg border border-[#dce4ec]/70 bg-white/70 text-[#526077] transition hover:bg-white hover:text-[#191b2e]"
+            >
+              <ChevronDown className="h-3.5 w-3.5" />
+            </button>
+
+            {tabActionsOpen && (
+              <div
+                onClick={(e) => e.stopPropagation()}
+                className="mw-popover absolute right-0 top-9 z-50 w-48 p-1.5 text-[12px]"
               >
-                <Icon className="h-[17px] w-[17px] transition-transform duration-200 group-hover:scale-110" />
-                <span>{mod.shortLabel}</span>
-              </Link>
-            );
-          })}
+                <div className="px-2.5 py-1 text-[11px] font-medium text-[#8b8fa3]">已打开页签 ({tabs.length})</div>
+                <div className="max-h-48 overflow-y-auto">
+                  {tabs.map((t) => (
+                    <button
+                      key={t.key}
+                      type="button"
+                      onClick={() => {
+                        setTabActionsOpen(false);
+                        router.push(t.href);
+                      }}
+                      className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left transition ${
+                        t.key === activeKey
+                          ? 'bg-[#e4eeff] font-semibold text-[#185bb1]'
+                          : 'text-[#4f5368] hover:bg-[#f3f6fa]'
+                      }`}
+                    >
+                      <span className="truncate">{t.title}</span>
+                      {t.pinned && <Pin className="h-3 w-3 shrink-0 text-[#8b8fa3]" />}
+                    </button>
+                  ))}
+                </div>
+                <div className="my-1 border-t border-[#e8eef5]" />
+                <button
+                  type="button"
+                  onClick={() => {
+                    setTabActionsOpen(false);
+                    closeOtherTabs(activeKey);
+                  }}
+                  className="flex w-full rounded-lg px-2.5 py-1.5 text-left text-[#4f5368] hover:bg-[#f3f6fa]"
+                >
+                  关闭其他页签
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setTabActionsOpen(false);
+                    closeAllTabs();
+                  }}
+                  className="flex w-full rounded-lg px-2.5 py-1.5 text-left text-[#a43e42] hover:bg-[#fff6f5]"
+                >
+                  关闭全部页签
+                </button>
+              </div>
+            )}
+          </div>
         </div>
 
-        <div className="flex shrink-0 flex-col items-center gap-1.5 pt-2">
-          <div
-            title={profile.isSuperManager ? '全企业数据访问权限' : `数据范围：${DATA_RANGE_LABELS[profile.dataRange] || profile.dataRange}`}
-            className="flex h-9 w-9 items-center justify-center rounded-full bg-[#edf8f2]/90 text-[#216c54] ring-1 ring-[#bfe5d2]"
-          >
-            <ShieldCheck className="h-4 w-4" />
-          </div>
+        {/* Right HeaderToolbar (QFT-Aligned Compact Utilities) */}
+        <div className="flex shrink-0 items-center gap-1.5 pr-3">
           <button
             type="button"
-            title="退出登录"
-            onClick={() => void logout().then(() => router.push('/login'))}
-            className="flex h-10 w-10 items-center justify-center rounded-[12px] text-[#8b8fa3] transition hover:bg-[#fff6f5] hover:text-[#a43e42]"
+            onClick={() => setQrModalOpen(true)}
+            className="hidden h-[32px] items-center gap-1 rounded-[9px] border border-[#dce4ec]/80 bg-white/80 px-2.5 text-[12px] font-medium text-[#293746] transition hover:bg-white md:inline-flex"
           >
-            <LogOut className="h-4 w-4" />
+            <QrCode className="h-3.5 w-3.5 text-[#245ce5]" />
+            <span>收款码</span>
           </button>
-        </div>
-      </aside>
 
-      {/* Left 2: Secondary Frosted Sub-Menu Panel */}
-      <aside className="mw-glass-panel sticky top-3.5 hidden h-[calc(100vh-28px)] w-[196px] shrink-0 flex-col justify-between rounded-[22px] p-3.5 lg:flex">
-        <div>
-          <div className="px-2.5 py-2">
-            <div className="text-[11px] font-medium text-[#8b8fa3]">业务导航</div>
-            <div className="mt-0.5 text-[15px] font-semibold tracking-tight text-[#191b2e]">{activeModule?.label}</div>
+          {hasPermission(AUTH_CODES.FINANCE_BILL_VIEW) && (
+            <Link
+              href="/finance?tab=wallets"
+              className="hidden h-[32px] items-center gap-1 rounded-[9px] border border-[#dce4ec]/80 bg-white/80 px-2.5 text-[12px] font-medium text-[#293746] transition hover:bg-white md:inline-flex"
+            >
+              <Wallet className="h-3.5 w-3.5 text-[#245ce5]" />
+              <span>钱包</span>
+            </Link>
+          )}
+
+          {canAckAlerts && (
+            <button
+              type="button"
+              onClick={() => setAlertDrawerOpen(true)}
+              className="inline-flex h-[32px] items-center gap-1 rounded-[9px] border border-[#dce4ec]/80 bg-white/80 px-2.5 text-[12px] font-medium text-[#293746] transition hover:bg-white"
+            >
+              <Bell className="h-3.5 w-3.5 text-[#9a5b10]" />
+              <span className="hidden sm:inline">待办</span>
+              {unackedCount > 0 && (
+                <span className="rounded-full bg-[#a43e42] px-1.5 py-0 text-[10px] font-semibold text-white tabular-nums">
+                  {unackedCount > 99 ? '99+' : unackedCount}
+                </span>
+              )}
+            </button>
+          )}
+
+          {/* Compact Company Switcher */}
+          <div className="relative flex items-center rounded-[9px] border border-[#dce4ec]/85 bg-white/85 px-2 py-0.5">
+            <Building2 className="mr-1.5 h-3.5 w-3.5 shrink-0 text-[#245ce5]" />
+            <select
+              aria-label="切换企业"
+              value={profile.companyId}
+              onChange={(e) => void switchCompany(e.target.value)}
+              className="h-[26px] max-w-[165px] appearance-none truncate bg-transparent pr-5 text-[12px] font-medium text-[#191b2e] focus:outline-none"
+            >
+              {profile.availableCompanies.map((c) => (
+                <option key={c.companyId} value={c.companyId}>
+                  {c.companyName} ({c.companyCode})
+                </option>
+              ))}
+            </select>
+            <ChevronDown className="pointer-events-none absolute right-2 top-1/2 h-3 w-3 -translate-y-1/2 text-[#647189]" />
           </div>
-          <nav className="mt-2 space-y-1">
-            {activeModule?.subItems.map((sub) => {
-              const active = sub.match(pathname, searchParams);
-              return (
-                <Link
-                  key={sub.href}
-                  href={sub.href}
-                  className={`flex items-center justify-between rounded-[11px] px-3 py-2 text-[13px] font-medium transition-all duration-150 ${
-                    active
-                      ? 'bg-white/95 text-[#185bb1] shadow-[0_2px_10px_rgba(25,42,86,0.06)] ring-1 ring-[#191b2e]/[0.05]'
-                      : 'text-[#4f5368] hover:bg-white/55 hover:text-[#191b2e]'
-                  }`}
+
+          {/* User Profile Menu */}
+          <div className="relative">
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                setUserMenuOpen((v) => !v);
+                setTabActionsOpen(false);
+                setContextMenu(null);
+              }}
+              className="flex h-[32px] items-center gap-1.5 rounded-[9px] border border-[#dce4ec]/85 bg-white/85 px-2 text-[12px] transition hover:bg-white"
+            >
+              <span className="flex h-5 w-5 items-center justify-center rounded-full bg-[#e4eeff] text-[11px] font-semibold text-[#185bb1]">
+                {profile.displayName.slice(0, 1)}
+              </span>
+              <span className="hidden max-w-[84px] truncate font-medium text-[#191b2e] xl:inline">
+                {profile.displayName}
+              </span>
+              <ChevronDown className="h-3 w-3 text-[#647189]" />
+            </button>
+
+            {userMenuOpen && (
+              <div
+                onClick={(e) => e.stopPropagation()}
+                className="mw-popover absolute right-0 top-9 z-50 w-56 p-2 text-[12px]"
+              >
+                <div className="rounded-lg bg-[#f3f6fa]/80 px-3 py-2">
+                  <div className="font-semibold text-[#191b2e]">{profile.displayName}</div>
+                  <div className="mt-0.5 text-[11px] text-[#647189] tabular-nums">{profile.phoneMasked}</div>
+                  <div className="mt-1 text-[11px] text-[#526077]">
+                    权限：{profile.isSuperManager ? '全企业管理' : DATA_RANGE_LABELS[profile.dataRange] || profile.dataRange}
+                  </div>
+                </div>
+                <div className="my-1.5 border-t border-[#e8eef5]" />
+                <button
+                  type="button"
+                  onClick={() => void logout().then(() => router.push('/login'))}
+                  className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-[#a43e42] transition hover:bg-[#fff6f5]"
                 >
-                  <span className="truncate">{sub.label}</span>
-                  {active && <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[#245ce5]" />}
-                </Link>
+                  <LogOut className="h-3.5 w-3.5" />
+                  退出登录
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+      </header>
+
+      {/* Body Row: Single Collapsible Left Accordion Sidebar + Fluid Main Canvas */}
+      <div className="flex min-h-[calc(100vh-52px)] flex-1">
+        <aside
+          className={`sticky top-[52px] flex h-[calc(100vh-52px)] shrink-0 flex-col justify-between border-r border-[#dce4ec]/80 bg-white/75 backdrop-blur-xl transition-[width] duration-200 ${
+            sidebarCollapsed ? 'w-[64px]' : 'w-[188px]'
+          }`}
+        >
+          <nav className="flex-1 space-y-0.5 overflow-y-auto px-2 py-2.5">
+            {modules.map((mod) => {
+              const Icon = mod.icon;
+              const isModuleActive = mod.key === activeModule?.key;
+              const isOpen = openModuleKeys.includes(mod.key);
+
+              if (sidebarCollapsed) {
+                return (
+                  <div
+                    key={mod.key}
+                    onMouseEnter={(e) => showFlyout(mod.key, e.currentTarget)}
+                    onMouseLeave={scheduleHideFlyout}
+                    className="flex justify-center"
+                  >
+                    <Link
+                      href={mod.defaultHref}
+                      title={mod.label}
+                      className={`group flex h-11 w-12 flex-col items-center justify-center gap-0.5 rounded-[12px] text-[10px] font-medium transition ${
+                        isModuleActive
+                          ? 'bg-[#e4eeff] text-[#185bb1] shadow-[0_2px_10px_rgba(36,92,229,0.14)] ring-1 ring-[#245ce5]/15'
+                          : 'text-[#4f5368] hover:bg-white hover:text-[#191b2e]'
+                      }`}
+                    >
+                      <Icon className="h-[16px] w-[16px] transition-transform duration-150 group-hover:scale-110" />
+                      <span>{mod.shortLabel}</span>
+                    </Link>
+                  </div>
+                );
+              }
+
+              return (
+                <div key={mod.key} className="space-y-0.5">
+                  <button
+                    type="button"
+                    onClick={() => toggleModuleOpen(mod)}
+                    className={`flex w-full items-center justify-between rounded-[10px] px-2.5 py-2 text-left text-[13px] transition ${
+                      isModuleActive
+                        ? 'bg-[#eef4ff] font-semibold text-[#185bb1]'
+                        : 'font-medium text-[#3b4459] hover:bg-white/80 hover:text-[#191b2e]'
+                    }`}
+                  >
+                    <span className="flex items-center gap-2">
+                      <Icon className={`h-4 w-4 shrink-0 ${isModuleActive ? 'text-[#245ce5]' : 'text-[#647189]'}`} />
+                      <span className="truncate">{mod.label}</span>
+                    </span>
+                    {mod.subItems.length > 1 && (
+                      <ChevronRight
+                        className={`h-3.5 w-3.5 shrink-0 text-[#8b8fa3] transition-transform duration-150 ${
+                          isOpen ? 'rotate-90 text-[#245ce5]' : ''
+                        }`}
+                      />
+                    )}
+                  </button>
+
+                  {isOpen && mod.subItems.length > 1 && (
+                    <div className="ml-3 space-y-0.5 border-l border-[#dce4ec]/80 pl-2 py-0.5">
+                      {mod.subItems.map((sub) => {
+                        const subActive = sub.match(pathname, searchParams);
+                        return (
+                          <Link
+                            key={sub.href}
+                            href={sub.href}
+                            className={`flex items-center justify-between rounded-[8px] px-2.5 py-1.5 text-[12px] transition ${
+                              subActive
+                                ? 'bg-white font-semibold text-[#185bb1] shadow-[0_2px_8px_rgba(36,92,229,0.1)] ring-1 ring-[#245ce5]/10'
+                                : 'text-[#526077] hover:bg-white/75 hover:text-[#191b2e]'
+                            }`}
+                          >
+                            <span className="truncate">{sub.label}</span>
+                            {subActive && <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[#245ce5]" />}
+                          </Link>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
               );
             })}
           </nav>
-        </div>
 
-        <div className="border-t border-[#191b2e]/[0.07] px-2.5 pt-3 text-[11px] text-[#8b8fa3]">
-          <div className="flex items-center gap-1.5 whitespace-nowrap font-medium text-[#216c54]">
-            <span className="mw-live-dot inline-block h-1.5 w-1.5 shrink-0 rounded-full bg-[#216c54]" />
-            企业数据隔离正常
-          </div>
-          <div className="mt-0.5 truncate text-[#647189]">
-            权限：{profile.isSuperManager ? '全企业管理' : DATA_RANGE_LABELS[profile.dataRange] || profile.dataRange}
-          </div>
-        </div>
-      </aside>
+          {/* Bottom SidebarToggle Bar */}
+          <div className="border-t border-[#dce4ec]/70 px-2 py-2.5">
+            <div
+              className={`flex items-center ${
+                sidebarCollapsed ? 'flex-col gap-2' : 'justify-between gap-2 px-1'
+              }`}
+            >
+              {!sidebarCollapsed ? (
+                <div
+                  title={profile.isSuperManager ? '全企业数据访问权限' : DATA_RANGE_LABELS[profile.dataRange]}
+                  className="flex min-w-0 items-center gap-1.5 rounded-lg bg-[#edf8f2]/90 px-2 py-1 text-[11px] font-medium text-[#216c54]"
+                >
+                  <span className="mw-live-dot h-2 w-2 shrink-0 rounded-full bg-[#216c54]" />
+                  <span className="truncate">数据隔离正常</span>
+                </div>
+              ) : (
+                <div
+                  title="企业数据隔离正常"
+                  className="flex h-8 w-8 items-center justify-center rounded-lg bg-[#edf8f2]/90 text-[#216c54]"
+                >
+                  <ShieldCheck className="h-4 w-4" />
+                </div>
+              )}
 
-      {/* Main Content Shell */}
-      <div className="flex min-w-0 flex-1 flex-col gap-3.5">
-        {/* Top Transparent Floating Command Bar */}
-        <header className="flex h-[52px] shrink-0 items-center justify-between px-1">
-          <div className="flex items-center gap-2.5">
-            <div className="relative flex items-center rounded-[12px] border border-white/85 bg-white/75 px-3 py-1 shadow-[0_2px_10px_rgba(25,42,86,0.04)] backdrop-blur-md">
-              <Building2 className="mr-2 h-3.5 w-3.5 shrink-0 text-[#245ce5]" />
-              <select
-                aria-label="切换企业"
-                value={profile.companyId}
-                onChange={(e) => void switchCompany(e.target.value)}
-                className="h-[28px] appearance-none bg-transparent pr-6 text-[13px] font-medium text-[#191b2e] focus:outline-none"
-              >
-                {profile.availableCompanies.map((c) => (
-                  <option key={c.companyId} value={c.companyId}>
-                    {c.companyName} ({c.companyCode})
-                  </option>
-                ))}
-              </select>
-              <ChevronDown className="pointer-events-none absolute right-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#647189]" />
-            </div>
-          </div>
-
-          <div className="flex items-center gap-2.5">
-            {canAckAlerts && (
               <button
                 type="button"
-                onClick={() => setAlertDrawerOpen(true)}
-                className="flex h-[38px] items-center gap-1.5 rounded-[12px] border border-white/85 bg-white/80 px-3 text-[13px] font-medium text-[#293746] shadow-[0_2px_10px_rgba(25,42,86,0.04)] backdrop-blur-md transition hover:-translate-y-0.5 hover:bg-white hover:shadow-[0_6px_14px_rgba(25,42,86,0.07)]"
+                onClick={toggleSidebar}
+                aria-label={sidebarCollapsed ? '展开菜单' : '收起菜单'}
+                title={sidebarCollapsed ? '展开菜单' : '收起菜单'}
+                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-[#dce4ec]/80 bg-white/85 text-[#526077] transition hover:bg-white hover:text-[#185bb1]"
               >
-                <Bell className="h-4 w-4 text-[#9a5b10]" />
-                <span className="whitespace-nowrap">高敏待办</span>
-                {unackedCount > 0 && (
-                  <span className="rounded-full bg-[#a43e42] px-1.5 py-0.2 text-[11px] font-semibold text-white tabular-nums">
-                    {unackedCount}
-                  </span>
-                )}
+                {sidebarCollapsed ? <PanelLeftOpen className="h-4 w-4" /> : <PanelLeftClose className="h-4 w-4" />}
               </button>
-            )}
-
-            <div className="hidden items-center gap-2.5 rounded-[12px] border border-white/85 bg-white/80 px-3 py-1 shadow-[0_2px_10px_rgba(25,42,86,0.04)] backdrop-blur-md sm:flex">
-              <div className="flex h-7 w-7 items-center justify-center rounded-full bg-[#e4eeff] text-[12px] font-semibold text-[#185bb1]">
-                {profile.displayName.slice(0, 1)}
-              </div>
-              <div className="leading-tight">
-                <div className="text-[12px] font-semibold text-[#191b2e]">{profile.displayName}</div>
-                <div className="text-[11px] text-[#8b8fa3]">{profile.phoneMasked}</div>
-              </div>
             </div>
           </div>
-        </header>
+        </aside>
 
-        <main key={pathname} className="mw-page-enter min-w-0 flex-1 pb-4">
+        {/* Right Main Content Area */}
+        <main key={pathname} className="mw-page-enter min-w-0 flex-1 px-4 py-3.5">
           {children}
         </main>
       </div>
+
+      {/* Collapsed Sidebar Hover Flyout Submenu */}
+      {sidebarCollapsed && flyoutModule && flyout && (
+        <div
+          onMouseEnter={cancelHideFlyout}
+          onMouseLeave={scheduleHideFlyout}
+          style={{ left: 64, top: flyout.top }}
+          className="fixed z-40 pl-1.5"
+        >
+          <div className="mw-popover w-44 p-1.5 text-[12px]">
+            <div className="px-2.5 py-1.5 text-[11px] font-semibold text-[#191b2e] border-b border-[#f0f4f9] mb-1">
+              {flyoutModule.label}
+            </div>
+            <div className="space-y-0.5">
+              {flyoutModule.subItems.map((sub) => {
+                const subActive = sub.match(pathname, searchParams);
+                return (
+                  <Link
+                    key={sub.href}
+                    href={sub.href}
+                    onClick={() => setFlyout(null)}
+                    className={`flex items-center justify-between rounded-lg px-2.5 py-1.5 transition ${
+                      subActive
+                        ? 'bg-[#e4eeff] font-semibold text-[#185bb1]'
+                        : 'text-[#4f5368] hover:bg-[#f3f6fa] hover:text-[#191b2e]'
+                    }`}
+                  >
+                    <span>{sub.label}</span>
+                  </Link>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Tab Context Menu */}
+      {contextMenu && contextTab && (
+        <div
+          onClick={(e) => e.stopPropagation()}
+          style={{ left: contextMenu.x, top: contextMenu.y }}
+          className="mw-popover fixed z-50 w-40 p-1.5 text-[12px]"
+        >
+          {!contextTab.system && (
+            <>
+              <button
+                type="button"
+                onClick={() => {
+                  togglePinTab(contextTab.key);
+                  setContextMenu(null);
+                }}
+                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[#4f5368] hover:bg-[#f3f6fa]"
+              >
+                <Pin className="h-3.5 w-3.5 text-[#245ce5]" />
+                {contextTab.pinned ? '取消固定' : '固定页签'}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  closeTab(contextTab.key);
+                  setContextMenu(null);
+                }}
+                className="flex w-full rounded-lg px-2.5 py-1.5 text-left text-[#4f5368] hover:bg-[#f3f6fa]"
+              >
+                关闭当前
+              </button>
+            </>
+          )}
+          <button
+            type="button"
+            onClick={() => {
+              closeOtherTabs(contextTab.key);
+              setContextMenu(null);
+            }}
+            className="flex w-full rounded-lg px-2.5 py-1.5 text-left text-[#4f5368] hover:bg-[#f3f6fa]"
+          >
+            关闭其他页签
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              closeRightTabs(contextTab.key);
+              setContextMenu(null);
+            }}
+            className="flex w-full rounded-lg px-2.5 py-1.5 text-left text-[#4f5368] hover:bg-[#f3f6fa]"
+          >
+            关闭右侧页签
+          </button>
+          <div className="my-1 border-t border-[#e8eef5]" />
+          <button
+            type="button"
+            onClick={() => {
+              closeAllTabs();
+              setContextMenu(null);
+            }}
+            className="flex w-full rounded-lg px-2.5 py-1.5 text-left text-[#a43e42] hover:bg-[#fff6f5]"
+          >
+            关闭全部页签
+          </button>
+        </div>
+      )}
+
+      {/* Online Collection QR Modal */}
+      {qrModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#191b2e]/35 p-4">
+          <div className="w-full max-w-sm rounded-[20px] border border-[#dce4ec] bg-white p-6 text-center shadow-2xl">
+            <div className="flex items-center justify-between border-b border-[#f0f4f9] pb-3">
+              <div className="text-left">
+                <h3 className="text-[15px] font-semibold text-[#191b2e]">门店在线收款码</h3>
+                <p className="text-[11px] text-[#647189]">{activeCompany?.companyName || '当前企业'}</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setQrModalOpen(false)}
+                className="rounded-lg p-1 text-[#8b8fa3] hover:bg-[#f3f6fa]"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="my-5 flex flex-col items-center">
+              <div className="mw-well flex h-44 w-44 items-center justify-center rounded-[16px] p-4">
+                <svg viewBox="0 0 120 120" className="h-36 w-36 text-[#191b2e]" aria-label="收款码示意">
+                  <rect x="8" y="8" width="32" height="32" rx="4" fill="none" stroke="currentColor" strokeWidth="6" />
+                  <rect x="17" y="17" width="14" height="14" rx="2" fill="currentColor" />
+                  <rect x="80" y="8" width="32" height="32" rx="4" fill="none" stroke="currentColor" strokeWidth="6" />
+                  <rect x="89" y="17" width="14" height="14" rx="2" fill="currentColor" />
+                  <rect x="8" y="80" width="32" height="32" rx="4" fill="none" stroke="currentColor" strokeWidth="6" />
+                  <rect x="17" y="89" width="14" height="14" rx="2" fill="currentColor" />
+                  <path
+                    d="M52 12h8v14h-8zM64 18h8v8h-8zM50 40h18v8H50zM12 52h16v8H12zM36 52h10v16H36zM56 54h12v12H56zM78 50h14v8H78zM98 52h14v14H98zM52 74h10v18H52zM72 72h16v10H72zM94 74h16v12H94zM72 92h10v20H72zM88 94h22v16H88z"
+                    fill="#245ce5"
+                  />
+                </svg>
+              </div>
+              <p className="mt-3 text-[12px] text-[#526077]">租客扫码支付后流水将自动进入“日常账目 → 待平账”核销队列</p>
+            </div>
+            <div className="flex gap-2">
+              <button type="button" onClick={() => setQrModalOpen(false)} className="mw-btn-secondary flex-1 py-2 text-[12px]">
+                关闭
+              </button>
+              <Link
+                href="/finance?tab=bills"
+                onClick={() => setQrModalOpen(false)}
+                className="mw-btn-primary flex-1 py-2 text-[12px] font-medium"
+              >
+                去核销流水
+              </Link>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Audit Alert Slide-Over Drawer */}
       {alertDrawerOpen && (

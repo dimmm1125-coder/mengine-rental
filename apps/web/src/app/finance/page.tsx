@@ -641,21 +641,61 @@ function FinanceContent() {
 
   return (
     <AppShell>
-      <div className="space-y-4">
-        {/* Open Editorial Header */}
-        <div className="mw-page-header">
-          <div>
-            <h1 className="text-[22px] font-semibold tracking-tight text-[#191b2e]">财务中心</h1>
-            <p className="mt-1 text-[13px] text-[#647189]">
-              统一管理应收付账单、资金流水审核、代付清算与电子发票
-            </p>
+      <div className="space-y-3">
+        <h1 className="sr-only">财务中心</h1>
+
+        {/* QFT VToolbar: Left Sub-Tabs | Right Summary/Item Switch + Batch + Create CTA */}
+        <div className="mw-qft-toolbar mw-page-header">
+          <div className="flex flex-wrap gap-1 rounded-[10px] border border-[#dce4ec] bg-[#f2f5fb] p-0.5 text-[12px] font-medium">
+            {[
+              { id: 'bills', label: '日常账目' },
+              { id: 'flows', label: '实收付流水' },
+              { id: 'arrears', label: '欠款统计' },
+              { id: 'plan', label: '收支计划' },
+              { id: 'payouts', label: '代付管理' },
+              { id: 'wallets', label: '开票与钱包' },
+            ].map((t) => (
+              <button
+                key={t.id}
+                type="button"
+                onClick={() => switchTab(t.id as typeof tab)}
+                className={`rounded-[8px] px-3 py-1.5 whitespace-nowrap transition ${
+                  tab === t.id ? 'bg-white text-[#245ce5] shadow-xs font-semibold' : 'text-[#526077] hover:text-[#191b2e]'
+                }`}
+              >
+                {t.label}
+              </button>
+            ))}
           </div>
-          <div className="flex flex-wrap gap-2">
+
+          <div className="flex flex-wrap items-center gap-2">
+            {tab === 'bills' && (
+              <div className="flex rounded-[8px] border border-[#dce4ec] bg-[#f2f5fb] p-0.5 text-[11.5px] font-medium">
+                <button
+                  type="button"
+                  onClick={() => setBillViewMode('summary')}
+                  className={`rounded-[6px] px-2.5 py-1 whitespace-nowrap ${
+                    billViewMode === 'summary' ? 'bg-white text-[#245ce5] font-semibold shadow-xs' : 'text-[#526077]'
+                  }`}
+                >
+                  汇总
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setBillViewMode('items')}
+                  className={`rounded-[6px] px-2.5 py-1 whitespace-nowrap ${
+                    billViewMode === 'items' ? 'bg-white text-[#245ce5] font-semibold shadow-xs' : 'text-[#526077]'
+                  }`}
+                >
+                  明细
+                </button>
+              </div>
+            )}
             {tab === 'bills' && selectedBillIds.length > 0 && (
               <button
                 type="button"
                 onClick={() => void handleBatchRemind()}
-                className="mw-btn-secondary inline-flex h-[36px] items-center gap-1.5 px-3 text-[12px] font-medium"
+                className="mw-btn-secondary inline-flex h-[34px] items-center gap-1 px-2.5 text-[12px] font-medium"
               >
                 <Send className="h-3.5 w-3.5 text-[#245ce5]" />
                 批量催收 ({selectedBillIds.length})
@@ -665,7 +705,7 @@ function FinanceContent() {
               <button
                 type="button"
                 onClick={() => void handleBatchSettle()}
-                className="mw-btn-secondary inline-flex h-[36px] items-center gap-1.5 border-[#245ce5]/40 bg-[#e4eeff] px-3 text-[12px] font-semibold text-[#185bb1]"
+                className="mw-btn-secondary inline-flex h-[34px] items-center gap-1 border-[#245ce5]/40 bg-[#e4eeff] px-2.5 text-[12px] font-semibold text-[#185bb1]"
               >
                 <Layers className="h-3.5 w-3.5" />
                 批量生成流水 ({selectedBillIds.length})
@@ -675,19 +715,19 @@ function FinanceContent() {
               <button
                 type="button"
                 onClick={() => setCreateBillOpen(true)}
-                className="mw-btn-primary inline-flex h-[36px] items-center gap-1.5 px-3.5 text-[13px] font-medium"
+                className="mw-btn-primary inline-flex h-[34px] items-center gap-1.5 px-3 text-[12px] font-medium"
               >
-                <FilePlus2 className="h-4 w-4" />
-                手工记账
+                <FilePlus2 className="h-3.5 w-3.5" />
+                记账
               </button>
             )}
             {tab === 'payouts' && hasPermission(AUTH_CODES.FINANCE_PAYOUT_MANAGE) && (
               <button
                 type="button"
                 onClick={() => setPayoutOpen(true)}
-                className="mw-btn-primary inline-flex h-[36px] items-center gap-1.5 px-3.5 text-[13px] font-medium"
+                className="mw-btn-primary inline-flex h-[34px] items-center gap-1.5 px-3 text-[12px] font-medium"
               >
-                <Plus className="h-4 w-4" />
+                <Plus className="h-3.5 w-3.5" />
                 发起代付出款单
               </button>
             )}
@@ -695,7 +735,7 @@ function FinanceContent() {
               <button
                 type="button"
                 onClick={() => setWalletOpen(true)}
-                className="mw-btn-secondary inline-flex h-[36px] items-center gap-1.5 px-3 text-[12px] font-medium"
+                className="mw-btn-secondary inline-flex h-[34px] items-center gap-1.5 px-3 text-[12px] font-medium"
               >
                 <Plus className="h-3.5 w-3.5" />
                 新增支付钱包
@@ -705,100 +745,55 @@ function FinanceContent() {
               <button
                 type="button"
                 onClick={() => setInvoiceOpen(true)}
-                className="mw-btn-primary inline-flex h-[36px] items-center gap-1.5 px-3.5 text-[13px] font-medium"
+                className="mw-btn-primary inline-flex h-[34px] items-center gap-1.5 px-3 text-[12px] font-medium"
               >
-                <Plus className="h-4 w-4" />
+                <Plus className="h-3.5 w-3.5" />
                 申请开票
               </button>
             )}
           </div>
         </div>
 
-        {/* Sub-Tabs + Bill Status Bar */}
-        <div className="mw-glass-toolbar space-y-3 p-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex flex-wrap gap-1 rounded-[10px] border border-[#dce4ec] bg-[#f3f6fa] p-0.5 text-[12px] font-medium">
+        {/* QFT 9-State Bill Radio Strip + Search */}
+        {tab === 'bills' && (
+          <div className="mw-qft-statusbar">
+            <div className="flex flex-wrap items-center gap-1.5 text-[11.5px]">
               {[
-                { id: 'bills', label: '日常账目' },
-                { id: 'flows', label: '实收付流水' },
-                { id: 'arrears', label: '欠款统计' },
-                { id: 'plan', label: '收支计划' },
-                { id: 'payouts', label: '代付管理' },
-                { id: 'wallets', label: '开票与钱包' },
-              ].map((t) => (
+                { key: 'UNSETTLED', label: '待平账' },
+                { key: 'ALL', label: '全部' },
+                { key: 'RECEIVABLE', label: '应收' },
+                { key: 'PAYABLE', label: '应付' },
+                { key: 'PENDING_RECV', label: '待收' },
+                { key: 'PENDING_PAY', label: '待付' },
+                { key: 'OVERDUE', label: '逾期' },
+                { key: 'PAID_RECV', label: '已收' },
+                { key: 'PAID_PAY', label: '已付' },
+              ].map((s) => (
                 <button
-                  key={t.id}
+                  key={s.key}
                   type="button"
-                  onClick={() => switchTab(t.id as typeof tab)}
-                  className={`rounded-[8px] px-3 py-1.5 whitespace-nowrap ${
-                    tab === t.id ? 'bg-white text-[#245ce5] shadow-xs font-semibold' : 'text-[#526077]'
+                  onClick={() => setQuickFilter(s.key as BillQuickFilter)}
+                  className={`whitespace-nowrap rounded-full border px-2.5 py-1 transition ${
+                    quickFilter === s.key
+                      ? 'border-[#245ce5]/45 bg-[#e4eeff] font-semibold text-[#185bb1]'
+                      : 'border-white/90 bg-white/85 text-[#526077] hover:border-[#c7d3e3] hover:bg-white'
                   }`}
                 >
-                  {t.label}
+                  {s.label}
                 </button>
               ))}
             </div>
-
-            {tab === 'bills' && (
-              <div className="flex rounded-[8px] border border-[#dce4ec] bg-[#f3f6fa] p-0.5 text-[11px] font-medium">
-                <button
-                  type="button"
-                  onClick={() => setBillViewMode('summary')}
-                  className={`rounded-[6px] px-2.5 py-1 ${billViewMode === 'summary' ? 'bg-white text-[#245ce5] font-semibold shadow-xs' : 'text-[#526077]'}`}
-                >
-                  汇总模式 (账单)
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setBillViewMode('items')}
-                  className={`rounded-[6px] px-2.5 py-1 ${billViewMode === 'items' ? 'bg-white text-[#245ce5] font-semibold shadow-xs' : 'text-[#526077]'}`}
-                >
-                  明细模式 (科目子项)
-                </button>
-              </div>
-            )}
-          </div>
-
-          {tab === 'bills' && (
-            <div className="flex flex-wrap items-center justify-between gap-2 text-[12px]">
-              <div className="flex flex-wrap items-center gap-1.5">
-                {[
-                  { key: 'ALL', label: '全部' },
-                  { key: 'UNSETTLED', label: '待平账' },
-                  { key: 'RECEIVABLE', label: '应收' },
-                  { key: 'PAYABLE', label: '应付' },
-                  { key: 'PENDING_RECV', label: '待收' },
-                  { key: 'PENDING_PAY', label: '待付' },
-                  { key: 'OVERDUE', label: '逾期' },
-                  { key: 'PAID_RECV', label: '已收' },
-                  { key: 'PAID_PAY', label: '已付' },
-                ].map((s) => (
-                  <button
-                    key={s.key}
-                    type="button"
-                    onClick={() => setQuickFilter(s.key as BillQuickFilter)}
-                    className={`whitespace-nowrap rounded-full border px-3 py-1 transition ${
-                      quickFilter === s.key
-                        ? 'border-[#245ce5]/40 bg-[#e4eeff] font-semibold text-[#185bb1]'
-                        : 'border-[#dce4ec] bg-white text-[#526077] hover:bg-[#f3f6fa]'
-                    }`}
-                  >
-                    {s.label}
-                  </button>
-                ))}
-              </div>
-              <div className="relative flex items-center">
-                <Search className="pointer-events-none absolute left-2.5 h-3.5 w-3.5 text-[#8b8fa3]" />
-                <input
-                  value={keyword}
-                  onChange={(e) => setKeyword(e.target.value)}
-                  placeholder="搜账单号 / 房源 / 交易对象"
-                  className="h-[32px] w-52 rounded-[8px] border border-[#dce4ec] bg-white pl-8 pr-2.5 text-[12px]"
-                />
-              </div>
+            <div className="relative flex items-center">
+              <Search className="pointer-events-none absolute left-2.5 h-3.5 w-3.5 text-[#8b8fa3]" />
+              <input
+                value={keyword}
+                onChange={(e) => setKeyword(e.target.value)}
+                placeholder="搜账单号 / 房源 / 交易对象"
+                className="h-[30px] w-48 rounded-[8px] border border-[#dce4ec] bg-white/95 pl-8 pr-2.5 text-[12px] focus:border-[#245ce5] focus:outline-none"
+              />
             </div>
-          )}
-        </div>
+          </div>
+        )}
 
         {errorMsg && (
           <div className="rounded-[10px] border border-[#f3c9cb] bg-[#fff6f5] px-4 py-2 text-[12px] text-[#a43e42]">
@@ -952,6 +947,28 @@ function FinanceContent() {
                 })}
               </tbody>
             </table>
+            {bills.length > 0 && (
+              <div className="mw-qft-footer rounded-t-none border-x-0 border-b-0">
+                <div className="tabular-nums">
+                  当前页 <strong className="font-semibold text-[#191b2e]">{bills.length}</strong> 笔账单
+                </div>
+                <div className="flex flex-wrap items-center gap-4 font-mono tabular-nums">
+                  <span>
+                    应收付合计：
+                    <strong className="font-semibold text-[#191b2e]">
+                      ¥{bills.reduce((acc, b) => acc + Number(b.receivableAmount || 0), 0).toFixed(2)}
+                    </strong>
+                  </span>
+                  <span className="text-[#216c54]">
+                    已实收付：¥{bills.reduce((acc, b) => acc + Number(b.realAmount || 0), 0).toFixed(2)}
+                  </span>
+                  <span className="text-[#a43e42]">
+                    剩余未结：
+                    <strong>¥{bills.reduce((acc, b) => acc + Number(b.debtAmount || 0), 0).toFixed(2)}</strong>
+                  </span>
+                </div>
+              </div>
+            )}
           </div>
         )}
 
@@ -1246,6 +1263,19 @@ function FinanceContent() {
                 ))}
               </tbody>
             </table>
+            {flows && flows.length > 0 && (
+              <div className="mw-qft-footer rounded-t-none border-x-0 border-b-0">
+                <div className="tabular-nums">
+                  共 <strong className="font-semibold text-[#191b2e]">{flows.length}</strong> 笔实收付流水
+                </div>
+                <div className="font-mono tabular-nums">
+                  流水总额合计：
+                  <strong className="font-semibold text-[#191b2e]">
+                    ¥{flows.reduce((acc, f) => acc + Number(f.tradeAmount || 0), 0).toFixed(2)}
+                  </strong>
+                </div>
+              </div>
+            )}
           </div>
         )}
 

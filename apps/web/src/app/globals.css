@@ -88,6 +88,104 @@ body {
   padding: 2px 4px;
 }
 
+/* QFT Workspace Shell Header, Multi-Tab Bar, Toolbar, Status Bar & Summary Footer */
+.mw-glass-header {
+  background: rgba(255, 255, 255, 0.82);
+  backdrop-filter: blur(18px) saturate(1.5);
+  -webkit-backdrop-filter: blur(18px) saturate(1.5);
+  border-bottom: 1px solid rgba(220, 228, 236, 0.85);
+  box-shadow: 0 2px 12px rgba(25, 42, 86, 0.04);
+}
+
+.mw-tab-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 10px;
+  border-radius: 10px;
+  border: 1px solid transparent;
+  font-size: 12px;
+  font-weight: 500;
+  color: #526077;
+  white-space: nowrap;
+  cursor: pointer;
+  user-select: none;
+  transition: background-color 150ms ease, color 150ms ease, border-color 150ms ease, box-shadow 150ms ease;
+}
+.mw-tab-item:hover {
+  background: rgba(255, 255, 255, 0.68);
+  color: #191b2e;
+}
+.mw-tab-item-active {
+  background: #ffffff;
+  color: #185bb1;
+  font-weight: 600;
+  border-color: rgba(36, 92, 229, 0.14);
+  box-shadow: 0 2px 8px rgba(36, 92, 229, 0.1);
+}
+.mw-tab-item-active:hover {
+  background: #ffffff;
+  color: #185bb1;
+}
+
+.mw-qft-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-height: 48px;
+  padding: 8px 12px;
+  background: rgba(255, 255, 255, 0.82);
+  backdrop-filter: blur(18px) saturate(1.4);
+  -webkit-backdrop-filter: blur(18px) saturate(1.4);
+  border: 1px solid rgba(255, 255, 255, 0.92);
+  border-radius: 14px;
+  box-shadow: 0 1px 0 rgba(255, 255, 255, 0.95) inset, 0 4px 16px rgba(28, 46, 92, 0.045);
+}
+
+.mw-qft-statusbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 12px;
+  background: rgba(255, 255, 255, 0.68);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  border: 1px solid rgba(220, 228, 236, 0.72);
+  border-radius: 12px;
+}
+
+.mw-qft-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 16px;
+  background: rgba(248, 251, 255, 0.92);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  border: 1px solid rgba(220, 228, 236, 0.85);
+  border-radius: 14px;
+  font-size: 12px;
+  color: #526077;
+  box-shadow: 0 2px 10px rgba(25, 42, 86, 0.03);
+}
+
+.mw-popover {
+  background: rgba(255, 255, 255, 0.97);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  border: 1px solid rgba(220, 228, 236, 0.95);
+  border-radius: 12px;
+  box-shadow: 0 12px 32px rgba(25, 27, 46, 0.14), 0 2px 8px rgba(25, 27, 46, 0.05);
+  animation: mwToastIn 160ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
+}
+
 /* Layer 2: Elevated Content Cards */
 .mw-card {
   background: rgba(255, 255, 255, 0.96);
@@ -339,6 +437,7 @@ div.fixed.inset-0.items-center.justify-center > form {
   .mw-stagger > *,
   .mw-bar-fill,
   .mw-toast-enter,
+  .mw-popover,
   .mw-live-dot,
   .mw-skeleton,
   div.fixed.inset-0.justify-end,

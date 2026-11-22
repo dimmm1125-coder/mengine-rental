@@ -1,0 +1,429 @@
+'use client';
+
+import React, { Suspense, createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import { usePathname, useRouter, useSearchParams } from 'next/navigation';
+import { useAuth } from './auth-provider';
+
+export interface WorkspaceTab {
+  key: string;
+  title: string;
+  href: string;
+  pinned?: boolean;
+  system?: boolean;
+}
+
+const HOME_TAB: WorkspaceTab = {
+  key: '/dashboard',
+  title: '首页',
+  href: '/dashboard',
+  system: true,
+  pinned: true,
+};
+
+const SIDEBAR_STORAGE_KEY = 'mw_qft_sidebar_collapsed';
+
+export function resolveTabForRoute(pathname: string, sp: URLSearchParams): WorkspaceTab | null {
+  if (!pathname || pathname === '/' || pathname.startsWith('/login')) {
+    return null;
+  }
+  if (pathname === '/dashboard') {
+    return HOME_TAB;
+  }
+  if (pathname.startsWith('/property')) {
+    const mode = sp.get('mode');
+    if (mode === 'JOINT') return { key: '/property?mode=JOINT', title: '合租管理', href: '/property?mode=JOINT' };
+    if (mode === 'WHOLE') return { key: '/property?mode=WHOLE', title: '整租管理', href: '/property?mode=WHOLE' };
+    if (mode === 'CENTRALIZED') {
+      return { key: '/property?mode=CENTRALIZED', title: '集中式公寓', href: '/property?mode=CENTRALIZED' };
+    }
+    return { key: '/property', title: '全部房态', href: '/property' };
+  }
+  if (pathname.startsWith('/crm')) {
+    const tab = sp.get('tab');
+    if (tab === 'customers') return { key: '/crm?tab=customers', title: '储备客源', href: '/crm?tab=customers' };
+    return { key: '/crm?tab=housings', title: '储备房源', href: '/crm?tab=housings' };
+  }
+  if (pathname.startsWith('/work-orders')) {
+    return { key: '/work-orders', title: '维修保洁', href: '/work-orders' };
+  }
+  if (pathname.startsWith('/iot')) {
+    return { key: '/iot', title: '智能硬件', href: '/iot' };
+  }
+  if (pathname.startsWith('/finance')) {
+    const tab = sp.get('tab');
+    const map: Record<string, string> = {
+      bills: '日常账目',
+      flows: '实收付流水',
+      arrears: '欠款统计',
+      plan: '收支计划',
+      payouts: '代付管理',
+      wallets: '开票与钱包',
+    };
+    const resolved = tab && map[tab] ? tab : 'bills';
+    return {
+      key: `/finance?tab=${resolved}`,
+      title: map[resolved] || '日常账目',
+      href: `/finance?tab=${resolved}`,
+    };
+  }
+  if (pathname.startsWith('/approvals')) {
+    const tab = sp.get('tab');
+    const map: Record<string, string> = {
+      business: '业务审批',
+      reserve: '储备审批',
+      todos: '我的待办',
+    };
+    const resolved = tab && map[tab] ? tab : 'business';
+    return {
+      key: `/approvals?tab=${resolved}`,
+      title: map[resolved] || '业务审批',
+      href: `/approvals?tab=${resolved}`,
+    };
+  }
+  if (pathname.startsWith('/contracts')) {
+    const tab = sp.get('tab');
+    const map: Record<string, string> = {
+      tenant: '租客合同',
+      landlord: '房东合同',
+      enterprise: '企业包租',
+      templates: '合同模板',
+    };
+    const resolved = tab && map[tab] ? tab : 'tenant';
+    return {
+      key: `/contracts?tab=${resolved}`,
+      title: map[resolved] || '租客合同',
+      href: `/contracts?tab=${resolved}`,
+    };
+  }
+  if (pathname.startsWith('/hr')) {
+    const tab = sp.get('tab');
+    if (tab === 'payroll') return { key: '/hr?tab=payroll', title: '薪资管理', href: '/hr?tab=payroll' };
+    return { key: '/hr?tab=staff', title: '人事管理', href: '/hr?tab=staff' };
+  }
+  if (pathname.startsWith('/wechat')) {
+    const tab = sp.get('tab');
+    const map: Record<string, string> = {
+      repair: '微信报修',
+      complain: '微信投诉',
+      viewing: '预约看房',
+      checkout: '退房转租',
+    };
+    const resolved = tab && map[tab] ? tab : 'repair';
+    return {
+      key: `/wechat?tab=${resolved}`,
+      title: map[resolved] || '微信报修',
+      href: `/wechat?tab=${resolved}`,
+    };
+  }
+  if (pathname.startsWith('/reports')) {
+    const tab = sp.get('tab');
+    const map: Record<string, string> = {
+      operation: '运营统计',
+      performance: '业绩报表',
+      finance: '财务报表',
+      checkout: '退房报表',
+    };
+    const resolved = tab && map[tab] ? tab : 'operation';
+    return {
+      key: `/reports?tab=${resolved}`,
+      title: map[resolved] || '运营统计',
+      href: `/reports?tab=${resolved}`,
+    };
+  }
+  if (pathname.startsWith('/settings')) {
+    const rawTab = sp.get('tab');
+    const tab = rawTab === 'org' ? 'stores' : rawTab;
+    const map: Record<string, string> = {
+      stores: '店面设置',
+      rbac: '员工授权',
+      dict: '字典设置',
+      contract: '合同设置',
+      sms: '短信设置',
+      payment: '支付设置',
+      rules: '业态默认规则',
+      blacklist: '租客黑名单',
+      recycle: '房源回收站',
+      quotas: '账号配额',
+    };
+    const resolved = tab && map[tab] ? tab : 'stores';
+    return {
+      key: `/settings?tab=${resolved}`,
+      title: map[resolved] || '店面设置',
+      href: `/settings?tab=${resolved}`,
+    };
+  }
+  return { key: pathname, title: '工作区', href: pathname };
+}
+
+function normalizeTabOrder(list: WorkspaceTab[]): WorkspaceTab[] {
+  const dedup = new Map<string, WorkspaceTab>();
+  dedup.set(HOME_TAB.key, HOME_TAB);
+  for (const t of list) {
+    if (!t.key || t.key === HOME_TAB.key) continue;
+    dedup.set(t.key, { ...t, system: false });
+  }
+  const all = Array.from(dedup.values());
+  const home = all.filter((t) => t.system);
+  const pinned = all.filter((t) => !t.system && t.pinned);
+  const normal = all.filter((t) => !t.system && !t.pinned);
+  return [...home, ...pinned, ...normal];
+}
+
+interface WorkspaceTabsContextValue {
+  tabs: WorkspaceTab[];
+  activeKey: string;
+  sidebarCollapsed: boolean;
+  toggleSidebar: () => void;
+  setSidebarCollapsed: (collapsed: boolean) => void;
+  openTab: (href: string, title?: string) => void;
+  closeTab: (key: string) => void;
+  togglePinTab: (key: string) => void;
+  closeOtherTabs: (key: string) => void;
+  closeRightTabs: (key: string) => void;
+  closeAllTabs: () => void;
+}
+
+const WorkspaceTabsContext = createContext<WorkspaceTabsContextValue | null>(null);
+
+function WorkspaceRouteTracker({ onRouteVisit }: { onRouteVisit: (tab: WorkspaceTab) => void }) {
+  const pathname = usePathname();
+  const searchParams = useSearchParams();
+
+  useEffect(() => {
+    const resolved = resolveTabForRoute(pathname, searchParams);
+    if (resolved) {
+      onRouteVisit(resolved);
+    }
+  }, [pathname, searchParams, onRouteVisit]);
+
+  return null;
+}
+
+export function WorkspaceTabsProvider({ children }: { children: React.ReactNode }) {
+  const { profile } = useAuth();
+  const router = useRouter();
+  const [tabs, setTabs] = useState<WorkspaceTab[]>([HOME_TAB]);
+  const [activeKey, setActiveKey] = useState<string>(HOME_TAB.key);
+  const [sidebarCollapsed, setSidebarCollapsedState] = useState<boolean>(false);
+
+  const storageKey = `mw_qft_tabs_${profile?.companyId || 'default'}`;
+
+  useEffect(() => {
+    try {
+      const savedCollapsed = window.localStorage.getItem(SIDEBAR_STORAGE_KEY);
+      if (savedCollapsed === '1') {
+        setSidebarCollapsedState(true);
+      }
+    } catch {
+      // ignore storage failure
+    }
+  }, []);
+
+  useEffect(() => {
+    try {
+      const raw = window.sessionStorage.getItem(storageKey);
+      if (raw) {
+        const parsed = JSON.parse(raw) as WorkspaceTab[];
+        if (Array.isArray(parsed)) {
+          setTabs(normalizeTabOrder(parsed));
+          return;
+        }
+      }
+    } catch {
+      // ignore malformed cache
+    }
+    setTabs([HOME_TAB]);
+  }, [storageKey]);
+
+  const persistTabs = useCallback(
+    (next: WorkspaceTab[]) => {
+      try {
+        window.sessionStorage.setItem(storageKey, JSON.stringify(next));
+      } catch {
+        // ignore storage quota errors
+      }
+    },
+    [storageKey],
+  );
+
+  const registerVisit = useCallback(
+    (resolved: WorkspaceTab) => {
+      setActiveKey(resolved.key);
+      setTabs((prev) => {
+        const existing = prev.find((t) => t.key === resolved.key);
+        if (existing) {
+          if (existing.href === resolved.href && existing.title === resolved.title) {
+            return prev;
+          }
+          const updated = normalizeTabOrder(
+            prev.map((t) => (t.key === resolved.key ? { ...t, href: resolved.href, title: resolved.title } : t)),
+          );
+          persistTabs(updated);
+          return updated;
+        }
+        const added = normalizeTabOrder([...prev, resolved]);
+        persistTabs(added);
+        return added;
+      });
+    },
+    [persistTabs],
+  );
+
+  const setSidebarCollapsed = useCallback((collapsed: boolean) => {
+    setSidebarCollapsedState(collapsed);
+    try {
+      window.localStorage.setItem(SIDEBAR_STORAGE_KEY, collapsed ? '1' : '0');
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
+
+  const toggleSidebar = useCallback(() => {
+    setSidebarCollapsedState((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem(SIDEBAR_STORAGE_KEY, next ? '1' : '0');
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  }, []);
+
+  const openTab = useCallback(
+    (href: string, title?: string) => {
+      if (title) {
+        setTabs((prev) => {
+          const exists = prev.find((t) => t.href === href);
+          if (exists) return prev;
+          const next = normalizeTabOrder([...prev, { key: href, title, href }]);
+          persistTabs(next);
+          return next;
+        });
+      }
+      router.push(href);
+    },
+    [persistTabs, router],
+  );
+
+  const closeTab = useCallback(
+    (key: string) => {
+      if (key === HOME_TAB.key) return;
+      const idx = tabs.findIndex((t) => t.key === key);
+      if (idx === -1) return;
+      const next = normalizeTabOrder(tabs.filter((t) => t.key !== key));
+      persistTabs(next);
+      setTabs(next);
+      if (activeKey === key) {
+        const neighbor = next[Math.min(idx, next.length - 1)] || HOME_TAB;
+        router.push(neighbor.href);
+      }
+    },
+    [activeKey, persistTabs, router, tabs],
+  );
+
+  const togglePinTab = useCallback(
+    (key: string) => {
+      if (key === HOME_TAB.key) return;
+      setTabs((prev) => {
+        const next = normalizeTabOrder(
+          prev.map((t) => (t.key === key ? { ...t, pinned: !t.pinned } : t)),
+        );
+        persistTabs(next);
+        return next;
+      });
+    },
+    [persistTabs],
+  );
+
+  const closeOtherTabs = useCallback(
+    (key: string) => {
+      const next = normalizeTabOrder(
+        tabs.filter((t) => t.system || t.pinned || t.key === key),
+      );
+      persistTabs(next);
+      setTabs(next);
+      const target = next.find((t) => t.key === key);
+      if (activeKey !== key && target) {
+        router.push(target.href);
+      }
+    },
+    [activeKey, persistTabs, router, tabs],
+  );
+
+  const closeRightTabs = useCallback(
+    (key: string) => {
+      const idx = tabs.findIndex((t) => t.key === key);
+      if (idx === -1) return;
+      const removedKeys = new Set<string>();
+      const next = normalizeTabOrder(
+        tabs.filter((t, i) => {
+          if (i <= idx || t.system || t.pinned) return true;
+          removedKeys.add(t.key);
+          return false;
+        }),
+      );
+      persistTabs(next);
+      setTabs(next);
+      if (removedKeys.has(activeKey)) {
+        router.push(tabs[idx]?.href || HOME_TAB.href);
+      }
+    },
+    [activeKey, persistTabs, router, tabs],
+  );
+
+  const closeAllTabs = useCallback(() => {
+    const next = normalizeTabOrder(tabs.filter((t) => t.system));
+    persistTabs(next);
+    setTabs(next);
+    if (activeKey !== HOME_TAB.key) {
+      router.push(HOME_TAB.href);
+    }
+  }, [activeKey, persistTabs, router, tabs]);
+
+  const value = useMemo<WorkspaceTabsContextValue>(
+    () => ({
+      tabs,
+      activeKey,
+      sidebarCollapsed,
+      toggleSidebar,
+      setSidebarCollapsed,
+      openTab,
+      closeTab,
+      togglePinTab,
+      closeOtherTabs,
+      closeRightTabs,
+      closeAllTabs,
+    }),
+    [
+      tabs,
+      activeKey,
+      sidebarCollapsed,
+      toggleSidebar,
+      setSidebarCollapsed,
+      openTab,
+      closeTab,
+      togglePinTab,
+      closeOtherTabs,
+      closeRightTabs,
+      closeAllTabs,
+    ],
+  );
+
+  return (
+    <WorkspaceTabsContext.Provider value={value}>
+      <Suspense fallback={null}>
+        <WorkspaceRouteTracker onRouteVisit={registerVisit} />
+      </Suspense>
+      {children}
+    </WorkspaceTabsContext.Provider>
+  );
+}
+
+export function useWorkspaceTabs() {
+  const ctx = useContext(WorkspaceTabsContext);
+  if (!ctx) {
+    throw new Error('useWorkspaceTabs must be used inside WorkspaceTabsProvider');
+  }
+  return ctx;
+}

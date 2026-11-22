@@ -229,35 +229,15 @@ function CrmContent() {
 
   return (
     <AppShell>
-      <div className="space-y-4">
-        <div className="mw-page-header">
-          <div>
-            <h1 className="text-[22px] font-semibold tracking-tight text-[#191b2e]">储备房源与客源</h1>
-            <p className="mt-1 text-[13px] text-[#647189]">
-              统一跟进拿房线索、储备审批转正与意向租客配房
-            </p>
-          </div>
-          <div>
-            {tab === 'housings' ? (
-              <button type="button" onClick={() => setNewHousingOpen(true)} className="mw-btn-primary inline-flex h-[36px] items-center gap-1.5 px-3.5 text-[13px] font-medium">
-                <Plus className="h-4 w-4" />
-                录入储备房源
-              </button>
-            ) : (
-              <button type="button" onClick={() => setNewCustomerOpen(true)} className="mw-btn-primary inline-flex h-[36px] items-center gap-1.5 px-3.5 text-[13px] font-medium">
-                <Plus className="h-4 w-4" />
-                新增储备客源
-              </button>
-            )}
-          </div>
-        </div>
+      <div className="space-y-3">
+        <h1 className="sr-only">储备房源与客源</h1>
 
-        <div className="mw-glass-toolbar flex flex-wrap items-center justify-between gap-3 p-3">
-          <div className="flex rounded-[10px] border border-[#dce4ec] bg-[#f3f6fa] p-0.5 text-[12px] font-medium">
+        <div className="mw-qft-toolbar mw-page-header">
+          <div className="flex rounded-[10px] border border-[#dce4ec] bg-[#f2f5fb] p-0.5 text-[12px] font-medium">
             <button
               type="button"
               onClick={() => switchTab('housings')}
-              className={`inline-flex items-center gap-1.5 rounded-[8px] px-3.5 py-1.5 ${tab === 'housings' ? 'bg-white font-semibold text-[#245ce5] shadow-xs' : 'text-[#526077]'}`}
+              className={`inline-flex items-center gap-1.5 rounded-[8px] px-3.5 py-1.5 transition ${tab === 'housings' ? 'bg-white font-semibold text-[#245ce5] shadow-xs' : 'text-[#526077]'}`}
             >
               <Building2 className="h-3.5 w-3.5" />
               储备房源 ({housings?.length ?? 0})
@@ -265,13 +245,29 @@ function CrmContent() {
             <button
               type="button"
               onClick={() => switchTab('customers')}
-              className={`inline-flex items-center gap-1.5 rounded-[8px] px-3.5 py-1.5 ${tab === 'customers' ? 'bg-white font-semibold text-[#245ce5] shadow-xs' : 'text-[#526077]'}`}
+              className={`inline-flex items-center gap-1.5 rounded-[8px] px-3.5 py-1.5 transition ${tab === 'customers' ? 'bg-white font-semibold text-[#245ce5] shadow-xs' : 'text-[#526077]'}`}
             >
               <Users className="h-3.5 w-3.5" />
               储备客源 ({customers?.length ?? 0})
             </button>
           </div>
 
+          <div>
+            {tab === 'housings' ? (
+              <button type="button" onClick={() => setNewHousingOpen(true)} className="mw-btn-primary inline-flex h-[34px] items-center gap-1.5 px-3 text-[12px] font-medium">
+                <Plus className="h-3.5 w-3.5" />
+                录入储备房源
+              </button>
+            ) : (
+              <button type="button" onClick={() => setNewCustomerOpen(true)} className="mw-btn-primary inline-flex h-[34px] items-center gap-1.5 px-3 text-[12px] font-medium">
+                <Plus className="h-3.5 w-3.5" />
+                新增储备客源
+              </button>
+            )}
+          </div>
+        </div>
+
+        <div className="mw-qft-statusbar">
           {tab === 'housings' ? (
             <div className="flex gap-1.5 text-[12px]">
               {[

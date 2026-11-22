@@ -154,44 +154,37 @@ function HrContent() {
 
   return (
     <AppShell>
-      <div className="space-y-4">
-        <div className="mw-page-header">
-          <div>
-            <h1 className="text-[22px] font-semibold tracking-tight text-[#191b2e]">人事与薪资</h1>
-            <p className="mt-1 text-[13px] text-[#647189]">
-              管理组织在职花名册、离职交接与薪资审复发放
-            </p>
-          </div>
-          {tab === 'payroll' && (
-            <button type="button" onClick={() => setPayrollModalOpen(true)} className="mw-btn-primary inline-flex h-[36px] items-center gap-1.5 px-3.5 text-[13px] font-medium">
-              <Plus className="h-4 w-4" />
-              生成薪资批次单
-            </button>
-          )}
-        </div>
+      <div className="space-y-3">
+        <h1 className="sr-only">人事与薪资</h1>
 
-        <div className="mw-glass-toolbar flex items-center justify-between p-2.5">
-          <div className="flex rounded-[10px] border border-[#dce4ec] bg-[#f3f6fa] p-0.5 text-[12px] font-medium">
+        <div className="mw-qft-toolbar mw-page-header">
+          <div className="flex rounded-[10px] border border-[#dce4ec] bg-[#f2f5fb] p-0.5 text-[12px] font-medium">
             <button
               type="button"
               onClick={() => switchTab('staff')}
-              className={`inline-flex items-center gap-1.5 rounded-[8px] px-3.5 py-1.5 ${tab === 'staff' ? 'bg-white font-semibold text-[#245ce5] shadow-xs' : 'text-[#526077]'}`}
+              className={`inline-flex items-center gap-1.5 rounded-[8px] px-3.5 py-1.5 transition ${tab === 'staff' ? 'bg-white font-semibold text-[#245ce5] shadow-xs' : 'text-[#526077]'}`}
             >
               <Users className="h-3.5 w-3.5" /> 人事档案管理
             </button>
             <button
               type="button"
               onClick={() => switchTab('payroll')}
-              className={`inline-flex items-center gap-1.5 rounded-[8px] px-3.5 py-1.5 ${tab === 'payroll' ? 'bg-white font-semibold text-[#245ce5] shadow-xs' : 'text-[#526077]'}`}
+              className={`inline-flex items-center gap-1.5 rounded-[8px] px-3.5 py-1.5 transition ${tab === 'payroll' ? 'bg-white font-semibold text-[#245ce5] shadow-xs' : 'text-[#526077]'}`}
             >
               <Wallet className="h-3.5 w-3.5" /> 薪资分段结算
             </button>
           </div>
 
-          <div className="flex gap-3 text-[12px] text-[#4f5368]">
-            <span>在职 <strong>{overview?.statusCounts.ACTIVE ?? 0}</strong></span>
-            <span>试用 <strong>{overview?.statusCounts.PROBATION ?? 0}</strong></span>
-            <span>已离职 <strong>{overview?.statusCounts.RESIGNED ?? 0}</strong></span>
+          <div className="flex flex-wrap items-center gap-3 text-[12px] text-[#4f5368]">
+            <span className="tabular-nums">在职 <strong>{overview?.statusCounts.ACTIVE ?? 0}</strong></span>
+            <span className="tabular-nums">试用 <strong>{overview?.statusCounts.PROBATION ?? 0}</strong></span>
+            <span className="tabular-nums">已离职 <strong>{overview?.statusCounts.RESIGNED ?? 0}</strong></span>
+            {tab === 'payroll' && (
+              <button type="button" onClick={() => setPayrollModalOpen(true)} className="mw-btn-primary inline-flex h-[34px] items-center gap-1.5 px-3 text-[12px] font-medium">
+                <Plus className="h-3.5 w-3.5" />
+                生成薪资批次单
+              </button>
+            )}
           </div>
         </div>
 

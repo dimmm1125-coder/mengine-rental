@@ -652,16 +652,32 @@ function ContractsContent() {
 
   return (
     <AppShell>
-      <div className="space-y-4">
-        {/* Open Editorial Header */}
-        <div className="mw-page-header">
-          <div>
-            <h1 className="text-[22px] font-semibold tracking-tight text-[#191b2e]">合同中心</h1>
-            <p className="mt-1 text-[13px] text-[#647189]">
-              集中管理租客合同、房东托管、企业包租与签约归档
-            </p>
+      <div className="space-y-3">
+        <h1 className="sr-only">合同中心</h1>
+
+        {/* QFT VToolbar */}
+        <div className="mw-qft-toolbar mw-page-header">
+          <div className="flex flex-wrap rounded-[10px] border border-[#dce4ec] bg-[#f2f5fb] p-0.5 text-[12px] font-medium">
+            {[
+              { id: 'tenant', label: '租客合同' },
+              { id: 'landlord', label: '房东合同' },
+              { id: 'enterprise', label: '企业包租' },
+              { id: 'templates', label: '电子合同模板' },
+            ].map((t) => (
+              <button
+                key={t.id}
+                type="button"
+                onClick={() => switchTab(t.id as typeof tab)}
+                className={`rounded-[8px] px-3.5 py-1.5 whitespace-nowrap transition ${
+                  tab === t.id ? 'bg-white text-[#245ce5] shadow-xs font-semibold' : 'text-[#526077] hover:text-[#191b2e]'
+                }`}
+              >
+                {t.label}
+              </button>
+            ))}
           </div>
-          <div className="flex flex-wrap gap-2">
+
+          <div className="flex flex-wrap items-center gap-2">
             {(tab === 'tenant' || tab === 'landlord') && hasPermission(AUTH_CODES.CONTRACT_TREATY_CREATE) && (
               <button
                 type="button"
@@ -669,10 +685,10 @@ function ContractsContent() {
                   setModalError(null);
                   setCreateOpen(true);
                 }}
-                className="mw-btn-primary inline-flex h-[36px] items-center gap-1.5 px-3.5 text-[13px] font-medium"
+                className="mw-btn-primary inline-flex h-[34px] items-center gap-1.5 px-3 text-[12px] font-medium"
               >
-                <Plus className="h-4 w-4" />
-                发起{tab === 'landlord' ? '房东托管' : '租客'}合同
+                <Plus className="h-3.5 w-3.5" />
+                {tab === 'landlord' ? '登记房东' : '登记租客'}
               </button>
             )}
             {tab === 'enterprise' && hasPermission(AUTH_CODES.CONTRACT_ENTERPRISE_MANAGE) && (
@@ -682,10 +698,10 @@ function ContractsContent() {
                   setModalError(null);
                   setEnterpriseCreateOpen(true);
                 }}
-                className="mw-btn-primary inline-flex h-[36px] items-center gap-1.5 px-3.5 text-[13px] font-medium"
+                className="mw-btn-primary inline-flex h-[34px] items-center gap-1.5 px-3 text-[12px] font-medium"
               >
-                <Plus className="h-4 w-4" />
-                录入企业包租合同
+                <Plus className="h-3.5 w-3.5" />
+                包租配租
               </button>
             )}
             {tab === 'templates' && hasPermission(AUTH_CODES.CONTRACT_TREATY_CREATE) && (
@@ -695,39 +711,19 @@ function ContractsContent() {
                   setModalError(null);
                   setTemplateCreateOpen(true);
                 }}
-                className="mw-btn-primary inline-flex h-[36px] items-center gap-1.5 px-3.5 text-[13px] font-medium"
+                className="mw-btn-primary inline-flex h-[34px] items-center gap-1.5 px-3 text-[12px] font-medium"
               >
-                <Plus className="h-4 w-4" />
-                新建合同模板
+                <Plus className="h-3.5 w-3.5" />
+                新建模板
               </button>
             )}
           </div>
         </div>
 
-        {/* Sub-view Switcher & Status Tabs */}
-        <div className="mw-glass-toolbar flex flex-wrap items-center justify-between gap-3 p-3">
-          <div className="flex flex-wrap rounded-[10px] border border-[#dce4ec] bg-[#f3f6fa] p-0.5 text-[12px] font-medium">
-            {[
-              { id: 'tenant', label: '租客收款合同' },
-              { id: 'landlord', label: '房东托管合同' },
-              { id: 'enterprise', label: '企业包租合同' },
-              { id: 'templates', label: '电子合同模板' },
-            ].map((t) => (
-              <button
-                key={t.id}
-                type="button"
-                onClick={() => switchTab(t.id as typeof tab)}
-                className={`rounded-[8px] px-3.5 py-1.5 whitespace-nowrap ${
-                  tab === t.id ? 'bg-white text-[#245ce5] shadow-xs font-semibold' : 'text-[#526077]'
-                }`}
-              >
-                {t.label}
-              </button>
-            ))}
-          </div>
-
-          {(tab === 'tenant' || tab === 'landlord') && (
-            <div className="flex flex-wrap items-center gap-1.5 text-[12px]">
+        {/* QFT Compact Status Count Strip */}
+        {(tab === 'tenant' || tab === 'landlord') && (
+          <div className="mw-qft-statusbar">
+            <div className="flex flex-wrap items-center gap-1.5 text-[11.5px]">
               {[
                 { key: '', label: `全部 (${counts?.allCount ?? 0})` },
                 { key: 'PENDING_BEFORE_AUDIT', label: '待签前审' },
@@ -741,18 +737,18 @@ function ContractsContent() {
                   key={s.key}
                   type="button"
                   onClick={() => setStatusFilter(s.key)}
-                  className={`whitespace-nowrap rounded-full border px-3 py-1 transition ${
+                  className={`whitespace-nowrap rounded-full border px-2.5 py-1 transition ${
                     statusFilter === s.key
-                      ? 'border-[#245ce5]/40 bg-[#e4eeff] font-semibold text-[#185bb1]'
-                      : 'border-[#dce4ec] bg-white text-[#526077] hover:bg-[#f3f6fa]'
+                      ? 'border-[#245ce5]/45 bg-[#e4eeff] font-semibold text-[#185bb1]'
+                      : 'border-white/90 bg-white/85 text-[#526077] hover:border-[#c7d3e3] hover:bg-white'
                   }`}
                 >
                   {s.label}
                 </button>
               ))}
             </div>
-          )}
-        </div>
+          </div>
+        )}
 
         {statusNotice && (
           <div className="mw-toast-enter flex items-center justify-between rounded-[12px] border border-[#bfe5d2] bg-[#edf8f2] px-4 py-2.5 text-[12px] text-[#216c54]">
@@ -910,6 +906,27 @@ function ContractsContent() {
                 })}
               </tbody>
             </table>
+            {contracts && contracts.length > 0 && (
+              <div className="mw-qft-footer rounded-t-none border-x-0 border-b-0">
+                <div className="tabular-nums">
+                  共 <strong className="font-semibold text-[#191b2e]">{contracts.length}</strong> 份合同
+                </div>
+                <div className="flex flex-wrap items-center gap-4 font-mono tabular-nums">
+                  <span>
+                    月租合计：
+                    <strong className="font-semibold text-[#191b2e]">
+                      ¥{contracts.reduce((acc, c) => acc + Number(c.rentPrice || 0), 0).toFixed(2)}
+                    </strong>
+                  </span>
+                  <span>
+                    押金合计：
+                    <strong className="font-semibold text-[#191b2e]">
+                      ¥{contracts.reduce((acc, c) => acc + Number(c.depositMoney || 0), 0).toFixed(2)}
+                    </strong>
+                  </span>
+                </div>
+              </div>
+            )}
           </div>
         )}
 

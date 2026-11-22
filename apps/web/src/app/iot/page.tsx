@@ -278,44 +278,12 @@ export default function IotPage() {
 
   return (
     <AppShell>
-      <div className="space-y-4">
-        <div className="mw-page-header">
-          <div>
-            <h1 className="text-[22px] font-semibold tracking-tight text-[#191b2e]">智能硬件</h1>
-            <p className="mt-1 text-[13px] text-[#647189]">
-              统一管理智能门锁、水电表及欠费联控策略
-            </p>
-          </div>
-          <div className="flex flex-wrap gap-2">
-            <button type="button" onClick={() => setVendorModalOpen(true)} className="mw-btn-secondary inline-flex h-[36px] items-center gap-1.5 px-3 text-[12px] font-medium">
-              <Cpu className="h-3.5 w-3.5 text-[#245ce5]" />
-              厂商账号 ({vendorAccounts?.length ?? '管理'})
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setEnforceResult(null);
-                setEnforceModalOpen(true);
-              }}
-              className="mw-btn-secondary inline-flex h-[36px] items-center gap-1.5 px-3 text-[12px] font-medium"
-            >
-              <ShieldAlert className="h-3.5 w-3.5 text-[#9a5b10]" />
-              欠费与以电控水风控巡检
-            </button>
-            <button type="button" onClick={() => setRulesModalOpen(true)} className="mw-btn-secondary inline-flex h-[36px] items-center gap-1.5 px-3 text-[12px] font-medium">
-              <Settings2 className="h-3.5 w-3.5 text-[#245ce5]" />
-              水电计费/断电配置
-            </button>
-            <button type="button" onClick={() => setBindModalOpen(true)} className="mw-btn-primary inline-flex h-[36px] items-center gap-1.5 px-3.5 text-[13px] font-medium">
-              <Plus className="h-4 w-4" />
-              绑定新设备
-            </button>
-          </div>
-        </div>
+      <div className="space-y-3">
+        <h1 className="sr-only">智能硬件</h1>
 
-        {/* 5 Device Category Tabs + Abnormal Toggle */}
-        <div className="mw-glass-toolbar flex flex-wrap items-center justify-between gap-3 p-3">
-          <div className="flex flex-wrap gap-1 rounded-[10px] border border-[#dce4ec] bg-[#f3f6fa] p-0.5 text-[12px] font-medium">
+        {/* QFT VToolbar: Left 5 Device Category Tabs | Right Actions */}
+        <div className="mw-qft-toolbar mw-page-header">
+          <div className="flex flex-wrap gap-1 rounded-[10px] border border-[#dce4ec] bg-[#f2f5fb] p-0.5 text-[12px] font-medium">
             {[
               { code: 'SMART_LOCK', label: '智能门锁' },
               { code: 'ELECTRICITY_METER', label: '智能电表' },
@@ -327,8 +295,8 @@ export default function IotPage() {
                 key={t.code}
                 type="button"
                 onClick={() => setDeviceTypeTab(t.code)}
-                className={`rounded-[8px] px-3 py-1.5 whitespace-nowrap ${
-                  deviceTypeTab === t.code ? 'bg-white font-semibold text-[#245ce5] shadow-xs' : 'text-[#526077]'
+                className={`rounded-[8px] px-3 py-1.5 whitespace-nowrap transition ${
+                  deviceTypeTab === t.code ? 'bg-white font-semibold text-[#245ce5] shadow-xs' : 'text-[#526077] hover:text-[#191b2e]'
                 }`}
               >
                 {t.label}
@@ -336,45 +304,59 @@ export default function IotPage() {
             ))}
           </div>
 
-          <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[#f3c9cb] bg-[#fff6f5] px-3 py-1 text-[12px] font-medium text-[#a43e42]">
-            <input type="checkbox" checked={abnormalOnly} onChange={(e) => setAbnormalOnly(e.target.checked)} />
-            <AlertTriangle className="h-3.5 w-3.5" />
-            仅看异常设备 (门锁 {summary?.abnormalByType.lock ?? 0} / 电表 {summary?.abnormalByType.electricity ?? 0})
-          </label>
+          <div className="flex flex-wrap items-center gap-2">
+            <label className="inline-flex h-[34px] cursor-pointer items-center gap-1.5 rounded-[9px] border border-[#f3c9cb] bg-[#fff6f5] px-2.5 text-[12px] font-medium text-[#a43e42]">
+              <input type="checkbox" checked={abnormalOnly} onChange={(e) => setAbnormalOnly(e.target.checked)} />
+              <AlertTriangle className="h-3.5 w-3.5" />
+              仅看异常 ({(summary?.abnormalByType.lock ?? 0) + (summary?.abnormalByType.electricity ?? 0)})
+            </label>
+            <button type="button" onClick={() => setVendorModalOpen(true)} className="mw-btn-secondary inline-flex h-[34px] items-center gap-1 px-2.5 text-[12px] font-medium">
+              <Cpu className="h-3.5 w-3.5 text-[#245ce5]" />
+              厂商账号 ({vendorAccounts?.length ?? '管理'})
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setEnforceResult(null);
+                setEnforceModalOpen(true);
+              }}
+              className="mw-btn-secondary inline-flex h-[34px] items-center gap-1 px-2.5 text-[12px] font-medium"
+            >
+              <ShieldAlert className="h-3.5 w-3.5 text-[#9a5b10]" />
+              风控巡检
+            </button>
+            <button type="button" onClick={() => setRulesModalOpen(true)} className="mw-btn-secondary inline-flex h-[34px] items-center gap-1 px-2.5 text-[12px] font-medium">
+              <Settings2 className="h-3.5 w-3.5 text-[#245ce5]" />
+              水电规则
+            </button>
+            <button type="button" onClick={() => setBindModalOpen(true)} className="mw-btn-primary inline-flex h-[34px] items-center gap-1 px-3 text-[12px] font-medium">
+              <Plus className="h-3.5 w-3.5" />
+              绑定设备
+            </button>
+          </div>
         </div>
 
-        {/* Status KPI Strip */}
-        <div className="grid grid-cols-2 gap-3 lg:grid-cols-5">
-          <div className="mw-card p-3.5">
-            <div className="text-[11px] text-[#647189]">当前品类总数</div>
-            <div className="mt-1 text-[20px] font-semibold text-[#191b2e] tabular-nums">{summary?.total ?? 0} 台</div>
-          </div>
-          <div className="mw-card p-3.5">
-            <div className="text-[11px] text-[#647189]">联网在线</div>
-            <div className="mt-1 flex items-center gap-1.5 text-[20px] font-semibold text-[#216c54] tabular-nums">
-              <Wifi className="h-4 w-4" />
-              {summary?.onlineTotal ?? 0}
-            </div>
-          </div>
-          <div className="mw-card p-3.5">
-            <div className="text-[11px] text-[#647189]">离线失联</div>
-            <div className="mt-1 flex items-center gap-1.5 text-[20px] font-semibold text-[#a43e42] tabular-nums">
-              <WifiOff className="h-4 w-4" />
-              {summary?.offlineTotal ?? 0}
-            </div>
-          </div>
-          <div className="mw-card p-3.5">
-            <div className="text-[11px] text-[#647189]">合闸供电 / 断电</div>
-            <div className="mt-1 text-[16px] font-semibold text-[#191b2e] tabular-nums">
-              {summary?.onTotal ?? 0} 合 / {summary?.offTotal ?? 0} 断
-            </div>
-          </div>
-          <div className="mw-card p-3.5">
-            <div className="text-[11px] text-[#647189]">低电量告警</div>
-            <div className="mt-1 flex items-center gap-1.5 text-[20px] font-semibold text-[#9a5b10] tabular-nums">
-              <BatteryWarning className="h-4 w-4" />
-              {summary?.lowBatteryTotal ?? 0}
-            </div>
+        {/* Compact Single-Row Device Status Strip */}
+        <div className="mw-qft-statusbar text-[12px] tabular-nums">
+          <div className="flex flex-wrap items-center gap-3">
+            <span className="rounded-full bg-white px-3 py-1 font-medium text-[#191b2e]">
+              当前品类：{summary?.total ?? 0} 台
+            </span>
+            <span className="inline-flex items-center gap-1.5 rounded-full bg-[#edf8f2] px-3 py-1 font-medium text-[#216c54]">
+              <Wifi className="h-3.5 w-3.5" />
+              联网在线 {summary?.onlineTotal ?? 0}
+            </span>
+            <span className="inline-flex items-center gap-1.5 rounded-full bg-[#fff6f5] px-3 py-1 font-medium text-[#a43e42]">
+              <WifiOff className="h-3.5 w-3.5" />
+              离线失联 {summary?.offlineTotal ?? 0}
+            </span>
+            <span className="rounded-full bg-white px-3 py-1 text-[#4f5368]">
+              供电状态：{summary?.onTotal ?? 0} 合 / {summary?.offTotal ?? 0} 断
+            </span>
+            <span className="inline-flex items-center gap-1.5 rounded-full bg-[#fef7ec] px-3 py-1 font-medium text-[#9a5b10]">
+              <BatteryWarning className="h-3.5 w-3.5" />
+              低电告警 {summary?.lowBatteryTotal ?? 0}
+            </span>
           </div>
         </div>
 
@@ -481,6 +463,18 @@ export default function IotPage() {
               ))}
             </tbody>
           </table>
+          <div className="mw-qft-footer rounded-t-none border-x-0 border-b-0">
+            <div className="tabular-nums">
+              当前列表 <strong className="font-semibold text-[#191b2e]">{devices?.length ?? 0}</strong> 台设备
+            </div>
+            <div className="flex items-center gap-3 tabular-nums">
+              <span className="text-[#216c54]">在线 {summary?.onlineTotal ?? 0}</span>
+              <span className="text-[#a43e42]">离线 {summary?.offlineTotal ?? 0}</span>
+              <span className="text-[#9a5b10]">
+                异常 {(summary?.abnormalByType.lock ?? 0) + (summary?.abnormalByType.electricity ?? 0)}
+              </span>
+            </div>
+          </div>
         </div>
 
         {/* Lock Password Drawer */}

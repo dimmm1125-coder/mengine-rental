@@ -203,44 +203,40 @@ function WeChatContent() {
 
   return (
     <AppShell>
-      <div className="space-y-4">
-        <div className="mw-page-header">
-          <div>
-            <h1 className="text-[22px] font-semibold tracking-tight text-[#191b2e]">微信租客服务</h1>
-            <p className="mt-1 text-[13px] text-[#647189]">
-              统一处理微信报修、投诉回访、预约看房与自助退房转租申请
-            </p>
+      <div className="space-y-3">
+        <h1 className="sr-only">微信租客服务</h1>
+
+        <div className="mw-qft-toolbar mw-page-header">
+          <div className="flex flex-wrap gap-1 rounded-[10px] border border-[#dce4ec] bg-[#f2f5fb] p-0.5 text-[12px] font-medium">
+            {[
+              { id: 'repair', label: '微信报修', icon: Wrench },
+              { id: 'complain', label: '微信投诉/建议', icon: MessageSquare },
+              { id: 'viewing', label: '预约看房', icon: CalendarClock },
+              { id: 'checkout', label: '自助退房/转租', icon: LogOut },
+            ].map((t) => {
+              const Icon = t.icon;
+              return (
+                <button
+                  key={t.id}
+                  type="button"
+                  onClick={() => switchTab(t.id as typeof tab)}
+                  className={`inline-flex items-center gap-1.5 rounded-[8px] px-3 py-1.5 whitespace-nowrap transition ${
+                    tab === t.id ? 'bg-white font-semibold text-[#245ce5] shadow-xs' : 'text-[#526077] hover:text-[#191b2e]'
+                  }`}
+                >
+                  <Icon className="h-3.5 w-3.5" />
+                  {t.label}
+                </button>
+              );
+            })}
           </div>
+
           {tab === 'viewing' && (
-            <button type="button" onClick={() => setViewingOpen(true)} className="mw-btn-primary inline-flex h-[36px] items-center gap-1.5 px-3.5 text-[13px] font-medium">
-              <Plus className="h-4 w-4" />
+            <button type="button" onClick={() => setViewingOpen(true)} className="mw-btn-primary inline-flex h-[34px] items-center gap-1.5 px-3 text-[12px] font-medium">
+              <Plus className="h-3.5 w-3.5" />
               新增预约看房
             </button>
           )}
-        </div>
-
-        <div className="mw-glass-toolbar flex flex-wrap gap-1 p-2 text-[12px] font-medium">
-          {[
-            { id: 'repair', label: '微信报修', icon: Wrench },
-            { id: 'complain', label: '微信投诉/建议', icon: MessageSquare },
-            { id: 'viewing', label: '预约看房', icon: CalendarClock },
-            { id: 'checkout', label: '自助退房/转租', icon: LogOut },
-          ].map((t) => {
-            const Icon = t.icon;
-            return (
-              <button
-                key={t.id}
-                type="button"
-                onClick={() => switchTab(t.id as typeof tab)}
-                className={`inline-flex items-center gap-1.5 rounded-[8px] px-3.5 py-1.5 whitespace-nowrap ${
-                  tab === t.id ? 'bg-[#e4eeff] font-semibold text-[#185bb1]' : 'text-[#526077] hover:bg-[#f3f6fa]'
-                }`}
-              >
-                <Icon className="h-3.5 w-3.5" />
-                {t.label}
-              </button>
-            );
-          })}
         </div>
 
         {statusNotice && <div className="rounded-[10px] border border-[#bfe5d2] bg-[#edf8f2] px-4 py-2 text-[12px] text-[#216c54]">{statusNotice}</div>}

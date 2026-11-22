@@ -76,38 +76,34 @@ function ReportsContent() {
 
   return (
     <AppShell>
-      <div className="space-y-4">
-        <div className="mw-page-header">
-          <div>
-            <h1 className="text-[22px] font-semibold tracking-tight text-[#191b2e]">经营报表</h1>
-            <p className="mt-1 text-[13px] text-[#647189]">
-              按门店与业态汇总出租率、出收房业绩、财务收支与退房台账
-            </p>
-          </div>
-        </div>
+      <div className="space-y-3">
+        <h1 className="sr-only">经营报表</h1>
 
-        <div className="mw-glass-toolbar flex flex-wrap gap-1 p-2 text-[12px] font-medium">
-          {[
-            { id: 'operation', label: '运营统计 (门店×业态)', icon: Building2 },
-            { id: 'performance', label: '业绩报表 (业务员)', icon: BarChart3 },
-            { id: 'finance', label: '财务收支报表', icon: Wallet },
-            { id: 'checkout', label: '退房清算报表', icon: LogOut },
-          ].map((t) => {
-            const Icon = t.icon;
-            return (
-              <button
-                key={t.id}
-                type="button"
-                onClick={() => switchTab(t.id as typeof tab)}
-                className={`inline-flex items-center gap-1.5 rounded-[8px] px-3.5 py-1.5 whitespace-nowrap ${
-                  tab === t.id ? 'bg-[#e4eeff] font-semibold text-[#185bb1]' : 'text-[#526077] hover:bg-[#f3f6fa]'
-                }`}
-              >
-                <Icon className="h-3.5 w-3.5" />
-                {t.label}
-              </button>
-            );
-          })}
+        <div className="mw-qft-toolbar mw-page-header">
+          <div className="flex flex-wrap gap-1 rounded-[10px] border border-[#dce4ec] bg-[#f2f5fb] p-0.5 text-[12px] font-medium">
+            {[
+              { id: 'operation', label: '运营统计 (门店×业态)', icon: Building2 },
+              { id: 'performance', label: '业绩报表 (业务员)', icon: BarChart3 },
+              { id: 'finance', label: '财务收支报表', icon: Wallet },
+              { id: 'checkout', label: '退房清算报表', icon: LogOut },
+            ].map((t) => {
+              const Icon = t.icon;
+              return (
+                <button
+                  key={t.id}
+                  type="button"
+                  onClick={() => switchTab(t.id as typeof tab)}
+                  className={`inline-flex items-center gap-1.5 rounded-[8px] px-3 py-1.5 whitespace-nowrap transition ${
+                    tab === t.id ? 'bg-white font-semibold text-[#245ce5] shadow-xs' : 'text-[#526077] hover:text-[#191b2e]'
+                  }`}
+                >
+                  <Icon className="h-3.5 w-3.5" />
+                  {t.label}
+                </button>
+              );
+            })}
+          </div>
+          <span className="text-[11.5px] text-[#8b8fa3]">按门店与业态维度实时聚合</span>
         </div>
 
         {/* TAB 1: OPERATION */}

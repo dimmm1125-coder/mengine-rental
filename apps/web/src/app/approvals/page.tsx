@@ -11,6 +11,7 @@ import { apiRequest } from '@/lib/api';
 import {
   APPROVAL_SCENE_LABELS,
   APPROVAL_STATUS_BADGES,
+  AUDIT_ALERT_TYPE_LABELS,
   SNAPSHOT_KEY_LABELS,
 } from '@/lib/labels';
 
@@ -219,30 +220,36 @@ function ApprovalsContent() {
 
   return (
     <AppShell>
-      <div className="space-y-4">
-        <div className="mw-page-header">
-          <div>
-            <h1 className="text-[22px] font-semibold tracking-tight text-[#191b2e]">审批中心</h1>
-            <p className="mt-1 text-[13px] text-[#647189]">
-              统一处理租务审批、储备拿房与高敏财务提醒
-            </p>
-          </div>
-          <div className="flex items-center gap-2">
-            {hasPermission(AUTH_CODES.SYSTEM_RULES_MANAGE) && (
+      <div className="space-y-3">
+        <h1 className="sr-only">审批中心</h1>
+
+        {/* QFT VToolbar */}
+        <div className="mw-qft-toolbar mw-page-header">
+          <div className="flex rounded-[10px] border border-[#dce4ec] bg-[#f2f5fb] p-0.5 text-[12px] font-medium">
+            {[
+              { id: 'business', label: `业务审批 (${totalPendingCount})` },
+              { id: 'reserve', label: `储备审批 (${sceneCounts?.RESERVE_HOUSING ?? 0})` },
+              { id: 'todos', label: '我的待办' },
+            ].map((t) => (
               <button
+                key={t.id}
                 type="button"
-                onClick={() => void openGateModal()}
-                className="mw-btn-secondary inline-flex h-[36px] items-center gap-1.5 px-3 text-[12px] font-medium"
+                onClick={() => switchTab(t.id as typeof tab)}
+                className={`whitespace-nowrap rounded-[8px] px-3.5 py-1.5 transition ${
+                  tab === t.id ? 'bg-white font-semibold text-[#245ce5] shadow-xs' : 'text-[#526077] hover:text-[#191b2e]'
+                }`}
               >
-                <Settings2 className="h-3.5 w-3.5" />
-                审批开关设置
+                {t.label}
               </button>
-            )}
+            ))}
+          </div>
+
+          <div className="flex items-center gap-2">
             {tab !== 'todos' && (
               <select
                 value={statusFilter}
                 onChange={(e) => setStatusFilter(e.target.value)}
-                className="h-[36px] rounded-[8px] border border-[#dce4ec] bg-white px-3 text-[13px] font-medium text-[#191b2e]"
+                className="h-[34px] rounded-[8px] border border-[#dce4ec] bg-white/95 px-2.5 text-[12px] font-medium text-[#191b2e]"
               >
                 <option value="PENDING">待我审批</option>
                 <option value="IN_REVIEW">转交/会签中</option>
@@ -251,55 +258,46 @@ function ApprovalsContent() {
                 <option value="">全部状态</option>
               </select>
             )}
-          </div>
-        </div>
-
-        <div className="mw-glass-toolbar flex flex-wrap items-center justify-between gap-3 p-3">
-          <div className="flex rounded-[10px] border border-[#dce4ec] bg-[#f2f5fb] p-0.5 text-[12px] font-medium">
-            {[
-              { id: 'business', label: `业务审批 (${totalPendingCount})` },
-              { id: 'reserve', label: `储备拿房审批 (${sceneCounts?.RESERVE_HOUSING ?? 0})` },
-              { id: 'todos', label: '高敏待办确认' },
-            ].map((t) => (
+            {hasPermission(AUTH_CODES.SYSTEM_RULES_MANAGE) && (
               <button
-                key={t.id}
                 type="button"
-                onClick={() => switchTab(t.id as typeof tab)}
-                className={`whitespace-nowrap rounded-[8px] px-3.5 py-1.5 ${
-                  tab === t.id ? 'bg-white font-semibold text-[#245ce5] shadow-xs' : 'text-[#526077]'
-                }`}
+                onClick={() => void openGateModal()}
+                className="mw-btn-secondary inline-flex h-[34px] items-center gap-1.5 px-3 text-[12px] font-medium"
               >
-                {t.label}
+                <Settings2 className="h-3.5 w-3.5 text-[#245ce5]" />
+                审批开关设置
               </button>
-            ))}
+            )}
           </div>
         </div>
 
-        {/* QFT 10 Scene Filter Chips with Live Counts */}
+        {/* QFT 10 Scene Tab Bar */}
         {tab === 'business' && (
-          <div className="mw-card flex flex-wrap gap-1.5 p-3 text-[12px]">
-            {QFT_10_SCENES.map((sc) => {
-              const cnt = sc.code === '' ? totalPendingCount : (sceneCounts?.[sc.code] ?? 0);
-              return (
-                <button
-                  key={sc.code}
-                  type="button"
-                  onClick={() => setSceneFilter(sc.code)}
-                  className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1 transition ${
-                    sceneFilter === sc.code
-                      ? 'border-[#245ce5]/40 bg-[#e4eeff] font-semibold text-[#185bb1]'
-                      : 'border-[#dce4ec] bg-white text-[#526077] hover:bg-[#f3f6fa]'
-                  }`}
-                >
-                  <span>{sc.label}</span>
-                  {cnt > 0 && (
-                    <span className="rounded-full bg-[#245ce5] px-1.5 py-0 text-[10px] font-semibold text-white tabular-nums">
-                      {cnt}
-                    </span>
-                  )}
-                </button>
-              );
-            })}
+          <div className="mw-qft-statusbar">
+            <div className="flex flex-wrap gap-1.5 text-[11.5px]">
+              {QFT_10_SCENES.map((sc) => {
+                const cnt = sc.code === '' ? totalPendingCount : (sceneCounts?.[sc.code] ?? 0);
+                return (
+                  <button
+                    key={sc.code}
+                    type="button"
+                    onClick={() => setSceneFilter(sc.code)}
+                    className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-1 transition ${
+                      sceneFilter === sc.code
+                        ? 'border-[#245ce5]/45 bg-[#e4eeff] font-semibold text-[#185bb1]'
+                        : 'border-white/90 bg-white/85 text-[#526077] hover:border-[#c7d3e3] hover:bg-white'
+                    }`}
+                  >
+                    <span>{sc.label}</span>
+                    {cnt > 0 && (
+                      <span className="rounded-full bg-[#245ce5] px-1.5 py-0 text-[10px] font-semibold text-white tabular-nums">
+                        {cnt}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
           </div>
         )}
 
@@ -328,7 +326,9 @@ function ApprovalsContent() {
                   </div>
                   <div>
                     <div className="flex items-center gap-2 text-[12px]">
-                      <span className="font-semibold text-[#191b2e]">{al.alertType}</span>
+                      <span className="font-semibold text-[#191b2e]">
+                        {AUDIT_ALERT_TYPE_LABELS[al.alertType] || al.alertType}
+                      </span>
                       <span className={`rounded-full px-2 py-0.5 text-[10px] font-medium ${al.isAcknowledged ? 'bg-[#edf8f2] text-[#216c54]' : 'bg-[#fff6f5] text-[#a43e42]'}`}>
                         {al.isAcknowledged ? '已确认已读' : '待强制确认'}
                       </span>
@@ -443,6 +443,15 @@ function ApprovalsContent() {
                 </div>
               );
             })}
+
+            <div className="mw-qft-footer">
+              <div className="tabular-nums">
+                当前队列：<strong className="font-semibold text-[#191b2e]">{approvals?.length ?? 0}</strong> 项审批单
+              </div>
+              <div className="tabular-nums">
+                全场景待审批合计：<strong className="font-semibold text-[#245ce5]">{totalPendingCount}</strong> 项
+              </div>
+            </div>
           </div>
         )}
 

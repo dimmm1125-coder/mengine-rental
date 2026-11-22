@@ -790,20 +790,42 @@ function SettingsContent() {
 
   return (
     <AppShell>
-      <div className="space-y-4">
-        <div className="mw-page-header">
-          <div>
-            <h1 className="text-[22px] font-semibold tracking-tight text-[#191b2e]">系统设置</h1>
-            <p className="mt-1 text-[13px] text-[#647189]">
-              配置门店组织、角色权限、字典词条、短信模板与业务规则
-            </p>
+      <div className="space-y-3">
+        <h1 className="sr-only">系统设置</h1>
+
+        <div className="mw-qft-toolbar mw-page-header">
+          <div className="flex flex-wrap gap-1 rounded-[10px] border border-[#dce4ec] bg-[#f2f5fb] p-0.5 text-[12px] font-medium">
+            {[
+              { id: 'stores', label: '店面设置' },
+              { id: 'rbac', label: '员工授权' },
+              { id: 'dict', label: '字典设置' },
+              { id: 'sms', label: '短信设置' },
+              { id: 'contract', label: '合同设置' },
+              { id: 'payment', label: '支付设置' },
+              { id: 'rules', label: '业态默认规则' },
+              { id: 'blacklist', label: '租客黑名单' },
+              { id: 'recycle', label: '房源回收站' },
+              { id: 'quotas', label: '账号配额' },
+            ].map((t) => (
+              <button
+                key={t.id}
+                type="button"
+                onClick={() => switchTab(t.id as SettingsTab)}
+                className={`rounded-[8px] px-2.5 py-1.5 whitespace-nowrap transition ${
+                  tab === t.id ? 'bg-white text-[#245ce5] font-semibold shadow-xs' : 'text-[#526077] hover:text-[#191b2e]'
+                }`}
+              >
+                {t.label}
+              </button>
+            ))}
           </div>
+
           {tab === 'stores' && hasPermission(AUTH_CODES.SYSTEM_ORG_MANAGE) && (
-            <div className="flex flex-wrap gap-2">
+            <div className="flex flex-wrap gap-1.5">
               <button
                 type="button"
                 onClick={() => setCommunityModalOpen(true)}
-                className="mw-btn-secondary inline-flex h-[36px] items-center gap-1 px-3 text-[12px] font-medium"
+                className="mw-btn-secondary inline-flex h-[34px] items-center gap-1 px-2.5 text-[12px] font-medium"
               >
                 <Building2 className="h-3.5 w-3.5" />
                 新增小区
@@ -811,7 +833,7 @@ function SettingsContent() {
               <button
                 type="button"
                 onClick={() => setGroupModalOpen(true)}
-                className="mw-btn-secondary inline-flex h-[36px] items-center gap-1 px-3 text-[12px] font-medium"
+                className="mw-btn-secondary inline-flex h-[34px] items-center gap-1 px-2.5 text-[12px] font-medium"
               >
                 <Plus className="h-3.5 w-3.5" />
                 新建分组
@@ -819,7 +841,7 @@ function SettingsContent() {
               <button
                 type="button"
                 onClick={() => setStoreModalOpen(true)}
-                className="mw-btn-secondary inline-flex h-[36px] items-center gap-1 px-3 text-[12px] font-medium"
+                className="mw-btn-secondary inline-flex h-[34px] items-center gap-1 px-2.5 text-[12px] font-medium"
               >
                 <Plus className="h-3.5 w-3.5" />
                 新建门店
@@ -827,39 +849,13 @@ function SettingsContent() {
               <button
                 type="button"
                 onClick={() => setOnboardOpen(true)}
-                className="mw-btn-primary inline-flex h-[36px] items-center gap-1.5 px-3.5 text-[13px] font-medium"
+                className="mw-btn-primary inline-flex h-[34px] items-center gap-1 px-3 text-[12px] font-medium"
               >
-                <Plus className="h-4 w-4" />
+                <Plus className="h-3.5 w-3.5" />
                 新增员工入职
               </button>
             </div>
           )}
-        </div>
-
-        <div className="mw-glass-toolbar flex flex-wrap gap-1 p-2 text-[12px] font-medium">
-          {[
-            { id: 'stores', label: '店面设置' },
-            { id: 'rbac', label: '员工授权' },
-            { id: 'dict', label: '字典设置' },
-            { id: 'sms', label: '短信设置' },
-            { id: 'contract', label: '合同设置' },
-            { id: 'payment', label: '支付设置' },
-            { id: 'rules', label: '业态默认规则' },
-            { id: 'blacklist', label: '租客黑名单' },
-            { id: 'recycle', label: '房源回收站' },
-            { id: 'quotas', label: '账号配额' },
-          ].map((t) => (
-            <button
-              key={t.id}
-              type="button"
-              onClick={() => switchTab(t.id as SettingsTab)}
-              className={`rounded-[8px] px-3 py-1.5 whitespace-nowrap ${
-                tab === t.id ? 'bg-[#e4eeff] text-[#185bb1] font-semibold' : 'text-[#526077] hover:bg-[#f3f6fa]'
-              }`}
-            >
-              {t.label}
-            </button>
-          ))}
         </div>
 
         {statusMsg && (
