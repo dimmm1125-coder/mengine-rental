@@ -97,6 +97,7 @@ export function resolveTabForRoute(pathname: string, sp: URLSearchParams): Works
   }
   if (pathname.startsWith('/hr')) {
     const tab = sp.get('tab');
+    if (tab === 'attendance') return { key: '/hr?tab=attendance', title: '考勤管理', href: '/hr?tab=attendance' };
     if (tab === 'payroll') return { key: '/hr?tab=payroll', title: '薪资管理', href: '/hr?tab=payroll' };
     return { key: '/hr?tab=staff', title: '人事管理', href: '/hr?tab=staff' };
   }
@@ -107,6 +108,9 @@ export function resolveTabForRoute(pathname: string, sp: URLSearchParams): Works
       complain: '微信投诉',
       viewing: '预约看房',
       checkout: '退房转租',
+      payments: '微信收款',
+      landlord_feedback: '房东反馈',
+      listings: '微信发房',
     };
     const resolved = tab && map[tab] ? tab : 'repair';
     return {
@@ -140,6 +144,7 @@ export function resolveTabForRoute(pathname: string, sp: URLSearchParams): Works
       contract: '合同设置',
       sms: '短信设置',
       payment: '支付设置',
+      wechat: '微信设置',
       rules: '业态默认规则',
       blacklist: '租客黑名单',
       recycle: '房源回收站',

@@ -7,10 +7,44 @@ import { DomainHttpException } from '../../common/http-envelope';
 import { appendOutboxEvent } from '../../common/outbox.service';
 import type { TenantContext } from '../../common/tenant.context';
 import { TenantPrismaService } from '../../common/tenant-prisma.service';
+import { IotGatewayRegistry } from './iot-gateway.adapter';
 
 @Injectable()
 export class IotService {
+  private readonly gatewayRegistry = new IotGatewayRegistry();
+
   constructor(private readonly prisma: TenantPrismaService) {}
+
+  private async insertMeterRecordInTx(
+    tx: Prisma.TransactionClient,
+    params: {
+      companyId: string;
+      deviceId: string;
+      roomId?: string | null;
+      eventType: string;
+      quantityDelta?: string | null;
+      readingAfter?: string | null;
+      amountYuan?: string | null;
+      operatorMemberId?: string | null;
+      operatorName?: string | null;
+      remark?: string | null;
+    },
+  ) {
+    return tx.iotMeterRecord.create({
+      data: {
+        companyId: params.companyId,
+        deviceId: params.deviceId,
+        roomId: params.roomId ?? null,
+        eventType: params.eventType,
+        quantityDelta: params.quantityDelta ?? null,
+        readingAfter: params.readingAfter ?? null,
+        amountYuan: params.amountYuan ?? null,
+        operatorMemberId: params.operatorMemberId ?? null,
+        operatorName: params.operatorName ?? null,
+        remark: params.remark ?? null,
+      },
+    });
+  }
 
   async listBrands() {
     return this.prisma.runtime.platformIotBrand.findMany({
@@ -35,6 +69,7 @@ export class IotService {
         accountAlias: a.accountAlias,
         applicableStoreIds: a.applicableStoreIds,
         authStatus: a.authStatus,
+        gatewayMode: this.gatewayRegistry.resolveAdapter(a.brand.adapterKey).resolveMode(),
         createdAt: a.createdAt.toISOString(),
       }));
     });
@@ -81,7 +116,15 @@ export class IotService {
     return this.prisma.withTenant(companyId, async (tx) => {
       const devices = await tx.smartDevice.findMany({
         where: deviceType ? { deviceType: deviceType as Prisma.EnumIotDeviceTypeFilter } : {},
-        select: { deviceType: true, onlineState: true, relayState: true, lowBatteryFlag: true, abnormalCode: true },
+        select: {
+          deviceType: true,
+          onlineState: true,
+          relayState: true,
+          lowBatteryFlag: true,
+          abnormalCode: true,
+          payModel: true,
+          surplusQuantity: true,
+        },
       });
       const allDevices = deviceType
         ? await tx.smartDevice.findMany({ select: { deviceType: true, abnormalCode: true, lowBatteryFlag: true } })
@@ -102,6 +145,10 @@ export class IotService {
         onTotal: devices.filter((d) => d.relayState === 1).length,
         offTotal: devices.filter((d) => d.relayState === 0).length,
         lowBatteryTotal: devices.filter((d) => d.lowBatteryFlag).length,
+        prepaidTotal: devices.filter((d) => d.payModel === 'PREPAID').length,
+        lowSurplusTotal: devices.filter(
+          (d) => d.payModel === 'PREPAID' && d.surplusQuantity !== null && Number(d.surplusQuantity.toString()) <= 20,
+        ).length,
         abnormalByType,
       };
     });
@@ -109,17 +156,31 @@ export class IotService {
 
   async listDevices(
     companyId: string,
-    filters: { deviceType?: string; abnormalOnly?: boolean; brandNo?: string; storeId?: string },
+    filters: { deviceType?: string; abnormalOnly?: boolean; brandNo?: string; storeId?: string; keyword?: string; relayState?: number },
     page = 1,
     pageSize = 30,
   ) {
     return this.prisma.withTenant(companyId, async (tx) => {
+      const trimmedKw = filters.keyword?.trim();
       const where: Prisma.SmartDeviceWhereInput = {
         ...(filters.deviceType ? { deviceType: filters.deviceType as Prisma.EnumIotDeviceTypeFilter } : {}),
         ...(filters.brandNo ? { brandNo: filters.brandNo } : {}),
         ...(filters.storeId ? { storeId: filters.storeId } : {}),
+        ...(filters.relayState === 0 || filters.relayState === 1 ? { relayState: filters.relayState } : {}),
         ...(filters.abnormalOnly
           ? { OR: [{ abnormalCode: { not: null } }, { onlineState: 0 }, { lowBatteryFlag: true }] }
+          : {}),
+        ...(trimmedKw
+          ? {
+              OR: [
+                { deviceSerialNo: { contains: trimmedKw, mode: 'insensitive' } },
+                { deviceName: { contains: trimmedKw, mode: 'insensitive' } },
+                { room: { houseCode: { contains: trimmedKw, mode: 'insensitive' } } },
+                { room: { roomNumber: { contains: trimmedKw, mode: 'insensitive' } } },
+                { housing: { doorNumber: { contains: trimmedKw, mode: 'insensitive' } } },
+                { housing: { community: { communityName: { contains: trimmedKw, mode: 'insensitive' } } } },
+              ],
+            }
           : {}),
       };
 
@@ -127,7 +188,7 @@ export class IotService {
         tx.smartDevice.findMany({
           where,
           include: {
-            brand: { select: { brandName: true } },
+            brand: { select: { brandName: true, adapterKey: true } },
             store: { select: { storeName: true } },
             housing: { select: { doorNumber: true, community: { select: { communityName: true } } } },
             room: { select: { roomNumber: true, houseCode: true } },
@@ -146,6 +207,7 @@ export class IotService {
           deviceType: d.deviceType,
           brandNo: d.brandNo,
           brandName: d.brand.brandName,
+          gatewayMode: this.gatewayRegistry.resolveAdapter(d.brand.adapterKey).resolveMode(),
           deviceSerialNo: d.deviceSerialNo,
           deviceName: d.deviceName,
           storeName: d.store?.storeName ?? null,
@@ -193,15 +255,16 @@ export class IotService {
       if (!account) {
         throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, 'Vendor account not found');
       }
+      const room = input.roomId ? await tx.room.findFirst({ where: { id: input.roomId, deletedAt: null } }) : null;
       const created = await tx.smartDevice.create({
         data: {
           companyId: tenant.companyId,
           vendorAccountId: account.id,
           brandId: account.brandId,
           brandNo: account.brandNo,
-          storeId: input.storeId ?? null,
-          housingId: input.housingId ?? null,
-          roomId: input.roomId ?? null,
+          storeId: room?.storeId ?? input.storeId ?? null,
+          housingId: room?.housingId ?? input.housingId ?? null,
+          roomId: room?.id ?? input.roomId ?? null,
           publicAreaCode: input.publicAreaCode ?? null,
           deviceType: input.deviceType,
           deviceSerialNo: input.deviceSerialNo,
@@ -221,18 +284,351 @@ export class IotService {
     });
   }
 
+  async batchBindDevices(
+    tenant: TenantContext,
+    input: {
+      vendorAccountId: string;
+      deviceType: 'SMART_LOCK' | 'ELECTRICITY_METER' | 'COLD_WATER_METER' | 'HOT_WATER_METER' | 'GATEWAY_COLLECTOR' | 'GAS_METER';
+      payModel?: 'PREPAID' | 'POSTPAID' | null;
+      unitPrice?: string | null;
+      items: Array<{ roomId?: string | null; deviceSerialNo: string; deviceName?: string }>;
+    },
+  ) {
+    return this.prisma.withTenant(tenant.companyId, async (tx) => {
+      const account = await tx.iotVendorAccount.findUnique({ where: { id: input.vendorAccountId } });
+      if (!account) {
+        throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, 'Vendor account not found');
+      }
+
+      const roomIds = input.items.map((it) => it.roomId).filter((id): id is string => Boolean(id));
+      const rooms =
+        roomIds.length > 0
+          ? await tx.room.findMany({ where: { id: { in: roomIds }, deletedAt: null }, select: { id: true, storeId: true, housingId: true } })
+          : [];
+      const roomMap = new Map(rooms.map((r) => [r.id, r]));
+
+      const existingDevices = await tx.smartDevice.findMany({
+        where: { brandNo: account.brandNo, deviceSerialNo: { in: input.items.map((i) => i.deviceSerialNo.trim()) } },
+        select: { deviceSerialNo: true },
+      });
+      const existingSerials = new Set(existingDevices.map((e) => e.deviceSerialNo));
+
+      const created: Array<{ id: string; deviceSerialNo: string }> = [];
+      const skippedSerials: string[] = [];
+
+      for (const item of input.items) {
+        const serial = item.deviceSerialNo.trim();
+        if (existingSerials.has(serial)) {
+          skippedSerials.push(serial);
+          continue;
+        }
+        existingSerials.add(serial);
+        const room = item.roomId ? roomMap.get(item.roomId) : undefined;
+        const dev = await tx.smartDevice.create({
+          data: {
+            companyId: tenant.companyId,
+            vendorAccountId: account.id,
+            brandId: account.brandId,
+            brandNo: account.brandNo,
+            storeId: room?.storeId ?? null,
+            housingId: room?.housingId ?? null,
+            roomId: room?.id ?? null,
+            deviceType: input.deviceType,
+            deviceSerialNo: serial,
+            deviceName: item.deviceName?.trim() || serial,
+            onlineState: 1,
+            relayState: input.deviceType === 'SMART_LOCK' || input.deviceType === 'GATEWAY_COLLECTOR' ? null : 1,
+            batteryPct: input.deviceType === 'SMART_LOCK' ? 100 : null,
+            payModel: input.payModel ?? null,
+            unitPrice: input.unitPrice ?? null,
+            surplusQuantity: input.payModel === 'PREPAID' ? '0.0000' : null,
+            autoAuthorizeFlag: true,
+            butlerMemberId: tenant.memberId,
+            lastSyncedAt: new Date(),
+          },
+        });
+        created.push({ id: dev.id, deviceSerialNo: dev.deviceSerialNo });
+      }
+
+      return { createdCount: created.length, skippedSerials, items: created };
+    });
+  }
+
+  async updateDevice(
+    tenant: TenantContext,
+    deviceId: string,
+    input: {
+      roomId?: string | null;
+      deviceName?: string;
+      payModel?: 'PREPAID' | 'POSTPAID' | null;
+      unitPrice?: string | null;
+      unpaidQuantity?: string | null;
+      autoAuthorizeFlag?: boolean;
+    },
+  ) {
+    return this.prisma.withTenant(tenant.companyId, async (tx) => {
+      const existing = await tx.smartDevice.findUnique({ where: { id: deviceId } });
+      if (!existing) {
+        throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, 'Smart device not found');
+      }
+
+      let roomPatch: { roomId?: string | null; housingId?: string | null; storeId?: string | null } = {};
+      if (input.roomId !== undefined) {
+        if (input.roomId === null) {
+          roomPatch = { roomId: null, housingId: null, storeId: null };
+        } else {
+          const room = await tx.room.findFirst({ where: { id: input.roomId, deletedAt: null } });
+          if (!room) throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, 'Target room not found');
+          roomPatch = { roomId: room.id, housingId: room.housingId, storeId: room.storeId };
+        }
+      }
+
+      const updated = await tx.smartDevice.update({
+        where: { id: deviceId },
+        data: {
+          ...roomPatch,
+          ...(input.deviceName !== undefined ? { deviceName: input.deviceName } : {}),
+          ...(input.payModel !== undefined ? { payModel: input.payModel } : {}),
+          ...(input.unitPrice !== undefined ? { unitPrice: input.unitPrice } : {}),
+          ...(input.unpaidQuantity !== undefined ? { unpaidQuantity: input.unpaidQuantity } : {}),
+          ...(input.autoAuthorizeFlag !== undefined ? { autoAuthorizeFlag: input.autoAuthorizeFlag } : {}),
+          lastSyncedAt: new Date(),
+        },
+      });
+
+      if (input.unitPrice !== undefined && input.unitPrice !== (existing.unitPrice ? toRateStr(existing.unitPrice) : null)) {
+        await this.insertMeterRecordInTx(tx, {
+          companyId: tenant.companyId,
+          deviceId: existing.id,
+          roomId: updated.roomId,
+          eventType: 'PRICE_CHANGE',
+          amountYuan: input.unitPrice ? toMoneyStr(toDecimal(input.unitPrice)) : null,
+          operatorMemberId: tenant.memberId,
+          operatorName: tenant.displayName,
+          remark: `单表价格调整为 ${input.unitPrice ?? '默认'} 元`,
+        });
+      }
+
+      return {
+        id: updated.id,
+        deviceSerialNo: updated.deviceSerialNo,
+        payModel: updated.payModel,
+        unitPrice: updated.unitPrice ? toRateStr(updated.unitPrice) : null,
+        unpaidQuantity: updated.unpaidQuantity ? toRateStr(updated.unpaidQuantity) : null,
+      };
+    });
+  }
+
+  async listMeterRecords(companyId: string, deviceId: string) {
+    return this.prisma.withTenant(companyId, async (tx) => {
+      const existing = await tx.smartDevice.findUnique({ where: { id: deviceId }, select: { id: true } });
+      if (!existing) {
+        throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, 'Smart device not found');
+      }
+      const rows = await tx.iotMeterRecord.findMany({
+        where: { deviceId },
+        orderBy: { createdAt: 'desc' },
+        take: 50,
+      });
+      return rows.map((r) => ({
+        id: r.id,
+        deviceId: r.deviceId,
+        roomId: r.roomId,
+        eventType: r.eventType,
+        quantityDelta: r.quantityDelta ? toRateStr(r.quantityDelta) : null,
+        readingAfter: r.readingAfter ? toRateStr(r.readingAfter) : null,
+        amountYuan: r.amountYuan ? toMoneyStr(r.amountYuan) : null,
+        operatorName: r.operatorName,
+        remark: r.remark,
+        createdAt: r.createdAt.toISOString(),
+      }));
+    });
+  }
+
+  async createMeterRecord(
+    tenant: TenantContext,
+    deviceId: string,
+    input: {
+      eventType:
+        | 'READING_SYNC'
+        | 'RECHARGE'
+        | 'POWER_OFF'
+        | 'POWER_ON'
+        | 'PRICE_CHANGE'
+        | 'ABNORMAL_DETECTED'
+        | 'ABNORMAL_RESOLVED'
+        | 'MANUAL_SETTLE';
+      quantityDelta?: string;
+      readingAfter?: string;
+      amountYuan?: string;
+      generateBill?: boolean;
+      remark?: string;
+    },
+  ) {
+    return this.prisma.withTenant(tenant.companyId, async (tx) => {
+      const dev = await tx.smartDevice.findUnique({
+        where: { id: deviceId },
+        include: {
+          room: { include: { housing: { include: { community: true } } } },
+        },
+      });
+      if (!dev) {
+        throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, 'Smart device not found');
+      }
+
+      const patch: Prisma.SmartDeviceUpdateInput = { lastSyncedAt: new Date() };
+      let deltaStr = input.quantityDelta;
+      let nextSurplusStr = dev.surplusQuantity ? toRateStr(dev.surplusQuantity) : null;
+      let billYuan = input.amountYuan;
+
+      if (input.eventType === 'RECHARGE') {
+        const unitPrice = dev.unitPrice ? toDecimal(dev.unitPrice) : toDecimal('0.8000');
+        let kwh = deltaStr ? toDecimal(deltaStr) : toDecimal(0);
+        if (!deltaStr && billYuan && unitPrice.greaterThan(0)) {
+          kwh = toDecimal(billYuan).div(unitPrice);
+          deltaStr = toRateStr(kwh);
+        }
+        if (!billYuan && deltaStr) {
+          billYuan = toMoneyStr(kwh.mul(unitPrice));
+        }
+        const updatedSurplus = toDecimal(dev.surplusQuantity ?? 0).plus(kwh);
+        nextSurplusStr = toRateStr(updatedSurplus);
+        patch.surplusQuantity = nextSurplusStr;
+        if (updatedSurplus.greaterThan(0) && dev.relayState === 0) {
+          patch.relayState = 1;
+          patch.abnormalCode = null;
+          patch.abnormalMessage = null;
+        }
+      } else if (input.eventType === 'POWER_ON') {
+        patch.relayState = 1;
+        patch.abnormalCode = null;
+        patch.abnormalMessage = null;
+      } else if (input.eventType === 'POWER_OFF') {
+        patch.relayState = 0;
+      } else if (input.eventType === 'ABNORMAL_RESOLVED') {
+        patch.onlineState = 1;
+        patch.lowBatteryFlag = false;
+        patch.abnormalCode = null;
+        patch.abnormalMessage = null;
+      } else if (input.eventType === 'READING_SYNC' && input.readingAfter) {
+        nextSurplusStr = input.readingAfter;
+        patch.surplusQuantity = input.readingAfter;
+      }
+
+      const updatedDev = await tx.smartDevice.update({ where: { id: dev.id }, data: patch });
+      const rec = await this.insertMeterRecordInTx(tx, {
+        companyId: tenant.companyId,
+        deviceId: dev.id,
+        roomId: dev.roomId,
+        eventType: input.eventType,
+        quantityDelta: deltaStr ?? null,
+        readingAfter: input.readingAfter ?? nextSurplusStr ?? null,
+        amountYuan: billYuan ?? null,
+        operatorMemberId: tenant.memberId,
+        operatorName: tenant.displayName,
+        remark: input.remark ?? null,
+      });
+
+      let generatedBill: { id: string; billCode: string } | null = null;
+      if (input.generateBill && dev.room && billYuan && toDecimal(billYuan).greaterThan(0)) {
+        const subj =
+          (await tx.feeSubject.findFirst({ where: { groupCode: '104' } })) ??
+          (await tx.feeSubject.findFirst({ where: { tradeDirection: 'RECEIVABLE' } }));
+        if (subj) {
+          const activeContract = dev.room.activeContractId
+            ? await tx.contractTreaty.findUnique({
+                where: { id: dev.room.activeContractId },
+                select: { counterpartyNameSnapshot: true },
+              })
+            : null;
+          const todayStr = new Date().toISOString().slice(0, 10);
+          const today = new Date(`${todayStr}T00:00:00Z`);
+          const billCode = `ZD-SD-${Date.now().toString().slice(-6)}-${randomUUID().slice(0, 3).toUpperCase()}`;
+          const bill = await tx.financeBill.create({
+            data: {
+              companyId: tenant.companyId,
+              billCode,
+              storeId: dev.room.storeId,
+              housingId: dev.room.housingId,
+              roomId: dev.room.id,
+              contractId: dev.room.activeContractId ?? null,
+              sourceType: 'UTILITY_METER',
+              tradeDirection: 'RECEIVABLE',
+              counterpartyType: 'TENANT',
+              counterpartyName: activeContract?.counterpartyNameSnapshot || '在租房间水电充值户',
+              propertyAddressSnapshot: `${dev.room.housing.community.communityName} ${dev.room.housing.doorNumber} ${dev.room.roomNumber}`,
+              houseCodeSnapshot: dev.room.houseCode,
+              billTerm: `智能表充值 ${dev.deviceSerialNo}`,
+              tradeDate: today,
+              receivableAmount: billYuan,
+              realAmount: '0.00',
+              debtAmount: billYuan,
+              billStatus: 'PENDING',
+              salesmanMemberId: tenant.memberId,
+            },
+          });
+          await tx.financeBillItem.create({
+            data: {
+              companyId: tenant.companyId,
+              billId: bill.id,
+              billItemCode: `ZDMX-SD-${randomUUID().slice(0, 6).toUpperCase()}`,
+              feeSubjectId: subj.id,
+              level1Code: subj.groupCode,
+              level2Code: subj.subjectCode,
+              tradeDirection: 'RECEIVABLE',
+              itemTradeDate: today,
+              amount: billYuan,
+              costBearingParty: 'TENANT',
+              remark: input.remark || `设备 ${dev.deviceSerialNo} 充值购电 ${deltaStr ?? ''} 度`,
+            },
+          });
+          generatedBill = { id: bill.id, billCode: bill.billCode };
+        }
+      }
+
+      return {
+        record: {
+          id: rec.id,
+          eventType: rec.eventType,
+          quantityDelta: rec.quantityDelta ? toRateStr(rec.quantityDelta) : null,
+          readingAfter: rec.readingAfter ? toRateStr(rec.readingAfter) : null,
+          amountYuan: rec.amountYuan ? toMoneyStr(rec.amountYuan) : null,
+          createdAt: rec.createdAt.toISOString(),
+        },
+        device: {
+          id: updatedDev.id,
+          relayState: updatedDev.relayState,
+          surplusQuantity: updatedDev.surplusQuantity ? toRateStr(updatedDev.surplusQuantity) : null,
+        },
+        generatedBill,
+      };
+    });
+  }
+
   async dispatchCommand(
     tenant: TenantContext,
     deviceId: string,
     input: { commandType: 'UNLOCK' | 'POWER_ON' | 'POWER_OFF' | 'RECHARGE' | 'CLEAR_ABNORMAL'; amount?: string; remark?: string },
   ) {
     return this.prisma.withTenant(tenant.companyId, async (tx) => {
-      const dev = await tx.smartDevice.findUnique({ where: { id: deviceId } });
+      const dev = await tx.smartDevice.findUnique({
+        where: { id: deviceId },
+        include: { brand: { select: { adapterKey: true } } },
+      });
       if (!dev) {
         throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, 'Smart device not found');
       }
 
+      const gatewayRes = this.gatewayRegistry.resolveAdapter(dev.brand.adapterKey).dispatchCommand({
+        brandNo: dev.brandNo,
+        adapterKey: dev.brand.adapterKey,
+        deviceSerialNo: dev.deviceSerialNo,
+        commandType: input.commandType,
+        amount: input.amount,
+      });
+
       const data: Prisma.SmartDeviceUpdateInput = { lastSyncedAt: new Date() };
+      let qtyDelta: string | null = null;
       if (input.commandType === 'POWER_ON') {
         data.relayState = 1;
         data.abnormalCode = null;
@@ -241,6 +637,7 @@ export class IotService {
         data.relayState = 0;
       } else if (input.commandType === 'RECHARGE') {
         const amt = toDecimal(input.amount || '10.00');
+        qtyDelta = toRateStr(amt);
         const nextSurplus = toDecimal(dev.surplusQuantity ?? 0).plus(amt);
         data.surplusQuantity = toRateStr(nextSurplus);
         if (nextSurplus.greaterThan(0) && dev.relayState === 0) {
@@ -256,8 +653,35 @@ export class IotService {
       }
 
       const updated = await tx.smartDevice.update({ where: { id: deviceId }, data });
+      const meterEventType =
+        input.commandType === 'RECHARGE'
+          ? 'RECHARGE'
+          : input.commandType === 'POWER_ON'
+            ? 'POWER_ON'
+            : input.commandType === 'POWER_OFF'
+              ? 'POWER_OFF'
+              : input.commandType === 'CLEAR_ABNORMAL'
+                ? 'ABNORMAL_RESOLVED'
+                : 'READING_SYNC';
+
+      if (input.commandType !== 'UNLOCK') {
+        await this.insertMeterRecordInTx(tx, {
+          companyId: tenant.companyId,
+          deviceId: dev.id,
+          roomId: dev.roomId,
+          eventType: meterEventType,
+          quantityDelta: qtyDelta,
+          readingAfter: updated.surplusQuantity ? toRateStr(updated.surplusQuantity) : null,
+          operatorMemberId: tenant.memberId,
+          operatorName: tenant.displayName,
+          remark: input.remark || gatewayRes.message,
+        });
+      }
+
       await appendOutboxEvent(tx, tenant.companyId, 'SmartDevice', deviceId, 'iot.command_dispatched', {
         commandType: input.commandType,
+        gatewayMode: gatewayRes.gatewayMode,
+        externalTxId: gatewayRes.externalTxId,
         amount: input.amount ?? null,
         remark: input.remark ?? null,
         actorMemberId: tenant.memberId,
@@ -271,6 +695,7 @@ export class IotService {
         surplusQuantity: updated.surplusQuantity ? toRateStr(updated.surplusQuantity) : null,
         abnormalCode: updated.abnormalCode,
         commandExecuted: input.commandType,
+        gatewayMode: gatewayRes.gatewayMode,
       };
     });
   }

@@ -140,6 +140,7 @@ type SettingsTab =
   | 'sms'
   | 'contract'
   | 'payment'
+  | 'wechat'
   | 'rules'
   | 'blacklist'
   | 'recycle'
@@ -153,6 +154,7 @@ function normalizeSettingsTab(raw: string | null): SettingsTab {
     raw === 'sms' ||
     raw === 'contract' ||
     raw === 'payment' ||
+    raw === 'wechat' ||
     raw === 'rules' ||
     raw === 'blacklist' ||
     raw === 'recycle' ||
@@ -327,6 +329,47 @@ function SettingsContent() {
         >('/api/v1/finance/wallets')
       ).data,
   });
+
+  const { data: wechatCfg } = useQuery({
+    queryKey: ['settings-wechat-config', profile?.companyId],
+    enabled: Boolean(profile && tab === 'wechat'),
+    queryFn: async () =>
+      (
+        await apiRequest<{
+          officialAccountName: string;
+          miniProgramAppId: string;
+          tenantPortalEnabled: boolean;
+          landlordPortalEnabled: boolean;
+          onlinePayOrder: 'RENT_FIRST_THEN_UTILITY' | 'UTILITY_FIRST_THEN_RENT' | 'ANY_ORDER';
+          realNameLoginRequired: boolean;
+          allowSelfCheckout: boolean;
+          allowSelfRepair: boolean;
+          allowLandlordFeedback: boolean;
+          autoPublishToWechat: boolean;
+          paymentBannerNotice: string;
+        }>('/api/v1/settings/wechat-config')
+      ).data,
+  });
+
+  const [wechatForm, setWechatForm] = useState({
+    officialAccountName: '',
+    miniProgramAppId: '',
+    tenantPortalEnabled: true,
+    landlordPortalEnabled: true,
+    onlinePayOrder: 'RENT_FIRST_THEN_UTILITY' as 'RENT_FIRST_THEN_UTILITY' | 'UTILITY_FIRST_THEN_RENT' | 'ANY_ORDER',
+    realNameLoginRequired: true,
+    allowSelfCheckout: true,
+    allowSelfRepair: true,
+    allowLandlordFeedback: true,
+    autoPublishToWechat: true,
+    paymentBannerNotice: '',
+  });
+
+  useEffect(() => {
+    if (wechatCfg) {
+      setWechatForm(wechatCfg);
+    }
+  }, [wechatCfg]);
 
   const { data: blacklistRows } = useQuery({
     queryKey: ['tenant-blacklist', profile?.companyId],
@@ -866,6 +909,21 @@ function SettingsContent() {
     await queryClient.invalidateQueries({ queryKey: ['tenant-quotas'] });
   };
 
+  const handleSaveWechatConfig = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setErrorMsg(null);
+    try {
+      await apiRequest('/api/v1/settings/wechat-config', {
+        method: 'PUT',
+        body: wechatForm,
+      });
+      setStatusMsg('已保存微信公众号、小程序与在线缴费规则配置');
+      await queryClient.invalidateQueries({ queryKey: ['settings-wechat-config'] });
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : '保存微信配置失败');
+    }
+  };
+
   const nodeTypeLabels: Record<string, string> = {
     CITY: '城市',
     STORE: '门店',
@@ -898,6 +956,7 @@ function SettingsContent() {
               { id: 'sms', label: '短信设置' },
               { id: 'contract', label: '合同设置' },
               { id: 'payment', label: '支付设置' },
+              { id: 'wechat', label: '微信设置' },
               { id: 'rules', label: '业态默认规则' },
               { id: 'blacklist', label: '租客黑名单' },
               { id: 'recycle', label: '房源回收站' },
@@ -1513,6 +1572,135 @@ function SettingsContent() {
               </div>
             ))}
           </div>
+        )}
+
+        {/* TAB: WECHAT PORTAL & MINI-PROGRAM CONFIG */}
+        {tab === 'wechat' && (
+          <form onSubmit={(e) => void handleSaveWechatConfig(e)} className="mw-card max-w-3xl space-y-4 p-6 text-[13px]">
+            <div>
+              <h2 className="text-[16px] font-semibold text-[#191b2e]">微信公众号、小程序与在线缴费配置</h2>
+              <p className="mt-1 text-[12px] text-[#647189]">
+                统一配置租客端自助服务、房东反馈入口、在线缴租顺序及房态微信自动发房开关
+              </p>
+            </div>
+
+            <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+              <div>
+                <label className="mb-1 block text-[12px] font-medium text-[#526077]">微信公众号名称</label>
+                <input
+                  required
+                  value={wechatForm.officialAccountName}
+                  onChange={(e) => setWechatForm({ ...wechatForm, officialAccountName: e.target.value })}
+                  placeholder="如：明擎示例智慧公寓"
+                  className="h-[36px] w-full rounded-[8px] border border-[#dce4ec] px-3 text-[12px]"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-[12px] font-medium text-[#526077]">微信小程序 AppID</label>
+                <input
+                  value={wechatForm.miniProgramAppId}
+                  onChange={(e) => setWechatForm({ ...wechatForm, miniProgramAppId: e.target.value })}
+                  placeholder="wx..."
+                  className="h-[36px] w-full rounded-[8px] border border-[#dce4ec] px-3 font-mono text-[12px]"
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+              <div>
+                <label className="mb-1 block text-[12px] font-medium text-[#526077]">微信在线缴租清账顺序</label>
+                <MwSelect
+                  size="md"
+                  value={wechatForm.onlinePayOrder}
+                  onChange={(e) =>
+                    setWechatForm({
+                      ...wechatForm,
+                      onlinePayOrder: e.target.value as typeof wechatForm.onlinePayOrder,
+                    })
+                  }
+                  className="w-full"
+                >
+                  <option value="RENT_FIRST_THEN_UTILITY">优先缴租/押金后再缴水电费</option>
+                  <option value="UTILITY_FIRST_THEN_RENT">优先结清水电费后再缴房租</option>
+                  <option value="ANY_ORDER">允许租客自由勾选账单合并支付</option>
+                </MwSelect>
+              </div>
+              <div>
+                <label className="mb-1 block text-[12px] font-medium text-[#526077]">在线缴费页横幅公告</label>
+                <input
+                  value={wechatForm.paymentBannerNotice}
+                  onChange={(e) => setWechatForm({ ...wechatForm, paymentBannerNotice: e.target.value })}
+                  placeholder="如：在线交租免手续费，预付费电表实时自动合闸"
+                  className="h-[36px] w-full rounded-[8px] border border-[#dce4ec] px-3 text-[12px]"
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 gap-2.5 rounded-[12px] border border-[#dce4ec] bg-[#f8fbff] p-4 text-[12px] md:grid-cols-2">
+              <label className="flex items-center gap-2">
+                <input
+                  type="checkbox"
+                  checked={wechatForm.tenantPortalEnabled}
+                  onChange={(e) => setWechatForm({ ...wechatForm, tenantPortalEnabled: e.target.checked })}
+                />
+                启用微信租客服务号 / 小程序端口
+              </label>
+              <label className="flex items-center gap-2">
+                <input
+                  type="checkbox"
+                  checked={wechatForm.landlordPortalEnabled}
+                  onChange={(e) => setWechatForm({ ...wechatForm, landlordPortalEnabled: e.target.checked })}
+                />
+                启用微信房东账单查收与对账入口
+              </label>
+              <label className="flex items-center gap-2">
+                <input
+                  type="checkbox"
+                  checked={wechatForm.realNameLoginRequired}
+                  onChange={(e) => setWechatForm({ ...wechatForm, realNameLoginRequired: e.target.checked })}
+                />
+                微信号绑定强制校验租约实名手机号
+              </label>
+              <label className="flex items-center gap-2">
+                <input
+                  type="checkbox"
+                  checked={wechatForm.allowSelfCheckout}
+                  onChange={(e) => setWechatForm({ ...wechatForm, allowSelfCheckout: e.target.checked })}
+                />
+                允许租客端自助提交退房与转租申请
+              </label>
+              <label className="flex items-center gap-2">
+                <input
+                  type="checkbox"
+                  checked={wechatForm.allowSelfRepair}
+                  onChange={(e) => setWechatForm({ ...wechatForm, allowSelfRepair: e.target.checked })}
+                />
+                允许租客端自助提交报修与授权进门
+              </label>
+              <label className="flex items-center gap-2">
+                <input
+                  type="checkbox"
+                  checked={wechatForm.allowLandlordFeedback}
+                  onChange={(e) => setWechatForm({ ...wechatForm, allowLandlordFeedback: e.target.checked })}
+                />
+                开启房东意见反馈直通工单台账
+              </label>
+              <label className="flex items-center gap-2">
+                <input
+                  type="checkbox"
+                  checked={wechatForm.autoPublishToWechat}
+                  onChange={(e) => setWechatForm({ ...wechatForm, autoPublishToWechat: e.target.checked })}
+                />
+                空置房源自动同步上架微信找房页
+              </label>
+            </div>
+
+            <div className="flex justify-end">
+              <button type="submit" className="mw-btn-primary px-5 py-2 text-[12px] font-medium">
+                保存微信平台设置
+              </button>
+            </div>
+          </form>
         )}
 
         {/* TAB 8: TENANT BLACKLIST */}

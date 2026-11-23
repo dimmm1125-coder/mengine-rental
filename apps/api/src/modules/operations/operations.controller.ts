@@ -1,18 +1,25 @@
-import { Body, Controller, Delete, Get, HttpCode, HttpStatus, Param, ParseUUIDPipe, Patch, Post, Query } from '@nestjs/common';
+import { Body, Controller, Delete, Get, HttpCode, HttpStatus, Param, ParseUUIDPipe, Patch, Post, Put, Query } from '@nestjs/common';
 import {
   AuditPayrollBatchRequestSchema,
   AUTH_CODES,
+  ClockAttendanceRequestSchema,
   CloseWeChatComplainRequestSchema,
   CreateCheckoutSubleaseRequestSchema,
+  CreateLandlordFeedbackRequestSchema,
   CreatePayrollBatchRequestSchema,
   CreateViewingRequestSchema,
   CreateWeChatComplainRequestSchema,
+  CreateWechatListingRequestSchema,
   CreateWorkOrderRequestSchema,
   PostWorkOrderToFinanceRequestSchema,
   ProcessCheckoutSubleaseRequestSchema,
+  ReplyLandlordFeedbackRequestSchema,
   TransitionWorkOrderRequestSchema,
+  UpdateAttendanceRecordRequestSchema,
   UpdateViewingResultRequestSchema,
+  UpdateWechatListingRequestSchema,
   UpdateWorkOrderRequestSchema,
+  UpsertAttendanceRuleRequestSchema,
 } from '@mengine/contracts';
 import { paginated } from '../../common/http-envelope';
 import { CurrentTenant, RequirePermission, type TenantContext } from '../../common/tenant.context';
@@ -208,13 +215,153 @@ export class OperationsController {
     return this.operationsService.processCheckoutSubleaseRequest(tenant, id, body);
   }
 
+  @Get('wechat/payments')
+  @RequirePermission(AUTH_CODES.FINANCE_BILL_VIEW)
+  listWechatPayments(
+    @CurrentTenant() tenant: TenantContext,
+    @Query('channel') channel?: string,
+    @Query('auditStatus') auditStatus?: string,
+    @Query('keyword') keyword?: string,
+  ) {
+    return this.operationsService.listWechatPayments(tenant.companyId, { channel, auditStatus, keyword });
+  }
+
+  @Get('wechat/landlord-feedbacks')
+  @RequirePermission(AUTH_CODES.LEASE_HOUSING_VIEW)
+  listLandlordFeedbacks(
+    @CurrentTenant() tenant: TenantContext,
+    @Query('status') status?: string,
+    @Query('category') category?: string,
+    @Query('keyword') keyword?: string,
+  ) {
+    return this.operationsService.listLandlordFeedbacks(tenant.companyId, { status, category, keyword });
+  }
+
+  @Post('wechat/landlord-feedbacks')
+  @RequirePermission(AUTH_CODES.LEASE_HOUSING_VIEW)
+  createLandlordFeedback(
+    @CurrentTenant() tenant: TenantContext,
+    @Body(new ZodValidationPipe(CreateLandlordFeedbackRequestSchema))
+    body: ReturnType<typeof CreateLandlordFeedbackRequestSchema.parse>,
+  ) {
+    return this.operationsService.createLandlordFeedback(tenant.companyId, body);
+  }
+
+  @Post('wechat/landlord-feedbacks/:id/reply')
+  @HttpCode(HttpStatus.OK)
+  @RequirePermission(AUTH_CODES.WORKORDER_REPAIR_MANAGE)
+  replyLandlordFeedback(
+    @CurrentTenant() tenant: TenantContext,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body(new ZodValidationPipe(ReplyLandlordFeedbackRequestSchema))
+    body: ReturnType<typeof ReplyLandlordFeedbackRequestSchema.parse>,
+  ) {
+    return this.operationsService.replyLandlordFeedback(tenant, id, body);
+  }
+
+  @Delete('wechat/landlord-feedbacks/:id')
+  @HttpCode(HttpStatus.NO_CONTENT)
+  @RequirePermission(AUTH_CODES.WORKORDER_REPAIR_MANAGE)
+  deleteLandlordFeedback(@CurrentTenant() tenant: TenantContext, @Param('id', ParseUUIDPipe) id: string) {
+    return this.operationsService.deleteLandlordFeedback(tenant.companyId, id);
+  }
+
+  @Get('wechat/listings')
+  @RequirePermission(AUTH_CODES.LEASE_HOUSING_VIEW)
+  listWechatListings(
+    @CurrentTenant() tenant: TenantContext,
+    @Query('publishStatus') publishStatus?: string,
+    @Query('channel') channel?: string,
+    @Query('keyword') keyword?: string,
+  ) {
+    return this.operationsService.listWechatListings(tenant.companyId, { publishStatus, channel, keyword });
+  }
+
+  @Post('wechat/listings')
+  @RequirePermission(AUTH_CODES.LEASE_HOUSING_WRITE)
+  createWechatListing(
+    @CurrentTenant() tenant: TenantContext,
+    @Body(new ZodValidationPipe(CreateWechatListingRequestSchema))
+    body: ReturnType<typeof CreateWechatListingRequestSchema.parse>,
+  ) {
+    return this.operationsService.createWechatListing(tenant, body);
+  }
+
+  @Patch('wechat/listings/:id')
+  @RequirePermission(AUTH_CODES.LEASE_HOUSING_WRITE)
+  updateWechatListing(
+    @CurrentTenant() tenant: TenantContext,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body(new ZodValidationPipe(UpdateWechatListingRequestSchema))
+    body: ReturnType<typeof UpdateWechatListingRequestSchema.parse>,
+  ) {
+    return this.operationsService.updateWechatListing(tenant, id, body);
+  }
+
+  @Delete('wechat/listings/:id')
+  @HttpCode(HttpStatus.NO_CONTENT)
+  @RequirePermission(AUTH_CODES.LEASE_HOUSING_WRITE)
+  deleteWechatListing(@CurrentTenant() tenant: TenantContext, @Param('id', ParseUUIDPipe) id: string) {
+    return this.operationsService.deleteWechatListing(tenant.companyId, id);
+  }
+
   // ============================================================================
-  // HR Overview & 3-Split Payroll Engine
+  // HR Overview, Attendance & 3-Split Payroll Engine
   // ============================================================================
   @Get('hr/overview')
   @RequirePermission(AUTH_CODES.SYSTEM_ORG_MANAGE)
   getHrOverview(@CurrentTenant() tenant: TenantContext) {
     return this.operationsService.getHrOverview(tenant.companyId);
+  }
+
+  @Get('hr/attendance/rules')
+  @RequirePermission(AUTH_CODES.SYSTEM_ORG_MANAGE)
+  getAttendanceRules(@CurrentTenant() tenant: TenantContext) {
+    return this.operationsService.getAttendanceRules(tenant.companyId);
+  }
+
+  @Put('hr/attendance/rules')
+  @RequirePermission(AUTH_CODES.SYSTEM_ORG_MANAGE)
+  upsertAttendanceRules(
+    @CurrentTenant() tenant: TenantContext,
+    @Body(new ZodValidationPipe(UpsertAttendanceRuleRequestSchema))
+    body: ReturnType<typeof UpsertAttendanceRuleRequestSchema.parse>,
+  ) {
+    return this.operationsService.upsertAttendanceRules(tenant, body);
+  }
+
+  @Get('hr/attendance')
+  @RequirePermission(AUTH_CODES.SYSTEM_ORG_MANAGE)
+  getAttendanceDashboard(
+    @CurrentTenant() tenant: TenantContext,
+    @Query('month') month?: string,
+    @Query('storeId') storeId?: string,
+    @Query('memberId') memberId?: string,
+    @Query('status') status?: string,
+  ) {
+    return this.operationsService.getAttendanceDashboard(tenant.companyId, { month, storeId, memberId, status });
+  }
+
+  @Post('hr/attendance/clock')
+  @HttpCode(HttpStatus.OK)
+  @RequirePermission(AUTH_CODES.SYSTEM_ORG_MANAGE)
+  clockAttendance(
+    @CurrentTenant() tenant: TenantContext,
+    @Body(new ZodValidationPipe(ClockAttendanceRequestSchema))
+    body: ReturnType<typeof ClockAttendanceRequestSchema.parse>,
+  ) {
+    return this.operationsService.clockAttendance(tenant, body);
+  }
+
+  @Patch('hr/attendance/:id')
+  @RequirePermission(AUTH_CODES.SYSTEM_ORG_MANAGE)
+  updateAttendanceRecord(
+    @CurrentTenant() tenant: TenantContext,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body(new ZodValidationPipe(UpdateAttendanceRecordRequestSchema))
+    body: ReturnType<typeof UpdateAttendanceRecordRequestSchema.parse>,
+  ) {
+    return this.operationsService.updateAttendanceRecord(tenant.companyId, id, body);
   }
 
   @Get('hr/payrolls')
@@ -246,7 +393,7 @@ export class OperationsController {
   }
 
   // ============================================================================
-  // QFT Boss Dashboard & 4 Analytics Reports
+  // QFT Boss Dashboard & Analytics Reports
   // ============================================================================
   @Get('reports/dashboard')
   @RequirePermission(AUTH_CODES.LEASE_HOUSING_VIEW)
@@ -256,7 +403,25 @@ export class OperationsController {
 
   @Get('reports/summary')
   @RequirePermission(AUTH_CODES.FINANCE_BILL_VIEW)
-  getReportsSummary(@CurrentTenant() tenant: TenantContext) {
-    return this.operationsService.getReportsSummary(tenant);
+  getReportsSummary(
+    @CurrentTenant() tenant: TenantContext,
+    @Query('startDate') startDate?: string,
+    @Query('endDate') endDate?: string,
+    @Query('storeId') storeId?: string,
+    @Query('businessType') businessType?: string,
+    @Query('salesmanMemberId') salesmanMemberId?: string,
+  ) {
+    return this.operationsService.getReportsSummary(tenant, { startDate, endDate, storeId, businessType, salesmanMemberId });
+  }
+
+  @Get('reports/operation-analytics')
+  @RequirePermission(AUTH_CODES.FINANCE_BILL_VIEW)
+  getOperationAnalytics(
+    @CurrentTenant() tenant: TenantContext,
+    @Query('storeId') storeId?: string,
+    @Query('businessType') businessType?: string,
+    @Query('keyword') keyword?: string,
+  ) {
+    return this.operationsService.getOperationAnalytics(tenant, { storeId, businessType, keyword });
   }
 }

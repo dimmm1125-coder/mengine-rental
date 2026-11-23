@@ -109,7 +109,8 @@ DECLARE
     'entrust_payout_orders', 'invoice_records', 'approval_instances',
     'iot_vendor_accounts', 'smart_devices', 'lock_password_auths',
     'utility_rule_configs', 'repair_work_orders', 'wechat_complains',
-    'checkout_sublease_requests', 'hr_payroll_batches'
+    'checkout_sublease_requests', 'hr_payroll_batches',
+    'hr_attendance_records', 'wechat_landlord_feedbacks', 'wechat_house_listings'
   ];
 BEGIN
   FOREACH t IN ARRAY mutable_tables LOOP
@@ -187,7 +188,11 @@ DECLARE
     'hr_payroll_batches',
     'financial_audit_logs',
     'audit_todo_alerts',
-    'domain_outbox_events'
+    'domain_outbox_events',
+    'hr_attendance_records',
+    'wechat_landlord_feedbacks',
+    'wechat_house_listings',
+    'iot_meter_records'
   ];
 BEGIN
   FOREACH t IN ARRAY tenant_tables LOOP

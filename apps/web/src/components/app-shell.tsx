@@ -297,6 +297,11 @@ function AppShellInner({ children }: { children: React.ReactNode }) {
           match: (p, sp) => p.startsWith('/hr') && (!sp.get('tab') || sp.get('tab') === 'staff'),
         },
         {
+          label: '考勤管理',
+          href: '/hr?tab=attendance',
+          match: (p, sp) => p.startsWith('/hr') && sp.get('tab') === 'attendance',
+        },
+        {
           label: '薪资管理',
           href: '/hr?tab=payroll',
           match: (p, sp) => p.startsWith('/hr') && sp.get('tab') === 'payroll',
@@ -331,6 +336,21 @@ function AppShellInner({ children }: { children: React.ReactNode }) {
           label: '退房转租',
           href: '/wechat?tab=checkout',
           match: (p, sp) => p.startsWith('/wechat') && sp.get('tab') === 'checkout',
+        },
+        {
+          label: '微信收款',
+          href: '/wechat?tab=payments',
+          match: (p, sp) => p.startsWith('/wechat') && sp.get('tab') === 'payments',
+        },
+        {
+          label: '房东反馈',
+          href: '/wechat?tab=landlord_feedback',
+          match: (p, sp) => p.startsWith('/wechat') && sp.get('tab') === 'landlord_feedback',
+        },
+        {
+          label: '微信发房',
+          href: '/wechat?tab=listings',
+          match: (p, sp) => p.startsWith('/wechat') && sp.get('tab') === 'listings',
         },
       ],
     },
@@ -407,6 +427,11 @@ function AppShellInner({ children }: { children: React.ReactNode }) {
           label: '支付设置',
           href: '/settings?tab=payment',
           match: (p, sp) => p.startsWith('/settings') && sp.get('tab') === 'payment',
+        },
+        {
+          label: '微信设置',
+          href: '/settings?tab=wechat',
+          match: (p, sp) => p.startsWith('/settings') && sp.get('tab') === 'wechat',
         },
         {
           label: '业态默认规则',

@@ -1257,4 +1257,247 @@ describe('mengine-rental Core 5-Domain NestJS Fastify E2E (Live PostgreSQL 16 FO
       remark: '允许养猫',
     });
   });
+
+  it('covers Phase 2 QFT parity workflows across Reports, WeChat, HR Attendance, IoT Ops, and Batch Room Pricing', async () => {
+    const suffix = randomUUID().slice(0, 6);
+
+    // 1. Reports filtering + 4 Operation Analytics models
+    const repSummary = await req(
+      'GET',
+      `/api/v1/reports/summary?storeId=${DEMO_IDS.storePudong}&businessType=JOINT`,
+      { token: adminAlphaToken },
+    );
+    expect(repSummary.status).toBe(200);
+    expect(repSummary.json.data.filters.storeId).toBe(DEMO_IDS.storePudong);
+    expect(repSummary.json.data.filterOptions.stores.length).toBeGreaterThanOrEqual(1);
+
+    const analyticsRes = await req('GET', '/api/v1/reports/operation-analytics', {
+      token: adminAlphaToken,
+    });
+    expect(analyticsRes.status).toBe(200);
+    expect(analyticsRes.json.data.liability.summary).toHaveProperty('netLiability');
+    expect(analyticsRes.json.data.rentSpread.items.length).toBeGreaterThanOrEqual(1);
+    expect(analyticsRes.json.data.vacancy.buckets.length).toBe(4);
+    expect(analyticsRes.json.data.residualValue.summary).toHaveProperty('netResidualValue');
+
+    // 2. WeChat Config + Payments + Landlord Feedback + House Listings CRUD
+    const wxCfgGet = await req('GET', '/api/v1/settings/wechat-config', { token: adminAlphaToken });
+    expect(wxCfgGet.status).toBe(200);
+    const wxCfgPut = await req('PUT', '/api/v1/settings/wechat-config', {
+      token: adminAlphaToken,
+      body: {
+        ...wxCfgGet.json.data,
+        officialAccountName: `明擎智慧测试号_${suffix}`,
+        onlinePayOrder: 'UTILITY_FIRST_THEN_RENT',
+      },
+    });
+    expect(wxCfgPut.status).toBe(200);
+    const wxCfgVerify = await req('GET', '/api/v1/settings/wechat-config', { token: adminAlphaToken });
+    expect(wxCfgVerify.json.data.officialAccountName).toBe(`明擎智慧测试号_${suffix}`);
+    expect(wxCfgVerify.json.data.onlinePayOrder).toBe('UTILITY_FIRST_THEN_RENT');
+
+    const wxPayRes = await req('GET', '/api/v1/wechat/payments?channel=WECHAT', {
+      token: adminAlphaToken,
+    });
+    expect(wxPayRes.status).toBe(200);
+    expect(wxPayRes.json.data.summary.wechatCount).toBeGreaterThanOrEqual(1);
+
+    const fbCreate = await req('POST', '/api/v1/wechat/landlord-feedbacks', {
+      token: adminAlphaToken,
+      body: {
+        housingId: DEMO_IDS.housingAlphaJoint,
+        landlordName: `业主测试_${suffix}`,
+        landlordPhone: '13911112222',
+        category: 'SETTLEMENT',
+        content: '核对本月委托代付净额结算周期',
+      },
+    });
+    expect(fbCreate.status).toBe(201);
+    const fbId = fbCreate.json.data.id as string;
+
+    const fbReply = await req('POST', `/api/v1/wechat/landlord-feedbacks/${fbId}/reply`, {
+      token: adminAlphaToken,
+      body: { replyText: '已安排财务于本月15日前完成对账打款', status: 'REPLIED' },
+    });
+    expect(fbReply.status).toBe(200);
+    expect(fbReply.json.data.status).toBe('REPLIED');
+
+    const fbList = await req('GET', '/api/v1/wechat/landlord-feedbacks?status=REPLIED', {
+      token: adminAlphaToken,
+    });
+    expect(fbList.status).toBe(200);
+    expect(fbList.json.data.some((f: { id: string }) => f.id === fbId)).toBe(true);
+
+    const fbDel = await req('DELETE', `/api/v1/wechat/landlord-feedbacks/${fbId}`, {
+      token: adminAlphaToken,
+    });
+    expect(fbDel.status).toBe(204);
+
+    const listCreate = await req('POST', '/api/v1/wechat/listings', {
+      token: adminAlphaToken,
+      body: {
+        roomId: DEMO_IDS.roomAlphaWhole1,
+        title: `精装整租测试房源_${suffix}`,
+        listedPrice: '4900',
+        channels: ['WECHAT', 'XIANYU'],
+        highlights: '南北通透,近地铁',
+        publishStatus: 'PUBLISHED',
+      },
+    });
+    expect(listCreate.status).toBe(201);
+    const listingId = listCreate.json.data.id as string;
+
+    const listPatch = await req('PATCH', `/api/v1/wechat/listings/${listingId}`, {
+      token: adminAlphaToken,
+      body: { publishStatus: 'UNLISTED', listedPrice: '4750' },
+    });
+    expect(listPatch.status).toBe(200);
+    expect(listPatch.json.data.publishStatus).toBe('UNLISTED');
+    expect(listPatch.json.data.promoLogs.length).toBeGreaterThanOrEqual(2);
+
+    const listDel = await req('DELETE', `/api/v1/wechat/listings/${listingId}`, {
+      token: adminAlphaToken,
+    });
+    expect(listDel.status).toBe(204);
+
+    // 3. HR Attendance Rules + Clock-In/Out + Fix + Monthly Dashboard
+    const rulePut = await req('PUT', '/api/v1/hr/attendance/rules', {
+      token: adminAlphaToken,
+      body: {
+        workStartTime: '09:30',
+        workEndTime: '18:30',
+        graceMinutes: 15,
+        allowAppGps: true,
+        allowQrScan: true,
+        allowFieldCheckin: true,
+      },
+    });
+    expect(rulePut.status).toBe(200);
+
+    const clockInRes = await req('POST', '/api/v1/hr/attendance/clock', {
+      token: adminAlphaToken,
+      body: {
+        action: 'CLOCK_IN',
+        workDate: '2026-11-28',
+        clockInMode: 'APP_GPS',
+        location: '外勤带看-广兰路测试点',
+        remark: `E2E外勤_${suffix}`,
+      },
+    });
+    expect(clockInRes.status).toBe(200);
+    expect(clockInRes.json.data.status).toBe('FIELD_WORK');
+    const attId = clockInRes.json.data.id as string;
+
+    const clockOutRes = await req('POST', '/api/v1/hr/attendance/clock', {
+      token: adminAlphaToken,
+      body: {
+        action: 'CLOCK_OUT',
+        workDate: '2026-11-28',
+        clockInMode: 'APP_GPS',
+        location: '浦东示范门店',
+      },
+    });
+    expect(clockOutRes.status).toBe(200);
+
+    const fixAtt = await req('PATCH', `/api/v1/hr/attendance/${attId}`, {
+      token: adminAlphaToken,
+      body: { status: 'NORMAL', lateMinutes: 0, workHours: '8.50', remark: '确认全天正常工作' },
+    });
+    expect(fixAtt.status).toBe(200);
+    expect(fixAtt.json.data.workHours).toBe('8.50');
+
+    const attDash = await req('GET', '/api/v1/hr/attendance?month=2026-11', {
+      token: adminAlphaToken,
+    });
+    expect(attDash.status).toBe(200);
+    expect(attDash.json.data.monthlySummary.length).toBeGreaterThanOrEqual(1);
+    expect(attDash.json.data.todayOverview).toHaveProperty('totalStaff');
+
+    // 4. IoT Meter Deep Ops (Update Price, Batch Bind, Recharge With Bill, Meter Records)
+    const meterList = await req('GET', '/api/v1/iot/devices?deviceType=ELECTRICITY_METER&keyword=ELEC', {
+      token: adminAlphaToken,
+    });
+    expect(meterList.status).toBe(200);
+    expect(meterList.json.data.length).toBeGreaterThanOrEqual(1);
+    const targetMeterId = meterList.json.data[0].id as string;
+
+    const vendorList = await req('GET', '/api/v1/iot/vendor-accounts', { token: adminAlphaToken });
+    const elecVendor = vendorList.json.data.find((v: { brandNo: string }) => v.brandNo === '10003') || vendorList.json.data[0];
+
+    const patchMeter = await req('PATCH', `/api/v1/iot/devices/${targetMeterId}`, {
+      token: adminAlphaToken,
+      body: { unitPrice: '0.9200', payModel: 'PREPAID' },
+    });
+    expect(patchMeter.status).toBe(200);
+    expect(patchMeter.json.data.unitPrice).toBe('0.9200');
+
+    const batchBind = await req('POST', '/api/v1/iot/devices/batch-bind', {
+      token: adminAlphaToken,
+      body: {
+        vendorAccountId: elecVendor.id,
+        deviceType: 'ELECTRICITY_METER',
+        payModel: 'PREPAID',
+        unitPrice: '0.8500',
+        items: [
+          { deviceSerialNo: `E2E-B1-${suffix}`, deviceName: '批量测试表1' },
+          { deviceSerialNo: `E2E-B2-${suffix}`, deviceName: '批量测试表2' },
+        ],
+      },
+    });
+    expect(batchBind.status).toBe(201);
+    expect(batchBind.json.data.createdCount).toBe(2);
+    for (const createdDev of batchBind.json.data.items as Array<{ id: string }>) {
+      const delDev = await req('DELETE', `/api/v1/iot/devices/${createdDev.id}`, { token: adminAlphaToken });
+      expect(delDev.status).toBe(200);
+    }
+
+    const rechargeBill = await req('POST', `/api/v1/iot/devices/${targetMeterId}/records`, {
+      token: adminAlphaToken,
+      body: {
+        eventType: 'RECHARGE',
+        amountYuan: '92.00',
+        generateBill: true,
+        remark: `E2E购电充值_${suffix}`,
+      },
+    });
+    expect(rechargeBill.status).toBe(201);
+    expect(rechargeBill.json.data.generatedBill?.billCode).toMatch(/^ZD-SD-/);
+
+    const meterRecs = await req('GET', `/api/v1/iot/devices/${targetMeterId}/records`, {
+      token: adminAlphaToken,
+    });
+    expect(meterRecs.status).toBe(200);
+    const recTypes = (meterRecs.json.data as Array<{ eventType: string }>).map((r) => r.eventType);
+    expect(recTypes).toContain('PRICE_CHANGE');
+    expect(recTypes).toContain('RECHARGE');
+
+    // 5. Property Advanced Filter + Batch Pricing + Room Detail Meter & Audit Logs
+    const roomFilterRes = await req('GET', '/api/v1/rooms?minPrice=1000&maxPrice=9000&pageSize=10', {
+      token: adminAlphaToken,
+    });
+    expect(roomFilterRes.status).toBe(200);
+    expect(roomFilterRes.json.data.length).toBeGreaterThanOrEqual(2);
+    const twoRoomIds = (roomFilterRes.json.data as Array<{ id: string }>).slice(0, 2).map((r) => r.id);
+
+    const batchPricing = await req('POST', '/api/v1/rooms/batch-pricing', {
+      token: adminAlphaToken,
+      body: { roomIds: twoRoomIds, mode: 'DELTA_AMOUNT', value: '100.00' },
+    });
+    expect(batchPricing.status).toBe(200);
+    expect(batchPricing.json.data.updatedCount).toBe(2);
+    expect(
+      Number(batchPricing.json.data.items[0].afterPrice) - Number(batchPricing.json.data.items[0].beforePrice),
+    ).toBeCloseTo(100, 2);
+
+    const detailLogsRes = await req('GET', `/api/v1/rooms/${twoRoomIds[0]}`, {
+      token: adminAlphaToken,
+    });
+    expect(detailLogsRes.status).toBe(200);
+    expect(Array.isArray(detailLogsRes.json.data.recentMeterRecords)).toBe(true);
+    expect(
+      (detailLogsRes.json.data.recentAuditLogs as Array<{ actionCode: string }>).some(
+        (l) => l.actionCode === 'ROOM_BATCH_PRICING',
+      ),
+    ).toBe(true);
+  });
 });

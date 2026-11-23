@@ -4,12 +4,13 @@ import React, { Suspense, useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Banknote, CheckCircle2, Edit3, FilePlus2, Layers, Plus, RotateCcw, Search, Send, Trash2, X } from 'lucide-react';
+import { Banknote, CheckCircle2, Download, Edit3, FilePlus2, Layers, Plus, RotateCcw, Search, Send, Trash2, X } from 'lucide-react';
 import { AUTH_CODES } from '@mengine/contracts';
 import { AppShell } from '@/components/app-shell';
 import { useAuth } from '@/components/auth-provider';
 import { MwSelect } from '@/components/mw-select';
 import { apiRequest } from '@/lib/api';
+import { exportToCsv } from '@/lib/csv-export';
 import { normalizeMoneyInput } from '@/lib/format';
 import {
   BILL_STATUS_BADGES,
@@ -116,6 +117,11 @@ function FinanceContent() {
   const [arrearsCounterparty, setArrearsCounterparty] = useState<string>('');
   const [planHousingFilter, setPlanHousingFilter] = useState<string>('');
   const [selectedBillIds, setSelectedBillIds] = useState<string[]>([]);
+  const [batchSettleOpen, setBatchSettleOpen] = useState(false);
+  const [batchSettleForm, setBatchSettleForm] = useState({
+    paymentMethodCode: 'wechat_pay',
+    transactionAt: new Date().toISOString().slice(0, 16),
+  });
   const [billDetailId, setBillDetailId] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [modalError, setModalError] = useState<string | null>(null);
@@ -498,9 +504,10 @@ function FinanceContent() {
     }
   };
 
-  const handleBatchSettle = async () => {
+  const handleBatchSettle = async (e: React.FormEvent) => {
+    e.preventDefault();
     if (selectedBillIds.length === 0) return;
-    setErrorMsg(null);
+    setModalError(null);
     setStatusNotice(null);
     try {
       const res = await apiRequest<{ settledCount: number }>('/api/v1/finance/bills/batch-settle', {
@@ -508,15 +515,57 @@ function FinanceContent() {
         withIdempotency: true,
         body: {
           billIds: selectedBillIds,
-          paymentMethodCode: 'wechat_pay',
-          transactionAt: new Date().toISOString(),
+          paymentMethodCode: batchSettleForm.paymentMethodCode,
+          transactionAt: new Date(batchSettleForm.transactionAt).toISOString(),
         },
       });
+      setBatchSettleOpen(false);
       setSelectedBillIds([]);
       setStatusNotice(`已完成批量核销生成流水，共结清 ${res.data.settledCount} 笔账单`);
       await refreshFinance();
     } catch (err) {
-      setErrorMsg((err as Error).message);
+      setModalError((err as Error).message);
+    }
+  };
+
+  const handleExportFinanceCsv = () => {
+    const today = new Date().toISOString().slice(0, 10);
+    if (tab === 'flows' && flows) {
+      exportToCsv(
+        `实收付流水_${today}`,
+        ['流水号', '收支方向', '支付方式', '性质', '金额', '关联账单', '终审状态', '交易时间'],
+        flows.map((f) => [
+          f.serialNumber,
+          f.tradeDirection === 'RECEIVABLE' ? '收款' : '付款',
+          PAYMENT_METHOD_LABELS[f.paymentMethodCode] || f.paymentMethodCode,
+          f.natureCode,
+          f.tradeAmount,
+          (f.linkedBills || []).map((lb) => lb.billCode).join('; '),
+          FLOW_STAGE_BADGES[f.finalAuditStatus]?.label || f.finalAuditStatus,
+          f.transactionAt.slice(0, 16).replace('T', ' '),
+        ]),
+      );
+      setStatusNotice(`已导出 ${flows.length} 条流水 CSV`);
+      return;
+    }
+    if (tab === 'bills') {
+      exportToCsv(
+        `财务账单_${today}`,
+        ['账单编号', '收支方向', '交易对方', '房源地址', '账期', '应收付日', '应金额', '实结金额', '待结欠款', '状态'],
+        bills.map((b) => [
+          b.billCode,
+          b.tradeDirection === 'RECEIVABLE' ? '应收' : '应付',
+          b.counterpartyName,
+          b.propertyAddressSnapshot || '',
+          b.billTerm || '',
+          b.tradeDate,
+          b.receivableAmount,
+          b.realAmount,
+          b.debtAmount,
+          BILL_STATUS_BADGES[b.billStatus]?.label || b.billStatus,
+        ]),
+      );
+      setStatusNotice(`已导出 ${bills.length} 条账单 CSV`);
     }
   };
 
@@ -731,14 +780,27 @@ function FinanceContent() {
                 批量催收 ({selectedBillIds.length})
               </button>
             )}
+            {(tab === 'bills' || tab === 'flows') && (
+              <button
+                type="button"
+                onClick={handleExportFinanceCsv}
+                className="mw-btn-secondary inline-flex h-[34px] items-center gap-1 px-2.5 text-[12px] font-medium"
+              >
+                <Download className="h-3.5 w-3.5 text-[#245ce5]" />
+                导出 CSV
+              </button>
+            )}
             {tab === 'bills' && hasPermission(AUTH_CODES.FINANCE_BILL_SETTLE) && selectedBillIds.length > 0 && (
               <button
                 type="button"
-                onClick={() => void handleBatchSettle()}
+                onClick={() => {
+                  setModalError(null);
+                  setBatchSettleOpen(true);
+                }}
                 className="mw-btn-secondary inline-flex h-[34px] items-center gap-1 border-[#245ce5]/40 bg-[#e4eeff] px-2.5 text-[12px] font-semibold text-[#185bb1]"
               >
                 <Layers className="h-3.5 w-3.5" />
-                批量生成流水 ({selectedBillIds.length})
+                批量核销 ({selectedBillIds.length})
               </button>
             )}
             {tab === 'bills' && hasPermission(AUTH_CODES.FINANCE_BILL_CREATE) && (
@@ -1805,6 +1867,44 @@ function FinanceContent() {
               <div className="flex justify-end gap-2 pt-2">
                 <button type="button" onClick={() => setWalletOpen(false)} className="mw-btn-secondary px-3.5 py-2 text-[13px]">取消</button>
                 <button type="submit" className="mw-btn-primary px-4 py-2 text-[13px] font-medium">确认创建钱包</button>
+              </div>
+            </form>
+          </div>
+        )}
+
+        {/* Batch Settle Modal */}
+        {batchSettleOpen && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#191b2e]/35 p-4">
+            <form onSubmit={(e) => void handleBatchSettle(e)} className="w-full max-w-md space-y-3.5 rounded-[20px] bg-white p-6 shadow-2xl text-[12px]">
+              <h3 className="text-[16px] font-semibold text-[#191b2e]">批量核销并生成流水 ({selectedBillIds.length} 笔账单)</h3>
+              {modalError && <div className="rounded-lg border border-[#f3c9cb] bg-[#fff6f5] px-3 py-2 text-[#a43e42]">{modalError}</div>}
+              <div>
+                <label className="mb-1 block text-[#526077]">收付款方式</label>
+                <MwSelect
+                  size="md"
+                  value={batchSettleForm.paymentMethodCode}
+                  onChange={(e) => setBatchSettleForm({ ...batchSettleForm, paymentMethodCode: e.target.value })}
+                  className="w-full"
+                >
+                  <option value="wechat_pay">微信线上支付</option>
+                  <option value="alipay">支付宝</option>
+                  <option value="bank_transfer">银行对公/对私转账</option>
+                  <option value="cash">现金收讫</option>
+                </MwSelect>
+              </div>
+              <div>
+                <label className="mb-1 block text-[#526077]">实际交易时间</label>
+                <input
+                  type="datetime-local"
+                  required
+                  value={batchSettleForm.transactionAt}
+                  onChange={(e) => setBatchSettleForm({ ...batchSettleForm, transactionAt: e.target.value })}
+                  className="h-[36px] w-full rounded-[8px] border border-[#dce4ec] px-2.5 font-mono"
+                />
+              </div>
+              <div className="flex justify-end gap-2 pt-2">
+                <button type="button" onClick={() => setBatchSettleOpen(false)} className="mw-btn-secondary px-3.5 py-2 text-[13px]">取消</button>
+                <button type="submit" className="mw-btn-primary px-4 py-2 text-[13px] font-medium">确认批量核销</button>
               </div>
             </form>
           </div>

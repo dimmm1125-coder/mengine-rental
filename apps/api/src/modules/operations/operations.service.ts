@@ -17,6 +17,34 @@ import { appendAuditLog, appendOutboxEvent } from '../../common/outbox.service';
 import type { TenantContext } from '../../common/tenant.context';
 import { TenantPrismaService } from '../../common/tenant-prisma.service';
 
+const SHANGHAI_OFFSET_MS = 8 * 3600_000;
+
+function toShanghaiDateStr(d: Date): string {
+  return new Date(d.getTime() + SHANGHAI_OFFSET_MS).toISOString().slice(0, 10);
+}
+
+function parseShanghaiBoundary(dateStr: string, hhmm: string): Date {
+  return new Date(`${dateStr}T${hhmm}:00+08:00`);
+}
+
+export interface AttendanceRulePolicy {
+  workStartTime: string;
+  workEndTime: string;
+  graceMinutes: number;
+  allowAppGps: boolean;
+  allowQrScan: boolean;
+  allowFieldCheckin: boolean;
+}
+
+const DEFAULT_ATTENDANCE_POLICY: AttendanceRulePolicy = {
+  workStartTime: '09:00',
+  workEndTime: '18:00',
+  graceMinutes: 10,
+  allowAppGps: true,
+  allowQrScan: true,
+  allowFieldCheckin: true,
+};
+
 @Injectable()
 export class OperationsService {
   constructor(private readonly prisma: TenantPrismaService) {}
@@ -897,6 +925,501 @@ export class OperationsService {
     });
   }
 
+  async listWechatPayments(
+    companyId: string,
+    filters: { channel?: string; auditStatus?: string; keyword?: string },
+  ) {
+    return this.prisma.withTenant(companyId, async (tx) => {
+      const flows = await tx.financeFlowRecord.findMany({
+        where: { isReversed: false, tradeDirection: 'RECEIVABLE' },
+        include: {
+          store: { select: { storeName: true } },
+          allocations: {
+            include: {
+              bill: {
+                select: {
+                  billCode: true,
+                  counterpartyName: true,
+                  propertyAddressSnapshot: true,
+                  sourceType: true,
+                },
+              },
+            },
+          },
+        },
+        orderBy: { transactionAt: 'desc' },
+        take: 200,
+      });
+
+      const isWechat = (code: string) => code.toLowerCase().includes('wechat');
+      const wechatRows = flows.filter((f) => isWechat(f.paymentMethodCode));
+
+      let wechatTotalAmount = '0.00';
+      let pendingAuditCount = 0;
+      let pendingAuditAmount = '0.00';
+      let allChannelAmount = '0.00';
+
+      for (const f of flows) {
+        allChannelAmount = addMoney(allChannelAmount, f.tradeAmount);
+        if (isWechat(f.paymentMethodCode)) {
+          wechatTotalAmount = addMoney(wechatTotalAmount, f.tradeAmount);
+          if (f.finalAuditStatus === 'PENDING') {
+            pendingAuditCount += 1;
+            pendingAuditAmount = addMoney(pendingAuditAmount, f.tradeAmount);
+          }
+        }
+      }
+
+      const kw = filters.keyword?.trim().toLowerCase();
+      const filtered = flows.filter((f) => {
+        if (filters.channel !== 'ALL' && !isWechat(f.paymentMethodCode)) return false;
+        if (filters.auditStatus && f.auditStatus !== filters.auditStatus && f.finalAuditStatus !== filters.auditStatus) {
+          return false;
+        }
+        if (kw) {
+          const hay = [
+            f.serialNumber,
+            f.outTradeNo ?? '',
+            f.store.storeName,
+            ...f.allocations.map((a) => `${a.bill.billCode} ${a.bill.counterpartyName} ${a.bill.propertyAddressSnapshot ?? ''}`),
+          ]
+            .join(' ')
+            .toLowerCase();
+          if (!hay.includes(kw)) return false;
+        }
+        return true;
+      });
+
+      return {
+        summary: {
+          wechatCount: wechatRows.length,
+          wechatTotalAmount,
+          pendingAuditCount,
+          pendingAuditAmount,
+          allChannelCount: flows.length,
+          allChannelAmount,
+        },
+        items: filtered.map((f) => ({
+          id: f.id,
+          serialNumber: f.serialNumber,
+          outTradeNo: f.outTradeNo,
+          storeId: f.storeId,
+          storeName: f.store.storeName,
+          paymentMethodCode: f.paymentMethodCode,
+          tradeAmount: toMoneyStr(f.tradeAmount),
+          lateAmount: toMoneyStr(f.lateAmount),
+          auditStatus: f.auditStatus,
+          finalAuditStatus: f.finalAuditStatus,
+          ledgerStatus: f.ledgerStatus,
+          transactionAt: f.transactionAt.toISOString(),
+          billCodes: Array.from(new Set(f.allocations.map((a) => a.bill.billCode))),
+          counterpartyName: f.allocations[0]?.bill.counterpartyName ?? '在线散客交款',
+          propertyAddress: f.allocations[0]?.bill.propertyAddressSnapshot ?? f.store.storeName,
+          sourceType: f.allocations[0]?.bill.sourceType ?? null,
+        })),
+      };
+    });
+  }
+
+  async listLandlordFeedbacks(
+    companyId: string,
+    filters: { status?: string; category?: string; keyword?: string },
+  ) {
+    return this.prisma.withTenant(companyId, async (tx) => {
+      const rows = await tx.wechatLandlordFeedback.findMany({
+        where: {
+          deletedAt: null,
+          ...(filters.status ? { status: filters.status } : {}),
+          ...(filters.category ? { category: filters.category } : {}),
+        },
+        include: {
+          housing: {
+            select: {
+              houseCode: true,
+              doorNumber: true,
+              community: { select: { communityName: true } },
+            },
+          },
+          store: { select: { storeName: true } },
+          handler: { select: { displayName: true } },
+        },
+        orderBy: { createdAt: 'desc' },
+      });
+
+      const kw = filters.keyword?.trim().toLowerCase();
+      const filtered = kw
+        ? rows.filter((r) =>
+            [
+              r.landlordName,
+              r.landlordPhoneMasked,
+              r.content,
+              r.replyText ?? '',
+              r.housing?.houseCode ?? '',
+              r.housing?.doorNumber ?? '',
+              r.housing?.community.communityName ?? '',
+            ]
+              .join(' ')
+              .toLowerCase()
+              .includes(kw),
+          )
+        : rows;
+
+      return filtered.map((r) => ({
+        id: r.id,
+        housingId: r.housingId,
+        houseCode: r.housing?.houseCode ?? null,
+        housingAddress: r.housing ? `${r.housing.community.communityName} ${r.housing.doorNumber}` : null,
+        storeId: r.storeId,
+        storeName: r.store?.storeName ?? null,
+        landlordName: r.landlordName,
+        landlordPhoneMasked: r.landlordPhoneMasked,
+        category: r.category,
+        content: r.content,
+        status: r.status,
+        replyText: r.replyText,
+        handlerName: r.handler?.displayName ?? null,
+        handledAt: r.handledAt ? r.handledAt.toISOString() : null,
+        createdAt: r.createdAt.toISOString(),
+      }));
+    });
+  }
+
+  async createLandlordFeedback(
+    companyId: string,
+    input: {
+      housingId?: string | null;
+      storeId?: string | null;
+      landlordName: string;
+      landlordPhone: string;
+      category: string;
+      content: string;
+    },
+  ) {
+    return this.prisma.withTenant(companyId, async (tx) => {
+      let resolvedStoreId = input.storeId ?? null;
+      if (input.housingId) {
+        const housing = await tx.housing.findFirst({ where: { id: input.housingId, deletedAt: null }, select: { storeId: true } });
+        if (!housing) {
+          throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, '关联整套房源不存在');
+        }
+        resolvedStoreId = resolvedStoreId ?? housing.storeId;
+      }
+      return tx.wechatLandlordFeedback.create({
+        data: {
+          companyId,
+          housingId: input.housingId ?? null,
+          storeId: resolvedStoreId,
+          landlordName: input.landlordName,
+          landlordPhoneMasked: maskPhone(input.landlordPhone),
+          category: input.category,
+          content: input.content,
+          status: 'PENDING',
+        },
+      });
+    });
+  }
+
+  async replyLandlordFeedback(
+    tenant: TenantContext,
+    id: string,
+    input: { replyText: string; status: 'REPLIED' | 'CLOSED' },
+  ) {
+    return this.prisma.withTenant(tenant.companyId, async (tx) => {
+      const existing = await tx.wechatLandlordFeedback.findFirst({ where: { id, deletedAt: null } });
+      if (!existing) {
+        throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, '房东反馈记录不存在');
+      }
+      return tx.wechatLandlordFeedback.update({
+        where: { id },
+        data: {
+          replyText: input.replyText,
+          status: input.status,
+          handlerMemberId: tenant.memberId,
+          handledAt: new Date(),
+        },
+      });
+    });
+  }
+
+  async deleteLandlordFeedback(companyId: string, id: string): Promise<void> {
+    await this.prisma.withTenant(companyId, async (tx) => {
+      const existing = await tx.wechatLandlordFeedback.findFirst({ where: { id, deletedAt: null } });
+      if (!existing) {
+        throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, '房东反馈记录不存在');
+      }
+      await tx.wechatLandlordFeedback.update({
+        where: { id },
+        data: { deletedAt: new Date() },
+      });
+    });
+  }
+
+  private formatListingRow(l: {
+    id: string;
+    roomId: string;
+    storeId: string;
+    title: string;
+    listedPrice: Prisma.Decimal;
+    publishStatus: string;
+    channels: Prisma.JsonValue;
+    highlights: string | null;
+    viewCount: number;
+    inquiryCount: number;
+    promoLogs: Prisma.JsonValue;
+    publishedAt: Date | null;
+    unlistedAt: Date | null;
+    updatedAt: Date;
+    store: { storeName: string };
+    room: {
+      houseCode: string;
+      roomNumber: string;
+      businessType: string;
+      leaseState: string;
+      pricingAmount: Prisma.Decimal;
+      insideAreaSqm: Prisma.Decimal | null;
+      orientation: string | null;
+      housing: { doorNumber: string; community: { communityName: string; address: string } };
+    };
+  }) {
+    return {
+      id: l.id,
+      roomId: l.roomId,
+      storeId: l.storeId,
+      storeName: l.store.storeName,
+      houseCode: l.room.houseCode,
+      roomNumber: l.room.roomNumber,
+      doorNumber: l.room.housing.doorNumber,
+      communityName: l.room.housing.community.communityName,
+      address: l.room.housing.community.address,
+      businessType: l.room.businessType,
+      leaseState: l.room.leaseState,
+      roomPricingAmount: toMoneyStr(l.room.pricingAmount),
+      insideAreaSqm: l.room.insideAreaSqm ? toMoneyStr(l.room.insideAreaSqm) : null,
+      orientation: l.room.orientation,
+      title: l.title,
+      listedPrice: toMoneyStr(l.listedPrice),
+      publishStatus: l.publishStatus,
+      channels: Array.isArray(l.channels) ? (l.channels as string[]) : ['WECHAT'],
+      highlights: l.highlights,
+      viewCount: l.viewCount,
+      inquiryCount: l.inquiryCount,
+      promoLogs: Array.isArray(l.promoLogs) ? l.promoLogs : [],
+      publishedAt: l.publishedAt ? l.publishedAt.toISOString() : null,
+      unlistedAt: l.unlistedAt ? l.unlistedAt.toISOString() : null,
+      updatedAt: l.updatedAt.toISOString(),
+    };
+  }
+
+  async listWechatListings(
+    companyId: string,
+    filters: { publishStatus?: string; channel?: string; keyword?: string },
+  ) {
+    return this.prisma.withTenant(companyId, async (tx) => {
+      const rows = await tx.wechatHouseListing.findMany({
+        where: filters.publishStatus ? { publishStatus: filters.publishStatus } : {},
+        include: {
+          store: { select: { storeName: true } },
+          room: {
+            select: {
+              houseCode: true,
+              roomNumber: true,
+              businessType: true,
+              leaseState: true,
+              pricingAmount: true,
+              insideAreaSqm: true,
+              orientation: true,
+              housing: {
+                select: {
+                  doorNumber: true,
+                  community: { select: { communityName: true, address: true } },
+                },
+              },
+            },
+          },
+        },
+        orderBy: { updatedAt: 'desc' },
+      });
+
+      const kw = filters.keyword?.trim().toLowerCase();
+      const filtered = rows.filter((r) => {
+        const ch = Array.isArray(r.channels) ? (r.channels as string[]) : [];
+        if (filters.channel && !ch.includes(filters.channel)) return false;
+        if (kw) {
+          const hay = [
+            r.title,
+            r.highlights ?? '',
+            r.room.houseCode,
+            r.room.roomNumber,
+            r.room.housing.doorNumber,
+            r.room.housing.community.communityName,
+          ]
+            .join(' ')
+            .toLowerCase();
+          if (!hay.includes(kw)) return false;
+        }
+        return true;
+      });
+
+      return {
+        summary: {
+          total: rows.length,
+          publishedCount: rows.filter((r) => r.publishStatus === 'PUBLISHED').length,
+          unlistedCount: rows.filter((r) => r.publishStatus !== 'PUBLISHED').length,
+          totalViews: rows.reduce((acc, r) => acc + r.viewCount, 0),
+          totalInquiries: rows.reduce((acc, r) => acc + r.inquiryCount, 0),
+        },
+        items: filtered.map((r) => this.formatListingRow(r)),
+      };
+    });
+  }
+
+  async createWechatListing(
+    tenant: TenantContext,
+    input: {
+      roomId: string;
+      title: string;
+      listedPrice: string;
+      channels: string[];
+      highlights?: string | null;
+      publishStatus: 'PUBLISHED' | 'UNLISTED';
+    },
+  ) {
+    return this.prisma.withTenant(tenant.companyId, async (tx) => {
+      const room = await tx.room.findFirst({ where: { id: input.roomId, deletedAt: null }, select: { id: true, storeId: true } });
+      if (!room) {
+        throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, '目标房间不存在');
+      }
+      const existing = await tx.wechatHouseListing.findUnique({
+        where: { companyId_roomId: { companyId: tenant.companyId, roomId: room.id } },
+        select: { promoLogs: true },
+      });
+      const prevLogs = Array.isArray(existing?.promoLogs) ? (existing.promoLogs as Array<Record<string, unknown>>) : [];
+      const nextLog = {
+        id: `log-${randomUUID().slice(0, 8)}`,
+        action: input.publishStatus === 'PUBLISHED' ? 'PUBLISH' : 'SAVE_UNLISTED',
+        channels: input.channels,
+        price: input.listedPrice,
+        actorName: tenant.displayName,
+        createdAt: new Date().toISOString(),
+      };
+      const now = new Date();
+      const saved = await tx.wechatHouseListing.upsert({
+        where: { companyId_roomId: { companyId: tenant.companyId, roomId: room.id } },
+        create: {
+          companyId: tenant.companyId,
+          roomId: room.id,
+          storeId: room.storeId,
+          title: input.title,
+          listedPrice: input.listedPrice,
+          publishStatus: input.publishStatus,
+          channels: input.channels as Prisma.InputJsonValue,
+          highlights: input.highlights ?? null,
+          promoLogs: [nextLog] as Prisma.InputJsonValue,
+          publishedAt: input.publishStatus === 'PUBLISHED' ? now : null,
+          unlistedAt: input.publishStatus === 'UNLISTED' ? now : null,
+        },
+        update: {
+          title: input.title,
+          listedPrice: input.listedPrice,
+          publishStatus: input.publishStatus,
+          channels: input.channels as Prisma.InputJsonValue,
+          highlights: input.highlights ?? null,
+          promoLogs: [nextLog, ...prevLogs].slice(0, 30) as Prisma.InputJsonValue,
+          publishedAt: input.publishStatus === 'PUBLISHED' ? now : undefined,
+          unlistedAt: input.publishStatus === 'UNLISTED' ? now : null,
+        },
+        include: {
+          store: { select: { storeName: true } },
+          room: {
+            select: {
+              houseCode: true,
+              roomNumber: true,
+              businessType: true,
+              leaseState: true,
+              pricingAmount: true,
+              insideAreaSqm: true,
+              orientation: true,
+              housing: { select: { doorNumber: true, community: { select: { communityName: true, address: true } } } },
+            },
+          },
+        },
+      });
+      return this.formatListingRow(saved);
+    });
+  }
+
+  async updateWechatListing(
+    tenant: TenantContext,
+    id: string,
+    input: {
+      title?: string;
+      listedPrice?: string;
+      channels?: string[];
+      highlights?: string | null;
+      publishStatus?: 'PUBLISHED' | 'UNLISTED';
+    },
+  ) {
+    return this.prisma.withTenant(tenant.companyId, async (tx) => {
+      const existing = await tx.wechatHouseListing.findUnique({ where: { id } });
+      if (!existing) {
+        throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, '房源发房记录不存在');
+      }
+      const prevLogs = Array.isArray(existing.promoLogs) ? (existing.promoLogs as Array<Record<string, unknown>>) : [];
+      const nextLog = {
+        id: `log-${randomUUID().slice(0, 8)}`,
+        action: input.publishStatus ?? 'UPDATE',
+        channels: input.channels ?? existing.channels,
+        price: input.listedPrice ?? toMoneyStr(existing.listedPrice),
+        actorName: tenant.displayName,
+        createdAt: new Date().toISOString(),
+      };
+      const now = new Date();
+      const updated = await tx.wechatHouseListing.update({
+        where: { id },
+        data: {
+          ...(input.title !== undefined ? { title: input.title } : {}),
+          ...(input.listedPrice !== undefined ? { listedPrice: input.listedPrice } : {}),
+          ...(input.channels !== undefined ? { channels: input.channels as Prisma.InputJsonValue } : {}),
+          ...(input.highlights !== undefined ? { highlights: input.highlights } : {}),
+          ...(input.publishStatus !== undefined
+            ? {
+                publishStatus: input.publishStatus,
+                publishedAt: input.publishStatus === 'PUBLISHED' ? now : existing.publishedAt,
+                unlistedAt: input.publishStatus === 'UNLISTED' ? now : null,
+              }
+            : {}),
+          promoLogs: [nextLog, ...prevLogs].slice(0, 30) as Prisma.InputJsonValue,
+        },
+        include: {
+          store: { select: { storeName: true } },
+          room: {
+            select: {
+              houseCode: true,
+              roomNumber: true,
+              businessType: true,
+              leaseState: true,
+              pricingAmount: true,
+              insideAreaSqm: true,
+              orientation: true,
+              housing: { select: { doorNumber: true, community: { select: { communityName: true, address: true } } } },
+            },
+          },
+        },
+      });
+      return this.formatListingRow(updated);
+    });
+  }
+
+  async deleteWechatListing(companyId: string, id: string): Promise<void> {
+    await this.prisma.withTenant(companyId, async (tx) => {
+      const existing = await tx.wechatHouseListing.findUnique({ where: { id } });
+      if (!existing) {
+        throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, '房源发房记录不存在');
+      }
+      await tx.wechatHouseListing.delete({ where: { id } });
+    });
+  }
+
   // ============================================================================
   // HR Overview & 3-Split Payroll Engine
   // ============================================================================
@@ -1045,6 +1568,374 @@ export class OperationsService {
     });
   }
 
+  private async loadAttendancePolicy(tx: Prisma.TransactionClient, companyId: string): Promise<AttendanceRulePolicy> {
+    const row = await tx.businessRuleConfig.findUnique({
+      where: {
+        companyId_scopeType_scopeId_ruleDomain_ruleKey: {
+          companyId,
+          scopeType: 'COMPANY',
+          scopeId: companyId,
+          ruleDomain: 'HR_ATTENDANCE',
+          ruleKey: 'attendance_policy',
+        },
+      },
+    });
+    const raw = (row?.rulePayload as Partial<AttendanceRulePolicy> | null) ?? null;
+    return {
+      workStartTime: raw?.workStartTime || DEFAULT_ATTENDANCE_POLICY.workStartTime,
+      workEndTime: raw?.workEndTime || DEFAULT_ATTENDANCE_POLICY.workEndTime,
+      graceMinutes: typeof raw?.graceMinutes === 'number' ? raw.graceMinutes : DEFAULT_ATTENDANCE_POLICY.graceMinutes,
+      allowAppGps: raw?.allowAppGps ?? DEFAULT_ATTENDANCE_POLICY.allowAppGps,
+      allowQrScan: raw?.allowQrScan ?? DEFAULT_ATTENDANCE_POLICY.allowQrScan,
+      allowFieldCheckin: raw?.allowFieldCheckin ?? DEFAULT_ATTENDANCE_POLICY.allowFieldCheckin,
+    };
+  }
+
+  private formatAttendanceRow(r: {
+    id: string;
+    memberId: string;
+    storeId: string;
+    workDate: Date;
+    clockInAt: Date | null;
+    clockOutAt: Date | null;
+    clockInMode: string;
+    clockInLocation: string | null;
+    clockOutLocation: string | null;
+    status: string;
+    lateMinutes: number;
+    workHours: Prisma.Decimal;
+    remark: string | null;
+    member: { displayName: string; userNumber: string; position: { roleName: string } };
+    store: { storeName: string };
+  }) {
+    return {
+      id: r.id,
+      memberId: r.memberId,
+      displayName: r.member.displayName,
+      userNumber: r.member.userNumber,
+      positionName: r.member.position.roleName,
+      storeId: r.storeId,
+      storeName: r.store.storeName,
+      workDate: r.workDate.toISOString().slice(0, 10),
+      clockInAt: r.clockInAt ? r.clockInAt.toISOString() : null,
+      clockOutAt: r.clockOutAt ? r.clockOutAt.toISOString() : null,
+      clockInMode: r.clockInMode,
+      clockInLocation: r.clockInLocation,
+      clockOutLocation: r.clockOutLocation,
+      status: r.status,
+      lateMinutes: r.lateMinutes,
+      workHours: toMoneyStr(r.workHours),
+      remark: r.remark,
+    };
+  }
+
+  async getAttendanceRules(companyId: string) {
+    return this.prisma.withTenant(companyId, async (tx) => this.loadAttendancePolicy(tx, companyId));
+  }
+
+  async upsertAttendanceRules(tenant: TenantContext, input: AttendanceRulePolicy) {
+    return this.prisma.withTenant(tenant.companyId, async (tx) => {
+      const saved = await tx.businessRuleConfig.upsert({
+        where: {
+          companyId_scopeType_scopeId_ruleDomain_ruleKey: {
+            companyId: tenant.companyId,
+            scopeType: 'COMPANY',
+            scopeId: tenant.companyId,
+            ruleDomain: 'HR_ATTENDANCE',
+            ruleKey: 'attendance_policy',
+          },
+        },
+        create: {
+          companyId: tenant.companyId,
+          scopeType: 'COMPANY',
+          scopeId: tenant.companyId,
+          ruleDomain: 'HR_ATTENDANCE',
+          ruleKey: 'attendance_policy',
+          rulePayload: input as unknown as Prisma.InputJsonValue,
+        },
+        update: {
+          rulePayload: input as unknown as Prisma.InputJsonValue,
+        },
+      });
+      await appendAuditLog(tx, {
+        companyId: tenant.companyId,
+        entityType: 'BusinessRuleConfig',
+        entityId: saved.id,
+        actionCode: 'HR_ATTENDANCE_POLICY_UPDATED',
+        actorMemberId: tenant.memberId,
+        afterState: input,
+      });
+      return saved.rulePayload as unknown as AttendanceRulePolicy;
+    });
+  }
+
+  async getAttendanceDashboard(
+    companyId: string,
+    filters: { month?: string; storeId?: string; memberId?: string; status?: string },
+  ) {
+    return this.prisma.withTenant(companyId, async (tx) => {
+      const now = new Date();
+      const todayStr = toShanghaiDateStr(now);
+      const month = filters.month && /^\d{4}-\d{2}$/.test(filters.month) ? filters.month : todayStr.slice(0, 7);
+      const [yr, mo] = month.split('-').map(Number);
+      const monthStart = new Date(Date.UTC(yr, mo - 1, 1));
+      const nextMonthStart = new Date(Date.UTC(yr, mo, 1));
+
+      const [rules, members, rows] = await Promise.all([
+        this.loadAttendancePolicy(tx, companyId),
+        tx.companyMember.findMany({
+          where: {
+            employmentStatus: { in: ['ACTIVE', 'PROBATION'] },
+            ...(filters.storeId ? { storeId: filters.storeId } : {}),
+            ...(filters.memberId ? { id: filters.memberId } : {}),
+          },
+          include: {
+            store: { select: { storeName: true } },
+            position: { select: { roleName: true } },
+          },
+          orderBy: { createdAt: 'asc' },
+        }),
+        tx.hrAttendanceRecord.findMany({
+          where: {
+            workDate: { gte: monthStart, lt: nextMonthStart },
+            ...(filters.storeId ? { storeId: filters.storeId } : {}),
+            ...(filters.memberId ? { memberId: filters.memberId } : {}),
+            ...(filters.status ? { status: filters.status } : {}),
+          },
+          include: {
+            member: { select: { displayName: true, userNumber: true, position: { select: { roleName: true } } } },
+            store: { select: { storeName: true } },
+          },
+          orderBy: [{ workDate: 'desc' }, { createdAt: 'desc' }],
+        }),
+      ]);
+
+      const todayRecords = await tx.hrAttendanceRecord.findMany({
+        where: {
+          workDate: new Date(`${todayStr}T00:00:00.000Z`),
+          ...(filters.storeId ? { storeId: filters.storeId } : {}),
+        },
+        select: { memberId: true, clockInAt: true, status: true },
+      });
+
+      const clockedSet = new Set(todayRecords.filter((r) => r.clockInAt !== null).map((r) => r.memberId));
+      const summaryMap = new Map<
+        string,
+        {
+          memberId: string;
+          displayName: string;
+          userNumber: string;
+          storeName: string;
+          positionName: string;
+          attendanceDays: number;
+          normalDays: number;
+          lateDays: number;
+          earlyLeaveDays: number;
+          fieldWorkDays: number;
+          totalWorkHours: number;
+        }
+      >();
+
+      for (const m of members) {
+        summaryMap.set(m.id, {
+          memberId: m.id,
+          displayName: m.displayName,
+          userNumber: m.userNumber,
+          storeName: m.store.storeName,
+          positionName: m.position.roleName,
+          attendanceDays: 0,
+          normalDays: 0,
+          lateDays: 0,
+          earlyLeaveDays: 0,
+          fieldWorkDays: 0,
+          totalWorkHours: 0,
+        });
+      }
+
+      for (const r of rows) {
+        const s = summaryMap.get(r.memberId);
+        if (!s) continue;
+        s.attendanceDays += 1;
+        if (r.status === 'NORMAL') s.normalDays += 1;
+        else if (r.status === 'LATE') s.lateDays += 1;
+        else if (r.status === 'EARLY_LEAVE') s.earlyLeaveDays += 1;
+        else if (r.status === 'FIELD_WORK') s.fieldWorkDays += 1;
+        s.totalWorkHours = Number((s.totalWorkHours + Number(r.workHours)).toFixed(2));
+      }
+
+      return {
+        month,
+        rules,
+        todayOverview: {
+          totalStaff: members.length,
+          clockedInToday: clockedSet.size,
+          lateToday: todayRecords.filter((r) => r.status === 'LATE').length,
+          fieldWorkToday: todayRecords.filter((r) => r.status === 'FIELD_WORK').length,
+          absentToday: Math.max(0, members.length - clockedSet.size),
+        },
+        monthlySummary: Array.from(summaryMap.values()),
+        records: rows.map((r) => this.formatAttendanceRow(r)),
+      };
+    });
+  }
+
+  async clockAttendance(
+    tenant: TenantContext,
+    input: {
+      action: 'CLOCK_IN' | 'CLOCK_OUT';
+      memberId?: string;
+      workDate?: string;
+      clockInMode: string;
+      location?: string;
+      remark?: string;
+    },
+  ) {
+    return this.prisma.withTenant(tenant.companyId, async (tx) => {
+      const targetMemberId = input.memberId ?? tenant.memberId;
+      const member = await tx.companyMember.findFirst({
+        where: { id: targetMemberId },
+        select: { id: true, storeId: true },
+      });
+      if (!member) {
+        throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, '目标员工不存在');
+      }
+
+      const now = new Date();
+      const workDateStr = input.workDate ?? toShanghaiDateStr(now);
+      const workDate = new Date(`${workDateStr}T00:00:00.000Z`);
+      const policy = await this.loadAttendancePolicy(tx, tenant.companyId);
+
+      const existing = await tx.hrAttendanceRecord.findUnique({
+        where: {
+          companyId_memberId_workDate: {
+            companyId: tenant.companyId,
+            memberId: member.id,
+            workDate,
+          },
+        },
+      });
+
+      const isField = Boolean(input.location?.includes('外勤'));
+      let status = existing?.status ?? 'NORMAL';
+      let lateMinutes = existing?.lateMinutes ?? 0;
+      let workHours = existing ? toMoneyStr(existing.workHours) : '0.00';
+
+      if (input.action === 'CLOCK_IN') {
+        const startAt = parseShanghaiBoundary(workDateStr, policy.workStartTime);
+        const graceDeadline = new Date(startAt.getTime() + policy.graceMinutes * 60_000);
+        if (isField) {
+          status = 'FIELD_WORK';
+          lateMinutes = 0;
+        } else if (now.getTime() > graceDeadline.getTime()) {
+          lateMinutes = Math.max(1, Math.round((now.getTime() - startAt.getTime()) / 60_000));
+          status = 'LATE';
+        } else {
+          lateMinutes = 0;
+          status = 'NORMAL';
+        }
+      } else {
+        const endAt = parseShanghaiBoundary(workDateStr, policy.workEndTime);
+        if (existing?.clockInAt) {
+          const hrs = Math.max(0, (now.getTime() - existing.clockInAt.getTime()) / 3600_000);
+          workHours = hrs.toFixed(2);
+        }
+        if (status !== 'FIELD_WORK' && now.getTime() < endAt.getTime() && status === 'NORMAL') {
+          status = 'EARLY_LEAVE';
+        }
+      }
+
+      const saved = await tx.hrAttendanceRecord.upsert({
+        where: {
+          companyId_memberId_workDate: {
+            companyId: tenant.companyId,
+            memberId: member.id,
+            workDate,
+          },
+        },
+        create: {
+          companyId: tenant.companyId,
+          memberId: member.id,
+          storeId: member.storeId,
+          workDate,
+          clockInAt: input.action === 'CLOCK_IN' ? now : null,
+          clockOutAt: input.action === 'CLOCK_OUT' ? now : null,
+          clockInMode: input.clockInMode,
+          clockInLocation: input.action === 'CLOCK_IN' ? input.location ?? '门店考勤打卡' : null,
+          clockOutLocation: input.action === 'CLOCK_OUT' ? input.location ?? '门店考勤打卡' : null,
+          status,
+          lateMinutes,
+          workHours,
+          remark: input.remark ?? null,
+        },
+        update: {
+          ...(input.action === 'CLOCK_IN'
+            ? {
+                clockInAt: existing?.clockInAt ?? now,
+                clockInMode: input.clockInMode,
+                clockInLocation: input.location ?? existing?.clockInLocation ?? '门店考勤打卡',
+              }
+            : {
+                clockOutAt: now,
+                clockOutLocation: input.location ?? '门店考勤打卡',
+              }),
+          status,
+          lateMinutes,
+          workHours,
+          ...(input.remark !== undefined ? { remark: input.remark } : {}),
+        },
+        include: {
+          member: { select: { displayName: true, userNumber: true, position: { select: { roleName: true } } } },
+          store: { select: { storeName: true } },
+        },
+      });
+
+      return this.formatAttendanceRow(saved);
+    });
+  }
+
+  async updateAttendanceRecord(
+    companyId: string,
+    id: string,
+    input: {
+      status?: string;
+      lateMinutes?: number;
+      workHours?: string;
+      clockInAt?: string | null;
+      clockOutAt?: string | null;
+      remark?: string | null;
+    },
+  ) {
+    return this.prisma.withTenant(companyId, async (tx) => {
+      const existing = await tx.hrAttendanceRecord.findUnique({ where: { id } });
+      if (!existing) {
+        throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, '考勤记录不存在');
+      }
+      const nextClockIn = input.clockInAt === undefined ? existing.clockInAt : input.clockInAt ? new Date(input.clockInAt) : null;
+      const nextClockOut = input.clockOutAt === undefined ? existing.clockOutAt : input.clockOutAt ? new Date(input.clockOutAt) : null;
+      let computedWorkHours = input.workHours;
+      if (computedWorkHours === undefined && nextClockIn && nextClockOut) {
+        computedWorkHours = Math.max(0, (nextClockOut.getTime() - nextClockIn.getTime()) / 3600_000).toFixed(2);
+      }
+
+      const updated = await tx.hrAttendanceRecord.update({
+        where: { id },
+        data: {
+          ...(input.status !== undefined ? { status: input.status } : {}),
+          ...(input.lateMinutes !== undefined ? { lateMinutes: input.lateMinutes } : {}),
+          ...(computedWorkHours !== undefined ? { workHours: computedWorkHours } : {}),
+          ...(input.clockInAt !== undefined ? { clockInAt: nextClockIn } : {}),
+          ...(input.clockOutAt !== undefined ? { clockOutAt: nextClockOut } : {}),
+          ...(input.remark !== undefined ? { remark: input.remark } : {}),
+        },
+        include: {
+          member: { select: { displayName: true, userNumber: true, position: { select: { roleName: true } } } },
+          store: { select: { storeName: true } },
+        },
+      });
+      return this.formatAttendanceRow(updated);
+    });
+  }
+
   // ============================================================================
   // QFT Boss Dashboard & 4 Analytics Reports
   // ============================================================================
@@ -1163,20 +2054,120 @@ export class OperationsService {
     });
   }
 
-  async getReportsSummary(tenant: TenantContext) {
+  async getReportsSummary(
+    tenant: TenantContext,
+    filters?: {
+      startDate?: string;
+      endDate?: string;
+      storeId?: string;
+      businessType?: string;
+      salesmanMemberId?: string;
+    },
+  ) {
     return this.prisma.withTenant(tenant.companyId, async (tx) => {
-      const [stores, rooms, contracts, members, bills, flows, payouts] = await Promise.all([
-        tx.storeFront.findMany({ where: { deletedAt: null }, select: { id: true, storeName: true } }),
-        tx.room.findMany({ where: { deletedAt: null }, select: { storeId: true, businessType: true, leaseState: true, pricingAmount: true } }),
-        tx.contractTreaty.findMany({
-          where: { deletedAt: null },
-          select: { id: true, contractNo: true, rentType: true, businessType: true, contractStatus: true, counterpartyNameSnapshot: true, propertyAddressSnapshot: true, salesmanMemberId: true, rentPrice: true, checkoutAt: true, checkoutTypeCode: true },
+      const startDt = filters?.startDate ? new Date(`${filters.startDate}T00:00:00.000Z`) : null;
+      const endDt = filters?.endDate ? new Date(`${filters.endDate}T23:59:59.999Z`) : null;
+
+      const [stores, rooms, contracts, members, billsRaw, flows, payouts] = await Promise.all([
+        tx.storeFront.findMany({ where: { deletedAt: null }, select: { id: true, storeName: true }, orderBy: { storeName: 'asc' } }),
+        tx.room.findMany({
+          where: {
+            deletedAt: null,
+            ...(filters?.storeId ? { storeId: filters.storeId } : {}),
+            ...(filters?.businessType ? { businessType: filters.businessType as Prisma.EnumBusinessTypeFilter } : {}),
+            ...(filters?.salesmanMemberId ? { salesmanMemberId: filters.salesmanMemberId } : {}),
+          },
+          select: { storeId: true, businessType: true, leaseState: true, pricingAmount: true },
         }),
-        tx.companyMember.findMany({ select: { id: true, displayName: true, store: { select: { storeName: true } } } }),
-        tx.financeBill.findMany({ where: { deletedAt: null, billStatus: { not: 'CANCELLED' } }, select: { tradeDirection: true, receivableAmount: true, realAmount: true, debtAmount: true } }),
-        tx.financeFlowRecord.count({ where: { isReversed: false } }),
-        tx.entrustPayoutOrder.findMany({ where: { orderStatus: 'SUCCESS' }, select: { finalNetAmount: true, platformFee: true, channelFee: true } }),
+        tx.contractTreaty.findMany({
+          where: {
+            deletedAt: null,
+            ...(filters?.storeId ? { storeId: filters.storeId } : {}),
+            ...(filters?.businessType ? { businessType: filters.businessType as Prisma.EnumBusinessTypeFilter } : {}),
+            ...(filters?.salesmanMemberId ? { salesmanMemberId: filters.salesmanMemberId } : {}),
+            ...(startDt ? { contractEnd: { gte: startDt } } : {}),
+            ...(endDt ? { contractStart: { lte: endDt } } : {}),
+          },
+          select: {
+            id: true,
+            contractNo: true,
+            rentType: true,
+            businessType: true,
+            contractStatus: true,
+            counterpartyNameSnapshot: true,
+            propertyAddressSnapshot: true,
+            salesmanMemberId: true,
+            rentPrice: true,
+            checkoutAt: true,
+            checkoutTypeCode: true,
+          },
+        }),
+        tx.companyMember.findMany({
+          where: { employmentStatus: { in: ['ACTIVE', 'PROBATION'] } },
+          select: { id: true, displayName: true, store: { select: { storeName: true } } },
+          orderBy: { createdAt: 'asc' },
+        }),
+        tx.financeBill.findMany({
+          where: {
+            deletedAt: null,
+            billStatus: { not: 'CANCELLED' },
+            ...(filters?.storeId ? { storeId: filters.storeId } : {}),
+            ...(filters?.salesmanMemberId ? { salesmanMemberId: filters.salesmanMemberId } : {}),
+            ...(startDt || endDt
+              ? {
+                  tradeDate: {
+                    ...(startDt ? { gte: startDt } : {}),
+                    ...(endDt ? { lte: endDt } : {}),
+                  },
+                }
+              : {}),
+          },
+          select: {
+            tradeDirection: true,
+            receivableAmount: true,
+            realAmount: true,
+            debtAmount: true,
+            room: { select: { businessType: true } },
+            contract: { select: { businessType: true } },
+          },
+        }),
+        tx.financeFlowRecord.count({
+          where: {
+            isReversed: false,
+            ...(filters?.storeId ? { storeId: filters.storeId } : {}),
+            ...(startDt || endDt
+              ? {
+                  transactionAt: {
+                    ...(startDt ? { gte: startDt } : {}),
+                    ...(endDt ? { lte: endDt } : {}),
+                  },
+                }
+              : {}),
+          },
+        }),
+        tx.entrustPayoutOrder.findMany({
+          where: {
+            orderStatus: 'SUCCESS',
+            ...(filters?.storeId ? { storeId: filters.storeId } : {}),
+            ...(startDt || endDt
+              ? {
+                  createdAt: {
+                    ...(startDt ? { gte: startDt } : {}),
+                    ...(endDt ? { lte: endDt } : {}),
+                  },
+                }
+              : {}),
+          },
+          select: { finalNetAmount: true, platformFee: true, channelFee: true },
+        }),
       ]);
+
+      const bills = filters?.businessType
+        ? billsRaw.filter((b) => {
+            const bt = b.contract?.businessType ?? b.room?.businessType;
+            return !bt || bt === filters.businessType;
+          })
+        : billsRaw;
 
       const storeMap = new Map(stores.map((s) => [s.id, s.storeName]));
       const opGroup = new Map<string, { storeName: string; businessType: string; totalRooms: number; leasedRooms: number; vacantRooms: number; monthlyRentTotal: string }>();
@@ -1238,6 +2229,12 @@ export class OperationsService {
 
       const checkouts = contracts
         .filter((c) => c.contractStatus === 'SETTLED_CLOSED' || c.checkoutAt !== null)
+        .filter((c) => {
+          if (!c.checkoutAt) return true;
+          if (startDt && c.checkoutAt < startDt) return false;
+          if (endDt && c.checkoutAt > endDt) return false;
+          return true;
+        })
         .map((c) => ({
           id: c.id,
           contractNo: c.contractNo,
@@ -1250,6 +2247,17 @@ export class OperationsService {
         }));
 
       return {
+        filters: {
+          startDate: filters?.startDate ?? null,
+          endDate: filters?.endDate ?? null,
+          storeId: filters?.storeId ?? null,
+          businessType: filters?.businessType ?? null,
+          salesmanMemberId: filters?.salesmanMemberId ?? null,
+        },
+        filterOptions: {
+          stores,
+          salesmen: members.map((m) => ({ id: m.id, displayName: m.displayName, storeName: m.store.storeName })),
+        },
         operationByStore: Array.from(opGroup.values()).map((o) => ({
           ...o,
           occupancyRate: o.totalRooms > 0 ? Number(((o.leasedRooms / o.totalRooms) * 100).toFixed(1)) : 0,
@@ -1269,6 +2277,412 @@ export class OperationsService {
         checkoutStats: {
           totalCheckouts: checkouts.length,
           recentCheckouts: checkouts,
+        },
+      };
+    });
+  }
+
+  async getOperationAnalytics(
+    tenant: TenantContext,
+    filters: { storeId?: string; businessType?: string; keyword?: string },
+  ) {
+    return this.prisma.withTenant(tenant.companyId, async (tx) => {
+      const scopeWhere = buildRoomDataScopeWhere(tenant) as Prisma.RoomWhereInput;
+      const roomAnd: Prisma.RoomWhereInput[] = [scopeWhere];
+      if (filters.storeId) roomAnd.push({ storeId: filters.storeId });
+      if (filters.businessType) roomAnd.push({ businessType: filters.businessType as Prisma.EnumBusinessTypeFilter });
+
+      const [stores, housings, rooms, contracts, bills] = await Promise.all([
+        tx.storeFront.findMany({ where: { deletedAt: null }, select: { id: true, storeName: true }, orderBy: { storeName: 'asc' } }),
+        tx.housing.findMany({
+          where: {
+            deletedAt: null,
+            ...(filters.storeId ? { storeId: filters.storeId } : {}),
+            ...(filters.businessType ? { businessType: filters.businessType as Prisma.EnumBusinessTypeFilter } : {}),
+          },
+          include: {
+            store: { select: { storeName: true } },
+            community: { select: { communityName: true } },
+          },
+        }),
+        tx.room.findMany({
+          where: { AND: roomAnd },
+          include: {
+            store: { select: { storeName: true } },
+            housing: { select: { doorNumber: true, community: { select: { communityName: true } } } },
+          },
+        }),
+        tx.contractTreaty.findMany({
+          where: {
+            deletedAt: null,
+            ...(filters.storeId ? { storeId: filters.storeId } : {}),
+            ...(filters.businessType ? { businessType: filters.businessType as Prisma.EnumBusinessTypeFilter } : {}),
+          },
+          select: {
+            id: true,
+            contractNo: true,
+            rentType: true,
+            businessType: true,
+            contractStatus: true,
+            storeId: true,
+            housingId: true,
+            roomId: true,
+            counterpartyNameSnapshot: true,
+            propertyAddressSnapshot: true,
+            contractStart: true,
+            contractEnd: true,
+            rentPrice: true,
+            depositMoney: true,
+          },
+        }),
+        tx.financeBill.findMany({
+          where: {
+            deletedAt: null,
+            billStatus: { not: 'CANCELLED' },
+            ...(filters.storeId ? { storeId: filters.storeId } : {}),
+          },
+          select: {
+            id: true,
+            storeId: true,
+            contractId: true,
+            roomId: true,
+            sourceType: true,
+            tradeDirection: true,
+            billStatus: true,
+            receivableAmount: true,
+            realAmount: true,
+            debtAmount: true,
+          },
+        }),
+      ]);
+
+      const kw = filters.keyword?.trim().toLowerCase();
+      const filteredHousings = kw
+        ? housings.filter((h) => `${h.houseCode} ${h.doorNumber} ${h.community.communityName} ${h.store.storeName}`.toLowerCase().includes(kw))
+        : housings;
+      const filteredRooms = kw
+        ? rooms.filter((r) => `${r.houseCode} ${r.roomNumber} ${r.housing.doorNumber} ${r.housing.community.communityName} ${r.store.storeName}`.toLowerCase().includes(kw))
+        : rooms;
+      const filteredContracts = kw
+        ? contracts.filter((c) => `${c.contractNo} ${c.counterpartyNameSnapshot} ${c.propertyAddressSnapshot}`.toLowerCase().includes(kw))
+        : contracts;
+
+      // 1. 负债统计 (Liability Statistics)
+      const liabilityStoreMap = new Map<
+        string,
+        {
+          storeId: string;
+          storeName: string;
+          activeTenantContracts: number;
+          tenantDepositHeld: string;
+          earnestHeld: string;
+          payableDebt: string;
+          landlordDepositPaid: string;
+          netLiability: string;
+        }
+      >();
+      const storeNameMap = new Map(stores.map((s) => [s.id, s.storeName]));
+      const ensureLiabStore = (storeId: string) => {
+        let row = liabilityStoreMap.get(storeId);
+        if (!row) {
+          row = {
+            storeId,
+            storeName: storeNameMap.get(storeId) ?? '未知门店',
+            activeTenantContracts: 0,
+            tenantDepositHeld: '0.00',
+            earnestHeld: '0.00',
+            payableDebt: '0.00',
+            landlordDepositPaid: '0.00',
+            netLiability: '0.00',
+          };
+          liabilityStoreMap.set(storeId, row);
+        }
+        return row;
+      };
+
+      for (const c of filteredContracts) {
+        if (c.contractStatus !== 'ACTIVE') continue;
+        const s = ensureLiabStore(c.storeId);
+        if (c.rentType === 'TENANT_RECEIVABLE') {
+          s.activeTenantContracts += 1;
+          s.tenantDepositHeld = addMoney(s.tenantDepositHeld, c.depositMoney);
+        } else {
+          s.landlordDepositPaid = addMoney(s.landlordDepositPaid, c.depositMoney);
+        }
+      }
+      for (const b of bills) {
+        const s = ensureLiabStore(b.storeId);
+        if (b.sourceType === 'DEPOSIT_EARNEST' && b.tradeDirection === 'RECEIVABLE') {
+          s.earnestHeld = addMoney(s.earnestHeld, b.realAmount);
+        }
+        if (b.tradeDirection === 'PAYABLE') {
+          s.payableDebt = addMoney(s.payableDebt, b.debtAmount);
+        }
+      }
+
+      let tenantDepositHeldTotal = '0.00';
+      let earnestHeldTotal = '0.00';
+      let payableDebtTotal = '0.00';
+      let landlordDepositPaidTotal = '0.00';
+      for (const s of liabilityStoreMap.values()) {
+        s.netLiability = subMoney(addMoney(addMoney(s.tenantDepositHeld, s.earnestHeld), s.payableDebt), s.landlordDepositPaid);
+        tenantDepositHeldTotal = addMoney(tenantDepositHeldTotal, s.tenantDepositHeld);
+        earnestHeldTotal = addMoney(earnestHeldTotal, s.earnestHeld);
+        payableDebtTotal = addMoney(payableDebtTotal, s.payableDebt);
+        landlordDepositPaidTotal = addMoney(landlordDepositPaidTotal, s.landlordDepositPaid);
+      }
+
+      // 2. 租差统计 (Rent Spread Analytics by Housing)
+      const roomsByHousing = new Map<string, typeof rooms>();
+      for (const r of rooms) {
+        const list = roomsByHousing.get(r.housingId) ?? [];
+        list.push(r);
+        roomsByHousing.set(r.housingId, list);
+      }
+      const activeContractsByHousing = new Map<string, typeof contracts>();
+      for (const c of contracts) {
+        if (c.contractStatus !== 'ACTIVE') continue;
+        const list = activeContractsByHousing.get(c.housingId) ?? [];
+        list.push(c);
+        activeContractsByHousing.set(c.housingId, list);
+      }
+
+      let totalLandlordCost = '0.00';
+      let totalTenantRevenue = '0.00';
+      let totalPotentialRevenue = '0.00';
+      const rentSpreadItems = filteredHousings.map((h) => {
+        const hRooms = roomsByHousing.get(h.id) ?? [];
+        const hContracts = activeContractsByHousing.get(h.id) ?? [];
+        let landlordCost = '0.00';
+        let tenantRevenue = '0.00';
+        let hasLandlordContract = false;
+        for (const c of hContracts) {
+          if (c.rentType === 'LANDLORD_PAYABLE') {
+            hasLandlordContract = true;
+            landlordCost = addMoney(landlordCost, c.rentPrice);
+          } else {
+            tenantRevenue = addMoney(tenantRevenue, c.rentPrice);
+          }
+        }
+        if (!hasLandlordContract && h.ownerFloorPrice) {
+          landlordCost = toMoneyStr(h.ownerFloorPrice);
+        }
+        let potentialRevenue = '0.00';
+        let leasedCount = 0;
+        for (const r of hRooms) {
+          potentialRevenue = addMoney(potentialRevenue, r.pricingAmount);
+          if (r.leaseState === 'LEASED') leasedCount += 1;
+        }
+        const monthlySpread = subMoney(tenantRevenue, landlordCost);
+        const potentialSpread = subMoney(potentialRevenue, landlordCost);
+        const revNum = Number(tenantRevenue);
+        const grossMarginPct = revNum > 0 ? Number(((Number(monthlySpread) / revNum) * 100).toFixed(1)) : 0;
+
+        totalLandlordCost = addMoney(totalLandlordCost, landlordCost);
+        totalTenantRevenue = addMoney(totalTenantRevenue, tenantRevenue);
+        totalPotentialRevenue = addMoney(totalPotentialRevenue, potentialRevenue);
+
+        return {
+          housingId: h.id,
+          houseCode: h.houseCode,
+          communityName: h.community.communityName,
+          doorNumber: h.doorNumber,
+          storeName: h.store.storeName,
+          businessType: h.businessType,
+          roomCount: hRooms.length,
+          leasedCount,
+          hasLandlordContract,
+          landlordCost,
+          tenantRevenue,
+          potentialRevenue,
+          monthlySpread,
+          potentialSpread,
+          grossMarginPct,
+        };
+      });
+
+      const totalMonthlySpread = subMoney(totalTenantRevenue, totalLandlordCost);
+      const totalRevNum = Number(totalTenantRevenue);
+
+      // 3. 空置率统计 (Vacancy Analytics)
+      const vacBucketList = [
+        { key: 'd0_7', label: '0 - 7 天（新空置）', count: 0, monthlyRentLoss: '0.00' },
+        { key: 'd8_15', label: '8 - 15 天（关注）', count: 0, monthlyRentLoss: '0.00' },
+        { key: 'd16_30', label: '16 - 30 天（重点）', count: 0, monthlyRentLoss: '0.00' },
+        { key: 'd30plus', label: '30 天以上（滞销）', count: 0, monthlyRentLoss: '0.00' },
+      ];
+      const vacStoreMap = new Map<
+        string,
+        {
+          storeId: string;
+          storeName: string;
+          totalRooms: number;
+          vacantRooms: number;
+          vacantDaysSum: number;
+          monthlyRentLoss: string;
+        }
+      >();
+      let vacantCount = 0;
+      let leasedCountAll = 0;
+      let reservedCountAll = 0;
+      let totalVacantDays = 0;
+      let totalVacantMonthlyLoss = '0.00';
+      let totalVacantEstimatedLoss = '0.00';
+      const vacantRoomRows: Array<{
+        roomId: string;
+        houseCode: string;
+        roomNumber: string;
+        communityName: string;
+        storeName: string;
+        businessType: string;
+        vacantDays: number;
+        cumulativeVacantDays: number;
+        pricingAmount: string;
+        estimatedLoss: string;
+      }> = [];
+
+      for (const r of filteredRooms) {
+        const vs = vacStoreMap.get(r.storeId) ?? {
+          storeId: r.storeId,
+          storeName: r.store.storeName,
+          totalRooms: 0,
+          vacantRooms: 0,
+          vacantDaysSum: 0,
+          monthlyRentLoss: '0.00',
+        };
+        vs.totalRooms += 1;
+        if (r.leaseState === 'LEASED') leasedCountAll += 1;
+        if (r.leaseState === 'RESERVED') reservedCountAll += 1;
+        if (r.leaseState === 'VACANT') {
+          vacantCount += 1;
+          totalVacantDays += r.vacantDays;
+          totalVacantMonthlyLoss = addMoney(totalVacantMonthlyLoss, r.pricingAmount);
+          const estLoss = toMoneyStr(toDecimal(r.pricingAmount).div(30).mul(r.vacantDays));
+          totalVacantEstimatedLoss = addMoney(totalVacantEstimatedLoss, estLoss);
+
+          vs.vacantRooms += 1;
+          vs.vacantDaysSum += r.vacantDays;
+          vs.monthlyRentLoss = addMoney(vs.monthlyRentLoss, r.pricingAmount);
+
+          const bIdx = r.vacantDays <= 7 ? 0 : r.vacantDays <= 15 ? 1 : r.vacantDays <= 30 ? 2 : 3;
+          vacBucketList[bIdx].count += 1;
+          vacBucketList[bIdx].monthlyRentLoss = addMoney(vacBucketList[bIdx].monthlyRentLoss, r.pricingAmount);
+
+          vacantRoomRows.push({
+            roomId: r.id,
+            houseCode: r.houseCode,
+            roomNumber: r.roomNumber,
+            communityName: r.housing.community.communityName,
+            storeName: r.store.storeName,
+            businessType: r.businessType,
+            vacantDays: r.vacantDays,
+            cumulativeVacantDays: r.cumulativeVacantDays,
+            pricingAmount: toMoneyStr(r.pricingAmount),
+            estimatedLoss: estLoss,
+          });
+        }
+        vacStoreMap.set(r.storeId, vs);
+      }
+
+      vacantRoomRows.sort((a, b) => b.vacantDays - a.vacantDays || Number(b.pricingAmount) - Number(a.pricingAmount));
+
+      // 4. 剩余价值统计 (Contract Residual Value Analytics)
+      const billDebtByContract = new Map<string, string>();
+      for (const b of bills) {
+        if (!b.contractId) continue;
+        billDebtByContract.set(b.contractId, addMoney(billDebtByContract.get(b.contractId) ?? '0.00', b.debtAmount));
+      }
+
+      const todayStart = new Date(`${toShanghaiDateStr(new Date())}T00:00:00.000Z`);
+      let tenantResidualTotal = '0.00';
+      let landlordResidualCostTotal = '0.00';
+      let tenantContractCount = 0;
+      let landlordContractCount = 0;
+
+      const residualContracts = filteredContracts
+        .filter((c) => c.contractStatus === 'ACTIVE')
+        .map((c) => {
+          const remainingDays = Math.max(0, Math.ceil((c.contractEnd.getTime() - todayStart.getTime()) / 86400_000));
+          const remainingValue = toMoneyStr(toDecimal(c.rentPrice).mul(remainingDays).div(30));
+          if (c.rentType === 'TENANT_RECEIVABLE') {
+            tenantContractCount += 1;
+            tenantResidualTotal = addMoney(tenantResidualTotal, remainingValue);
+          } else {
+            landlordContractCount += 1;
+            landlordResidualCostTotal = addMoney(landlordResidualCostTotal, remainingValue);
+          }
+          return {
+            contractId: c.id,
+            contractNo: c.contractNo,
+            rentType: c.rentType,
+            businessType: c.businessType,
+            counterpartyName: c.counterpartyNameSnapshot,
+            propertyAddress: c.propertyAddressSnapshot,
+            rentPrice: toMoneyStr(c.rentPrice),
+            contractStart: c.contractStart.toISOString().slice(0, 10),
+            contractEnd: c.contractEnd.toISOString().slice(0, 10),
+            remainingDays,
+            remainingValue,
+            unpaidBillDebt: billDebtByContract.get(c.id) ?? '0.00',
+          };
+        })
+        .sort((a, b) => b.remainingDays - a.remainingDays);
+
+      return {
+        liability: {
+          summary: {
+            tenantDepositHeld: tenantDepositHeldTotal,
+            earnestHeld: earnestHeldTotal,
+            payableDebt: payableDebtTotal,
+            landlordDepositPaid: landlordDepositPaidTotal,
+            netLiability: subMoney(addMoney(addMoney(tenantDepositHeldTotal, earnestHeldTotal), payableDebtTotal), landlordDepositPaidTotal),
+          },
+          byStore: Array.from(liabilityStoreMap.values()),
+        },
+        rentSpread: {
+          summary: {
+            housingCount: rentSpreadItems.length,
+            totalLandlordCost,
+            totalTenantRevenue,
+            totalPotentialRevenue,
+            totalMonthlySpread,
+            avgGrossMarginPct: totalRevNum > 0 ? Number(((Number(totalMonthlySpread) / totalRevNum) * 100).toFixed(1)) : 0,
+          },
+          items: rentSpreadItems,
+        },
+        vacancy: {
+          summary: {
+            totalRooms: filteredRooms.length,
+            leasedRooms: leasedCountAll,
+            vacantRooms: vacantCount,
+            reservedRooms: reservedCountAll,
+            vacancyRate: filteredRooms.length > 0 ? Number(((vacantCount / filteredRooms.length) * 100).toFixed(1)) : 0,
+            avgVacantDays: vacantCount > 0 ? Number((totalVacantDays / vacantCount).toFixed(1)) : 0,
+            totalVacantMonthlyLoss,
+            totalVacantEstimatedLoss,
+          },
+          buckets: vacBucketList,
+          byStore: Array.from(vacStoreMap.values()).map((s) => ({
+            storeId: s.storeId,
+            storeName: s.storeName,
+            totalRooms: s.totalRooms,
+            vacantRooms: s.vacantRooms,
+            vacancyRate: s.totalRooms > 0 ? Number(((s.vacantRooms / s.totalRooms) * 100).toFixed(1)) : 0,
+            avgVacantDays: s.vacantRooms > 0 ? Number((s.vacantDaysSum / s.vacantRooms).toFixed(1)) : 0,
+            monthlyRentLoss: s.monthlyRentLoss,
+          })),
+          topVacantRooms: vacantRoomRows,
+        },
+        residualValue: {
+          summary: {
+            activeContractCount: residualContracts.length,
+            tenantContractCount,
+            landlordContractCount,
+            tenantResidualTotal,
+            landlordResidualCostTotal,
+            netResidualValue: subMoney(tenantResidualTotal, landlordResidualCostTotal),
+          },
+          contracts: residualContracts,
         },
       };
     });

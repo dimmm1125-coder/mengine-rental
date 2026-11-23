@@ -49,8 +49,16 @@ import {
 import { MwConfirmDialog } from '@/components/mw-confirm-dialog';
 import { MwSelect } from '@/components/mw-select';
 import { apiRequest } from '@/lib/api';
+import { exportToCsv } from '@/lib/csv-export';
 import { normalizeMoneyInput } from '@/lib/format';
-import { BUSINESS_TYPE_LABELS, IOT_DEVICE_TYPE_LABELS, ONLINE_STATE_LABELS, ROOM_LEASE_BADGES } from '@/lib/labels';
+import {
+  BUSINESS_TYPE_LABELS,
+  IOT_DEVICE_TYPE_LABELS,
+  IOT_METER_EVENT_LABELS,
+  ONLINE_STATE_LABELS,
+  ROOM_AUDIT_ACTION_LABELS,
+  ROOM_LEASE_BADGES,
+} from '@/lib/labels';
 
 interface RoomRow {
   id: string;
@@ -74,6 +82,7 @@ interface RoomRow {
   activeTenantNameMasked: string | null;
   activeTenantPhoneMasked: string | null;
   vacantDays: number;
+  wegArrearsDays?: number;
   availableActions: string[];
   _fieldPermissions: Record<string, boolean>;
   version: number;
@@ -98,6 +107,28 @@ interface RoomDetailData extends RoomRow {
     settledAmount: string;
     latestCounterpartyName: string | null;
   };
+  recentMeterRecords?: Array<{
+    id: string;
+    deviceId: string;
+    deviceSerialNo: string;
+    deviceName: string | null;
+    deviceType: string;
+    eventType: string;
+    quantityDelta: string | null;
+    readingAfter: string | null;
+    amountYuan: string | null;
+    operatorName: string | null;
+    remark: string | null;
+    createdAt: string;
+  }>;
+  recentAuditLogs?: Array<{
+    id: string;
+    actionCode: string;
+    beforeState: Record<string, unknown> | null;
+    afterState: Record<string, unknown> | null;
+    deltaAmount: string | null;
+    createdAt: string;
+  }>;
 }
 
 interface RoomStats {
@@ -152,6 +183,19 @@ function PropertyContent() {
   >('ALL');
   const [storeFilter, setStoreFilter] = useState<string>('');
   const [keyword, setKeyword] = useState('');
+  const [moreFiltersOpen, setMoreFiltersOpen] = useState(false);
+  const [minPrice, setMinPrice] = useState('');
+  const [maxPrice, setMaxPrice] = useState('');
+  const [minVacantDays, setMinVacantDays] = useState('');
+  const [onlyDirty, setOnlyDirty] = useState(false);
+  const [onlyFrozen, setOnlyFrozen] = useState(false);
+  const [onlyWegArrears, setOnlyWegArrears] = useState(false);
+  const [selectedRoomIds, setSelectedRoomIds] = useState<string[]>([]);
+  const [batchPriceOpen, setBatchPriceOpen] = useState(false);
+  const [batchPriceForm, setBatchPriceForm] = useState<{ mode: 'FIXED' | 'DELTA_AMOUNT' | 'DELTA_PCT'; value: string }>({
+    mode: 'DELTA_AMOUNT',
+    value: '',
+  });
   const [viewModeByMode, setViewModeByMode] = useState<Record<string, 'grid' | 'table'>>({
     JOINT: 'table',
     WHOLE: 'table',
@@ -169,7 +213,7 @@ function PropertyContent() {
 
   // QFT Property View States
   const [subView, setSubView] = useState<'rooms' | 'landlords'>('rooms');
-  const [drawerTab, setDrawerTab] = useState<'overview' | 'actions' | 'iot' | 'items'>('overview');
+  const [drawerTab, setDrawerTab] = useState<'overview' | 'actions' | 'iot' | 'items' | 'logs'>('overview');
   const [collapsedHousingIds, setCollapsedHousingIds] = useState<string[]>([]);
   const [viewMenuOpen, setViewMenuOpen] = useState(false);
   const [batchMenuOpen, setBatchMenuOpen] = useState(false);
@@ -354,13 +398,33 @@ function PropertyContent() {
   if (opFilter !== 'ALL') queryParams.set('subState', opFilter);
   if (storeFilter) queryParams.set('storeId', storeFilter);
   if (keyword.trim()) queryParams.set('keyword', keyword.trim());
+  if (minPrice.trim()) queryParams.set('minPrice', minPrice.trim());
+  if (maxPrice.trim()) queryParams.set('maxPrice', maxPrice.trim());
+  if (minVacantDays.trim()) queryParams.set('minVacantDays', minVacantDays.trim());
+  if (onlyDirty) queryParams.set('onlyDirty', 'true');
+  if (onlyFrozen) queryParams.set('onlyFrozen', 'true');
+  if (onlyWegArrears) queryParams.set('onlyWegArrears', 'true');
 
   const statsParams = new URLSearchParams();
   if (businessType) statsParams.set('businessType', businessType);
   if (storeFilter) statsParams.set('storeId', storeFilter);
 
   const { data: roomsRaw, isLoading } = useQuery({
-    queryKey: ['rooms', profile?.companyId, businessType, leaseState, opFilter, storeFilter, keyword],
+    queryKey: [
+      'rooms',
+      profile?.companyId,
+      businessType,
+      leaseState,
+      opFilter,
+      storeFilter,
+      keyword,
+      minPrice,
+      maxPrice,
+      minVacantDays,
+      onlyDirty,
+      onlyFrozen,
+      onlyWegArrears,
+    ],
     enabled: Boolean(profile),
     queryFn: async () => (await apiRequest<RoomRow[]>(`/api/v1/rooms?${queryParams.toString()}`)).data,
   });
@@ -1194,28 +1258,51 @@ function PropertyContent() {
   };
 
   const exportRoomsCsv = () => {
-    const header = ['房源编号', '小区', '门牌号', '房间号', '业态', '状态', '挂牌月租', '收房底价', '在租租客', '空置天数'];
-    const rowsData = rooms.map((r) => [
-      r.houseCode,
-      r.communityName || '',
-      r.doorNumber || '',
-      r.roomNumber,
-      BUSINESS_TYPE_LABELS[r.businessType] || r.businessType,
-      ROOM_LEASE_BADGES[r.leaseState]?.label || r.leaseState,
-      r.pricingAmount,
-      r.ownerFloorPrice ?? '脱敏',
-      r.activeTenantNameMasked || '',
-      String(r.vacantDays),
-    ]);
-    const csv = '\uFEFF' + [header, ...rowsData].map((row) => row.map((v) => `"${String(v).replace(/"/g, '""')}"`).join(',')).join('\n');
-    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `房源台账_${new Date().toISOString().slice(0, 10)}.csv`;
-    a.click();
-    URL.revokeObjectURL(url);
+    exportToCsv(
+      `房源台账_${new Date().toISOString().slice(0, 10)}`,
+      ['房源编号', '小区', '门牌号', '房间号', '业态', '状态', '挂牌月租', '收房底价', '在租租客', '空置天数', '水电欠费天数'],
+      rooms.map((r) => [
+        r.houseCode,
+        r.communityName || '',
+        r.doorNumber || '',
+        r.roomNumber,
+        BUSINESS_TYPE_LABELS[r.businessType] || r.businessType,
+        ROOM_LEASE_BADGES[r.leaseState]?.label || r.leaseState,
+        r.pricingAmount,
+        r.ownerFloorPrice ?? '脱敏',
+        r.activeTenantNameMasked || '',
+        r.vacantDays,
+        r.wegArrearsDays ?? 0,
+      ]),
+    );
     setStatusNotice(`已导出 ${rooms.length} 条房源台账 CSV`);
+  };
+
+  const handleBatchPricing = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (selectedRoomIds.length === 0) return;
+    setModalError(null);
+    const val = normalizeMoneyInput(batchPriceForm.value);
+    try {
+      const res = await apiRequest<{ updatedCount: number }>('/api/v1/rooms/batch-pricing', {
+        method: 'POST',
+        body: {
+          roomIds: selectedRoomIds,
+          mode: batchPriceForm.mode,
+          value: val,
+        },
+      });
+      setBatchPriceOpen(false);
+      setSelectedRoomIds([]);
+      setStatusNotice(`批量调价成功：已更新 ${res.data.updatedCount} 间房挂牌月租并写入审计日志`);
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['rooms'] }),
+        queryClient.invalidateQueries({ queryKey: ['rooms-stats'] }),
+        queryClient.invalidateQueries({ queryKey: ['room-detail'] }),
+      ]);
+    } catch (err) {
+      setModalError(err instanceof Error ? err.message : '批量调价失败');
+    }
   };
 
   const ROOM_ACTION_META: Record<
@@ -1762,7 +1849,16 @@ function PropertyContent() {
               </button>
             ))}
 
-            {(leaseState || opFilter !== 'ALL' || storeFilter || keyword) && (
+            {(leaseState ||
+              opFilter !== 'ALL' ||
+              storeFilter ||
+              keyword ||
+              minPrice ||
+              maxPrice ||
+              minVacantDays ||
+              onlyDirty ||
+              onlyFrozen ||
+              onlyWegArrears) && (
               <button
                 type="button"
                 onClick={() => {
@@ -1770,6 +1866,12 @@ function PropertyContent() {
                   setOpFilter('ALL');
                   setStoreFilter('');
                   setKeyword('');
+                  setMinPrice('');
+                  setMaxPrice('');
+                  setMinVacantDays('');
+                  setOnlyDirty(false);
+                  setOnlyFrozen(false);
+                  setOnlyWegArrears(false);
                 }}
                 className="px-1.5 text-[11px] font-medium text-[#245ce5] hover:underline"
               >
@@ -1794,6 +1896,21 @@ function PropertyContent() {
                   </option>
                 ))}
               </MwSelect>
+            )}
+
+            {subView === 'rooms' && (
+              <button
+                type="button"
+                onClick={() => setMoreFiltersOpen((v) => !v)}
+                className={`inline-flex h-[30px] items-center gap-1 rounded-[8px] border px-2.5 text-[11.5px] font-medium transition ${
+                  moreFiltersOpen || minPrice || maxPrice || minVacantDays || onlyDirty || onlyFrozen || onlyWegArrears
+                    ? 'border-[#245ce5]/45 bg-[#e4eeff] text-[#185bb1]'
+                    : 'mw-btn-secondary'
+                }`}
+              >
+                <SlidersHorizontal className="h-3.5 w-3.5 text-[#245ce5]" />
+                更多筛选
+              </button>
             )}
 
             {subView === 'rooms' && viewMode === 'table' && (
@@ -1833,6 +1950,53 @@ function PropertyContent() {
             )}
           </div>
         </div>
+
+        {/* Collapsible QFT More Filters Panel */}
+        {subView === 'rooms' && moreFiltersOpen && (
+          <div className="mw-card flex flex-wrap items-center gap-3 p-3 text-[12px]">
+            <div className="flex items-center gap-1.5">
+              <span className="text-[#526077]">月租区间:</span>
+              <input
+                type="number"
+                value={minPrice}
+                onChange={(e) => setMinPrice(e.target.value)}
+                placeholder="最低价"
+                className="h-[30px] w-24 rounded-[7px] border border-[#dce4ec] px-2 font-mono"
+              />
+              <span className="text-[#8b8fa3]">—</span>
+              <input
+                type="number"
+                value={maxPrice}
+                onChange={(e) => setMaxPrice(e.target.value)}
+                placeholder="最高价"
+                className="h-[30px] w-24 rounded-[7px] border border-[#dce4ec] px-2 font-mono"
+              />
+            </div>
+            <div className="flex items-center gap-1.5">
+              <span className="text-[#526077]">空置满(天):</span>
+              <input
+                type="number"
+                min={0}
+                value={minVacantDays}
+                onChange={(e) => setMinVacantDays(e.target.value)}
+                placeholder="≥ 天数"
+                className="h-[30px] w-20 rounded-[7px] border border-[#dce4ec] px-2 font-mono"
+              />
+            </div>
+            <label className="inline-flex cursor-pointer items-center gap-1.5 text-[#4f5368]">
+              <input type="checkbox" checked={onlyDirty} onChange={(e) => setOnlyDirty(e.target.checked)} />
+              仅脏房
+            </label>
+            <label className="inline-flex cursor-pointer items-center gap-1.5 text-[#4f5368]">
+              <input type="checkbox" checked={onlyFrozen} onChange={(e) => setOnlyFrozen(e.target.checked)} />
+              仅锁房冻结
+            </label>
+            <label className="inline-flex cursor-pointer items-center gap-1.5 text-[#a43e42]">
+              <input type="checkbox" checked={onlyWegArrears} onChange={(e) => setOnlyWegArrears(e.target.checked)} />
+              仅水电欠费房
+            </label>
+          </div>
+        )}
 
         {actionError && (
           <div className="mw-toast-enter rounded-[12px] border border-[#f3c9cb] bg-[#fff6f5] px-4 py-2.5 text-[12px] text-[#a43e42]">
@@ -2143,26 +2307,74 @@ function PropertyContent() {
 
         {/* VIEW 2: HIGH-DENSITY TABLE VIEW (ZERO WRAP, FITS 1280PX DESKTOP) */}
         {subView === 'rooms' && viewMode === 'table' && (
-          <div className="mw-card overflow-x-auto">
-            <table className="w-full text-left text-[12px]">
-              <thead className="border-b border-[#dce4ec] bg-[#f8fbff] text-[12px] font-semibold text-[#596b7d]">
-                <tr>
-                  {colVisible('address') && <th className="whitespace-nowrap px-2.5 py-2.5">房源 / 门牌</th>}
-                  {colVisible('businessType') && <th className="whitespace-nowrap px-2.5 py-2.5">业态</th>}
-                  {colVisible('leaseState') && <th className="whitespace-nowrap px-2.5 py-2.5">状态</th>}
-                  {colVisible('pricingAmount') && <th className="whitespace-nowrap px-2.5 py-2.5">挂牌月租</th>}
-                  {colVisible('ownerFloorPrice') && <th className="whitespace-nowrap px-2.5 py-2.5">收房底价</th>}
-                  {colVisible('tenant') && <th className="whitespace-nowrap px-2.5 py-2.5">在租租客</th>}
-                  {colVisible('flags') && <th className="whitespace-nowrap px-2.5 py-2.5">房态标签</th>}
-                  <th className="whitespace-nowrap px-2.5 py-2.5">操作</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-[#f3f6fa]">
-                {rooms.map((r) => {
-                  const badge = ROOM_LEASE_BADGES[r.leaseState];
-                  return (
-                    <tr key={r.id} className="hover:bg-[#f8fbff]">
-                      {colVisible('address') && (
+          <div className="space-y-2">
+            {selectedRoomIds.length > 0 && (
+              <div className="mw-card flex flex-wrap items-center justify-between gap-2 border-[#bfd6ff] bg-[#f4f8ff] px-3.5 py-2 text-[12px]">
+                <span className="font-medium text-[#185bb1]">已勾选 {selectedRoomIds.length} 间房源</span>
+                <div className="flex items-center gap-2">
+                  {hasPermission(AUTH_CODES.LEASE_HOUSING_WRITE) && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setModalError(null);
+                        setBatchPriceForm({ mode: 'DELTA_AMOUNT', value: '' });
+                        setBatchPriceOpen(true);
+                      }}
+                      className="mw-btn-primary inline-flex items-center gap-1 px-3 py-1 text-[11.5px] font-medium"
+                    >
+                      <Edit3 className="h-3 w-3" /> 批量调价 ({selectedRoomIds.length})
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setSelectedRoomIds([])}
+                    className="mw-btn-secondary px-2.5 py-1 text-[11.5px]"
+                  >
+                    清空选择
+                  </button>
+                </div>
+              </div>
+            )}
+            <div className="mw-card overflow-x-auto">
+              <table className="w-full text-left text-[12px]">
+                <thead className="border-b border-[#dce4ec] bg-[#f8fbff] text-[12px] font-semibold text-[#596b7d]">
+                  <tr>
+                    <th className="w-8 px-2.5 py-2.5">
+                      <input
+                        type="checkbox"
+                        aria-label="全选本页房源"
+                        checked={rooms.length > 0 && rooms.every((r) => selectedRoomIds.includes(r.id))}
+                        onChange={(e) => setSelectedRoomIds(e.target.checked ? rooms.map((r) => r.id) : [])}
+                      />
+                    </th>
+                    {colVisible('address') && <th className="whitespace-nowrap px-2.5 py-2.5">房源 / 门牌</th>}
+                    {colVisible('businessType') && <th className="whitespace-nowrap px-2.5 py-2.5">业态</th>}
+                    {colVisible('leaseState') && <th className="whitespace-nowrap px-2.5 py-2.5">状态</th>}
+                    {colVisible('pricingAmount') && <th className="whitespace-nowrap px-2.5 py-2.5">挂牌月租</th>}
+                    {colVisible('ownerFloorPrice') && <th className="whitespace-nowrap px-2.5 py-2.5">收房底价</th>}
+                    {colVisible('tenant') && <th className="whitespace-nowrap px-2.5 py-2.5">在租租客</th>}
+                    {colVisible('flags') && <th className="whitespace-nowrap px-2.5 py-2.5">房态标签</th>}
+                    <th className="whitespace-nowrap px-2.5 py-2.5">操作</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#f3f6fa]">
+                  {rooms.map((r) => {
+                    const badge = ROOM_LEASE_BADGES[r.leaseState];
+                    return (
+                      <tr key={r.id} className="hover:bg-[#f8fbff]">
+                        <td className="px-2.5 py-2.5">
+                          <input
+                            type="checkbox"
+                            aria-label={`选择 ${r.houseCode}-${r.roomNumber}`}
+                            checked={selectedRoomIds.includes(r.id)}
+                            onChange={(e) => {
+                              setSelectedRoomIds((prev) =>
+                                e.target.checked ? [...prev, r.id] : prev.filter((id) => id !== r.id),
+                              );
+                            }}
+                          />
+                        </td>
+                        {colVisible('address') && (
                         <td className="px-2.5 py-2.5">
                           <div className="font-medium text-[#191b2e]">
                             {r.communityName} · {r.doorNumber} · {r.roomNumber}
@@ -2280,6 +2492,7 @@ function PropertyContent() {
                 })}
               </tbody>
             </table>
+            </div>
           </div>
         )}
 
@@ -2440,13 +2653,14 @@ function PropertyContent() {
                 </div>
               </div>
 
-              {/* 4 QFT Drawer Tabs */}
-              <div className="flex border-b border-[#dce4ec] bg-[#f8fbff] px-5 pt-2 text-[12px] font-medium">
+              {/* 5 QFT Drawer Tabs */}
+              <div className="flex overflow-x-auto border-b border-[#dce4ec] bg-[#f8fbff] px-5 pt-2 text-[12px] font-medium">
                 {[
                   { id: 'overview' as const, label: '房间概况' },
                   { id: 'actions' as const, label: '业务办理' },
                   { id: 'iot' as const, label: `智能硬件 (${roomDetail?.smartDevices?.length ?? 0})` },
                   { id: 'items' as const, label: '交割与状态' },
+                  { id: 'logs' as const, label: '水电与日志' },
                 ].map((t) => (
                   <button
                     key={t.id}
@@ -2765,8 +2979,124 @@ function PropertyContent() {
                       )}
                   </div>
                 )}
+
+                {/* TAB 5: METER RECORDS & AUDIT LOGS */}
+                {drawerTab === 'logs' && (
+                  <div className="space-y-4">
+                    <div>
+                      <div className="mb-2 flex items-center justify-between text-[12px] font-semibold text-[#4f5368]">
+                        <span>智能表计充值/抄表日志 ({roomDetail?.recentMeterRecords?.length ?? 0})</span>
+                        <Link href="/iot" className="text-[11px] font-medium text-[#245ce5] hover:underline">
+                          前往智能硬件 →
+                        </Link>
+                      </div>
+                      <div className="space-y-2">
+                        {(roomDetail?.recentMeterRecords || []).map((rec) => (
+                          <div key={rec.id} className="rounded-[10px] border border-[#dce4ec] bg-[#f8fbff] p-2.5 text-[12px]">
+                            <div className="flex items-center justify-between font-medium text-[#191b2e]">
+                              <span>
+                                {rec.deviceSerialNo} · {IOT_METER_EVENT_LABELS[rec.eventType] || rec.eventType}
+                              </span>
+                              {rec.amountYuan && <span className="font-mono text-[#245ce5]">¥{rec.amountYuan}</span>}
+                            </div>
+                            <div className="mt-0.5 flex justify-between font-mono text-[11px] text-[#647189]">
+                              <span>变动 {rec.quantityDelta ?? '-'} / 余 {rec.readingAfter ?? '-'}</span>
+                              <span>{rec.createdAt.slice(0, 16).replace('T', ' ')}</span>
+                            </div>
+                            {rec.remark && <div className="mt-1 text-[11px] text-[#4f5368]">{rec.remark}</div>}
+                          </div>
+                        ))}
+                        {(!roomDetail?.recentMeterRecords || roomDetail.recentMeterRecords.length === 0) && (
+                          <div className="rounded-[10px] border border-dashed border-[#dce4ec] py-5 text-center text-[12px] text-[#8b8fa3]">
+                            暂无房间水电表计流水
+                          </div>
+                        )}
+                      </div>
+                    </div>
+
+                    <div>
+                      <div className="mb-2 text-[12px] font-semibold text-[#4f5368]">
+                        房源调价与状态变更审计 ({roomDetail?.recentAuditLogs?.length ?? 0})
+                      </div>
+                      <div className="space-y-2">
+                        {(roomDetail?.recentAuditLogs || []).map((log) => (
+                          <div key={log.id} className="rounded-[10px] border border-[#dce4ec] bg-white p-2.5 text-[12px]">
+                            <div className="flex items-center justify-between">
+                              <span className="font-medium text-[#191b2e]">
+                                {ROOM_AUDIT_ACTION_LABELS[log.actionCode] || log.actionCode}
+                              </span>
+                              {log.deltaAmount && (
+                                <span className={`font-mono text-[11.5px] font-semibold ${Number(log.deltaAmount) >= 0 ? 'text-[#216c54]' : 'text-[#a43e42]'}`}>
+                                  {Number(log.deltaAmount) >= 0 ? '+' : ''}¥{log.deltaAmount}
+                                </span>
+                              )}
+                            </div>
+                            <div className="mt-1 font-mono text-[11px] text-[#647189]">
+                              {log.beforeState?.pricingAmount !== undefined && log.afterState?.pricingAmount !== undefined
+                                ? `定价：¥${String(log.beforeState.pricingAmount)} → ¥${String(log.afterState.pricingAmount)}`
+                                : JSON.stringify(log.afterState || {})}
+                            </div>
+                            <div className="mt-0.5 font-mono text-[10.5px] text-[#8b8fa3]">{log.createdAt.slice(0, 19).replace('T', ' ')}</div>
+                          </div>
+                        ))}
+                        {(!roomDetail?.recentAuditLogs || roomDetail.recentAuditLogs.length === 0) && (
+                          <div className="rounded-[10px] border border-dashed border-[#dce4ec] py-5 text-center text-[12px] text-[#8b8fa3]">
+                            暂无房态及调价审计日志
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                )}
               </div>
             </div>
+          </div>
+        )}
+
+        {/* Batch Pricing Modal */}
+        {batchPriceOpen && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#191b2e]/35 p-4">
+            <form onSubmit={(e) => void handleBatchPricing(e)} className="w-full max-w-md space-y-3 rounded-[20px] bg-white p-6 shadow-2xl text-[12px]">
+              <h3 className="text-[16px] font-semibold text-[#191b2e]">批量调整挂牌月租 ({selectedRoomIds.length} 间)</h3>
+              {modalError && <div className="rounded-lg border border-[#f3c9cb] bg-[#fff6f5] px-3 py-2 text-[#a43e42]">{modalError}</div>}
+              <div>
+                <label className="mb-1 block text-[#526077]">调价方式</label>
+                <MwSelect
+                  size="md"
+                  value={batchPriceForm.mode}
+                  onChange={(e) => setBatchPriceForm({ ...batchPriceForm, mode: e.target.value as typeof batchPriceForm.mode })}
+                  className="w-full"
+                >
+                  <option value="DELTA_AMOUNT">统一加价 / 降价 (按固定金额 ± 元)</option>
+                  <option value="DELTA_PCT">按百分比上浮 / 下调 (%)</option>
+                  <option value="FIXED">统一设置为指定月租 (元)</option>
+                </MwSelect>
+              </div>
+              <div>
+                <label className="mb-1 block text-[#526077]">
+                  {batchPriceForm.mode === 'FIXED'
+                    ? '统一新月租金额 (元)'
+                    : batchPriceForm.mode === 'DELTA_AMOUNT'
+                      ? '增减金额 (正数涨价，负数降价如 -100)'
+                      : '调整百分比 (正数上调，负数下调如 -5)'}
+                </label>
+                <input
+                  required
+                  placeholder={batchPriceForm.mode === 'FIXED' ? '如 2900' : batchPriceForm.mode === 'DELTA_AMOUNT' ? '如 100 或 -100' : '如 5 或 -5'}
+                  value={batchPriceForm.value}
+                  onChange={(e) => setBatchPriceForm({ ...batchPriceForm, value: e.target.value })}
+                  className="h-[36px] w-full rounded-[8px] border border-[#dce4ec] px-2.5 font-mono"
+                />
+              </div>
+              <div className="flex justify-end gap-2 pt-2">
+                <button type="button" onClick={() => setBatchPriceOpen(false)} className="mw-btn-secondary px-3.5 py-2">
+                  取消
+                </button>
+                <button type="submit" className="mw-btn-primary px-4 py-2 font-medium">
+                  确认批量调价
+                </button>
+              </div>
+            </form>
           </div>
         )}
 

@@ -18,6 +18,34 @@ export interface SmsTemplateItem {
   isEnabled: boolean;
 }
 
+export interface WechatPortalConfigDto {
+  officialAccountName: string;
+  miniProgramAppId: string;
+  tenantPortalEnabled: boolean;
+  landlordPortalEnabled: boolean;
+  onlinePayOrder: 'RENT_FIRST_THEN_UTILITY' | 'UTILITY_FIRST_THEN_RENT' | 'ANY_ORDER';
+  realNameLoginRequired: boolean;
+  allowSelfCheckout: boolean;
+  allowSelfRepair: boolean;
+  allowLandlordFeedback: boolean;
+  autoPublishToWechat: boolean;
+  paymentBannerNotice: string;
+}
+
+const DEFAULT_WECHAT_CONFIG: WechatPortalConfigDto = {
+  officialAccountName: '明擎智慧公寓官微',
+  miniProgramAppId: '',
+  tenantPortalEnabled: true,
+  landlordPortalEnabled: true,
+  onlinePayOrder: 'RENT_FIRST_THEN_UTILITY',
+  realNameLoginRequired: true,
+  allowSelfCheckout: true,
+  allowSelfRepair: true,
+  allowLandlordFeedback: true,
+  autoPublishToWechat: true,
+  paymentBannerNotice: '',
+};
+
 const DEFAULT_SMS_TEMPLATES: SmsTemplateItem[] = [
   {
     templateCode: 'SMS_SIGN_INVITE',
@@ -712,6 +740,67 @@ export class GovernanceService {
         renderedContent: rendered,
         sentAt: new Date().toISOString(),
       };
+    });
+  }
+
+  async getWechatConfig(companyId: string): Promise<WechatPortalConfigDto> {
+    return this.prisma.withTenant(companyId, async (tx) => {
+      const cfg = await tx.businessRuleConfig.findUnique({
+        where: {
+          companyId_scopeType_scopeId_ruleDomain_ruleKey: {
+            companyId,
+            scopeType: 'COMPANY',
+            scopeId: companyId,
+            ruleDomain: 'WECHAT_CONFIG',
+            ruleKey: 'wechat_portal_settings',
+          },
+        },
+      });
+      return {
+        ...DEFAULT_WECHAT_CONFIG,
+        ...((cfg?.rulePayload as Partial<WechatPortalConfigDto> | null) ?? {}),
+      };
+    });
+  }
+
+  async upsertWechatConfig(tenant: TenantContext, input: WechatPortalConfigDto): Promise<WechatPortalConfigDto> {
+    return this.prisma.withTenant(tenant.companyId, async (tx) => {
+      await tx.businessRuleConfig.upsert({
+        where: {
+          companyId_scopeType_scopeId_ruleDomain_ruleKey: {
+            companyId: tenant.companyId,
+            scopeType: 'COMPANY',
+            scopeId: tenant.companyId,
+            ruleDomain: 'WECHAT_CONFIG',
+            ruleKey: 'wechat_portal_settings',
+          },
+        },
+        create: {
+          companyId: tenant.companyId,
+          scopeType: 'COMPANY',
+          scopeId: tenant.companyId,
+          ruleDomain: 'WECHAT_CONFIG',
+          ruleKey: 'wechat_portal_settings',
+          rulePayload: input as unknown as Prisma.InputJsonValue,
+          updatedById: tenant.memberId,
+        },
+        update: {
+          rulePayload: input as unknown as Prisma.InputJsonValue,
+          updatedById: tenant.memberId,
+        },
+      });
+
+      await appendAuditLog(tx, {
+        companyId: tenant.companyId,
+        entityType: 'BusinessRuleConfig',
+        entityId: tenant.companyId,
+        actionCode: 'WECHAT_CONFIG_UPDATED',
+        actorMemberId: tenant.memberId,
+        requestId: tenant.requestId,
+        afterState: input as unknown as Prisma.InputJsonValue,
+      });
+
+      return input;
     });
   }
 }

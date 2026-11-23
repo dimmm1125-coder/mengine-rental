@@ -6,6 +6,7 @@ import {
   SimulateSmsRequestSchema,
   UpdateDictionaryItemRequestSchema,
   UpsertSmsTemplateRequestSchema,
+  UpsertWechatConfigRequestSchema,
 } from '@mengine/contracts';
 import { paginated } from '../../common/http-envelope';
 import { CurrentTenant, RequirePermission, type TenantContext } from '../../common/tenant.context';
@@ -128,5 +129,21 @@ export class GovernanceController {
     body: ReturnType<typeof SimulateSmsRequestSchema.parse>,
   ) {
     return this.governanceService.simulateSmsSend(tenant, body);
+  }
+
+  @Get('settings/wechat-config')
+  @RequirePermission(AUTH_CODES.SYSTEM_RULES_MANAGE)
+  getWechatConfig(@CurrentTenant() tenant: TenantContext) {
+    return this.governanceService.getWechatConfig(tenant.companyId);
+  }
+
+  @Put('settings/wechat-config')
+  @RequirePermission(AUTH_CODES.SYSTEM_RULES_MANAGE)
+  upsertWechatConfig(
+    @CurrentTenant() tenant: TenantContext,
+    @Body(new ZodValidationPipe(UpsertWechatConfigRequestSchema))
+    body: ReturnType<typeof UpsertWechatConfigRequestSchema.parse>,
+  ) {
+    return this.governanceService.upsertWechatConfig(tenant, body);
   }
 }

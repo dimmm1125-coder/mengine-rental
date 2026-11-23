@@ -1,11 +1,14 @@
-import { Body, Controller, Delete, Get, HttpCode, HttpStatus, Param, ParseUUIDPipe, Post, Put, Query } from '@nestjs/common';
+import { Body, Controller, Delete, Get, HttpCode, HttpStatus, Param, ParseUUIDPipe, Patch, Post, Put, Query } from '@nestjs/common';
 import {
   AUTH_CODES,
+  BatchBindSmartDevicesRequestSchema,
   CreateIotVendorAccountRequestSchema,
+  CreateMeterRecordRequestSchema,
   CreateSmartDeviceRequestSchema,
   DispatchIotCommandRequestSchema,
   IssueLockPasswordRequestSchema,
   RunIotEnforcementRequestSchema,
+  UpdateSmartDeviceRequestSchema,
   UpsertUtilityRuleRequestSchema,
 } from '@mengine/contracts';
 import { paginated } from '../../common/http-envelope';
@@ -53,18 +56,31 @@ export class IotController {
     @Query('abnormalOnly') abnormalOnlyStr?: string,
     @Query('brandNo') brandNo?: string,
     @Query('storeId') storeId?: string,
+    @Query('keyword') keyword?: string,
+    @Query('relayState') relayStateStr?: string,
     @Query('page') pageStr?: string,
     @Query('pageSize') pageSizeStr?: string,
   ) {
     const page = Math.max(1, Number(pageStr || 1));
     const pageSize = Math.min(100, Math.max(1, Number(pageSizeStr || 30)));
+    const relayState = relayStateStr === '0' || relayStateStr === '1' ? Number(relayStateStr) : undefined;
     const { items, total } = await this.iotService.listDevices(
       tenant.companyId,
-      { deviceType, abnormalOnly: abnormalOnlyStr === 'true', brandNo, storeId },
+      { deviceType, abnormalOnly: abnormalOnlyStr === 'true', brandNo, storeId, keyword, relayState },
       page,
       pageSize,
     );
     return paginated(items, page, pageSize, total);
+  }
+
+  @Post('devices/batch-bind')
+  @RequirePermission(AUTH_CODES.IOT_DEVICE_MANAGE)
+  batchBindDevices(
+    @CurrentTenant() tenant: TenantContext,
+    @Body(new ZodValidationPipe(BatchBindSmartDevicesRequestSchema))
+    body: ReturnType<typeof BatchBindSmartDevicesRequestSchema.parse>,
+  ) {
+    return this.iotService.batchBindDevices(tenant, body);
   }
 
   @Post('devices')
@@ -75,6 +91,34 @@ export class IotController {
     body: ReturnType<typeof CreateSmartDeviceRequestSchema.parse>,
   ) {
     return this.iotService.createDevice(tenant, body);
+  }
+
+  @Patch('devices/:deviceId')
+  @RequirePermission(AUTH_CODES.IOT_DEVICE_MANAGE)
+  updateDevice(
+    @CurrentTenant() tenant: TenantContext,
+    @Param('deviceId', ParseUUIDPipe) deviceId: string,
+    @Body(new ZodValidationPipe(UpdateSmartDeviceRequestSchema))
+    body: ReturnType<typeof UpdateSmartDeviceRequestSchema.parse>,
+  ) {
+    return this.iotService.updateDevice(tenant, deviceId, body);
+  }
+
+  @Get('devices/:deviceId/records')
+  @RequirePermission(AUTH_CODES.IOT_DEVICE_MANAGE)
+  listMeterRecords(@CurrentTenant() tenant: TenantContext, @Param('deviceId', ParseUUIDPipe) deviceId: string) {
+    return this.iotService.listMeterRecords(tenant.companyId, deviceId);
+  }
+
+  @Post('devices/:deviceId/records')
+  @RequirePermission(AUTH_CODES.IOT_DEVICE_MANAGE)
+  createMeterRecord(
+    @CurrentTenant() tenant: TenantContext,
+    @Param('deviceId', ParseUUIDPipe) deviceId: string,
+    @Body(new ZodValidationPipe(CreateMeterRecordRequestSchema))
+    body: ReturnType<typeof CreateMeterRecordRequestSchema.parse>,
+  ) {
+    return this.iotService.createMeterRecord(tenant, deviceId, body);
   }
 
   @Post('devices/:deviceId/commands')

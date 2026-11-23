@@ -120,6 +120,8 @@ export const RULE_DOMAIN_LABELS: Record<string, string> = {
   AUDIT_GATE: '签前/签后双门审核',
   APPROVAL_WORKFLOW: '审批节点开启配置',
   LIST_VIEW: '列表默认规则',
+  WECHAT_CONFIG: '微信公众号与小程序设置',
+  HR_ATTENDANCE: '人事考勤规则',
 };
 
 export const SCOPE_TIER_LABELS: Record<string, string> = {
@@ -262,4 +264,67 @@ export const CHECKOUT_TYPE_LABELS: Record<string, string> = {
   negotiated: '协商解除退房',
   sublease: '转租换签退房',
   tenant_apply: '微信自助退房',
+};
+
+export const ATTENDANCE_STATUS_BADGES: Record<string, BadgeStyle> = {
+  NORMAL: { label: '正常', className: `${BADGE_BASE} border-[#bfe5d2] bg-[#edf8f2] text-[#216c54]` },
+  LATE: { label: '迟到', className: `${BADGE_BASE} border-[#f3d9a8] bg-[#fef7ec] text-[#9a5b10]` },
+  EARLY_LEAVE: { label: '早退', className: `${BADGE_BASE} border-[#f3d9a8] bg-[#fef7ec] text-[#9a5b10]` },
+  ABSENT: { label: '缺卡', className: `${BADGE_BASE} border-[#f3c9cb] bg-[#fff6f5] text-[#a43e42]` },
+  LEAVE: { label: '请假', className: `${BADGE_BASE} border-[#dce4ec] bg-[#f3f6fa] text-[#526077]` },
+  FIELD_WORK: { label: '外勤打卡', className: `${BADGE_BASE} border-[#bfd6ff] bg-[#e4eeff] text-[#185bb1]` },
+};
+
+export const ATTENDANCE_CLOCK_MODE_LABELS: Record<string, string> = {
+  APP_GPS: '管家 App 定位',
+  QR_SCAN: '门店扫码',
+  FACE: '人脸识别',
+  MANUAL_FIX: '人工补卡修正',
+};
+
+export const LANDLORD_FEEDBACK_STATUS_BADGES: Record<string, BadgeStyle> = {
+  PENDING: { label: '待回复', className: `${BADGE_BASE} border-[#f3d9a8] bg-[#fef7ec] text-[#9a5b10]` },
+  REPLIED: { label: '已回复', className: `${BADGE_BASE} border-[#bfe5d2] bg-[#edf8f2] text-[#216c54]` },
+  CLOSED: { label: '已完结', className: `${BADGE_BASE} border-[#dce4ec] bg-[#f3f6fa] text-[#526077]` },
+};
+
+export const LANDLORD_FEEDBACK_CATEGORY_LABELS: Record<string, string> = {
+  SETTLEMENT: '租金结算咨询',
+  MAINTENANCE: '房源检修报修',
+  CONTRACT: '托管合同事宜',
+  SERVICE: '管家服务评价',
+  OTHER: '其他反馈',
+};
+
+export const LISTING_CHANNEL_LABELS: Record<string, string> = {
+  WECHAT: '微信找房小程序',
+  XIANYU: '闲鱼租房',
+  WUBA_58: '58 同城/安居客',
+};
+
+export const LISTING_STATUS_BADGES: Record<string, BadgeStyle> = {
+  PUBLISHED: { label: '上架推广中', className: `${BADGE_BASE} border-[#bfe5d2] bg-[#edf8f2] text-[#216c54]` },
+  UNLISTED: { label: '已下架', className: `${BADGE_BASE} border-[#dce4ec] bg-[#f3f6fa] text-[#526077]` },
+};
+
+export const IOT_METER_EVENT_LABELS: Record<string, string> = {
+  READING_SYNC: '抄表同步',
+  RECHARGE: '购电充值',
+  POWER_OFF: '远程断闸',
+  POWER_ON: '远程合闸',
+  PRICE_CHANGE: '单价校准',
+  ABNORMAL_DETECTED: '异常告警',
+  ABNORMAL_RESOLVED: '异常消警',
+  MANUAL_SETTLE: '手工抄表结算',
+};
+
+export const ROOM_AUDIT_ACTION_LABELS: Record<string, string> = {
+  ROOM_PRICE_UPDATED: '单间调价',
+  ROOM_BATCH_PRICING: '批量调价',
+  ROOM_FLAGS_UPDATED: '房态打标/洁净/锁房变更',
+};
+
+export const RENT_TYPE_LABELS: Record<string, string> = {
+  TENANT_RECEIVABLE: '租客合同 (出房)',
+  LANDLORD_PAYABLE: '房东合同 (收房)',
 };

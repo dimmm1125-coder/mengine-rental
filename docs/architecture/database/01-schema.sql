@@ -23,7 +23,7 @@ CREATE TYPE "EmploymentStatus" AS ENUM ('PROBATION', 'ACTIVE', 'RESIGNED', 'TRAN
 CREATE TYPE "ConfigScopeType" AS ENUM ('COMPANY', 'STORE', 'COMMUNITY', 'ROOM');
 
 -- CreateEnum
-CREATE TYPE "RuleDomain" AS ENUM ('RENTAL_DEFAULT', 'REALNAME_VERIFY', 'CRM_PROTECT', 'FINANCE_POLICY', 'AUDIT_GATE', 'APPROVAL_WORKFLOW', 'LIST_VIEW');
+CREATE TYPE "RuleDomain" AS ENUM ('RENTAL_DEFAULT', 'REALNAME_VERIFY', 'CRM_PROTECT', 'FINANCE_POLICY', 'AUDIT_GATE', 'APPROVAL_WORKFLOW', 'LIST_VIEW', 'WECHAT_CONFIG', 'HR_ATTENDANCE');
 
 -- CreateEnum
 CREATE TYPE "ViewScope" AS ENUM ('PERSONAL', 'COMPANY');
@@ -1352,6 +1352,89 @@ CREATE TABLE "domain_outbox_events" (
     CONSTRAINT "domain_outbox_events_pkey" PRIMARY KEY ("id")
 );
 
+-- CreateTable
+CREATE TABLE "hr_attendance_records" (
+    "id" UUID NOT NULL DEFAULT gen_random_uuid(),
+    "company_id" UUID NOT NULL,
+    "member_id" UUID NOT NULL,
+    "store_id" UUID NOT NULL,
+    "work_date" DATE NOT NULL,
+    "clock_in_at" TIMESTAMPTZ(6),
+    "clock_out_at" TIMESTAMPTZ(6),
+    "clock_in_mode" VARCHAR(24) NOT NULL DEFAULT 'APP_GPS',
+    "clock_in_location" VARCHAR(200),
+    "clock_out_location" VARCHAR(200),
+    "status" VARCHAR(24) NOT NULL DEFAULT 'NORMAL',
+    "late_minutes" INTEGER NOT NULL DEFAULT 0,
+    "work_hours" DECIMAL(6,2) NOT NULL DEFAULT 0,
+    "remark" VARCHAR(300),
+    "created_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updated_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+    CONSTRAINT "hr_attendance_records_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "wechat_landlord_feedbacks" (
+    "id" UUID NOT NULL DEFAULT gen_random_uuid(),
+    "company_id" UUID NOT NULL,
+    "housing_id" UUID,
+    "store_id" UUID,
+    "landlord_name" VARCHAR(80) NOT NULL,
+    "landlord_phone_masked" VARCHAR(32) NOT NULL,
+    "category" VARCHAR(32) NOT NULL DEFAULT 'OTHER',
+    "content" TEXT NOT NULL,
+    "status" VARCHAR(24) NOT NULL DEFAULT 'PENDING',
+    "reply_text" TEXT,
+    "handler_member_id" UUID,
+    "handled_at" TIMESTAMPTZ(6),
+    "deleted_at" TIMESTAMPTZ(6),
+    "created_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updated_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+    CONSTRAINT "wechat_landlord_feedbacks_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "wechat_house_listings" (
+    "id" UUID NOT NULL DEFAULT gen_random_uuid(),
+    "company_id" UUID NOT NULL,
+    "room_id" UUID NOT NULL,
+    "store_id" UUID NOT NULL,
+    "title" VARCHAR(160) NOT NULL,
+    "listed_price" DECIMAL(14,2) NOT NULL,
+    "publish_status" VARCHAR(24) NOT NULL DEFAULT 'PUBLISHED',
+    "channels" JSONB NOT NULL DEFAULT '["WECHAT"]',
+    "highlights" VARCHAR(300),
+    "view_count" INTEGER NOT NULL DEFAULT 0,
+    "inquiry_count" INTEGER NOT NULL DEFAULT 0,
+    "promo_logs" JSONB NOT NULL DEFAULT '[]',
+    "published_at" TIMESTAMPTZ(6),
+    "unlisted_at" TIMESTAMPTZ(6),
+    "created_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updated_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+    CONSTRAINT "wechat_house_listings_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "iot_meter_records" (
+    "id" UUID NOT NULL DEFAULT gen_random_uuid(),
+    "company_id" UUID NOT NULL,
+    "device_id" UUID NOT NULL,
+    "room_id" UUID,
+    "event_type" VARCHAR(32) NOT NULL,
+    "quantity_delta" DECIMAL(14,4),
+    "reading_after" DECIMAL(14,4),
+    "amount_yuan" DECIMAL(14,2),
+    "operator_member_id" UUID,
+    "operator_name" VARCHAR(80),
+    "remark" VARCHAR(300),
+    "created_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+    CONSTRAINT "iot_meter_records_pkey" PRIMARY KEY ("id")
+);
+
 -- CreateIndex
 CREATE UNIQUE INDEX "companies_company_code_key" ON "companies"("company_code");
 
@@ -1639,6 +1722,30 @@ CREATE INDEX "domain_outbox_events_status_next_attempt_at_idx" ON "domain_outbox
 
 -- CreateIndex
 CREATE INDEX "domain_outbox_events_company_id_aggregate_type_aggregate_id_idx" ON "domain_outbox_events"("company_id", "aggregate_type", "aggregate_id");
+
+-- CreateIndex
+CREATE INDEX "hr_attendance_records_company_id_work_date_store_id_idx" ON "hr_attendance_records"("company_id", "work_date", "store_id");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "hr_attendance_records_company_id_member_id_work_date_key" ON "hr_attendance_records"("company_id", "member_id", "work_date");
+
+-- CreateIndex
+CREATE INDEX "wechat_landlord_feedbacks_company_id_status_created_at_idx" ON "wechat_landlord_feedbacks"("company_id", "status", "created_at");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "wechat_house_listings_room_id_key" ON "wechat_house_listings"("room_id");
+
+-- CreateIndex
+CREATE INDEX "wechat_house_listings_company_id_publish_status_store_id_idx" ON "wechat_house_listings"("company_id", "publish_status", "store_id");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "wechat_house_listings_company_id_room_id_key" ON "wechat_house_listings"("company_id", "room_id");
+
+-- CreateIndex
+CREATE INDEX "iot_meter_records_company_id_device_id_created_at_idx" ON "iot_meter_records"("company_id", "device_id", "created_at");
+
+-- CreateIndex
+CREATE INDEX "iot_meter_records_company_id_room_id_created_at_idx" ON "iot_meter_records"("company_id", "room_id", "created_at");
 
 -- AddForeignKey
 ALTER TABLE "company_feature_flags" ADD CONSTRAINT "company_feature_flags_company_id_fkey" FOREIGN KEY ("company_id") REFERENCES "companies"("id") ON DELETE CASCADE ON UPDATE CASCADE;
@@ -2074,4 +2181,46 @@ ALTER TABLE "audit_todo_alerts" ADD CONSTRAINT "audit_todo_alerts_acknowledged_b
 
 -- AddForeignKey
 ALTER TABLE "domain_outbox_events" ADD CONSTRAINT "domain_outbox_events_company_id_fkey" FOREIGN KEY ("company_id") REFERENCES "companies"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "hr_attendance_records" ADD CONSTRAINT "hr_attendance_records_company_id_fkey" FOREIGN KEY ("company_id") REFERENCES "companies"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "hr_attendance_records" ADD CONSTRAINT "hr_attendance_records_member_id_fkey" FOREIGN KEY ("member_id") REFERENCES "company_members"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "hr_attendance_records" ADD CONSTRAINT "hr_attendance_records_store_id_fkey" FOREIGN KEY ("store_id") REFERENCES "store_fronts"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "wechat_landlord_feedbacks" ADD CONSTRAINT "wechat_landlord_feedbacks_company_id_fkey" FOREIGN KEY ("company_id") REFERENCES "companies"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "wechat_landlord_feedbacks" ADD CONSTRAINT "wechat_landlord_feedbacks_housing_id_fkey" FOREIGN KEY ("housing_id") REFERENCES "housings"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "wechat_landlord_feedbacks" ADD CONSTRAINT "wechat_landlord_feedbacks_store_id_fkey" FOREIGN KEY ("store_id") REFERENCES "store_fronts"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "wechat_landlord_feedbacks" ADD CONSTRAINT "wechat_landlord_feedbacks_handler_member_id_fkey" FOREIGN KEY ("handler_member_id") REFERENCES "company_members"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "wechat_house_listings" ADD CONSTRAINT "wechat_house_listings_company_id_fkey" FOREIGN KEY ("company_id") REFERENCES "companies"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "wechat_house_listings" ADD CONSTRAINT "wechat_house_listings_room_id_fkey" FOREIGN KEY ("room_id") REFERENCES "rooms"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "wechat_house_listings" ADD CONSTRAINT "wechat_house_listings_store_id_fkey" FOREIGN KEY ("store_id") REFERENCES "store_fronts"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "iot_meter_records" ADD CONSTRAINT "iot_meter_records_company_id_fkey" FOREIGN KEY ("company_id") REFERENCES "companies"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "iot_meter_records" ADD CONSTRAINT "iot_meter_records_device_id_fkey" FOREIGN KEY ("device_id") REFERENCES "smart_devices"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "iot_meter_records" ADD CONSTRAINT "iot_meter_records_room_id_fkey" FOREIGN KEY ("room_id") REFERENCES "rooms"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "iot_meter_records" ADD CONSTRAINT "iot_meter_records_operator_member_id_fkey" FOREIGN KEY ("operator_member_id") REFERENCES "company_members"("id") ON DELETE SET NULL ON UPDATE CASCADE;
 

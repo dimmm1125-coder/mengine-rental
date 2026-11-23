@@ -11,6 +11,8 @@ import {
   maskPhone,
   projectRoomWithFieldMasking,
   resolveEffectiveRules,
+  subMoney,
+  toDecimal,
   toMoneyStr,
   toRateStr,
   type ScopeTier,
@@ -285,7 +287,19 @@ export class PropertyService {
 
   private buildRoomQueryWhere(
     tenant: TenantContext,
-    filters: { businessType?: string; leaseState?: string; subState?: string; storeId?: string; keyword?: string },
+    filters: {
+      businessType?: string;
+      leaseState?: string;
+      subState?: string;
+      storeId?: string;
+      keyword?: string;
+      minPrice?: string;
+      maxPrice?: string;
+      minVacantDays?: string;
+      onlyDirty?: string;
+      onlyFrozen?: string;
+      onlyWegArrears?: string;
+    },
   ): Prisma.RoomWhereInput {
     const scopeWhere = buildRoomDataScopeWhere(tenant) as Prisma.RoomWhereInput;
     const andFilters: Prisma.RoomWhereInput[] = [scopeWhere];
@@ -305,6 +319,23 @@ export class PropertyService {
     if (filters.storeId) {
       andFilters.push({ storeId: filters.storeId });
     }
+    const minPriceNum = filters.minPrice?.trim() ? Number(filters.minPrice.trim()) : NaN;
+    const maxPriceNum = filters.maxPrice?.trim() ? Number(filters.maxPrice.trim()) : NaN;
+    if (Number.isFinite(minPriceNum) || Number.isFinite(maxPriceNum)) {
+      andFilters.push({
+        pricingAmount: {
+          ...(Number.isFinite(minPriceNum) ? { gte: String(minPriceNum) } : {}),
+          ...(Number.isFinite(maxPriceNum) ? { lte: String(maxPriceNum) } : {}),
+        },
+      });
+    }
+    const minVacantNum = filters.minVacantDays?.trim() ? Number(filters.minVacantDays.trim()) : NaN;
+    if (Number.isFinite(minVacantNum) && minVacantNum > 0) {
+      andFilters.push({ vacantDays: { gte: Math.floor(minVacantNum) } });
+    }
+    if (filters.onlyDirty === 'true') andFilters.push({ isDirty: true });
+    if (filters.onlyFrozen === 'true') andFilters.push({ isFrozen: true });
+    if (filters.onlyWegArrears === 'true') andFilters.push({ wegArrearsDays: { gt: 0 } });
     if (filters.keyword) {
       andFilters.push({
         OR: [
@@ -320,7 +351,19 @@ export class PropertyService {
 
   async listRooms(
     tenant: TenantContext,
-    filters: { businessType?: string; leaseState?: string; subState?: string; storeId?: string; keyword?: string },
+    filters: {
+      businessType?: string;
+      leaseState?: string;
+      subState?: string;
+      storeId?: string;
+      keyword?: string;
+      minPrice?: string;
+      maxPrice?: string;
+      minVacantDays?: string;
+      onlyDirty?: string;
+      onlyFrozen?: string;
+      onlyWegArrears?: string;
+    },
     page = 1,
     pageSize = 20,
   ) {
@@ -529,7 +572,7 @@ export class PropertyService {
         throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, 'Room not found or outside data scope');
       }
 
-      const [devices, earnestBills] = await Promise.all([
+      const [devices, earnestBills, meterRecords, auditLogs] = await Promise.all([
         tx.smartDevice.findMany({
           where: { roomId: room.id },
           include: { brand: { select: { brandName: true } } },
@@ -544,6 +587,17 @@ export class PropertyService {
             billStatus: { in: ['PENDING', 'PARTIAL', 'SETTLED'] },
           },
           select: { id: true, billCode: true, receivableAmount: true, realAmount: true, counterpartyName: true },
+        }),
+        tx.iotMeterRecord.findMany({
+          where: { roomId: room.id },
+          include: { device: { select: { deviceSerialNo: true, deviceName: true, deviceType: true } } },
+          orderBy: { createdAt: 'desc' },
+          take: 20,
+        }),
+        tx.financialAuditLog.findMany({
+          where: { entityType: 'Room', entityId: room.id },
+          orderBy: { createdAt: 'desc' },
+          take: 20,
         }),
       ]);
 
@@ -577,7 +631,96 @@ export class PropertyService {
           settledAmount: earnestSettled,
           latestCounterpartyName: earnestBills[0]?.counterpartyName ?? null,
         },
+        recentMeterRecords: meterRecords.map((m) => ({
+          id: m.id,
+          deviceId: m.deviceId,
+          deviceSerialNo: m.device.deviceSerialNo,
+          deviceName: m.device.deviceName,
+          deviceType: m.device.deviceType,
+          eventType: m.eventType,
+          quantityDelta: m.quantityDelta ? toRateStr(m.quantityDelta) : null,
+          readingAfter: m.readingAfter ? toRateStr(m.readingAfter) : null,
+          amountYuan: m.amountYuan ? toMoneyStr(m.amountYuan) : null,
+          operatorName: m.operatorName,
+          remark: m.remark,
+          createdAt: m.createdAt.toISOString(),
+        })),
+        recentAuditLogs: auditLogs.map((a) => ({
+          id: a.id,
+          actionCode: a.actionCode,
+          beforeState: a.beforeState,
+          afterState: a.afterState,
+          deltaAmount: a.deltaAmount ? toMoneyStr(a.deltaAmount) : null,
+          createdAt: a.createdAt.toISOString(),
+        })),
       };
+    });
+  }
+
+  async batchUpdateRoomPricing(
+    tenant: TenantContext,
+    input: { roomIds: string[]; mode: 'FIXED' | 'DELTA_AMOUNT' | 'DELTA_PCT'; value: string },
+  ) {
+    return this.prisma.withTenant(tenant.companyId, async (tx) => {
+      const scopeWhere = buildRoomDataScopeWhere(tenant) as Prisma.RoomWhereInput;
+      const rooms = await tx.room.findMany({
+        where: { AND: [scopeWhere, { id: { in: input.roomIds }, deletedAt: null }] },
+        select: { id: true, houseCode: true, roomNumber: true, pricingAmount: true, version: true },
+      });
+      if (rooms.length === 0) {
+        throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, '未找到可调价的房源记录');
+      }
+
+      const results: Array<{
+        roomId: string;
+        houseCode: string;
+        roomNumber: string;
+        beforePrice: string;
+        afterPrice: string;
+      }> = [];
+
+      for (const room of rooms) {
+        const beforePrice = toMoneyStr(room.pricingAmount);
+        let nextPrice: string;
+        if (input.mode === 'FIXED') {
+          nextPrice = toMoneyStr(input.value);
+        } else if (input.mode === 'DELTA_AMOUNT') {
+          nextPrice = addMoney(beforePrice, input.value);
+        } else {
+          const factor = toDecimal(1).plus(toDecimal(input.value).div(100));
+          nextPrice = toMoneyStr(toDecimal(beforePrice).mul(factor));
+        }
+        if (toDecimal(nextPrice).lte(0)) {
+          throw new DomainHttpException(
+            HttpStatus.BAD_REQUEST,
+            ERROR_CODES.VALIDATION_ERROR,
+            `房间 ${room.houseCode}-${room.roomNumber} 调价后租金必须大于 0`,
+          );
+        }
+        await tx.room.update({
+          where: { id: room.id },
+          data: { pricingAmount: nextPrice, version: { increment: 1 } },
+        });
+        await appendAuditLog(tx, {
+          companyId: tenant.companyId,
+          entityType: 'Room',
+          entityId: room.id,
+          actionCode: 'ROOM_BATCH_PRICING',
+          actorMemberId: tenant.memberId,
+          beforeState: { pricingAmount: beforePrice, mode: input.mode, value: input.value },
+          afterState: { pricingAmount: nextPrice },
+          deltaAmount: subMoney(nextPrice, beforePrice),
+        });
+        results.push({
+          roomId: room.id,
+          houseCode: room.houseCode,
+          roomNumber: room.roomNumber,
+          beforePrice,
+          afterPrice: nextPrice,
+        });
+      }
+
+      return { updatedCount: results.length, items: results };
     });
   }
 
@@ -587,6 +730,10 @@ export class PropertyService {
     input: { pricingAmount?: string; lowPriceAmount?: string | null; version: number },
   ) {
     return this.prisma.withTenant(tenant.companyId, async (tx) => {
+      const prev = await tx.room.findFirst({
+        where: { id: roomId, deletedAt: null },
+        select: { pricingAmount: true, lowPriceAmount: true },
+      });
       const res = await tx.room.updateMany({
         where: { id: roomId, deletedAt: null, version: input.version },
         data: {
@@ -599,6 +746,21 @@ export class PropertyService {
         throw new DomainHttpException(HttpStatus.CONFLICT, ERROR_CODES.VERSION_CONFLICT, 'Room version mismatch or missing');
       }
       const updated = await tx.room.findUniqueOrThrow({ where: { id: roomId } });
+      await appendAuditLog(tx, {
+        companyId: tenant.companyId,
+        entityType: 'Room',
+        entityId: roomId,
+        actionCode: 'ROOM_PRICE_UPDATED',
+        actorMemberId: tenant.memberId,
+        beforeState: prev
+          ? { pricingAmount: toMoneyStr(prev.pricingAmount), lowPriceAmount: prev.lowPriceAmount ? toMoneyStr(prev.lowPriceAmount) : null }
+          : undefined,
+        afterState: {
+          pricingAmount: toMoneyStr(updated.pricingAmount),
+          lowPriceAmount: updated.lowPriceAmount ? toMoneyStr(updated.lowPriceAmount) : null,
+        },
+        deltaAmount: prev && input.pricingAmount !== undefined ? subMoney(updated.pricingAmount, prev.pricingAmount) : undefined,
+      });
       return projectRoomWithFieldMasking(updated, tenant);
     });
   }
@@ -609,6 +771,10 @@ export class PropertyService {
     input: { isDirty?: boolean; isConfiguring?: boolean; isFrozen?: boolean; version: number },
   ) {
     return this.prisma.withTenant(tenant.companyId, async (tx) => {
+      const prev = await tx.room.findFirst({
+        where: { id: roomId, deletedAt: null },
+        select: { isDirty: true, isConfiguring: true, isFrozen: true },
+      });
       const res = await tx.room.updateMany({
         where: { id: roomId, deletedAt: null, version: input.version },
         data: {
@@ -626,6 +792,19 @@ export class PropertyService {
         isDirty: updated.isDirty,
         isConfiguring: updated.isConfiguring,
         isFrozen: updated.isFrozen,
+      });
+      await appendAuditLog(tx, {
+        companyId: tenant.companyId,
+        entityType: 'Room',
+        entityId: roomId,
+        actionCode: 'ROOM_FLAGS_UPDATED',
+        actorMemberId: tenant.memberId,
+        beforeState: prev ?? undefined,
+        afterState: {
+          isDirty: updated.isDirty,
+          isConfiguring: updated.isConfiguring,
+          isFrozen: updated.isFrozen,
+        },
       });
       return projectRoomWithFieldMasking(updated, tenant);
     });
@@ -664,7 +843,7 @@ export class PropertyService {
     scopeType: 'COMPANY' | 'STORE' | 'COMMUNITY' | 'ROOM',
     scopeId: string,
     input: {
-      ruleDomain: 'RENTAL_DEFAULT' | 'REALNAME_VERIFY' | 'CRM_PROTECT' | 'FINANCE_POLICY' | 'AUDIT_GATE' | 'APPROVAL_WORKFLOW' | 'LIST_VIEW';
+      ruleDomain: 'RENTAL_DEFAULT' | 'REALNAME_VERIFY' | 'CRM_PROTECT' | 'FINANCE_POLICY' | 'AUDIT_GATE' | 'APPROVAL_WORKFLOW' | 'LIST_VIEW' | 'WECHAT_CONFIG' | 'HR_ATTENDANCE';
       businessType?: 'CENTRALIZED' | 'WHOLE' | 'JOINT' | null;
       ruleKey: string;
       rulePayload: Record<string, unknown>;

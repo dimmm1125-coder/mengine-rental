@@ -14,6 +14,7 @@ import {
 } from '@nestjs/common';
 import {
   AUTH_CODES,
+  BatchRoomPricingRequestSchema,
   ConfigScopeTypeSchema,
   CreateCommunityRequestSchema,
   CreateHousingRequestSchema,
@@ -108,6 +109,12 @@ export class PropertyController {
     @Query('subState') subState?: string,
     @Query('storeId') storeId?: string,
     @Query('keyword') keyword?: string,
+    @Query('minPrice') minPrice?: string,
+    @Query('maxPrice') maxPrice?: string,
+    @Query('minVacantDays') minVacantDays?: string,
+    @Query('onlyDirty') onlyDirty?: string,
+    @Query('onlyFrozen') onlyFrozen?: string,
+    @Query('onlyWegArrears') onlyWegArrears?: string,
     @Query('page') pageStr?: string,
     @Query('pageSize') pageSizeStr?: string,
   ) {
@@ -115,7 +122,7 @@ export class PropertyController {
     const pageSize = Math.min(100, Math.max(1, Number(pageSizeStr || 20)));
     const { items, total } = await this.propertyService.listRooms(
       tenant,
-      { businessType, leaseState, subState, storeId, keyword },
+      { businessType, leaseState, subState, storeId, keyword, minPrice, maxPrice, minVacantDays, onlyDirty, onlyFrozen, onlyWegArrears },
       page,
       pageSize,
     );
@@ -139,6 +146,17 @@ export class PropertyController {
     @Query('storeId') storeId?: string,
   ) {
     return this.propertyService.getRoomStatistics(tenant, { businessType, storeId });
+  }
+
+  @Post('rooms/batch-pricing')
+  @HttpCode(HttpStatus.OK)
+  @RequirePermission(AUTH_CODES.LEASE_HOUSING_WRITE)
+  batchUpdateRoomPricing(
+    @CurrentTenant() tenant: TenantContext,
+    @Body(new ZodValidationPipe(BatchRoomPricingRequestSchema))
+    body: ReturnType<typeof BatchRoomPricingRequestSchema.parse>,
+  ) {
+    return this.propertyService.batchUpdateRoomPricing(tenant, body);
   }
 
   @Get('rooms/:roomId')

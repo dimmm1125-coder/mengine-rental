@@ -79,6 +79,8 @@ enum RuleDomain {
   AUDIT_GATE
   APPROVAL_WORKFLOW
   LIST_VIEW
+  WECHAT_CONFIG
+  HR_ATTENDANCE
 }
 
 enum ViewScope {
@@ -381,6 +383,10 @@ model Company {
   wechatComplains          WeChatComplain[]
   checkoutSubleaseRequests CheckoutSubleaseRequest[]
   hrPayrollBatches         HrPayrollBatch[]
+  hrAttendanceRecords      HrAttendanceRecord[]
+  wechatLandlordFeedbacks  WechatLandlordFeedback[]
+  wechatHouseListings      WechatHouseListing[]
+  iotMeterRecords          IotMeterRecord[]
   financialAuditLogs       FinancialAuditLog[]
   auditTodoAlerts          AuditTodoAlert[]
   domainOutboxEvents       DomainOutboxEvent[]
@@ -563,8 +569,11 @@ model StoreFront {
   financeBills        FinanceBill[]
   financeFlowRecords  FinanceFlowRecord[]
   entrustPayoutOrders EntrustPayoutOrder[]
-  smartDevices        SmartDevice[]
-  repairWorkOrders    RepairWorkOrder[]
+  smartDevices            SmartDevice[]
+  repairWorkOrders        RepairWorkOrder[]
+  attendanceRecords       HrAttendanceRecord[]
+  landlordFeedbacks       WechatLandlordFeedback[]
+  wechatHouseListings     WechatHouseListing[]
 
   @@unique([companyId, storeCode])
   @@index([companyId, cityId])
@@ -727,6 +736,9 @@ model CompanyMember {
   assignedWorkOrders     RepairWorkOrder[]        @relation("WorkOrderAssignee")
   confirmedWorkOrders    RepairWorkOrder[]        @relation("WorkOrderConfirmer")
   payrollBatches         HrPayrollBatch[]         @relation("PayrollMember")
+  attendanceRecords      HrAttendanceRecord[]     @relation("AttendanceMember")
+  handledFeedbacks       WechatLandlordFeedback[] @relation("FeedbackHandler")
+  iotMeterRecords        IotMeterRecord[]         @relation("MeterRecordOperator")
   auditAlertTargets      AuditTodoAlert[]         @relation("AuditAlertTarget")
   auditAlertAcks         AuditTodoAlert[]         @relation("AuditAlertAcker")
 
@@ -907,8 +919,9 @@ model Housing {
   butler           CompanyMember?      @relation("HousingButler", fields: [butlerMemberId], references: [id])
   rooms            Room[]
   contractTreaties ContractTreaty[]
-  financeBills     FinanceBill[]
-  smartDevices     SmartDevice[]
+  financeBills      FinanceBill[]
+  smartDevices      SmartDevice[]
+  landlordFeedbacks WechatLandlordFeedback[]
 
   @@index([companyId, storeId, businessType])
   @@index([companyId, houseCode])
@@ -970,6 +983,8 @@ model Room {
   repairWorkOrders         RepairWorkOrder[]
   wechatComplains          WeChatComplain[]
   checkoutSubleaseRequests CheckoutSubleaseRequest[]
+  wechatHouseListing       WechatHouseListing?
+  meterRecords             IotMeterRecord[]
 
   @@index([companyId, storeId, businessType, leaseState])
   @@index([companyId, housingId])
@@ -1739,6 +1754,7 @@ model SmartDevice {
   room          Room?              @relation(fields: [roomId], references: [id])
   butler        CompanyMember?     @relation("DeviceButler", fields: [butlerMemberId], references: [id])
   passwordAuths LockPasswordAuth[]
+  meterRecords  IotMeterRecord[]
 
   @@unique([companyId, brandNo, deviceSerialNo])
   @@index([companyId, deviceType, roomId])
@@ -1987,4 +2003,112 @@ model DomainOutboxEvent {
   @@index([status, nextAttemptAt])
   @@index([companyId, aggregateType, aggregateId])
   @@map("domain_outbox_events")
+}
+
+// ============================================================================
+// DOMAIN 10: PHASE 2 EXTENSIONS (HR ATTENDANCE, WECHAT LISTINGS/FEEDBACK, IOT LOGS)
+// ============================================================================
+
+model HrAttendanceRecord {
+  id               String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  companyId        String    @map("company_id") @db.Uuid
+  memberId         String    @map("member_id") @db.Uuid
+  storeId          String    @map("store_id") @db.Uuid
+  workDate         DateTime  @map("work_date") @db.Date
+  clockInAt        DateTime? @map("clock_in_at") @db.Timestamptz(6)
+  clockOutAt       DateTime? @map("clock_out_at") @db.Timestamptz(6)
+  clockInMode      String    @default("APP_GPS") @map("clock_in_mode") @db.VarChar(24)
+  clockInLocation  String?   @map("clock_in_location") @db.VarChar(200)
+  clockOutLocation String?   @map("clock_out_location") @db.VarChar(200)
+  status           String    @default("NORMAL") @db.VarChar(24)
+  lateMinutes      Int       @default(0) @map("late_minutes")
+  workHours        Decimal   @default(0) @map("work_hours") @db.Decimal(6, 2)
+  remark           String?   @db.VarChar(300)
+  createdAt        DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt        DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  company Company       @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  member  CompanyMember @relation("AttendanceMember", fields: [memberId], references: [id])
+  store   StoreFront    @relation(fields: [storeId], references: [id])
+
+  @@unique([companyId, memberId, workDate])
+  @@index([companyId, workDate, storeId])
+  @@map("hr_attendance_records")
+}
+
+model WechatLandlordFeedback {
+  id                  String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  companyId           String    @map("company_id") @db.Uuid
+  housingId           String?   @map("housing_id") @db.Uuid
+  storeId             String?   @map("store_id") @db.Uuid
+  landlordName        String    @map("landlord_name") @db.VarChar(80)
+  landlordPhoneMasked String    @map("landlord_phone_masked") @db.VarChar(32)
+  category            String    @default("OTHER") @db.VarChar(32)
+  content             String    @db.Text
+  status              String    @default("PENDING") @db.VarChar(24)
+  replyText           String?   @map("reply_text") @db.Text
+  handlerMemberId     String?   @map("handler_member_id") @db.Uuid
+  handledAt           DateTime? @map("handled_at") @db.Timestamptz(6)
+  deletedAt           DateTime? @map("deleted_at") @db.Timestamptz(6)
+  createdAt           DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt           DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  company Company        @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  housing Housing?       @relation(fields: [housingId], references: [id])
+  store   StoreFront?    @relation(fields: [storeId], references: [id])
+  handler CompanyMember? @relation("FeedbackHandler", fields: [handlerMemberId], references: [id])
+
+  @@index([companyId, status, createdAt])
+  @@map("wechat_landlord_feedbacks")
+}
+
+model WechatHouseListing {
+  id            String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  companyId     String    @map("company_id") @db.Uuid
+  roomId        String    @unique @map("room_id") @db.Uuid
+  storeId       String    @map("store_id") @db.Uuid
+  title         String    @db.VarChar(160)
+  listedPrice   Decimal   @map("listed_price") @db.Decimal(14, 2)
+  publishStatus String    @default("PUBLISHED") @map("publish_status") @db.VarChar(24)
+  channels      Json      @default("[\"WECHAT\"]")
+  highlights    String?   @db.VarChar(300)
+  viewCount     Int       @default(0) @map("view_count")
+  inquiryCount  Int       @default(0) @map("inquiry_count")
+  promoLogs     Json      @default("[]") @map("promo_logs")
+  publishedAt   DateTime? @map("published_at") @db.Timestamptz(6)
+  unlistedAt    DateTime? @map("unlisted_at") @db.Timestamptz(6)
+  createdAt     DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt     DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  company Company    @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  room    Room       @relation(fields: [roomId], references: [id])
+  store   StoreFront @relation(fields: [storeId], references: [id])
+
+  @@unique([companyId, roomId])
+  @@index([companyId, publishStatus, storeId])
+  @@map("wechat_house_listings")
+}
+
+model IotMeterRecord {
+  id               String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  companyId        String   @map("company_id") @db.Uuid
+  deviceId         String   @map("device_id") @db.Uuid
+  roomId           String?  @map("room_id") @db.Uuid
+  eventType        String   @map("event_type") @db.VarChar(32)
+  quantityDelta    Decimal? @map("quantity_delta") @db.Decimal(14, 4)
+  readingAfter     Decimal? @map("reading_after") @db.Decimal(14, 4)
+  amountYuan       Decimal? @map("amount_yuan") @db.Decimal(14, 2)
+  operatorMemberId String?  @map("operator_member_id") @db.Uuid
+  operatorName     String?  @map("operator_name") @db.VarChar(80)
+  remark           String?  @db.VarChar(300)
+  createdAt        DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  company  Company        @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  device   SmartDevice    @relation(fields: [deviceId], references: [id], onDelete: Cascade)
+  room     Room?          @relation(fields: [roomId], references: [id])
+  operator CompanyMember? @relation("MeterRecordOperator", fields: [operatorMemberId], references: [id])
+
+  @@index([companyId, deviceId, createdAt])
+  @@index([companyId, roomId, createdAt])
+  @@map("iot_meter_records")
 }

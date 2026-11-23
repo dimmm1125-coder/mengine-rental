@@ -57,6 +57,8 @@ export const RuleDomainSchema = z.enum([
   'AUDIT_GATE',
   'APPROVAL_WORKFLOW',
   'LIST_VIEW',
+  'WECHAT_CONFIG',
+  'HR_ATTENDANCE',
 ]);
 export const ContractTypeSchema = z.enum([
   'STANDARD_ELECTRONIC',
@@ -856,4 +858,132 @@ export const SimulateSmsRequestSchema = z.object({
   templateCode: z.string().min(1).max(80),
   recipientPhone: z.string().min(6).max(32),
   variables: z.record(z.string()).default({}),
+});
+
+// Phase 2 Extensions: WeChat Settings / Landlord Feedback / Listings, HR Attendance, IoT Ops, Batch Room Pricing
+export const UpsertWechatConfigRequestSchema = z.object({
+  officialAccountName: z.string().min(1).max(120),
+  miniProgramAppId: z.string().max(80).default(''),
+  tenantPortalEnabled: z.boolean().default(true),
+  landlordPortalEnabled: z.boolean().default(true),
+  onlinePayOrder: z.enum(['RENT_FIRST_THEN_UTILITY', 'UTILITY_FIRST_THEN_RENT', 'ANY_ORDER']).default('RENT_FIRST_THEN_UTILITY'),
+  realNameLoginRequired: z.boolean().default(true),
+  allowSelfCheckout: z.boolean().default(true),
+  allowSelfRepair: z.boolean().default(true),
+  allowLandlordFeedback: z.boolean().default(true),
+  autoPublishToWechat: z.boolean().default(true),
+  paymentBannerNotice: z.string().max(300).default(''),
+});
+
+export const CreateLandlordFeedbackRequestSchema = z.object({
+  housingId: uuidSchema.nullable().optional(),
+  storeId: uuidSchema.nullable().optional(),
+  landlordName: z.string().min(1).max(80),
+  landlordPhone: z.string().min(6).max(32),
+  category: z.enum(['SETTLEMENT', 'MAINTENANCE', 'CONTRACT', 'SERVICE', 'OTHER']).default('OTHER'),
+  content: z.string().min(2).max(2000),
+});
+
+export const ReplyLandlordFeedbackRequestSchema = z.object({
+  replyText: z.string().min(1).max(2000),
+  status: z.enum(['REPLIED', 'CLOSED']).default('REPLIED'),
+});
+
+export const ListingChannelSchema = z.enum(['WECHAT', 'XIANYU', 'WUBA_58']);
+
+export const CreateWechatListingRequestSchema = z.object({
+  roomId: uuidSchema,
+  title: z.string().min(2).max(160),
+  listedPrice: decimalMoneySchema,
+  channels: z.array(ListingChannelSchema).min(1).default(['WECHAT']),
+  highlights: z.string().max(300).nullable().optional(),
+  publishStatus: z.enum(['PUBLISHED', 'UNLISTED']).default('PUBLISHED'),
+});
+
+export const UpdateWechatListingRequestSchema = z.object({
+  title: z.string().min(2).max(160).optional(),
+  listedPrice: decimalMoneySchema.optional(),
+  channels: z.array(ListingChannelSchema).min(1).optional(),
+  highlights: z.string().max(300).nullable().optional(),
+  publishStatus: z.enum(['PUBLISHED', 'UNLISTED']).optional(),
+});
+
+export const AttendanceClockModeSchema = z.enum(['APP_GPS', 'QR_SCAN', 'FACE', 'MANUAL_FIX']);
+export const AttendanceStatusSchema = z.enum(['NORMAL', 'LATE', 'EARLY_LEAVE', 'ABSENT', 'LEAVE', 'FIELD_WORK']);
+
+export const ClockAttendanceRequestSchema = z.object({
+  action: z.enum(['CLOCK_IN', 'CLOCK_OUT']),
+  memberId: uuidSchema.optional(),
+  workDate: dateStringSchema.optional(),
+  clockInMode: AttendanceClockModeSchema.default('APP_GPS'),
+  location: z.string().max(200).optional(),
+  remark: z.string().max(300).optional(),
+});
+
+export const UpdateAttendanceRecordRequestSchema = z.object({
+  status: AttendanceStatusSchema.optional(),
+  lateMinutes: z.number().int().min(0).max(600).optional(),
+  workHours: decimalMoneySchema.optional(),
+  clockInAt: z.string().datetime().nullable().optional(),
+  clockOutAt: z.string().datetime().nullable().optional(),
+  remark: z.string().max(300).nullable().optional(),
+});
+
+export const UpsertAttendanceRuleRequestSchema = z.object({
+  workStartTime: z.string().regex(/^\d{2}:\d{2}$/, '格式需为 HH:MM'),
+  workEndTime: z.string().regex(/^\d{2}:\d{2}$/, '格式需为 HH:MM'),
+  graceMinutes: z.number().int().min(0).max(120).default(10),
+  allowAppGps: z.boolean().default(true),
+  allowQrScan: z.boolean().default(true),
+  allowFieldCheckin: z.boolean().default(true),
+});
+
+export const UpdateSmartDeviceRequestSchema = z.object({
+  roomId: uuidSchema.nullable().optional(),
+  deviceName: z.string().min(1).max(120).optional(),
+  payModel: z.enum(['PREPAID', 'POSTPAID']).nullable().optional(),
+  unitPrice: decimalRateSchema.nullable().optional(),
+  unpaidQuantity: decimalRateSchema.nullable().optional(),
+  autoAuthorizeFlag: z.boolean().optional(),
+});
+
+export const BatchBindSmartDevicesRequestSchema = z.object({
+  vendorAccountId: uuidSchema,
+  deviceType: z.enum(['SMART_LOCK', 'ELECTRICITY_METER', 'COLD_WATER_METER', 'HOT_WATER_METER', 'GATEWAY_COLLECTOR', 'GAS_METER']),
+  payModel: z.enum(['PREPAID', 'POSTPAID']).nullable().optional(),
+  unitPrice: decimalRateSchema.nullable().optional(),
+  items: z
+    .array(
+      z.object({
+        roomId: uuidSchema.nullable().optional(),
+        deviceSerialNo: z.string().min(3).max(128),
+        deviceName: z.string().min(1).max(120).optional(),
+      }),
+    )
+    .min(1)
+    .max(50),
+});
+
+export const CreateMeterRecordRequestSchema = z.object({
+  eventType: z.enum([
+    'READING_SYNC',
+    'RECHARGE',
+    'POWER_OFF',
+    'POWER_ON',
+    'PRICE_CHANGE',
+    'ABNORMAL_DETECTED',
+    'ABNORMAL_RESOLVED',
+    'MANUAL_SETTLE',
+  ]),
+  quantityDelta: decimalRateSchema.optional(),
+  readingAfter: decimalRateSchema.optional(),
+  amountYuan: decimalMoneySchema.optional(),
+  generateBill: z.boolean().default(false),
+  remark: z.string().max(300).optional(),
+});
+
+export const BatchRoomPricingRequestSchema = z.object({
+  roomIds: z.array(uuidSchema).min(1).max(100),
+  mode: z.enum(['FIXED', 'DELTA_AMOUNT', 'DELTA_PCT']),
+  value: decimalMoneySchema,
 });
