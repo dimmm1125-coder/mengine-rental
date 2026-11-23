@@ -1,0 +1,1509 @@
+import { HttpStatus, Injectable } from '@nestjs/common';
+import {
+  CreateSystemAnnouncementSchema,
+  ERROR_CODES,
+  SaveHomepageSettingsSchema,
+  SaveWorkbenchViewSchema,
+} from '@mengine/contracts';
+import { Prisma } from '@mengine/database';
+import { addMoney, buildRoomDataScopeWhere, subMoney, toDecimal, toMoneyStr } from '@mengine/domain-rules';
+import { DomainHttpException } from '../../common/http-envelope';
+import { appendAuditLog } from '../../common/outbox.service';
+import type { TenantContext } from '../../common/tenant.context';
+import { TenantPrismaService } from '../../common/tenant-prisma.service';
+
+const SHANGHAI_OFFSET_MS = 8 * 3600_000;
+const WORKBENCH_VIEW_CODE = 'WORKBENCH_VIEW';
+const WORKBENCH_HOME_SETTINGS_VIEW_CODE = 'WORKBENCH_HOME_SETTINGS';
+
+export type HomepageSettingsPayload = ReturnType<typeof SaveHomepageSettingsSchema.parse>;
+
+const DEFAULT_HOME_SETTINGS: HomepageSettingsPayload = SaveHomepageSettingsSchema.parse({});
+
+function toShanghaiDateStr(d: Date): string {
+  return new Date(d.getTime() + SHANGHAI_OFFSET_MS).toISOString().slice(0, 10);
+}
+
+function addDaysDateStr(baseStr: string, days: number): string {
+  const dt = new Date(`${baseStr}T00:00:00.000Z`);
+  dt.setUTCDate(dt.getUTCDate() + days);
+  return dt.toISOString().slice(0, 10);
+}
+
+function diffDaysStr(aStr: string, bStr: string): number {
+  const a = new Date(`${aStr}T00:00:00.000Z`).getTime();
+  const b = new Date(`${bStr}T00:00:00.000Z`).getTime();
+  return Math.round((a - b) / 86400_000);
+}
+
+function getMondayDateStr(todayStr: string): string {
+  const dt = new Date(`${todayStr}T00:00:00.000Z`);
+  const day = dt.getUTCDay();
+  const offset = day === 0 ? -6 : 1 - day;
+  dt.setUTCDate(dt.getUTCDate() + offset);
+  return dt.toISOString().slice(0, 10);
+}
+
+function getLastNMonths(todayStr: string, n: number): Array<{ key: string; label: string }> {
+  const [y0, m0] = todayStr.split('-').map(Number);
+  const res: Array<{ key: string; label: string }> = [];
+  for (let i = 0; i < n; i += 1) {
+    const dt = new Date(Date.UTC(y0, m0 - 1 - i, 1));
+    const y = dt.getUTCFullYear();
+    const m = dt.getUTCMonth() + 1;
+    res.push({
+      key: `${y}-${String(m).padStart(2, '0')}`,
+      label: `${m}月`,
+    });
+  }
+  return res;
+}
+
+function getNextNMonths(todayStr: string, n: number): Array<{ key: string; label: string }> {
+  const [y0, m0] = todayStr.split('-').map(Number);
+  const res: Array<{ key: string; label: string }> = [];
+  for (let i = 1; i <= n; i += 1) {
+    const dt = new Date(Date.UTC(y0, m0 - 1 + i, 1));
+    const y = dt.getUTCFullYear();
+    const m = dt.getUTCMonth() + 1;
+    res.push({
+      key: `${y}-${String(m).padStart(2, '0')}`,
+      label: `${m}月`,
+    });
+  }
+  return res;
+}
+
+export interface AgingBucketAccumulator {
+  totalAmount: string;
+  todayAmount: string;
+  d1_3Amount: string;
+  d4_10Amount: string;
+  d10plusAmount: string;
+}
+
+function createAgingAccumulator(): AgingBucketAccumulator {
+  return {
+    totalAmount: '0.00',
+    todayAmount: '0.00',
+    d1_3Amount: '0.00',
+    d4_10Amount: '0.00',
+    d10plusAmount: '0.00',
+  };
+}
+
+function pushToAging(acc: AgingBucketAccumulator, amountStr: string, overdueDays: number) {
+  acc.totalAmount = addMoney(acc.totalAmount, amountStr);
+  if (overdueDays <= 0) acc.todayAmount = addMoney(acc.todayAmount, amountStr);
+  else if (overdueDays <= 3) acc.d1_3Amount = addMoney(acc.d1_3Amount, amountStr);
+  else if (overdueDays <= 10) acc.d4_10Amount = addMoney(acc.d4_10Amount, amountStr);
+  else acc.d10plusAmount = addMoney(acc.d10plusAmount, amountStr);
+}
+
+const BIZ_KEYS = ['WHOLE', 'JOINT', 'CENTRALIZED'] as const;
+type BizKey = (typeof BIZ_KEYS)[number];
+
+const WORK_ORDER_STATUS_LABELS: Record<string, string> = {
+  SUBMITTED: '待派单',
+  DISPATCHED: '已派单',
+  PROCESSING: '处理中',
+  PENDING_ACCEPTANCE: '待验收',
+  CLOSED_ARCHIVED: '已完成',
+  CANCELLED: '已取消',
+};
+
+const SOURCE_CHANNEL_LABELS: Record<string, string> = {
+  mini_program: '微信小程序',
+  '58': '58同城',
+  intermediary: '中介合作',
+  friend_referral: '老客转介绍',
+  online: '线上推广',
+  walk_in: '上门咨询',
+  other: '其他渠道',
+};
+
+@Injectable()
+export class WorkbenchService {
+  constructor(private readonly prisma: TenantPrismaService) {}
+
+  async getOverview(
+    tenant: TenantContext,
+    opts?: { role?: string; futureRecvDays?: number; futurePayDays?: number },
+  ) {
+    const role = opts?.role === 'finance' || opts?.role === 'sales' ? opts.role : 'boss';
+    const futureRecvDays = [4, 7, 15, 30].includes(Number(opts?.futureRecvDays)) ? Number(opts?.futureRecvDays) : 4;
+    const futurePayDays = [4, 7, 15, 30].includes(Number(opts?.futurePayDays)) ? Number(opts?.futurePayDays) : 4;
+
+    return this.prisma.withTenant(tenant.companyId, async (tx) => {
+      const now = new Date();
+      const todayStr = toShanghaiDateStr(now);
+      const weekStartStr = getMondayDateStr(todayStr);
+      const monthStartStr = `${todayStr.slice(0, 7)}-01`;
+      const monthKey = todayStr.slice(0, 7);
+      const futureRecvLimitStr = addDaysDateStr(todayStr, futureRecvDays);
+      const futurePayLimitStr = addDaysDateStr(todayStr, futurePayDays);
+      const future30LimitStr = addDaysDateStr(todayStr, 30);
+
+      const savedSettingsPref = await tx.userViewPreference.findFirst({
+        where: { viewCode: WORKBENCH_HOME_SETTINGS_VIEW_CODE, isDefault: true },
+      });
+      const homeSettings: HomepageSettingsPayload = savedSettingsPref?.filterConfig
+        ? SaveHomepageSettingsSchema.parse(savedSettingsPref.filterConfig)
+        : DEFAULT_HOME_SETTINGS;
+
+      const dataScope = role === 'boss' ? homeSettings.bossDataScope : role === 'finance' ? homeSettings.financeDataScope : 'ALL';
+      const roomScopeWhere =
+        dataScope === 'VISIBLE_ROOMS'
+          ? (buildRoomDataScopeWhere(tenant) as Prisma.RoomWhereInput)
+          : dataScope === 'SELF_ONLY'
+            ? {
+                deletedAt: null,
+                OR: [{ salesmanMemberId: tenant.memberId }, { butlerMemberId: tenant.memberId }],
+              }
+            : { deletedAt: null };
+
+      const [
+        rooms,
+        housings,
+        allContracts,
+        allBills,
+        flows,
+        devices,
+        workOrders,
+        approvals,
+        alerts,
+        memos,
+        reserveHousings,
+        reserveCustomers,
+        complains,
+        listings,
+        announcements,
+        members,
+        deliveries,
+      ] = await Promise.all([
+        tx.room.findMany({
+          where: roomScopeWhere,
+          include: {
+            housing: { include: { community: { select: { communityName: true } } } },
+            butler: { select: { displayName: true } },
+          },
+        }),
+        tx.housing.findMany({
+          where: { deletedAt: null },
+          select: { id: true, businessType: true, huxing: true, ownerFloorPrice: true, salesmanMemberId: true, butlerMemberId: true },
+        }),
+        tx.contractTreaty.findMany({
+          where: { deletedAt: null },
+          include: {
+            salesman: { select: { id: true, displayName: true } },
+            room: { select: { ownerFloorPrice: true, pricingAmount: true } },
+          },
+          orderBy: { createdAt: 'desc' },
+        }),
+        tx.financeBill.findMany({
+          where: { deletedAt: null, billStatus: { not: 'CANCELLED' } },
+          orderBy: [{ tradeDate: 'asc' }, { createdAt: 'desc' }],
+        }),
+        tx.financeFlowRecord.findMany({
+          where: { isReversed: false },
+          select: { id: true, tradeDirection: true, tradeAmount: true, transactionAt: true, paymentMethodCode: true },
+        }),
+        tx.smartDevice.findMany({
+          select: {
+            id: true,
+            deviceType: true,
+            onlineState: true,
+            relayState: true,
+            lowBatteryFlag: true,
+            surplusQuantity: true,
+          },
+        }),
+        tx.repairWorkOrder.findMany({
+          where: { deletedAt: null },
+          select: { kind: true, orderStatus: true, categoryCode: true, createdAt: true },
+        }),
+        tx.approvalInstance.findMany({
+          select: { bizScene: true, auditStatus: true, submittedAt: true },
+        }),
+        tx.auditTodoAlert.findMany({
+          orderBy: { createdAt: 'desc' },
+          take: 60,
+        }),
+        tx.roomMemoReminder.findMany({
+          orderBy: [{ isCompleted: 'asc' }, { remindAt: 'asc' }],
+          take: 60,
+        }),
+        tx.reserveHousing.findMany({
+          where: { deletedAt: null },
+          select: { plateType: true, auditStatus: true, businessType: true, sourceChannelCode: true, createdAt: true, salesmanMemberId: true },
+        }),
+        tx.reserveCustomer.findMany({
+          where: { deletedAt: null },
+          select: { clientState: true, sourceChannelCode: true, createdAt: true },
+        }),
+        tx.weChatComplain.findMany({ select: { isHandled: true, isClosed: true } }),
+        tx.wechatHouseListing.findMany({ select: { publishStatus: true } }),
+        tx.systemAnnouncement.findMany({
+          where: { deletedAt: null },
+          orderBy: [{ isPinned: 'desc' }, { publishedAt: 'desc' }],
+          take: 30,
+        }),
+        tx.companyMember.findMany({
+          where: { employmentStatus: { in: ['PROBATION', 'ACTIVE'] } },
+          select: { id: true, displayName: true },
+        }),
+        tx.roomDeliveryAsset.findMany({ select: { roomId: true } }),
+      ]);
+
+      const scopedRoomIds = new Set(rooms.map((r) => r.id));
+      const roomById = new Map(rooms.map((r) => [r.id, r]));
+      const memberNameMap = new Map(members.map((m) => [m.id, m.displayName]));
+      const deliveryRoomSet = new Set(deliveries.map((d) => d.roomId));
+
+      // Apply role/homeSettings scoping to contracts & bills when narrowed
+      const matchesScopeContract = (c: (typeof allContracts)[number]) => {
+        if (dataScope === 'SELF_ONLY') {
+          return c.salesmanMemberId === tenant.memberId || c.housekeeperMemberId === tenant.memberId;
+        }
+        if (dataScope === 'VISIBLE_ROOMS' && c.roomId) {
+          return scopedRoomIds.has(c.roomId);
+        }
+        return true;
+      };
+      const contracts = allContracts.filter(matchesScopeContract);
+
+      const salesNoneMode = role === 'sales' && homeSettings.salesStatsModes.includes('NONE');
+      const matchesBillScope = (b: (typeof allBills)[number]) => {
+        if (salesNoneMode) return false;
+        if (role === 'sales') {
+          const modes = homeSettings.salesStatsModes;
+          const byButler = modes.includes('BY_BUTLER') && b.butlerMemberId === tenant.memberId;
+          const selfOut = modes.includes('SELF_OUT') && b.salesmanMemberId === tenant.memberId && b.tradeDirection === 'RECEIVABLE';
+          const selfIn = modes.includes('SELF_IN') && b.salesmanMemberId === tenant.memberId && b.tradeDirection === 'PAYABLE';
+          return byButler || selfOut || selfIn;
+        }
+        if (dataScope === 'SELF_ONLY') {
+          return b.salesmanMemberId === tenant.memberId || b.butlerMemberId === tenant.memberId;
+        }
+        if (dataScope === 'VISIBLE_ROOMS' && b.roomId) {
+          return scopedRoomIds.has(b.roomId);
+        }
+        return true;
+      };
+      const bills = allBills.filter(matchesBillScope);
+
+      // ----------------------------------------------------------------------
+      // 1. Housing Overview, Occupancy, Vacancy & Residual Value
+      // ----------------------------------------------------------------------
+      const validRooms = rooms.filter((r) => !r.isFrozen);
+      const frozenRooms = rooms.filter((r) => r.isFrozen);
+
+      const housingBizCounts: Record<BizKey, { valid: number; total: number; leased: number; vacant: number; reserved: number; expired: number; vacantDaysSum: number }> = {
+        WHOLE: { valid: 0, total: 0, leased: 0, vacant: 0, reserved: 0, expired: 0, vacantDaysSum: 0 },
+        JOINT: { valid: 0, total: 0, leased: 0, vacant: 0, reserved: 0, expired: 0, vacantDaysSum: 0 },
+        CENTRALIZED: { valid: 0, total: 0, leased: 0, vacant: 0, reserved: 0, expired: 0, vacantDaysSum: 0 },
+      };
+
+      const vacancyBuckets = { d0_7: 0, d8_15: 0, d16_30: 0, d30plus: 0 };
+      const tagMap = new Map<string, number>();
+      let missingPriceCount = 0;
+      let missingLowPriceCount = 0;
+      let missingDeliveryCount = 0;
+      let dirtyCount = 0;
+      let configuringCount = 0;
+
+      const vacantRoomsList: Array<{
+        roomId: string;
+        address: string;
+        businessType: string;
+        pricingAmount: string;
+        vacantDays: number;
+        butlerName: string;
+        leaseState: string;
+      }> = [];
+
+      for (const r of rooms) {
+        const b = housingBizCounts[r.businessType];
+        if (b) b.total += 1;
+        if (r.isDirty) dirtyCount += 1;
+        if (r.isConfiguring) configuringCount += 1;
+        if (Number(r.pricingAmount) <= 0) missingPriceCount += 1;
+        if (!r.lowPriceAmount) missingLowPriceCount += 1;
+        if (!deliveryRoomSet.has(r.id)) missingDeliveryCount += 1;
+
+        if (Array.isArray(r.houseTags)) {
+          for (const t of r.houseTags) {
+            const label = String(t).trim();
+            if (label) tagMap.set(label, (tagMap.get(label) || 0) + 1);
+          }
+        }
+
+        if (r.isFrozen) continue;
+        if (b) {
+          b.valid += 1;
+          if (r.leaseState === 'LEASED') b.leased += 1;
+          else if (r.leaseState === 'VACANT') b.vacant += 1;
+          else if (r.leaseState === 'RESERVED') b.reserved += 1;
+          else if (r.leaseState === 'EXPIRED') b.expired += 1;
+          if (r.leaseState === 'VACANT' || r.leaseState === 'RESERVED') {
+            b.vacantDaysSum += r.vacantDays;
+          }
+        }
+
+        if (r.leaseState === 'VACANT') {
+          if (r.vacantDays <= 7) vacancyBuckets.d0_7 += 1;
+          else if (r.vacantDays <= 15) vacancyBuckets.d8_15 += 1;
+          else if (r.vacantDays <= 30) vacancyBuckets.d16_30 += 1;
+          else vacancyBuckets.d30plus += 1;
+
+          const commName = r.housing?.community?.communityName || '';
+          const door = r.housing?.doorNumber || '';
+          const rm = r.roomNumber ? ` · ${r.roomNumber}` : '';
+          vacantRoomsList.push({
+            roomId: r.id,
+            address: `${commName} ${door}${rm}`.trim(),
+            businessType: r.businessType,
+            pricingAmount: toMoneyStr(r.pricingAmount),
+            vacantDays: r.vacantDays,
+            butlerName: r.butler?.displayName || '未分配',
+            leaseState: r.leaseState,
+          });
+        }
+      }
+      vacantRoomsList.sort((a, b) => b.vacantDays - a.vacantDays);
+
+      const validTotal = validRooms.length;
+      const validLeased = validRooms.filter((r) => r.leaseState === 'LEASED').length;
+      const validVacant = validRooms.filter((r) => r.leaseState === 'VACANT').length;
+      const validReserved = validRooms.filter((r) => r.leaseState === 'RESERVED').length;
+      const validExpired = validRooms.filter((r) => r.leaseState === 'EXPIRED').length;
+      const totalVacantDaysThisPeriod = validRooms.reduce(
+        (acc, r) => acc + (r.leaseState === 'VACANT' ? Math.min(30, r.vacantDays) : 0),
+        0,
+      );
+      const monthlyVacancyRate =
+        validTotal > 0 ? Number(((totalVacantDaysThisPeriod / (validTotal * 30)) * 100).toFixed(2)) : 0;
+
+      // Empty room monthly loss estimate across last 6 months (uses daily rent * monthly vacant days for current month, 0 otherwise if no vacant rooms)
+      const currentMonthLoss = validRooms
+        .filter((r) => r.leaseState === 'VACANT' && r.vacantDays > 0)
+        .reduce((sum, r) => {
+          const daysInMonth = Math.min(30, r.vacantDays);
+          return addMoney(sum, toMoneyStr(toDecimal(r.pricingAmount).div(30).mul(daysInMonth)));
+        }, '0.00');
+      const last6Months = getLastNMonths(todayStr, 6);
+      const last6MonthsLossSeries = last6Months.map((m, idx) => ({
+        month: m.key,
+        label: m.label,
+        amount: idx === 0 ? Number(currentMonthLoss) : 0,
+      }));
+
+      // Layout (huxing) distribution
+      const layoutMap = new Map<string, number>();
+      for (const h of housings) {
+        const key = h.huxing || '标准户型';
+        layoutMap.set(key, (layoutMap.get(key) || 0) + 1);
+      }
+
+      // ----------------------------------------------------------------------
+      // 2. Finance KPIs, Aging, Future Cashflow & 8-Tab Reminder Details
+      // ----------------------------------------------------------------------
+      let dueReceivableAmount = '0.00';
+      let duePayableAmount = '0.00';
+      let futureReceivableAmount = '0.00';
+      let futurePayableAmount = '0.00';
+      let overdueTenantDebtAmount = '0.00';
+      let overdueLandlordDebtAmount = '0.00';
+
+      const monthReceivable = { total: '0.00', settled: '0.00', unsettled: '0.00', badDebt: '0.00' };
+      const monthPayable = { total: '0.00', settled: '0.00', unsettled: '0.00', badDebt: '0.00' };
+      const dueReceivableAging = createAgingAccumulator();
+      const duePayableAging = createAgingAccumulator();
+      const overdueTenantAging = createAgingAccumulator();
+      const overdueLandlordAging = createAgingAccumulator();
+
+      const future4DaysArr = [1, 2, 3, 4].map((offset) => ({
+        dayLabel: `第${offset}天`,
+        date: addDaysDateStr(todayStr, offset),
+        recvAmount: '0.00',
+        payAmount: '0.00',
+      }));
+      const next4Months = getNextNMonths(todayStr, 4);
+      const future4MonthsRecvMap = new Map(next4Months.map((m) => [m.key, { trade: '0.00', valid: '0.00' }]));
+      const future4MonthsPayMap = new Map(next4Months.map((m) => [m.key, { trade: '0.00', valid: '0.00' }]));
+
+      const reminderLists: {
+        dueRecv: Array<Record<string, unknown>>;
+        duePay: Array<Record<string, unknown>>;
+        futureRecv: Array<Record<string, unknown>>;
+        futurePay: Array<Record<string, unknown>>;
+        overdueTenant: Array<Record<string, unknown>>;
+        expiredTenant: Array<Record<string, unknown>>;
+        todayExpireTenant: Array<Record<string, unknown>>;
+        future30dTenant: Array<Record<string, unknown>>;
+      } = {
+        dueRecv: [],
+        duePay: [],
+        futureRecv: [],
+        futurePay: [],
+        overdueTenant: [],
+        expiredTenant: [],
+        todayExpireTenant: [],
+        future30dTenant: [],
+      };
+
+      let tenantDepositHeld = '0.00';
+      let landlordDepositPaid = '0.00';
+      let earnestTotal = '0.00';
+      let earnestBillCount = 0;
+
+      for (const b of bills) {
+        const tradeStr = toShanghaiDateStr(b.tradeDate);
+        const debtStr = toMoneyStr(b.debtAmount);
+        const recvStr = toMoneyStr(b.receivableAmount);
+        const realStr = toMoneyStr(b.realAmount);
+        const isOpen = Number(b.debtAmount) > 0 && b.billStatus !== 'SETTLED';
+        const isRecv = b.tradeDirection === 'RECEIVABLE';
+        const daysPastDue = Math.max(0, diffDaysStr(todayStr, tradeStr));
+
+        if (b.sourceType === 'DEPOSIT_EARNEST') {
+          earnestTotal = addMoney(earnestTotal, recvStr);
+          earnestBillCount += 1;
+        }
+
+        if (tradeStr.slice(0, 7) === monthKey) {
+          const target = isRecv ? monthReceivable : monthPayable;
+          target.total = addMoney(target.total, recvStr);
+          target.settled = addMoney(target.settled, realStr);
+          target.unsettled = addMoney(target.unsettled, debtStr);
+          if (b.isBadDebt) target.badDebt = addMoney(target.badDebt, debtStr);
+        }
+
+        const billRowSummary = {
+          id: b.id,
+          billCode: b.billCode,
+          counterpartyName: b.counterpartyName,
+          counterpartyType: b.counterpartyType,
+          propertyAddress: b.propertyAddressSnapshot || '手工记账',
+          tradeDate: tradeStr,
+          amount: debtStr,
+          overdueDays: b.overdueDays > 0 ? b.overdueDays : daysPastDue,
+        };
+
+        if (isOpen && tradeStr <= todayStr) {
+          if (isRecv) {
+            dueReceivableAmount = addMoney(dueReceivableAmount, debtStr);
+            pushToAging(dueReceivableAging, debtStr, daysPastDue);
+            reminderLists.dueRecv.push(billRowSummary);
+            if (daysPastDue > 0 || b.isOverdue) {
+              overdueTenantDebtAmount = addMoney(overdueTenantDebtAmount, debtStr);
+              if (b.counterpartyType === 'LANDLORD') {
+                overdueLandlordDebtAmount = addMoney(overdueLandlordDebtAmount, debtStr);
+                pushToAging(overdueLandlordAging, debtStr, daysPastDue);
+              } else {
+                pushToAging(overdueTenantAging, debtStr, daysPastDue);
+                reminderLists.overdueTenant.push(billRowSummary);
+              }
+            }
+          } else {
+            duePayableAmount = addMoney(duePayableAmount, debtStr);
+            pushToAging(duePayableAging, debtStr, daysPastDue);
+            reminderLists.duePay.push(billRowSummary);
+            if ((daysPastDue > 0 || b.isOverdue) && b.counterpartyType === 'LANDLORD') {
+              overdueLandlordDebtAmount = addMoney(overdueLandlordDebtAmount, debtStr);
+              pushToAging(overdueLandlordAging, debtStr, daysPastDue);
+            }
+          }
+        }
+
+        if (isOpen && tradeStr > todayStr) {
+          if (isRecv && tradeStr <= futureRecvLimitStr) {
+            futureReceivableAmount = addMoney(futureReceivableAmount, debtStr);
+            reminderLists.futureRecv.push(billRowSummary);
+          }
+          if (!isRecv && tradeStr <= futurePayLimitStr) {
+            futurePayableAmount = addMoney(futurePayableAmount, debtStr);
+            reminderLists.futurePay.push(billRowSummary);
+          }
+          const daySlot = future4DaysArr.find((d) => d.date === tradeStr);
+          if (daySlot) {
+            if (isRecv) daySlot.recvAmount = addMoney(daySlot.recvAmount, debtStr);
+            else daySlot.payAmount = addMoney(daySlot.payAmount, debtStr);
+          }
+          const mSlotRecv = future4MonthsRecvMap.get(tradeStr.slice(0, 7));
+          const mSlotPay = future4MonthsPayMap.get(tradeStr.slice(0, 7));
+          if (isRecv && mSlotRecv) {
+            mSlotRecv.trade = addMoney(mSlotRecv.trade, debtStr);
+            const validKey = b.billPeriodStart ? toShanghaiDateStr(b.billPeriodStart).slice(0, 7) : tradeStr.slice(0, 7);
+            const vSlot = future4MonthsRecvMap.get(validKey);
+            if (vSlot) vSlot.valid = addMoney(vSlot.valid, debtStr);
+          }
+          if (!isRecv && mSlotPay) {
+            mSlotPay.trade = addMoney(mSlotPay.trade, debtStr);
+            const validKey = b.billPeriodStart ? toShanghaiDateStr(b.billPeriodStart).slice(0, 7) : tradeStr.slice(0, 7);
+            const vSlot = future4MonthsPayMap.get(validKey);
+            if (vSlot) vSlot.valid = addMoney(vSlot.valid, debtStr);
+          }
+        }
+      }
+
+      // ----------------------------------------------------------------------
+      // 3. Contracts, Expiry, Renewal Rate, Rent Spread, Residual Value & Perf
+      // ----------------------------------------------------------------------
+      const tenantContracts = contracts.filter((c) => c.rentType === 'TENANT_RECEIVABLE');
+      const landlordContracts = contracts.filter((c) => c.rentType === 'LANDLORD_PAYABLE');
+
+      const summarizeContracts = (list: typeof contracts) => {
+        let toBeSigned = 0;
+        let active = 0;
+        let willExpire = 0;
+        let expired = 0;
+        for (const c of list) {
+          const endStr = toShanghaiDateStr(c.contractEnd);
+          if (c.contractStatus === 'TO_BE_SIGNED' || c.signStatus === 'PENDING_SIGN') {
+            toBeSigned += 1;
+          } else if (c.contractStatus === 'ACTIVE' || c.contractStatus === 'PENDING_AFTER_AUDIT') {
+            if (endStr < todayStr) {
+              expired += 1;
+            } else {
+              active += 1;
+              if (endStr <= future30LimitStr) willExpire += 1;
+            }
+          } else if (c.contractStatus === 'CHECKING_OUT') {
+            expired += 1;
+          }
+        }
+        return { toBeSigned, active, willExpire, expired, total: list.length };
+      };
+
+      const tenantSummary = summarizeContracts(tenantContracts);
+      const landlordSummary = summarizeContracts(landlordContracts);
+
+      const expiredScopeContracts = role === 'sales' && homeSettings.salesSeeAllExpiring ? allContracts : contracts;
+      const expiredTenantList = expiredScopeContracts.filter(
+        (c) =>
+          c.rentType === 'TENANT_RECEIVABLE' &&
+          (c.contractStatus === 'ACTIVE' || c.contractStatus === 'CHECKING_OUT') &&
+          toShanghaiDateStr(c.contractEnd) < todayStr,
+      );
+      const expiredLandlordList = expiredScopeContracts.filter(
+        (c) =>
+          c.rentType === 'LANDLORD_PAYABLE' &&
+          (c.contractStatus === 'ACTIVE' || c.contractStatus === 'CHECKING_OUT') &&
+          toShanghaiDateStr(c.contractEnd) < todayStr,
+      );
+      const todayExpireTenantList = expiredScopeContracts.filter(
+        (c) =>
+          c.rentType === 'TENANT_RECEIVABLE' &&
+          c.contractStatus === 'ACTIVE' &&
+          toShanghaiDateStr(c.contractEnd) === todayStr,
+      );
+      const todayExpireLandlordList = expiredScopeContracts.filter(
+        (c) =>
+          c.rentType === 'LANDLORD_PAYABLE' &&
+          c.contractStatus === 'ACTIVE' &&
+          toShanghaiDateStr(c.contractEnd) === todayStr,
+      );
+      const future30dTenantList = expiredScopeContracts.filter((c) => {
+        const endStr = toShanghaiDateStr(c.contractEnd);
+        return (
+          c.rentType === 'TENANT_RECEIVABLE' &&
+          c.contractStatus === 'ACTIVE' &&
+          endStr >= todayStr &&
+          endStr <= future30LimitStr
+        );
+      });
+      const future30dLandlordList = expiredScopeContracts.filter((c) => {
+        const endStr = toShanghaiDateStr(c.contractEnd);
+        return (
+          c.rentType === 'LANDLORD_PAYABLE' &&
+          c.contractStatus === 'ACTIVE' &&
+          endStr >= todayStr &&
+          endStr <= future30LimitStr
+        );
+      });
+
+      const mapContractReminder = (c: (typeof contracts)[number]) => ({
+        id: c.id,
+        contractNo: c.contractNo,
+        counterpartyName: c.counterpartyNameSnapshot,
+        propertyAddress: c.propertyAddressSnapshot,
+        contractEnd: toShanghaiDateStr(c.contractEnd),
+        rentPrice: toMoneyStr(c.rentPrice),
+      });
+      reminderLists.expiredTenant = expiredTenantList.slice(0, 50).map(mapContractReminder);
+      reminderLists.todayExpireTenant = todayExpireTenantList.slice(0, 50).map(mapContractReminder);
+      reminderLists.future30dTenant = future30dTenantList.slice(0, 50).map(mapContractReminder);
+
+      // Deposit totals & Rent spread & Residual value & Free rent days
+      const spreadAcc: Record<BizKey, { sum: string; count: number }> = {
+        WHOLE: { sum: '0.00', count: 0 },
+        JOINT: { sum: '0.00', count: 0 },
+        CENTRALIZED: { sum: '0.00', count: 0 },
+      };
+      const renewalAcc: Record<BizKey, { shouldCheckout: number; renewed: number }> = {
+        WHOLE: { shouldCheckout: 0, renewed: 0 },
+        JOINT: { shouldCheckout: 0, renewed: 0 },
+        CENTRALIZED: { shouldCheckout: 0, renewed: 0 },
+      };
+      const residualByBiz: Record<BizKey, string> = { WHOLE: '0.00', JOINT: '0.00', CENTRALIZED: '0.00' };
+      const liabilityByBiz: Record<BizKey, string> = { WHOLE: '0.00', JOINT: '0.00', CENTRALIZED: '0.00' };
+      let freeRentSum = 0;
+      let freeRentCount = 0;
+
+      for (const c of tenantContracts) {
+        if (c.contractStatus === 'ACTIVE') {
+          tenantDepositHeld = addMoney(tenantDepositHeld, toMoneyStr(c.depositMoney));
+          const biz = c.businessType as BizKey;
+          const liab = liabilityByBiz[biz];
+          if (liab !== undefined) {
+            liabilityByBiz[biz] = addMoney(liabilityByBiz[biz], toMoneyStr(c.depositMoney));
+          }
+          const floor = c.room?.ownerFloorPrice;
+          if (floor !== null && floor !== undefined) {
+            const diff = toDecimal(c.rentPrice).sub(floor);
+            if (spreadAcc[biz]) {
+              spreadAcc[biz].sum = addMoney(spreadAcc[biz].sum, toMoneyStr(diff));
+              spreadAcc[biz].count += 1;
+            }
+          }
+          const monthsLeft = Math.max(0, Math.ceil(diffDaysStr(toShanghaiDateStr(c.contractEnd), todayStr) / 30));
+          const monthlyMargin = floor !== null && floor !== undefined ? toDecimal(c.rentPrice).sub(floor) : toDecimal(0);
+          if (monthlyMargin.gt(0) && residualByBiz[biz] !== undefined) {
+            residualByBiz[biz] = addMoney(residualByBiz[biz], toMoneyStr(monthlyMargin.mul(monthsLeft)));
+          }
+        }
+        const biz = c.businessType as BizKey;
+        const endStr = toShanghaiDateStr(c.contractEnd);
+        if (renewalAcc[biz]) {
+          if (c.isRenewed || c.contractNature === 'RENEWAL') renewalAcc[biz].renewed += 1;
+          if (endStr <= todayStr || c.isRenewed) renewalAcc[biz].shouldCheckout += 1;
+        }
+        if (c.freeRentDays > 0) {
+          freeRentSum += c.freeRentDays;
+          freeRentCount += 1;
+        }
+      }
+      for (const c of landlordContracts) {
+        if (c.contractStatus === 'ACTIVE') {
+          landlordDepositPaid = addMoney(landlordDepositPaid, toMoneyStr(c.depositMoney));
+          if (c.freeRentDays > 0) {
+            freeRentSum += c.freeRentDays;
+            freeRentCount += 1;
+          }
+        }
+      }
+
+      const calcBizAvgSpread = (biz: BizKey) =>
+        spreadAcc[biz].count > 0 ? toMoneyStr(toDecimal(spreadAcc[biz].sum).div(spreadAcc[biz].count)) : '0.00';
+      const totalSpreadCount = spreadAcc.WHOLE.count + spreadAcc.JOINT.count + spreadAcc.CENTRALIZED.count;
+      const totalSpreadSum = addMoney(addMoney(spreadAcc.WHOLE.sum, spreadAcc.JOINT.sum), spreadAcc.CENTRALIZED.sum);
+      const overallAvgSpread = totalSpreadCount > 0 ? toMoneyStr(toDecimal(totalSpreadSum).div(totalSpreadCount)) : '0.00';
+
+      const totalShouldCheckout =
+        renewalAcc.WHOLE.shouldCheckout + renewalAcc.JOINT.shouldCheckout + renewalAcc.CENTRALIZED.shouldCheckout;
+      const totalRenewed = renewalAcc.WHOLE.renewed + renewalAcc.JOINT.renewed + renewalAcc.CENTRALIZED.renewed;
+      const overallRenewalRate = totalShouldCheckout > 0 ? Math.round((totalRenewed / totalShouldCheckout) * 100) : 0;
+
+      // Performance series helper (6m & 12m, company & personal & salesman ranking)
+      const buildMonthlyPerf = (
+        monthsList: Array<{ key: string; label: string }>,
+        list: typeof contracts,
+        dateMode: 'contractStart' | 'createdAt',
+      ) =>
+        monthsList.map((m) => {
+          let newCount = 0;
+          let renewCount = 0;
+          for (const c of list) {
+            const dStr = toShanghaiDateStr(dateMode === 'contractStart' ? c.contractStart : c.createdAt);
+            if (dStr.slice(0, 7) !== m.key) continue;
+            if (c.contractNature === 'RENEWAL') renewCount += 1;
+            else newCount += 1;
+          }
+          return { month: m.key, label: m.label, newCount, renewCount };
+        });
+
+      const last12Months = getLastNMonths(todayStr, 12);
+      const personalTenant = tenantContracts.filter((c) => c.salesmanMemberId === tenant.memberId);
+      const personalLandlord = landlordContracts.filter((c) => c.salesmanMemberId === tenant.memberId);
+      const storeTenant = tenantContracts.filter((c) => !tenant.storeId || c.storeId === tenant.storeId);
+      const storeLandlord = landlordContracts.filter((c) => !tenant.storeId || c.storeId === tenant.storeId);
+
+      const countPeriods = (list: typeof contracts, filterFn?: (c: (typeof contracts)[number]) => boolean) => {
+        let today = 0;
+        let week = 0;
+        let month = 0;
+        for (const c of list) {
+          if (filterFn && !filterFn(c)) continue;
+          const dStr = toShanghaiDateStr(c.createdAt);
+          if (dStr === todayStr) today += 1;
+          if (dStr >= weekStartStr && dStr <= todayStr) week += 1;
+          if (dStr >= monthStartStr && dStr <= todayStr) month += 1;
+        }
+        return { today, week, month };
+      };
+
+      const salesmanRankingMap = new Map<
+        string,
+        { memberId: string; displayName: string; tenantDeals: number; landlordDeals: number; renewDeals: number; totalRent: string }
+      >();
+      for (const c of contracts) {
+        const sid = c.salesmanMemberId || 'unassigned';
+        const sname = c.salesman?.displayName || (sid !== 'unassigned' ? memberNameMap.get(sid) || '业务员' : '系统/未指定');
+        const entry = salesmanRankingMap.get(sid) || {
+          memberId: sid,
+          displayName: sname,
+          tenantDeals: 0,
+          landlordDeals: 0,
+          renewDeals: 0,
+          totalRent: '0.00',
+        };
+        if (c.rentType === 'TENANT_RECEIVABLE') {
+          if (c.contractNature === 'RENEWAL') entry.renewDeals += 1;
+          else entry.tenantDeals += 1;
+        } else {
+          entry.landlordDeals += 1;
+        }
+        entry.totalRent = addMoney(entry.totalRent, toMoneyStr(c.rentPrice));
+        salesmanRankingMap.set(sid, entry);
+      }
+
+      // Future 4 months expiry
+      const future4MonthsTenantExpiry = next4Months.map((m) => ({
+        month: m.key,
+        label: m.label,
+        count: tenantContracts.filter(
+          (c) => c.contractStatus === 'ACTIVE' && toShanghaiDateStr(c.contractEnd).slice(0, 7) === m.key,
+        ).length,
+      }));
+      const future4MonthsLandlordExpiry = next4Months.map((m) => ({
+        month: m.key,
+        label: m.label,
+        count: landlordContracts.filter(
+          (c) => c.contractStatus === 'ACTIVE' && toShanghaiDateStr(c.contractEnd).slice(0, 7) === m.key,
+        ).length,
+      }));
+
+      // Landlord remaining contract term
+      const landlordRemainingTerm = { lt3m: 0, m3_6: 0, m6_12: 0, gt12m: 0 };
+      for (const c of landlordContracts.filter((x) => x.contractStatus === 'ACTIVE')) {
+        const remDays = Math.max(0, diffDaysStr(toShanghaiDateStr(c.contractEnd), todayStr));
+        if (remDays <= 90) landlordRemainingTerm.lt3m += 1;
+        else if (remDays <= 180) landlordRemainingTerm.m3_6 += 1;
+        else if (remDays <= 365) landlordRemainingTerm.m6_12 += 1;
+        else landlordRemainingTerm.gt12m += 1;
+      }
+
+      // Contract term distributions
+      const termBuckets = (list: typeof contracts) => {
+        const acc = { within6m: 0, months6_12: 0, over12m: 0 };
+        for (const c of list) {
+          const days = Math.max(0, diffDaysStr(toShanghaiDateStr(c.contractEnd), toShanghaiDateStr(c.contractStart)));
+          if (days <= 185) acc.within6m += 1;
+          else if (days <= 370) acc.months6_12 += 1;
+          else acc.over12m += 1;
+        }
+        return acc;
+      };
+
+      // ----------------------------------------------------------------------
+      // 4. Smart Devices (4 exact QFT tabs)
+      // ----------------------------------------------------------------------
+      const lockDevices = devices.filter((d) => d.deviceType === 'SMART_LOCK');
+      const elecDevices = devices.filter((d) => d.deviceType === 'ELECTRICITY_METER');
+      const coldWaterDevices = devices.filter((d) => d.deviceType === 'COLD_WATER_METER');
+      const hotWaterDevices = devices.filter((d) => d.deviceType === 'HOT_WATER_METER');
+
+      const smartDevices = {
+        SMART_LOCK: {
+          total: lockDevices.length,
+          online: lockDevices.filter((d) => d.onlineState === 1).length,
+          offline: lockDevices.filter((d) => d.onlineState === 0).length,
+          lowBattery: lockDevices.filter((d) => d.lowBatteryFlag).length,
+        },
+        ELECTRICITY_METER: {
+          total: elecDevices.length,
+          poweredOn: elecDevices.filter((d) => d.onlineState === 1 && d.relayState !== 0).length,
+          poweredOff: elecDevices.filter((d) => d.relayState === 0).length,
+          offline: elecDevices.filter((d) => d.onlineState === 0).length,
+          lowBattery: elecDevices.filter((d) => d.lowBatteryFlag).length,
+        },
+        COLD_WATER_METER: {
+          total: coldWaterDevices.length,
+          online: coldWaterDevices.filter((d) => d.onlineState === 1).length,
+          offline: coldWaterDevices.filter((d) => d.onlineState === 0).length,
+          lowWater: coldWaterDevices.filter((d) => d.surplusQuantity !== null && Number(d.surplusQuantity) < 5).length,
+        },
+        HOT_WATER_METER: {
+          total: hotWaterDevices.length,
+          online: hotWaterDevices.filter((d) => d.onlineState === 1).length,
+          offline: hotWaterDevices.filter((d) => d.onlineState === 0).length,
+          lowWater: hotWaterDevices.filter((d) => d.surplusQuantity !== null && Number(d.surplusQuantity) < 5).length,
+        },
+      };
+
+      // ----------------------------------------------------------------------
+      // 5. Flows & Profit & WorkOrders & Approvals & Todos & Announcements
+      // ----------------------------------------------------------------------
+      let flowIncomeAmount = '0.00';
+      let flowPayoutAmount = '0.00';
+      for (const f of flows) {
+        if (f.tradeDirection === 'RECEIVABLE') flowIncomeAmount = addMoney(flowIncomeAmount, toMoneyStr(f.tradeAmount));
+        else flowPayoutAmount = addMoney(flowPayoutAmount, toMoneyStr(f.tradeAmount));
+      }
+
+      const repairOrders = workOrders.filter((w) => w.kind === 'REPAIR');
+      const cleanOrders = workOrders.filter((w) => w.kind === 'CLEANING');
+      const patrolOrders = workOrders.filter((w) => w.kind === 'PATROL');
+
+      const groupByKey = (arr: Array<string | null | undefined>, fallbackLabel: string) => {
+        const m = new Map<string, number>();
+        for (const item of arr) {
+          const k = item || fallbackLabel;
+          m.set(k, (m.get(k) || 0) + 1);
+        }
+        return Array.from(m.entries()).map(([label, count]) => ({ label, count }));
+      };
+
+      const todoItems = [
+        ...alerts.map((a) => ({
+          id: a.id,
+          source: 'ALERT' as const,
+          typeLabel: a.alertType,
+          title: a.summaryText,
+          amount: a.amountInvolved ? toMoneyStr(a.amountInvolved) : null,
+          createdAt: a.createdAt.toISOString(),
+          isRead: a.isAcknowledged,
+          roomId: null as string | null,
+        })),
+        ...memos.map((m) => ({
+          id: m.id,
+          source: 'MEMO' as const,
+          typeLabel: m.priority === 'HIGH' ? '高优备忘' : '房间备忘',
+          title: m.title,
+          amount: null as string | null,
+          createdAt: m.remindAt.toISOString(),
+          isRead: m.isCompleted,
+          roomId: m.roomId,
+        })),
+      ].sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+
+      const unreadTodos = todoItems.filter((t) => !t.isRead);
+      const readTodos = todoItems.filter((t) => t.isRead);
+
+      const tenantRenewalRateByBiz = {
+        WHOLE: {
+          shouldCheckout: renewalAcc.WHOLE.shouldCheckout,
+          renewed: renewalAcc.WHOLE.renewed,
+          rate:
+            renewalAcc.WHOLE.shouldCheckout > 0
+              ? Math.round((renewalAcc.WHOLE.renewed / renewalAcc.WHOLE.shouldCheckout) * 100)
+              : 0,
+        },
+        JOINT: {
+          shouldCheckout: renewalAcc.JOINT.shouldCheckout,
+          renewed: renewalAcc.JOINT.renewed,
+          rate:
+            renewalAcc.JOINT.shouldCheckout > 0
+              ? Math.round((renewalAcc.JOINT.renewed / renewalAcc.JOINT.shouldCheckout) * 100)
+              : 0,
+        },
+        CENTRALIZED: {
+          shouldCheckout: renewalAcc.CENTRALIZED.shouldCheckout,
+          renewed: renewalAcc.CENTRALIZED.renewed,
+          rate:
+            renewalAcc.CENTRALIZED.shouldCheckout > 0
+              ? Math.round((renewalAcc.CENTRALIZED.renewed / renewalAcc.CENTRALIZED.shouldCheckout) * 100)
+              : 0,
+        },
+      };
+
+      return {
+        meta: { role, todayStr, futureRecvDays, futurePayDays },
+        kpis: {
+          dueReceivableAmount,
+          duePayableAmount,
+          futureReceivableAmount,
+          futurePayableAmount,
+          overdueTenantDebtAmount,
+          overdueLandlordDebtAmount,
+          expiredTenantCount: expiredTenantList.length,
+          expiredLandlordCount: landlordSummary.expired,
+          todayExpireTenantCount: todayExpireTenantList.length,
+          todayExpireLandlordCount: todayExpireLandlordList.length,
+          future30dExpireTenantCount: future30dTenantList.length,
+          future30dExpireLandlordCount: future30dLandlordList.length,
+        },
+        housingOverview: {
+          validCount: validTotal,
+          frozenCount: frozenRooms.length,
+          wholeCount: housingBizCounts.WHOLE.valid,
+          jointCount: housingBizCounts.JOINT.valid,
+          centralizedCount: housingBizCounts.CENTRALIZED.valid,
+          roomStateCounts: {
+            VACANT: validVacant,
+            RESERVED: validReserved,
+            LEASED: validLeased,
+            EXPIRED: validExpired,
+            FROZEN: frozenRooms.length,
+            DIRTY: dirtyCount,
+            CONFIGURING: configuringCount,
+          },
+          landlordStateCounts: {
+            active: landlordSummary.active,
+            willExpire: landlordSummary.willExpire,
+            expired: landlordSummary.expired,
+            toBeSigned: landlordSummary.toBeSigned,
+          },
+          layoutDistribution: Array.from(layoutMap.entries()).map(([label, count]) => ({ label, count })),
+          tagDistribution: Array.from(tagMap.entries()).map(([label, count]) => ({ label, count })),
+          missingStats: {
+            missingPriceCount,
+            missingLowPriceCount,
+            missingDeliveryCount,
+            missingLandlordContractCount: Math.max(0, housings.length - landlordContracts.length),
+          },
+          reserveStats: {
+            housingsTotal: reserveHousings.length,
+            housingsPending: reserveHousings.filter((r) => r.auditStatus === 'PENDING').length,
+            housingsApproved: reserveHousings.filter((r) => r.auditStatus === 'APPROVED').length,
+            housingsPrivate: reserveHousings.filter((r) => r.plateType === 'PRIVATE').length,
+            housingsPublic: reserveHousings.filter((r) => r.plateType === 'PUBLIC').length,
+            todayAdded: reserveHousings.filter((r) => toShanghaiDateStr(r.createdAt) === todayStr).length,
+            monthAdded: reserveHousings.filter((r) => toShanghaiDateStr(r.createdAt) >= monthStartStr).length,
+            customersTotal: reserveCustomers.length,
+            customersFollowing: reserveCustomers.filter((c) => c.clientState === 'FOLLOWING').length,
+          },
+        },
+        occupancy: {
+          occupancyRate: validTotal > 0 ? Number(((validLeased / validTotal) * 100).toFixed(2)) : 0,
+          monthlyVacancyRate,
+          byBiz: {
+            WHOLE: {
+              total: housingBizCounts.WHOLE.valid,
+              leased: housingBizCounts.WHOLE.leased,
+              rate:
+                housingBizCounts.WHOLE.valid > 0
+                  ? Number(((housingBizCounts.WHOLE.leased / housingBizCounts.WHOLE.valid) * 100).toFixed(2))
+                  : 0,
+            },
+            JOINT: {
+              total: housingBizCounts.JOINT.valid,
+              leased: housingBizCounts.JOINT.leased,
+              rate:
+                housingBizCounts.JOINT.valid > 0
+                  ? Number(((housingBizCounts.JOINT.leased / housingBizCounts.JOINT.valid) * 100).toFixed(2))
+                  : 0,
+            },
+            CENTRALIZED: {
+              total: housingBizCounts.CENTRALIZED.valid,
+              leased: housingBizCounts.CENTRALIZED.leased,
+              rate:
+                housingBizCounts.CENTRALIZED.valid > 0
+                  ? Number(((housingBizCounts.CENTRALIZED.leased / housingBizCounts.CENTRALIZED.valid) * 100).toFixed(2))
+                  : 0,
+            },
+          },
+        },
+        rentSpreadAndRenewal: {
+          avgRentSpread: overallAvgSpread,
+          byBizSpread: {
+            WHOLE: calcBizAvgSpread('WHOLE'),
+            JOINT: calcBizAvgSpread('JOINT'),
+            CENTRALIZED: calcBizAvgSpread('CENTRALIZED'),
+          },
+          renewalRate: overallRenewalRate,
+          byBizRenewal: tenantRenewalRateByBiz,
+        },
+        contracts: {
+          tenant: tenantSummary,
+          landlord: landlordSummary,
+          future4MonthsTenantExpiry,
+          future4MonthsLandlordExpiry,
+          tenantRenewalPeriods: countPeriods(tenantContracts, (c) => c.contractNature === 'RENEWAL'),
+          landlordRemainingTerm,
+          tenantIntention: {
+            following: reserveCustomers.filter((c) => c.clientState === 'FOLLOWING').length,
+            booked: reserveCustomers.filter((c) => c.clientState === 'BOOKED').length,
+            converted: reserveCustomers.filter((c) => c.clientState === 'SIGNED').length,
+            lost: reserveCustomers.filter((c) => c.clientState === 'LOST').length,
+          },
+        },
+        residualValueAndDebt: {
+          residualValue: addMoney(addMoney(residualByBiz.WHOLE, residualByBiz.JOINT), residualByBiz.CENTRALIZED),
+          byBizResidual: residualByBiz,
+          liability: addMoney(addMoney(liabilityByBiz.WHOLE, liabilityByBiz.JOINT), liabilityByBiz.CENTRALIZED),
+          byBizLiability: liabilityByBiz,
+        },
+        performance: {
+          last6MonthsOut: {
+            byContractStart: buildMonthlyPerf(last6Months, tenantContracts, 'contractStart'),
+            byCreatedAt: buildMonthlyPerf(last6Months, tenantContracts, 'createdAt'),
+          },
+          last6MonthsIn: {
+            byContractStart: buildMonthlyPerf(last6Months, landlordContracts, 'contractStart'),
+            byCreatedAt: buildMonthlyPerf(last6Months, landlordContracts, 'createdAt'),
+          },
+          last12MonthsOut: {
+            byContractStart: buildMonthlyPerf(last12Months, tenantContracts, 'contractStart'),
+            byCreatedAt: buildMonthlyPerf(last12Months, tenantContracts, 'createdAt'),
+          },
+          last12MonthsIn: {
+            byContractStart: buildMonthlyPerf(last12Months, landlordContracts, 'contractStart'),
+            byCreatedAt: buildMonthlyPerf(last12Months, landlordContracts, 'createdAt'),
+          },
+          personalLast6MonthsOut: {
+            byContractStart: buildMonthlyPerf(last6Months, personalTenant, 'contractStart'),
+            byCreatedAt: buildMonthlyPerf(last6Months, personalTenant, 'createdAt'),
+          },
+          personalLast6MonthsIn: {
+            byContractStart: buildMonthlyPerf(last6Months, personalLandlord, 'contractStart'),
+            byCreatedAt: buildMonthlyPerf(last6Months, personalLandlord, 'createdAt'),
+          },
+          storeLast6MonthsOut: {
+            byContractStart: buildMonthlyPerf(last6Months, storeTenant, 'contractStart'),
+            byCreatedAt: buildMonthlyPerf(last6Months, storeTenant, 'createdAt'),
+          },
+          storeLast6MonthsIn: {
+            byContractStart: buildMonthlyPerf(last6Months, storeLandlord, 'contractStart'),
+            byCreatedAt: buildMonthlyPerf(last6Months, storeLandlord, 'createdAt'),
+          },
+          currentCompany: {
+            newOut: countPeriods(tenantContracts, (c) => c.contractNature !== 'RENEWAL'),
+            newIn: countPeriods(landlordContracts, (c) => c.contractNature !== 'RENEWAL'),
+            newDeposit: {
+              today: bills.filter(
+                (b) => b.sourceType === 'DEPOSIT_EARNEST' && toShanghaiDateStr(b.createdAt) === todayStr,
+              ).length,
+              current: validReserved,
+            },
+            tenantRenew: countPeriods(tenantContracts, (c) => c.contractNature === 'RENEWAL'),
+          },
+          personal: {
+            newOut: countPeriods(personalTenant, (c) => c.contractNature !== 'RENEWAL'),
+            newIn: countPeriods(personalLandlord, (c) => c.contractNature !== 'RENEWAL'),
+            newDeposit: {
+              today: bills.filter(
+                (b) =>
+                  b.sourceType === 'DEPOSIT_EARNEST' &&
+                  b.salesmanMemberId === tenant.memberId &&
+                  toShanghaiDateStr(b.createdAt) === todayStr,
+              ).length,
+              week: bills.filter(
+                (b) =>
+                  b.sourceType === 'DEPOSIT_EARNEST' &&
+                  b.salesmanMemberId === tenant.memberId &&
+                  toShanghaiDateStr(b.createdAt) >= weekStartStr,
+              ).length,
+              month: bills.filter(
+                (b) =>
+                  b.sourceType === 'DEPOSIT_EARNEST' &&
+                  b.salesmanMemberId === tenant.memberId &&
+                  toShanghaiDateStr(b.createdAt) >= monthStartStr,
+              ).length,
+            },
+          },
+          salesmanRanking: Array.from(salesmanRankingMap.values()).sort(
+            (a, b) => b.tenantDeals + b.landlordDeals - (a.tenantDeals + a.landlordDeals),
+          ),
+        },
+        smartDevices,
+        vacancy: {
+          totalVacant: validVacant,
+          byBiz: {
+            WHOLE: housingBizCounts.WHOLE.vacant,
+            JOINT: housingBizCounts.JOINT.vacant,
+            CENTRALIZED: housingBizCounts.CENTRALIZED.vacant,
+          },
+          buckets: vacancyBuckets,
+          last6MonthsLoss: last6MonthsLossSeries,
+          totalLossAmount: currentMonthLoss,
+          vacantRoomsList: vacantRoomsList.slice(0, 60),
+        },
+        financeAnalytics: {
+          monthReceivable,
+          monthPayable,
+          dueReceivableAging,
+          duePayableAging,
+          overdueTenantAging,
+          overdueLandlordAging,
+          future4DaysRecv: {
+            total: future4DaysArr.reduce((acc, d) => addMoney(acc, d.recvAmount), '0.00'),
+            days: future4DaysArr.map((d) => ({ label: d.dayLabel, date: d.date, amount: d.recvAmount })),
+          },
+          future4DaysPay: {
+            total: future4DaysArr.reduce((acc, d) => addMoney(acc, d.payAmount), '0.00'),
+            days: future4DaysArr.map((d) => ({ label: d.dayLabel, date: d.date, amount: d.payAmount })),
+          },
+          future4MonthsRecv: next4Months.map((m) => ({
+            month: m.key,
+            label: m.label,
+            byTradeDate: Number(future4MonthsRecvMap.get(m.key)?.trade || 0),
+            byValidDate: Number(future4MonthsRecvMap.get(m.key)?.valid || 0),
+          })),
+          future4MonthsPay: next4Months.map((m) => ({
+            month: m.key,
+            label: m.label,
+            byTradeDate: Number(future4MonthsPayMap.get(m.key)?.trade || 0),
+            byValidDate: Number(future4MonthsPayMap.get(m.key)?.valid || 0),
+          })),
+          depositStats: {
+            tenantDepositHeld,
+            landlordDepositPaid,
+            earnestTotal,
+            earnestBillCount,
+          },
+          flowStats: {
+            totalCount: flows.length,
+            incomeAmount: flowIncomeAmount,
+            payoutAmount: flowPayoutAmount,
+            netFlowAmount: subMoney(flowIncomeAmount, flowPayoutAmount),
+          },
+          profitStats: {
+            totalIncome: flowIncomeAmount,
+            totalExpense: flowPayoutAmount,
+            netProfit: subMoney(flowIncomeAmount, flowPayoutAmount),
+          },
+          avgFreeRentDays: freeRentCount > 0 ? Number((freeRentSum / freeRentCount).toFixed(1)) : 0,
+          reminderLists,
+        },
+        customerAndAfterSales: {
+          tenantTerms: termBuckets(tenantContracts),
+          landlordTerms: termBuckets(landlordContracts),
+          tenantSources: groupByKey(
+            reserveCustomers.map((c) => SOURCE_CHANNEL_LABELS[c.sourceChannelCode || ''] || c.sourceChannelCode || '直接签约'),
+            '直接签约',
+          ),
+          landlordSources: groupByKey(
+            reserveHousings.map((h) => SOURCE_CHANNEL_LABELS[h.sourceChannelCode || ''] || h.sourceChannelCode || '自主拓展'),
+            '自主拓展',
+          ),
+          repairStatus: groupByKey(
+            repairOrders.map((w) => WORK_ORDER_STATUS_LABELS[w.orderStatus] || w.orderStatus),
+            '待派单',
+          ),
+          cleaningStatus: groupByKey(
+            cleanOrders.map((w) => WORK_ORDER_STATUS_LABELS[w.orderStatus] || w.orderStatus),
+            '待派单',
+          ),
+          repairTypes: groupByKey(
+            repairOrders.map((w) => w.categoryCode || '常规维修'),
+            '常规维修',
+          ),
+          cleaningTypes: groupByKey(
+            cleanOrders.map((w) => w.categoryCode || '退房保洁'),
+            '退房保洁',
+          ),
+          wechatStats: {
+            complainsTotal: complains.length,
+            complainsOpen: complains.filter((c) => !c.isClosed).length,
+            listingsOnline: listings.filter((l) => l.publishStatus === 'PUBLISHED').length,
+            listingsTotal: listings.length,
+          },
+          patrolTasks: {
+            total: patrolOrders.length,
+            pending: patrolOrders.filter((p) => p.orderStatus !== 'CLOSED_ARCHIVED' && p.orderStatus !== 'CANCELLED').length,
+          },
+          businessApprovals: {
+            total: approvals.length,
+            pending: approvals.filter((a) => a.auditStatus === 'PENDING' || a.auditStatus === 'IN_REVIEW').length,
+            approved: approvals.filter((a) => a.auditStatus === 'APPROVED').length,
+          },
+        },
+        todos: {
+          unreadCount: unreadTodos.length,
+          unread: unreadTodos,
+          read: readTodos,
+        },
+        announcements: announcements.map((a) => ({
+          id: a.id,
+          title: a.title,
+          content: a.content,
+          isPinned: a.isPinned,
+          publisherName: a.publisherName,
+          publishedAt: a.publishedAt.toISOString(),
+        })),
+        homeSettings,
+      };
+    });
+  }
+
+  async listViews(tenant: TenantContext) {
+    return this.prisma.withTenant(tenant.companyId, async (tx) => {
+      const rows = await tx.userViewPreference.findMany({
+        where: {
+          viewCode: WORKBENCH_VIEW_CODE,
+          OR: [{ scope: 'COMPANY' }, { scope: 'PERSONAL', memberId: tenant.memberId }],
+        },
+        orderBy: [{ sortOrder: 'asc' }, { createdAt: 'asc' }],
+      });
+
+      return rows.map((r) => {
+        const fc = (r.filterConfig as Record<string, unknown>) || {};
+        return {
+          id: r.id,
+          viewKey: String(fc.viewKey || r.id),
+          viewName: r.viewName,
+          scope: r.scope,
+          roleType: (fc.roleType as 'boss' | 'finance' | 'sales') || 'boss',
+          selectedCardIds: Array.isArray(r.columnConfig) ? (r.columnConfig as string[]) : [],
+          cardOrder: Array.isArray(fc.cardOrder) ? (fc.cardOrder as string[]) : [],
+          futureRecvDays: Number(fc.futureRecvDays || 4),
+          futurePayDays: Number(fc.futurePayDays || 4),
+          isDefault: r.isDefault,
+        };
+      });
+    });
+  }
+
+  async createCustomView(tenant: TenantContext, body: ReturnType<typeof SaveWorkbenchViewSchema.parse>) {
+    const viewName = (body.viewName || '').trim() || '自定义工作台视图';
+    return this.prisma.withTenant(tenant.companyId, async (tx) => {
+      const created = await tx.userViewPreference.create({
+        data: {
+          companyId: tenant.companyId,
+          viewCode: WORKBENCH_VIEW_CODE,
+          scope: body.scope,
+          memberId: body.scope === 'PERSONAL' ? tenant.memberId : null,
+          viewName,
+          isDefault: false,
+          filterConfig: {
+            roleType: body.roleType,
+            cardOrder: body.cardOrder || body.selectedCardIds,
+            futureRecvDays: body.futureRecvDays || 4,
+            futurePayDays: body.futurePayDays || 4,
+          },
+          columnConfig: body.selectedCardIds,
+        },
+      });
+      return {
+        id: created.id,
+        viewKey: created.id,
+        viewName: created.viewName,
+        scope: created.scope,
+        roleType: body.roleType,
+        selectedCardIds: body.selectedCardIds,
+        cardOrder: body.cardOrder || body.selectedCardIds,
+        futureRecvDays: body.futureRecvDays || 4,
+        futurePayDays: body.futurePayDays || 4,
+        isDefault: false,
+      };
+    });
+  }
+
+  async saveView(tenant: TenantContext, viewKey: string, body: ReturnType<typeof SaveWorkbenchViewSchema.parse>) {
+    return this.prisma.withTenant(tenant.companyId, async (tx) => {
+      const existing = await tx.userViewPreference.findMany({
+        where: {
+          viewCode: WORKBENCH_VIEW_CODE,
+          OR: [{ scope: 'COMPANY' }, { scope: 'PERSONAL', memberId: tenant.memberId }],
+        },
+      });
+      const matched = existing.find((r) => {
+        const fc = (r.filterConfig as Record<string, unknown>) || {};
+        return r.id === viewKey || fc.viewKey === viewKey;
+      });
+
+      const filterConfig = {
+        viewKey,
+        roleType: body.roleType,
+        cardOrder: body.cardOrder || body.selectedCardIds,
+        futureRecvDays: body.futureRecvDays || 4,
+        futurePayDays: body.futurePayDays || 4,
+      };
+
+      if (matched) {
+        const updated = await tx.userViewPreference.update({
+          where: { id: matched.id },
+          data: {
+            ...(body.viewName ? { viewName: body.viewName.trim() } : {}),
+            filterConfig,
+            columnConfig: body.selectedCardIds,
+          },
+        });
+        return {
+          id: updated.id,
+          viewName: updated.viewName,
+          scope: updated.scope,
+          ...filterConfig,
+          selectedCardIds: body.selectedCardIds,
+        };
+      }
+
+      const defaultTitleMap: Record<string, string> = {
+        default_boss: '默认视图',
+        default_finance: '默认视图',
+        default_sales: '默认视图',
+      };
+      const created = await tx.userViewPreference.create({
+        data: {
+          companyId: tenant.companyId,
+          viewCode: WORKBENCH_VIEW_CODE,
+          scope: body.scope,
+          memberId: body.scope === 'PERSONAL' ? tenant.memberId : null,
+          viewName: body.viewName?.trim() || defaultTitleMap[viewKey] || '自定义视图',
+          isDefault: viewKey.startsWith('default_'),
+          filterConfig,
+          columnConfig: body.selectedCardIds,
+        },
+      });
+      return {
+        id: created.id,
+        viewName: created.viewName,
+        scope: created.scope,
+        ...filterConfig,
+        selectedCardIds: body.selectedCardIds,
+      };
+    });
+  }
+
+  async deleteCustomView(tenant: TenantContext, id: string) {
+    return this.prisma.withTenant(tenant.companyId, async (tx) => {
+      const target = await tx.userViewPreference.findFirst({
+        where: { id, viewCode: WORKBENCH_VIEW_CODE },
+      });
+      if (!target) {
+        throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, '未找到工作台视图');
+      }
+      await tx.userViewPreference.delete({ where: { id: target.id } });
+      return { deleted: true };
+    });
+  }
+
+  async getHomeSettings(tenant: TenantContext) {
+    return this.prisma.withTenant(tenant.companyId, async (tx) => {
+      const [pref, positions] = await Promise.all([
+        tx.userViewPreference.findFirst({
+          where: { viewCode: WORKBENCH_HOME_SETTINGS_VIEW_CODE, isDefault: true },
+        }),
+        tx.positionRole.findMany({
+          where: { deletedAt: null },
+          select: { id: true, roleName: true, roleCode: true },
+          orderBy: { roleName: 'asc' },
+        }),
+      ]);
+
+      const settings = pref?.filterConfig
+        ? SaveHomepageSettingsSchema.parse(pref.filterConfig)
+        : DEFAULT_HOME_SETTINGS;
+      return { settings, positions };
+    });
+  }
+
+  async saveHomeSettings(tenant: TenantContext, body: HomepageSettingsPayload) {
+    return this.prisma.withTenant(tenant.companyId, async (tx) => {
+      const existing = await tx.userViewPreference.findFirst({
+        where: { viewCode: WORKBENCH_HOME_SETTINGS_VIEW_CODE, isDefault: true },
+      });
+      if (existing) {
+        await tx.userViewPreference.update({
+          where: { id: existing.id },
+          data: { filterConfig: body },
+        });
+      } else {
+        await tx.userViewPreference.create({
+          data: {
+            companyId: tenant.companyId,
+            viewCode: WORKBENCH_HOME_SETTINGS_VIEW_CODE,
+            scope: 'COMPANY',
+            memberId: null,
+            viewName: '首页全局设置',
+            isDefault: true,
+            filterConfig: body,
+            columnConfig: [],
+          },
+        });
+      }
+      await appendAuditLog(tx, {
+        companyId: tenant.companyId,
+        entityType: 'WorkbenchHomeSettings',
+        entityId: tenant.companyId,
+        actionCode: 'WORKBENCH_HOME_SETTINGS_UPDATED',
+        actorMemberId: tenant.memberId,
+        requestId: tenant.requestId,
+        afterState: body as Record<string, unknown>,
+      });
+      return { settings: body };
+    });
+  }
+
+  async createAnnouncement(tenant: TenantContext, body: ReturnType<typeof CreateSystemAnnouncementSchema.parse>) {
+    return this.prisma.withTenant(tenant.companyId, async (tx) => {
+      const row = await tx.systemAnnouncement.create({
+        data: {
+          companyId: tenant.companyId,
+          title: body.title.trim(),
+          content: body.content.trim(),
+          isPinned: body.isPinned,
+          publisherMemberId: tenant.memberId,
+          publisherName: tenant.displayName,
+          publishedAt: new Date(),
+        },
+      });
+      return {
+        id: row.id,
+        title: row.title,
+        content: row.content,
+        isPinned: row.isPinned,
+        publisherName: row.publisherName,
+        publishedAt: row.publishedAt.toISOString(),
+      };
+    });
+  }
+
+  async deleteAnnouncement(tenant: TenantContext, id: string) {
+    return this.prisma.withTenant(tenant.companyId, async (tx) => {
+      const existing = await tx.systemAnnouncement.findFirst({ where: { id, deletedAt: null } });
+      if (!existing) {
+        throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, '未找到公告');
+      }
+      await tx.systemAnnouncement.update({
+        where: { id: existing.id },
+        data: { deletedAt: new Date() },
+      });
+      return { deleted: true };
+    });
+  }
+
+  async markTodoRead(tenant: TenantContext, id: string, source?: string) {
+    return this.prisma.withTenant(tenant.companyId, async (tx) => {
+      if (source !== 'MEMO') {
+        const alert = await tx.auditTodoAlert.findFirst({ where: { id } });
+        if (alert) {
+          await tx.auditTodoAlert.update({
+            where: { id: alert.id },
+            data: { isAcknowledged: true, acknowledgedById: tenant.memberId, acknowledgedAt: new Date() },
+          });
+          return { updated: true, source: 'ALERT' };
+        }
+      }
+      const memo = await tx.roomMemoReminder.findFirst({ where: { id } });
+      if (memo) {
+        await tx.roomMemoReminder.update({
+          where: { id: memo.id },
+          data: { isCompleted: true, completedAt: new Date() },
+        });
+        return { updated: true, source: 'MEMO' };
+      }
+      throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, '未找到待办提醒');
+    });
+  }
+
+  async deleteTodo(tenant: TenantContext, id: string, source?: string) {
+    return this.prisma.withTenant(tenant.companyId, async (tx) => {
+      if (source !== 'MEMO') {
+        const alert = await tx.auditTodoAlert.findFirst({ where: { id } });
+        if (alert) {
+          await tx.auditTodoAlert.delete({ where: { id: alert.id } });
+          return { deleted: true, source: 'ALERT' };
+        }
+      }
+      const memo = await tx.roomMemoReminder.findFirst({ where: { id } });
+      if (memo) {
+        await tx.roomMemoReminder.delete({ where: { id: memo.id } });
+        return { deleted: true, source: 'MEMO' };
+      }
+      throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, '未找到待办提醒');
+    });
+  }
+}

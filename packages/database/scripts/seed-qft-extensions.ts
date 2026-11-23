@@ -63,6 +63,8 @@ export const EXT_IDS = {
 
   fb1: '11111111-001d-4000-8000-000000000001',
   fb2: '11111111-001d-4000-8000-000000000002',
+  ann1: '11111111-001f-4000-8000-000000000001',
+  ann2: '11111111-001f-4000-8000-000000000002',
 
   listing1: '11111111-001e-4000-8000-000000000001',
   listing2: '11111111-001e-4000-8000-000000000002',
@@ -1441,6 +1443,32 @@ export async function seedQftExtendedDemo(prisma: PrismaClient): Promise<void> {
         completedAt: new Date(Date.now() - 86400_000),
         creatorMemberId: DEMO_IDS.memberAlphaAgent,
         creatorName: '浦东示例管家',
+      },
+    ],
+    skipDuplicates: true,
+  });
+
+  await prisma.systemAnnouncement.createMany({
+    data: [
+      {
+        id: EXT_IDS.ann1,
+        companyId: DEMO_IDS.companyAlpha,
+        title: '关于开展年底消防安全与智能电表巡检的通知',
+        content: '请各门店管家在本月底前完成集中式与合租重点房源的门锁电量、电表余量与消防通道巡检核查，并在工作台待办中反馈结果。',
+        isPinned: true,
+        publisherMemberId: DEMO_IDS.memberAlphaAdmin,
+        publisherName: '系统示范管理员',
+        publishedAt: new Date(Date.now() - 2 * 86400_000),
+      },
+      {
+        id: EXT_IDS.ann2,
+        companyId: DEMO_IDS.companyAlpha,
+        title: '12月到期租约续约优惠激励政策上线',
+        content: '提前 15 天以上完成老租客电子续签的门店，本月绩效能享额外续约奖励计提。',
+        isPinned: false,
+        publisherMemberId: DEMO_IDS.memberAlphaAdmin,
+        publisherName: '系统示范管理员',
+        publishedAt: new Date(Date.now() - 86400_000),
       },
     ],
     skipDuplicates: true,

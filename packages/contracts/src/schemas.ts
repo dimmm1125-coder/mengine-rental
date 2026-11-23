@@ -1047,3 +1047,37 @@ export const UpdateRoomMemoRequestSchema = z.object({
   priority: z.enum(['LOW', 'NORMAL', 'HIGH']).optional(),
   isCompleted: z.boolean().optional(),
 });
+
+// ============================================================================
+// WORKBENCH: CONFIGURABLE VIEWS, HOME SETTINGS & SYSTEM ANNOUNCEMENTS
+// ============================================================================
+
+export const SaveWorkbenchViewSchema = z.object({
+  viewName: z.string().min(1).max(80).optional(),
+  roleType: z.enum(['boss', 'finance', 'sales']).default('boss'),
+  scope: z.enum(['PERSONAL', 'COMPANY']).default('PERSONAL'),
+  selectedCardIds: z.array(z.string().min(1).max(64)).max(80),
+  cardOrder: z.array(z.string().min(1).max(64)).max(80).optional(),
+  futureRecvDays: z.number().int().refine((v) => [4, 7, 15, 30].includes(v)).optional(),
+  futurePayDays: z.number().int().refine((v) => [4, 7, 15, 30].includes(v)).optional(),
+});
+
+export const SaveHomepageSettingsSchema = z.object({
+  financeReminderEnabled: z.boolean().default(false),
+  financeReminderPositionIds: z.array(z.string().max(64)).max(3).default([]),
+  vacancyReminderEnabled: z.boolean().default(false),
+  vacancyReminderPositionIds: z.array(z.string().max(64)).max(3).default([]),
+  lockScreenEnabled: z.boolean().default(false),
+  lockScreenCountdownSec: z.number().int().min(30).max(86400).default(600),
+  forceTodoPopupEnabled: z.boolean().default(false),
+  bossDataScope: z.enum(['ALL', 'VISIBLE_ROOMS', 'SELF_ONLY']).default('ALL'),
+  financeDataScope: z.enum(['ALL', 'VISIBLE_ROOMS', 'SELF_ONLY']).default('ALL'),
+  salesStatsModes: z.array(z.enum(['BY_BUTLER', 'SELF_IN', 'SELF_OUT', 'NONE'])).default(['BY_BUTLER', 'SELF_IN', 'SELF_OUT']),
+  salesSeeAllExpiring: z.boolean().default(true),
+});
+
+export const CreateSystemAnnouncementSchema = z.object({
+  title: z.string().min(1).max(160),
+  content: z.string().min(1).max(5000),
+  isPinned: z.boolean().default(false),
+});

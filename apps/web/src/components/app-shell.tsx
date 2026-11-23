@@ -681,6 +681,14 @@ function AppShellInner({ children }: { children: React.ReactNode }) {
             </Link>
           )}
 
+          <Link
+            href="/dashboard?openHomeSettings=1"
+            className="hidden h-[32px] items-center gap-1 rounded-[9px] border border-[#dce4ec]/80 bg-white/80 px-2.5 text-[12px] font-medium text-[#293746] transition hover:bg-white lg:inline-flex"
+          >
+            <Settings className="h-3.5 w-3.5 text-[#245ce5]" />
+            <span>首页设置</span>
+          </Link>
+
           {canAckAlerts && (
             <button
               type="button"

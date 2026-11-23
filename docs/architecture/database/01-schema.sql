@@ -1492,6 +1492,23 @@ CREATE TABLE "room_memo_reminders" (
     CONSTRAINT "room_memo_reminders_pkey" PRIMARY KEY ("id")
 );
 
+-- CreateTable
+CREATE TABLE "system_announcements" (
+    "id" UUID NOT NULL DEFAULT gen_random_uuid(),
+    "company_id" UUID NOT NULL,
+    "title" VARCHAR(160) NOT NULL,
+    "content" TEXT NOT NULL,
+    "is_pinned" BOOLEAN NOT NULL DEFAULT false,
+    "publisher_member_id" UUID,
+    "publisher_name" VARCHAR(80) NOT NULL,
+    "published_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "deleted_at" TIMESTAMPTZ(6),
+    "created_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updated_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+    CONSTRAINT "system_announcements_pkey" PRIMARY KEY ("id")
+);
+
 -- CreateIndex
 CREATE UNIQUE INDEX "companies_company_code_key" ON "companies"("company_code");
 
@@ -1815,6 +1832,9 @@ CREATE INDEX "room_follow_up_records_company_id_room_id_created_at_idx" ON "room
 
 -- CreateIndex
 CREATE INDEX "room_memo_reminders_company_id_room_id_is_completed_remind__idx" ON "room_memo_reminders"("company_id", "room_id", "is_completed", "remind_at");
+
+-- CreateIndex
+CREATE INDEX "system_announcements_company_id_deleted_at_is_pinned_publis_idx" ON "system_announcements"("company_id", "deleted_at", "is_pinned", "published_at");
 
 -- AddForeignKey
 ALTER TABLE "company_feature_flags" ADD CONSTRAINT "company_feature_flags_company_id_fkey" FOREIGN KEY ("company_id") REFERENCES "companies"("id") ON DELETE CASCADE ON UPDATE CASCADE;
@@ -2313,4 +2333,7 @@ ALTER TABLE "room_memo_reminders" ADD CONSTRAINT "room_memo_reminders_company_id
 
 -- AddForeignKey
 ALTER TABLE "room_memo_reminders" ADD CONSTRAINT "room_memo_reminders_room_id_fkey" FOREIGN KEY ("room_id") REFERENCES "rooms"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "system_announcements" ADD CONSTRAINT "system_announcements_company_id_fkey" FOREIGN KEY ("company_id") REFERENCES "companies"("id") ON DELETE CASCADE ON UPDATE CASCADE;
 

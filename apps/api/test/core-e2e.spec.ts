@@ -1937,4 +1937,137 @@ describe('mengine-rental Core 5-Domain NestJS Fastify E2E (Live PostgreSQL 16 FO
     expect(payoutImportRes.json.data.successCount).toBe(1);
     expect(payoutImportRes.json.data.failedCount).toBe(0);
   });
+
+  it('supports QFT 1:1 workbench overview, custom views, 5-tab home settings, and RLS-isolated announcements', async () => {
+    // 1. Overview across boss / finance / sales roles & dynamic futureRecvDays
+    for (const role of ['boss', 'finance', 'sales'] as const) {
+      const ov = await req('GET', `/api/v1/workbench/overview?role=${role}&futureRecvDays=15&futurePayDays=7`, {
+        token: adminAlphaToken,
+      });
+      expect(ov.status).toBe(200);
+      expect(ov.json.data.meta.role).toBe(role);
+      expect(ov.json.data.meta.futureRecvDays).toBe(15);
+      expect(ov.json.data.kpis).toBeDefined();
+      expect(ov.json.data.housingOverview.validCount).toBeGreaterThanOrEqual(0);
+      expect(ov.json.data.performance.last6MonthsOut.byContractStart).toHaveLength(6);
+      expect(ov.json.data.performance.last12MonthsOut.byContractStart).toHaveLength(12);
+      expect(ov.json.data.smartDevices.SMART_LOCK).toBeDefined();
+      expect(ov.json.data.smartDevices.ELECTRICITY_METER).toBeDefined();
+      expect(ov.json.data.financeAnalytics.future4MonthsRecv).toHaveLength(4);
+      expect(ov.json.data.financeAnalytics.reminderLists).toBeDefined();
+      expect(ov.json.data.todos).toBeDefined();
+    }
+
+    // 2. Custom views CRUD
+    const createViewRes = await req('POST', '/api/v1/workbench/views', {
+      token: adminAlphaToken,
+      body: {
+        viewName: 'E2E定制巡检视图',
+        roleType: 'boss',
+        scope: 'COMPANY',
+        selectedCardIds: ['kpi_due_recv', 'housing_overview', 'my_todos'],
+        cardOrder: ['kpi_due_recv', 'housing_overview', 'my_todos'],
+        futureRecvDays: 15,
+        futurePayDays: 7,
+      },
+    });
+    expect(createViewRes.status).toBe(201);
+    const createdViewId = createViewRes.json.data.id as string;
+
+    const updateViewRes = await req('PUT', `/api/v1/workbench/views/${createdViewId}`, {
+      token: adminAlphaToken,
+      body: {
+        viewName: 'E2E定制巡检视图-已更新',
+        roleType: 'finance',
+        scope: 'COMPANY',
+        selectedCardIds: ['kpi_due_recv', 'month_recv_pay'],
+        cardOrder: ['kpi_due_recv', 'month_recv_pay'],
+        futureRecvDays: 30,
+        futurePayDays: 15,
+      },
+    });
+    expect(updateViewRes.status).toBe(200);
+    expect(updateViewRes.json.data.futureRecvDays).toBe(30);
+
+    const listViewsRes = await req('GET', '/api/v1/workbench/views', { token: adminAlphaToken });
+    expect(listViewsRes.status).toBe(200);
+    expect((listViewsRes.json.data as Array<{ id: string }>).some((v) => v.id === createdViewId)).toBe(true);
+
+    const delViewRes = await req('DELETE', `/api/v1/workbench/views/${createdViewId}`, { token: adminAlphaToken });
+    expect(delViewRes.status).toBe(200);
+
+    // 3. 5-tab Homepage Settings save & readback
+    const hsGetBefore = await req('GET', '/api/v1/workbench/home-settings', { token: adminAlphaToken });
+    expect(hsGetBefore.status).toBe(200);
+    expect(Array.isArray(hsGetBefore.json.data.positions)).toBe(true);
+    const firstPosId = (hsGetBefore.json.data.positions as Array<{ id: string }>)[0]?.id;
+
+    const hsSave = await req('PUT', '/api/v1/workbench/home-settings', {
+      token: adminAlphaToken,
+      body: {
+        financeReminderEnabled: true,
+        financeReminderPositionIds: firstPosId ? [firstPosId] : [],
+        vacancyReminderEnabled: true,
+        vacancyReminderPositionIds: [],
+        lockScreenEnabled: false,
+        lockScreenCountdownSec: 900,
+        forceTodoPopupEnabled: false,
+        bossDataScope: 'ALL',
+        financeDataScope: 'VISIBLE_ROOMS',
+        salesStatsModes: ['BY_BUTLER', 'SELF_OUT'],
+        salesSeeAllExpiring: true,
+      },
+    });
+    expect(hsSave.status).toBe(200);
+
+    const hsGetAfter = await req('GET', '/api/v1/workbench/home-settings', { token: adminAlphaToken });
+    expect(hsGetAfter.status).toBe(200);
+    expect(hsGetAfter.json.data.settings.financeReminderEnabled).toBe(true);
+    expect(hsGetAfter.json.data.settings.lockScreenCountdownSec).toBe(900);
+    expect(hsGetAfter.json.data.settings.financeDataScope).toBe('VISIBLE_ROOMS');
+
+    // 4. System Announcements CRUD + Cross-tenant RLS isolation
+    const annCreate = await req('POST', '/api/v1/workbench/announcements', {
+      token: adminAlphaToken,
+      body: {
+        title: 'E2E工作台跨企隔离验证公告',
+        content: '仅 Demo Alpha 企业成员可见此工作台置顶系统公告。',
+        isPinned: true,
+      },
+    });
+    expect(annCreate.status).toBe(201);
+    const annId = annCreate.json.data.id as string;
+
+    const alphaOv = await req('GET', '/api/v1/workbench/overview?role=boss', { token: adminAlphaToken });
+    expect(
+      (alphaOv.json.data.announcements as Array<{ id: string }>).some((a) => a.id === annId),
+    ).toBe(true);
+
+    // Switch to Demo Beta -> Alpha announcement MUST NOT leak under FORCE RLS
+    const switchBeta = await req('POST', '/api/v1/auth/switch-company', {
+      token: adminAlphaToken,
+      body: { companyId: DEMO_IDS.companyBeta },
+    });
+    expect(switchBeta.status).toBe(200);
+    const betaToken = switchBeta.json.data.accessToken as string;
+
+    const betaOv = await req('GET', '/api/v1/workbench/overview?role=boss', { token: betaToken });
+    expect(betaOv.status).toBe(200);
+    expect(
+      (betaOv.json.data.announcements as Array<{ id: string }>).some((a) => a.id === annId),
+    ).toBe(false);
+
+    // Switch back to Alpha and clean up announcement
+    const switchAlphaBack = await req('POST', '/api/v1/auth/switch-company', {
+      token: betaToken,
+      body: { companyId: DEMO_IDS.companyAlpha },
+    });
+    expect(switchAlphaBack.status).toBe(200);
+    adminAlphaToken = switchAlphaBack.json.data.accessToken as string;
+
+    const delAnn = await req('DELETE', `/api/v1/workbench/announcements/${annId}`, {
+      token: adminAlphaToken,
+    });
+    expect(delAnn.status).toBe(200);
+  });
 });

@@ -390,6 +390,7 @@ model Company {
   roomMediaAssets          RoomMediaAsset[]
   roomFollowUpRecords      RoomFollowUpRecord[]
   roomMemoReminders        RoomMemoReminder[]
+  systemAnnouncements      SystemAnnouncement[]
   financialAuditLogs       FinancialAuditLog[]
   auditTodoAlerts          AuditTodoAlert[]
   domainOutboxEvents       DomainOutboxEvent[]
@@ -2189,4 +2190,23 @@ model RoomMemoReminder {
 
   @@index([companyId, roomId, isCompleted, remindAt])
   @@map("room_memo_reminders")
+}
+
+model SystemAnnouncement {
+  id                String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  companyId         String    @map("company_id") @db.Uuid
+  title             String    @db.VarChar(160)
+  content           String    @db.Text
+  isPinned          Boolean   @default(false) @map("is_pinned")
+  publisherMemberId String?   @map("publisher_member_id") @db.Uuid
+  publisherName     String    @map("publisher_name") @db.VarChar(80)
+  publishedAt       DateTime  @default(now()) @map("published_at") @db.Timestamptz(6)
+  deletedAt         DateTime? @map("deleted_at") @db.Timestamptz(6)
+  createdAt         DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt         DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  company Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
+
+  @@index([companyId, deletedAt, isPinned, publishedAt])
+  @@map("system_announcements")
 }

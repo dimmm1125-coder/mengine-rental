@@ -1,826 +1,734 @@
 'use client';
 
-import React, { useEffect, useState } from 'react';
-import Link from 'next/link';
-import { useQuery } from '@tanstack/react-query';
+import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useRouter, useSearchParams } from 'next/navigation';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
-  AlertTriangle,
-  ArrowUpRight,
+  ArrowUp,
+  Briefcase,
   Check,
-  ClipboardCheck,
-  Cpu,
-  FilePlus2,
-  FileText,
-  Home,
+  ChevronDown,
   LayoutGrid,
-  RotateCcw,
+  Lock,
+  Plus,
+  Settings,
   SlidersHorizontal,
+  Trash2,
   UserCheck,
   Wallet,
-  Wrench,
-  X,
 } from 'lucide-react';
-import { AUTH_CODES } from '@mengine/contracts';
 import { AppShell } from '@/components/app-shell';
 import { useAuth } from '@/components/auth-provider';
 import { apiRequest } from '@/lib/api';
-import { APPROVAL_SCENE_LABELS, BILL_STATUS_BADGES } from '@/lib/labels';
+import { WorkbenchCardRenderer } from '@/components/workbench/workbench-cards';
+import {
+  getPresetOrderForRole,
+  WORKBENCH_CARD_MAP,
+  type WorkbenchRoleType,
+} from '@/components/workbench/workbench-catalog';
+import {
+  AnnouncementModal,
+  CompanyPerformanceDetailModal,
+  CreateCustomViewModal,
+  FinanceReminderDetailModal,
+  HomepageSettingsModal,
+  TodoListModal,
+  VacancyDetailModal,
+  WorkbenchConfigModal,
+} from '@/components/workbench/workbench-modals';
+import type {
+  HomepageSettingsData,
+  ReminderTabKey,
+  WorkbenchOverviewData,
+  WorkbenchSavedView,
+} from '@/components/workbench/workbench-types';
 
-interface DashboardPayload {
-  roomOverview: {
-    totalRooms: number;
-    leasedRooms: number;
-    vacantRooms: number;
-    reservedRooms: number;
-    expiredRooms: number;
-    occupancyRate: number;
-    expectedMonthlyRentTotal: string;
-    byBusinessType: {
-      JOINT: { total: number; leased: number; vacant: number; reserved: number };
-      WHOLE: { total: number; leased: number; vacant: number; reserved: number };
-      CENTRALIZED: { total: number; leased: number; vacant: number; reserved: number };
-    };
-    vacancyBuckets: { d0_7: number; d8_15: number; d16_30: number; d30plus: number };
-  };
-  contractSummary: { total: number; active: number; toBeSigned: number; willExpireIn30Days: number };
-  financeSummary: {
-    openReceivableDebt: string;
-    openPayableDebt: string;
-    settledReceivable: string;
-    overdueBuckets: { d1_3: number; d4_7: number; d8_15: number; d15plus: number; totalOverdue: number };
-  };
-  iotSummary: { total: number; onlineTotal: number; offlineTotal: number; offTotal: number; lowBatteryTotal: number };
-  operationsSummary: {
-    openWorkOrders: number;
-    unpostedWorkOrders: number;
-    pendingApprovals: number;
-    unackedAlerts: number;
-    reserveHousingsPending: number;
-    reserveCustomersFollowing: number;
-  };
-}
+const ROLE_META: Record<WorkbenchRoleType, { badge: string; groupTitle: string; pillBg: string }> = {
+  boss: { badge: '老板', groupTitle: '老板首页', pillBg: 'bg-[#fff2e8] text-[#d46b08] border-[#ffd8bf]' },
+  finance: { badge: '财务', groupTitle: '财务首页', pillBg: 'bg-[#e6f7ff] text-[#096dd9] border-[#bae7ff]' },
+  sales: { badge: '业务员', groupTitle: '业务员首页', pillBg: 'bg-[#edf8f2] text-[#216c54] border-[#bfe5d2]' },
+};
 
-interface BillSummary {
-  id: string;
-  billCode: string;
-  tradeDirection: string;
-  counterpartyName: string;
-  propertyAddressSnapshot: string | null;
-  tradeDate: string;
-  debtAmount: string;
-  billStatus: string;
-}
+const DEFAULT_HOME_SETTINGS: HomepageSettingsData = {
+  financeReminderEnabled: false,
+  financeReminderPositionIds: [],
+  vacancyReminderEnabled: false,
+  vacancyReminderPositionIds: [],
+  lockScreenEnabled: false,
+  lockScreenCountdownSec: 600,
+  forceTodoPopupEnabled: false,
+  bossDataScope: 'ALL',
+  financeDataScope: 'ALL',
+  salesStatsModes: ['BY_BUTLER', 'SELF_IN', 'SELF_OUT'],
+  salesSeeAllExpiring: true,
+};
 
-interface ApprovalSummary {
-  id: string;
-  approvalNo: string;
-  bizScene: string;
-  auditStatus: string;
-  submittedAt: string;
-}
+function DashboardWorkbenchContent() {
+  const { profile } = useAuth();
+  const router = useRouter();
+  const searchParams = useSearchParams();
+  const queryClient = useQueryClient();
 
-type CardCode =
-  | 'occupancy'
-  | 'finance_overdue'
-  | 'vacancy_alert'
-  | 'contracts'
-  | 'iot_health'
-  | 'open_bills'
-  | 'pending_approvals';
+  const [activeViewKey, setActiveViewKey] = useState<string>('default_boss');
+  const [roleType, setRoleType] = useState<WorkbenchRoleType>('boss');
+  const [futureRecvDays, setFutureRecvDays] = useState<number>(4);
+  const [futurePayDays, setFuturePayDays] = useState<number>(4);
+  const [cardOrder, setCardOrder] = useState<string[]>(() => getPresetOrderForRole('boss'));
 
-const BOSS_CARD_CATALOG: Array<{ code: CardCode; title: string; group: string }> = [
-  { code: 'occupancy', title: '在租出租率与分业态分析', group: '房态分析' },
-  { code: 'finance_overdue', title: '应收付总额与欠款逾期分桶', group: '财务分析' },
-  { code: 'vacancy_alert', title: '空置天数分段预警', group: '房态分析' },
-  { code: 'contracts', title: '租客合同签约与到期概况', group: '合同分析' },
-  { code: 'iot_health', title: '智能硬件在线与断闸工况', group: '硬件运维' },
-  { code: 'open_bills', title: '近期未结清应收账单', group: '财务分析' },
-  { code: 'pending_approvals', title: '待审批流程与租后工单', group: '日常待办' },
-];
+  const [viewMenuOpen, setViewMenuOpen] = useState(false);
+  const [configOpen, setConfigOpen] = useState(false);
+  const [createViewOpen, setCreateViewOpen] = useState(false);
+  const [homeSettingsOpen, setHomeSettingsOpen] = useState(false);
+  const [reminderModalTab, setReminderModalTab] = useState<ReminderTabKey | null>(null);
+  const [perfModalTab, setPerfModalTab] = useState<'out' | 'in' | 'ranking' | null>(null);
+  const [vacancyModalOpen, setVacancyModalOpen] = useState(false);
+  const [todosModalOpen, setTodosModalOpen] = useState(false);
+  const [announcementModalMode, setAnnouncementModalMode] = useState<'list' | 'create' | null>(null);
+  const [statusNotice, setStatusNotice] = useState<string | null>(null);
+  const [draggedCardId, setDraggedCardId] = useState<string | null>(null);
+  const [showBackTop, setShowBackTop] = useState(false);
+  const [isLocked, setIsLocked] = useState(false);
 
-const DEFAULT_VISIBLE_CARDS: CardCode[] = BOSS_CARD_CATALOG.map((c) => c.code);
+  const viewMenuRef = useRef<HTMLDivElement | null>(null);
 
-export default function DashboardPage() {
-  const { profile, hasPermission } = useAuth();
-  const [homepageType, setHomepageType] = useState<'boss' | 'personal'>('boss');
-  const [customizeOpen, setCustomizeOpen] = useState(false);
-  const [visibleCards, setVisibleCards] = useState<CardCode[]>(DEFAULT_VISIBLE_CARDS);
-
-  const storageKey = `mw_qft_dash_cards_${profile?.companyId || 'default'}`;
+  // Sync top-bar ?openHomeSettings=1 navigation trigger
+  useEffect(() => {
+    if (searchParams.get('openHomeSettings') === '1') {
+      setHomeSettingsOpen(true);
+      router.replace('/dashboard');
+    }
+  }, [searchParams, router]);
 
   useEffect(() => {
-    try {
-      const saved = window.localStorage.getItem(storageKey);
-      if (saved) {
-        const parsed = JSON.parse(saved) as CardCode[];
-        if (Array.isArray(parsed)) {
-          setVisibleCards(parsed);
-        }
+    const closeMenu = (e: MouseEvent) => {
+      if (viewMenuRef.current && !viewMenuRef.current.contains(e.target as Node)) {
+        setViewMenuOpen(false);
       }
-    } catch {
-      // ignore storage errors
-    }
-  }, [storageKey]);
+    };
+    window.addEventListener('click', closeMenu);
+    return () => window.removeEventListener('click', closeMenu);
+  }, []);
 
-  const updateVisibleCards = (next: CardCode[]) => {
-    setVisibleCards(next);
-    try {
-      window.localStorage.setItem(storageKey, JSON.stringify(next));
-    } catch {
-      // ignore
-    }
-  };
+  useEffect(() => {
+    const onScroll = () => setShowBackTop(window.scrollY > 260);
+    window.addEventListener('scroll', onScroll, { passive: true });
+    return () => window.removeEventListener('scroll', onScroll);
+  }, []);
 
-  const toggleCard = (code: CardCode) => {
-    if (visibleCards.includes(code)) {
-      updateVisibleCards(visibleCards.filter((c) => c !== code));
-    } else {
-      updateVisibleCards([...visibleCards, code]);
-    }
-  };
-
-  const isVisible = (code: CardCode) => visibleCards.includes(code);
-
-  const { data: dash } = useQuery({
-    queryKey: ['qft-boss-dashboard', profile?.companyId],
-    enabled: Boolean(profile && hasPermission(AUTH_CODES.LEASE_HOUSING_VIEW)),
-    queryFn: async () => (await apiRequest<DashboardPayload>('/api/v1/reports/dashboard')).data,
+  const { data: savedViews } = useQuery({
+    queryKey: ['workbench-views', profile?.companyId],
+    enabled: Boolean(profile),
+    queryFn: async () => (await apiRequest<WorkbenchSavedView[]>('/api/v1/workbench/views')).data,
   });
 
-  const { data: bills } = useQuery({
-    queryKey: ['dashboard-bills', profile?.companyId],
-    enabled: Boolean(profile && hasPermission(AUTH_CODES.FINANCE_BILL_VIEW)),
-    queryFn: async () => (await apiRequest<BillSummary[]>('/api/v1/finance/bills?pageSize=20')).data,
+  const { data: overview, isLoading } = useQuery({
+    queryKey: ['workbench-overview', profile?.companyId, roleType, futureRecvDays, futurePayDays],
+    enabled: Boolean(profile),
+    queryFn: async () =>
+      (
+        await apiRequest<WorkbenchOverviewData>(
+          `/api/v1/workbench/overview?role=${roleType}&futureRecvDays=${futureRecvDays}&futurePayDays=${futurePayDays}`,
+        )
+      ).data,
   });
 
-  const { data: approvals } = useQuery({
-    queryKey: ['dashboard-approvals', profile?.companyId],
-    enabled: Boolean(profile && hasPermission(AUTH_CODES.APPROVAL_BUSINESS_VIEW)),
-    queryFn: async () => (await apiRequest<ApprovalSummary[]>('/api/v1/approvals?auditStatus=PENDING')).data,
+  const { data: homeSettingsPayload } = useQuery({
+    queryKey: ['workbench-home-settings', profile?.companyId],
+    enabled: Boolean(profile),
+    queryFn: async () =>
+      (
+        await apiRequest<{
+          settings: HomepageSettingsData;
+          positions: Array<{ id: string; roleName: string; roleCode: string }>;
+        }>('/api/v1/workbench/home-settings')
+      ).data,
   });
 
-  const openReceivables = (bills || []).filter(
-    (b) => b.tradeDirection === 'RECEIVABLE' && Number(b.debtAmount) > 0 && b.billStatus !== 'CANCELLED',
+  // Apply saved view overrides when views load or activeViewKey switches
+  const selectView = useCallback(
+    (viewKey: string, nextRole: WorkbenchRoleType, viewsSnapshot?: WorkbenchSavedView[]) => {
+      setActiveViewKey(viewKey);
+      setRoleType(nextRole);
+      const list = viewsSnapshot ?? savedViews ?? [];
+      const found = list.find((v) => v.viewKey === viewKey || v.id === viewKey);
+      if (found) {
+        const order =
+          found.cardOrder?.length > 0
+            ? found.cardOrder
+            : found.selectedCardIds?.length > 0
+              ? found.selectedCardIds
+              : getPresetOrderForRole(nextRole);
+        setCardOrder(order);
+        setFutureRecvDays(found.futureRecvDays || 4);
+        setFuturePayDays(found.futurePayDays || 4);
+      } else {
+        setCardOrder(getPresetOrderForRole(nextRole));
+        setFutureRecvDays(4);
+        setFuturePayDays(4);
+      }
+      setViewMenuOpen(false);
+    },
+    [savedViews],
   );
 
-  const formatDashDateTime = (iso: string) => {
-    const d = new Date(iso);
-    if (Number.isNaN(d.getTime())) return iso.slice(0, 16);
-    const pad = (n: number) => String(n).padStart(2, '0');
-    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  // Sync currently active view on initial savedViews arrival
+  useEffect(() => {
+    if (!savedViews) return;
+    const found = savedViews.find((v) => v.viewKey === activeViewKey || v.id === activeViewKey);
+    if (found) {
+      const order =
+        found.cardOrder?.length > 0
+          ? found.cardOrder
+          : found.selectedCardIds?.length > 0
+            ? found.selectedCardIds
+            : getPresetOrderForRole(found.roleType);
+      setCardOrder(order);
+      if (found.futureRecvDays) setFutureRecvDays(found.futureRecvDays);
+      if (found.futurePayDays) setFuturePayDays(found.futurePayDays);
+    }
+  }, [savedViews, activeViewKey]);
+
+  // Idle lock-screen countdown (when enabled in 首页设置)
+  const homeSettings = homeSettingsPayload?.settings || overview?.homeSettings || DEFAULT_HOME_SETTINGS;
+  useEffect(() => {
+    if (!homeSettings.lockScreenEnabled || isLocked) return;
+    const timeoutMs = Math.max(30, homeSettings.lockScreenCountdownSec || 600) * 1000;
+    let timer = window.setTimeout(() => setIsLocked(true), timeoutMs);
+    const resetTimer = () => {
+      window.clearTimeout(timer);
+      timer = window.setTimeout(() => setIsLocked(true), timeoutMs);
+    };
+    window.addEventListener('mousemove', resetTimer);
+    window.addEventListener('keydown', resetTimer);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener('mousemove', resetTimer);
+      window.removeEventListener('keydown', resetTimer);
+    };
+  }, [homeSettings.lockScreenEnabled, homeSettings.lockScreenCountdownSec, isLocked]);
+
+  const persistActiveView = async (
+    nextOrder: string[],
+    nextRecvDays = futureRecvDays,
+    nextPayDays = futurePayDays,
+  ) => {
+    const selectedCatalogIds = nextOrder.filter(
+      (id) => Boolean(WORKBENCH_CARD_MAP[id] && !WORKBENCH_CARD_MAP[id].hiddenFromCatalog),
+    );
+    await apiRequest(`/api/v1/workbench/views/${encodeURIComponent(activeViewKey)}`, {
+      method: 'PUT',
+      body: {
+        roleType,
+        scope: activeView?.scope || 'PERSONAL',
+        selectedCardIds: selectedCatalogIds,
+        cardOrder: nextOrder,
+        futureRecvDays: nextRecvDays,
+        futurePayDays: nextPayDays,
+      },
+    });
+    await queryClient.invalidateQueries({ queryKey: ['workbench-views'] });
   };
 
-  const bizCards = [
-    { key: 'JOINT' as const, label: '合租公寓', href: '/property?mode=JOINT' },
-    { key: 'WHOLE' as const, label: '整租房源', href: '/property?mode=WHOLE' },
-    { key: 'CENTRALIZED' as const, label: '集中式整栋', href: '/property?mode=CENTRALIZED' },
-  ];
+  const handleApplyCatalogSelection = async (nextSelectedCatalogIds: string[]) => {
+    // Preserve existing order of retained cards, insert banner for default views if missing, append newly added cards
+    const nextSet = new Set(nextSelectedCatalogIds);
+    const kept = cardOrder.filter((id) => id === 'home_banner' || nextSet.has(id));
+    const keptSet = new Set(kept);
+    const added = nextSelectedCatalogIds.filter((id) => !keptSet.has(id));
+    const nextOrder = [...kept, ...added];
+    setCardOrder(nextOrder);
+    await persistActiveView(nextOrder);
+    setStatusNotice(`已更新当前工作台指标布局（共启用 ${nextSelectedCatalogIds.length} 张卡片）`);
+  };
+
+  const handleRemoveCard = async (cardId: string) => {
+    const nextOrder = cardOrder.filter((id) => id !== cardId);
+    setCardOrder(nextOrder);
+    await persistActiveView(nextOrder);
+  };
+
+  const handleDropCard = async (targetCardId: string) => {
+    if (!draggedCardId || draggedCardId === targetCardId) return;
+    const fromIdx = cardOrder.indexOf(draggedCardId);
+    const toIdx = cardOrder.indexOf(targetCardId);
+    if (fromIdx === -1 || toIdx === -1) return;
+    const nextOrder = [...cardOrder];
+    const [moved] = nextOrder.splice(fromIdx, 1);
+    nextOrder.splice(toIdx, 0, moved);
+    setDraggedCardId(null);
+    setCardOrder(nextOrder);
+    await persistActiveView(nextOrder);
+  };
+
+  const customPersonalViews = useMemo(
+    () => (savedViews || []).filter((v) => !v.viewKey.startsWith('default_') && v.scope === 'PERSONAL'),
+    [savedViews],
+  );
+  const companyViews = useMemo(
+    () => (savedViews || []).filter((v) => !v.viewKey.startsWith('default_') && v.scope === 'COMPANY'),
+    [savedViews],
+  );
+  const activeView = useMemo(
+    () => (savedViews || []).find((v) => v.viewKey === activeViewKey || v.id === activeViewKey),
+    [savedViews, activeViewKey],
+  );
+
+  const activeViewLabel = activeView?.viewName || '默认视图';
+  const roleBadgeMeta = ROLE_META[roleType];
+
+  const refreshWorkbench = async () => {
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: ['workbench-overview'] }),
+      queryClient.invalidateQueries({ queryKey: ['workbench-views'] }),
+      queryClient.invalidateQueries({ queryKey: ['workbench-home-settings'] }),
+      queryClient.invalidateQueries({ queryKey: ['audit-alerts'] }),
+    ]);
+  };
 
   return (
     <AppShell>
-      <div className="space-y-3.5">
-        {/* QFT Configurable Workbench Toolbar */}
-        <div className="mw-qft-toolbar mw-page-header">
-          <div className="flex flex-wrap items-center gap-3">
-            <h1 className="sr-only">经营工作台</h1>
-            <div className="flex rounded-[10px] border border-[#dce4ec] bg-[#f2f5fb] p-0.5 text-[12px] font-medium">
+      <div className="space-y-3">
+        <h1 className="sr-only">工作台</h1>
+
+        {/* QFT Workbench Top Control Strip */}
+        <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-[12px] border border-[#e6ecf4] bg-white px-4 py-2.5 shadow-[0_1px_6px_rgba(25,27,46,0.03)]">
+          <div className="flex flex-wrap items-center gap-2.5">
+            {/* Role + View Dropdown Switcher */}
+            <div ref={viewMenuRef} className="relative">
               <button
                 type="button"
-                onClick={() => setHomepageType('boss')}
-                className={`rounded-[8px] px-3.5 py-1.5 transition ${
-                  homepageType === 'boss'
-                    ? 'bg-white font-semibold text-[#245ce5] shadow-xs'
-                    : 'text-[#526077] hover:text-[#191b2e]'
-                }`}
+                aria-label="切换工作台视图"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setViewMenuOpen((v) => !v);
+                }}
+                className="inline-flex h-[34px] items-center gap-2 rounded-[8px] border border-[#dce4ec] bg-white px-2.5 text-[13px] transition hover:border-[#3b70f6]"
               >
-                老板经营视角
+                <span className={`rounded border px-1.5 py-0.5 text-[11px] font-medium ${roleBadgeMeta.pillBg}`}>
+                  {roleBadgeMeta.badge}
+                </span>
+                <span className="font-medium text-[#191b2e]">{activeViewLabel}</span>
+                <ChevronDown className="h-3.5 w-3.5 text-[#7a8699]" />
               </button>
-              <button
-                type="button"
-                onClick={() => setHomepageType('personal')}
-                className={`rounded-[8px] px-3.5 py-1.5 transition ${
-                  homepageType === 'personal'
-                    ? 'bg-white font-semibold text-[#245ce5] shadow-xs'
-                    : 'text-[#526077] hover:text-[#191b2e]'
-                }`}
-              >
-                我的待办视角
-              </button>
+
+              {viewMenuOpen && (
+                <div
+                  onClick={(e) => e.stopPropagation()}
+                  className="absolute left-0 top-10 z-40 w-[300px] rounded-[12px] border border-[#dce4ec] bg-white p-3 shadow-2xl"
+                >
+                  {/* Boss */}
+                  <div className="mb-2.5">
+                    <div className="mb-1 text-[12px] font-semibold text-[#191b2e]">老板首页</div>
+                    <button
+                      type="button"
+                      onClick={() => selectView('default_boss', 'boss')}
+                      className={`flex w-full items-center justify-between rounded-[8px] border px-3 py-2 text-[12.5px] transition ${
+                        activeViewKey === 'default_boss'
+                          ? 'border-[#3b70f6] bg-[#f7faff] font-medium text-[#245ce5]'
+                          : 'border-[#edf1f7] bg-white text-[#4f5368] hover:border-[#c7d3e3]'
+                      }`}
+                    >
+                      <span className="inline-flex items-center gap-2">
+                        <UserCheck className="h-3.5 w-3.5 text-[#526077]" />
+                        默认视图
+                      </span>
+                      {activeViewKey === 'default_boss' && <Check className="h-3.5 w-3.5 text-[#245ce5]" />}
+                    </button>
+                  </div>
+
+                  {/* Finance */}
+                  <div className="mb-2.5">
+                    <div className="mb-1 text-[12px] font-semibold text-[#191b2e]">财务首页</div>
+                    <button
+                      type="button"
+                      onClick={() => selectView('default_finance', 'finance')}
+                      className={`flex w-full items-center justify-between rounded-[8px] border px-3 py-2 text-[12.5px] transition ${
+                        activeViewKey === 'default_finance'
+                          ? 'border-[#3b70f6] bg-[#f7faff] font-medium text-[#245ce5]'
+                          : 'border-[#edf1f7] bg-white text-[#4f5368] hover:border-[#c7d3e3]'
+                      }`}
+                    >
+                      <span className="inline-flex items-center gap-2">
+                        <Wallet className="h-3.5 w-3.5 text-[#526077]" />
+                        默认视图
+                      </span>
+                      {activeViewKey === 'default_finance' && <Check className="h-3.5 w-3.5 text-[#245ce5]" />}
+                    </button>
+                  </div>
+
+                  {/* Sales */}
+                  <div className="mb-2.5">
+                    <div className="mb-1 text-[12px] font-semibold text-[#191b2e]">业务员首页</div>
+                    <button
+                      type="button"
+                      onClick={() => selectView('default_sales', 'sales')}
+                      className={`flex w-full items-center justify-between rounded-[8px] border px-3 py-2 text-[12.5px] transition ${
+                        activeViewKey === 'default_sales'
+                          ? 'border-[#3b70f6] bg-[#f7faff] font-medium text-[#245ce5]'
+                          : 'border-[#edf1f7] bg-white text-[#4f5368] hover:border-[#c7d3e3]'
+                      }`}
+                    >
+                      <span className="inline-flex items-center gap-2">
+                        <Briefcase className="h-3.5 w-3.5 text-[#526077]" />
+                        默认视图
+                      </span>
+                      {activeViewKey === 'default_sales' && <Check className="h-3.5 w-3.5 text-[#245ce5]" />}
+                    </button>
+                  </div>
+
+                  {/* Personal custom views */}
+                  {customPersonalViews.length > 0 && (
+                    <div className="mb-2.5 space-y-1">
+                      <div className="mb-1 text-[12px] font-semibold text-[#191b2e]">我的自定义视图</div>
+                      {customPersonalViews.map((v) => (
+                        <div
+                          key={v.id}
+                          className={`flex items-center justify-between rounded-[8px] border px-3 py-1.5 text-[12px] ${
+                            activeViewKey === v.id
+                              ? 'border-[#3b70f6] bg-[#f7faff] text-[#245ce5]'
+                              : 'border-[#edf1f7] text-[#4f5368]'
+                          }`}
+                        >
+                          <button
+                            type="button"
+                            onClick={() => selectView(v.id, v.roleType)}
+                            className="flex-1 truncate text-left font-medium"
+                          >
+                            {v.viewName}
+                          </button>
+                          <button
+                            type="button"
+                            aria-label={`删除视图 ${v.viewName}`}
+                            onClick={async () => {
+                              await apiRequest(`/api/v1/workbench/views/${v.id}`, { method: 'DELETE' });
+                              if (activeViewKey === v.id) selectView('default_boss', 'boss');
+                              await queryClient.invalidateQueries({ queryKey: ['workbench-views'] });
+                            }}
+                            className="ml-2 text-[#9aa5b5] hover:text-[#ea5455]"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  {/* Company views */}
+                  <div className="mb-3 space-y-1">
+                    <div className="mb-1 text-[12px] font-semibold text-[#191b2e]">公司视图</div>
+                    {companyViews.length === 0 ? (
+                      <div className="rounded-[8px] border border-dashed border-[#edf1f7] py-2 text-center text-[11px] text-[#9aa5b5]">
+                        暂无公司共享视图
+                      </div>
+                    ) : (
+                      companyViews.map((v) => (
+                        <div
+                          key={v.id}
+                          className={`flex items-center justify-between rounded-[8px] border px-3 py-1.5 text-[12px] ${
+                            activeViewKey === v.id
+                              ? 'border-[#3b70f6] bg-[#f7faff] text-[#245ce5]'
+                              : 'border-[#edf1f7] text-[#4f5368]'
+                          }`}
+                        >
+                          <button
+                            type="button"
+                            onClick={() => selectView(v.id, v.roleType)}
+                            className="flex-1 truncate text-left font-medium"
+                          >
+                            {v.viewName}
+                          </button>
+                          <button
+                            type="button"
+                            aria-label={`删除公司视图 ${v.viewName}`}
+                            onClick={async () => {
+                              await apiRequest(`/api/v1/workbench/views/${v.id}`, { method: 'DELETE' });
+                              if (activeViewKey === v.id) selectView('default_boss', 'boss');
+                              await queryClient.invalidateQueries({ queryKey: ['workbench-views'] });
+                            }}
+                            className="ml-2 text-[#9aa5b5] hover:text-[#ea5455]"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                      ))
+                    )}
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setViewMenuOpen(false);
+                      setCreateViewOpen(true);
+                    }}
+                    className="flex w-full items-center justify-center gap-1 rounded-[8px] border border-[#dce4ec] bg-white py-2 text-[12.5px] font-medium text-[#245ce5] transition hover:border-[#3b70f6] hover:bg-[#f7faff]"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                    创建自定义视图
+                  </button>
+                </div>
+              )}
             </div>
 
-            <span className="hidden text-[12px] text-[#647189] xl:inline">
-              月租盘口 ¥<strong className="font-semibold text-[#191b2e] tabular-nums">{dash?.roomOverview.expectedMonthlyRentTotal ?? '0.00'}</strong>
-            </span>
+            {/* Config Button */}
+            <button
+              type="button"
+              onClick={() => setConfigOpen(true)}
+              className="inline-flex h-[34px] items-center gap-1.5 rounded-[8px] border border-[#e6ecf4] bg-[#f5f7fb] px-3 text-[12.5px] font-medium text-[#3b4459] transition hover:border-[#3b70f6]/40 hover:bg-white hover:text-[#245ce5]"
+            >
+              <LayoutGrid className="h-3.5 w-3.5 text-[#526077]" />
+              配置
+            </button>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
-            {homepageType === 'boss' && (
-              <button
-                type="button"
-                onClick={() => setCustomizeOpen(true)}
-                className="mw-btn-secondary inline-flex h-[34px] items-center gap-1.5 px-3 text-[12px] font-medium"
-              >
-                <SlidersHorizontal className="h-3.5 w-3.5 text-[#245ce5]" />
-                自定义卡片 ({visibleCards.length}/{BOSS_CARD_CATALOG.length})
-              </button>
-            )}
-            <Link
-              href="/property?mode=JOINT"
-              className="mw-btn-secondary inline-flex h-[34px] items-center gap-1.5 px-3 text-[12px] font-medium"
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setHomeSettingsOpen(true)}
+              className="inline-flex h-[34px] items-center gap-1.5 rounded-[8px] border border-[#dce4ec] bg-white px-3 text-[12.5px] font-medium text-[#3b4459] transition hover:border-[#3b70f6] hover:text-[#245ce5]"
             >
-              <Home className="h-3.5 w-3.5 text-[#245ce5]" />
-              房态看板
-            </Link>
-            <Link
-              href="/property"
-              className="mw-btn-primary inline-flex h-[34px] items-center gap-1.5 px-3 text-[12px] font-medium"
+              <Settings className="h-3.5 w-3.5 text-[#245ce5]" />
+              首页设置
+            </button>
+            <button
+              type="button"
+              onClick={() => setConfigOpen(true)}
+              className="inline-flex h-[34px] items-center gap-1.5 rounded-[8px] bg-[#245ce5] px-3 text-[12.5px] font-medium text-white shadow-xs transition hover:bg-[#1b4cc9]"
             >
-              <LayoutGrid className="h-3.5 w-3.5" />
-              登记房源
-            </Link>
-            <Link
-              href="/finance?tab=bills"
-              className="mw-btn-secondary inline-flex h-[34px] items-center gap-1.5 px-3 text-[12px] font-medium"
-            >
-              <FilePlus2 className="h-3.5 w-3.5 text-[#245ce5]" />
-              手工记账
-            </Link>
+              <SlidersHorizontal className="h-3.5 w-3.5" />
+              指标管理 ({cardOrder.filter((id) => WORKBENCH_CARD_MAP[id] && !WORKBENCH_CARD_MAP[id].hiddenFromCatalog).length})
+            </button>
           </div>
         </div>
 
-        {/* VIEW 1: BOSS CONFIGURABLE 12-COLUMN QFT WORKBENCH GRID */}
-        {homepageType === 'boss' && (
+        {statusNotice && (
+          <div className="mw-toast-enter flex items-center justify-between rounded-[10px] border border-[#bfe5d2] bg-[#edf8f2] px-4 py-2 text-[12px] text-[#216c54]">
+            <span>{statusNotice}</span>
+            <button type="button" onClick={() => setStatusNotice(null)} className="hover:underline">
+              关闭
+            </button>
+          </div>
+        )}
+
+        {/* 24-Column QFT Grid */}
+        {isLoading || !overview ? (
+          <div className="grid grid-cols-12 gap-3 lg:[grid-template-columns:repeat(24,minmax(0,1fr))]">
+            {Array.from({ length: 7 }).map((_, i) => (
+              <div
+                key={i}
+                className={`${i === 6 ? 'col-span-12 lg:col-span-6' : 'col-span-6 lg:col-span-3'} h-[116px] animate-pulse rounded-[12px] bg-white/80`}
+              />
+            ))}
+            {Array.from({ length: 4 }).map((_, i) => (
+              <div key={`r2-${i}`} className="col-span-12 h-[354px] animate-pulse rounded-[12px] bg-white/80 lg:col-span-6" />
+            ))}
+          </div>
+        ) : cardOrder.length === 0 ? (
+          <div className="flex flex-col items-center justify-center rounded-[14px] border border-dashed border-[#dce4ec] bg-white p-14 text-center">
+            <LayoutGrid className="h-10 w-10 text-[#9db4d8]" />
+            <div className="mt-3 text-[15px] font-semibold text-[#191b2e]">当前视图未配置卡片</div>
+            <p className="mt-1 text-[12px] text-[#647189]">点击「配置」选择需要展示的数据统计与经营分析模块</p>
+            <button
+              type="button"
+              onClick={() => setConfigOpen(true)}
+              className="mw-btn-primary mt-4 px-5 py-2 text-[12.5px] font-medium"
+            >
+              立即配置指标
+            </button>
+          </div>
+        ) : (
+          <div className="grid grid-cols-12 gap-3 lg:[grid-template-columns:repeat(24,minmax(0,1fr))]">
+            {cardOrder.map((cardId) => (
+              <WorkbenchCardRenderer
+                key={cardId}
+                cardId={cardId}
+                data={overview}
+                actions={{
+                  futureRecvDays,
+                  futurePayDays,
+                  onChangeFutureRecvDays: (d) => {
+                    setFutureRecvDays(d);
+                    void persistActiveView(cardOrder, d, futurePayDays);
+                  },
+                  onChangeFuturePayDays: (d) => {
+                    setFuturePayDays(d);
+                    void persistActiveView(cardOrder, futureRecvDays, d);
+                  },
+                  onRemoveCard: (id) => void handleRemoveCard(id),
+                  onOpenReminderModal: (tab) => setReminderModalTab(tab),
+                  onOpenPerformanceModal: (tab) => setPerfModalTab(tab),
+                  onOpenVacancyModal: () => setVacancyModalOpen(true),
+                  onOpenTodosModal: () => setTodosModalOpen(true),
+                  onOpenAnnouncementsModal: (mode) => setAnnouncementModalMode(mode),
+                }}
+                draggableProps={{
+                  draggable: cardId !== 'home_banner',
+                  onDragStart: () => setDraggedCardId(cardId),
+                  onDragOver: (e) => e.preventDefault(),
+                  onDrop: () => void handleDropCard(cardId),
+                }}
+              />
+            ))}
+          </div>
+        )}
+
+        {/* QFT Workbench Footer */}
+        <footer className="flex flex-wrap items-center justify-between gap-2 border-t border-[#e7edf5] pt-3 text-[11.5px] text-[#8b95a5]">
+          <span>Mengine 租住 · 智慧公寓经营工作台</span>
+          <div className="flex flex-wrap items-center gap-4">
+            <span>支持全房通 24 列工作台指标布局与多角色视图定制</span>
+          </div>
+        </footer>
+
+        {/* Back to Top Floating Button */}
+        {showBackTop && (
+          <button
+            type="button"
+            aria-label="返回顶部"
+            onClick={() => window.scrollTo({ top: 0, behavior: 'smooth' })}
+            className="fixed bottom-12 right-6 z-30 flex h-10 w-10 items-center justify-center rounded-full border border-[#dce4ec] bg-white text-[#526077] shadow-lg transition hover:border-[#245ce5] hover:text-[#245ce5]"
+          >
+            <ArrowUp className="h-4 w-4" />
+          </button>
+        )}
+
+        {/* Lock Screen Overlay when 首页倒计时 enabled */}
+        {isLocked && (
+          <div className="fixed inset-0 z-[70] flex flex-col items-center justify-center bg-[#10182b]/75 backdrop-blur-md">
+            <div className="rounded-[18px] bg-white p-8 text-center shadow-2xl">
+              <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-[#edf3ff] text-[#245ce5]">
+                <Lock className="h-6 w-6" />
+              </div>
+              <h3 className="mt-4 text-[16px] font-semibold text-[#191b2e]">工作台已开启安全锁屏</h3>
+              <p className="mt-1 text-[12px] text-[#647189]">
+                依据「首页设置 → 首页倒计时」规则，长期无操作已自动遮罩经营数据
+              </p>
+              <button
+                type="button"
+                onClick={() => setIsLocked(false)}
+                className="mw-btn-primary mt-5 px-6 py-2 text-[13px] font-medium"
+              >
+                解锁返回工作台
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Modals */}
+        <WorkbenchConfigModal
+          open={configOpen}
+          initialSelectedIds={cardOrder}
+          onClose={() => setConfigOpen(false)}
+          onApply={handleApplyCatalogSelection}
+        />
+
+        <HomepageSettingsModal
+          open={homeSettingsOpen}
+          initialSettings={homeSettings}
+          positions={homeSettingsPayload?.positions || []}
+          onClose={() => setHomeSettingsOpen(false)}
+          onSave={async (next) => {
+            await apiRequest('/api/v1/workbench/home-settings', {
+              method: 'PUT',
+              body: next,
+            });
+            setStatusNotice('已保存「首页设置」配置，数据可见口径即时生效');
+            await refreshWorkbench();
+          }}
+        />
+
+        {overview && (
           <>
-            {visibleCards.length === 0 ? (
-              <div className="mw-card flex flex-col items-center justify-center p-12 text-center">
-                <LayoutGrid className="h-10 w-10 text-[#9db4d8]" />
-                <div className="mt-3 text-[15px] font-semibold text-[#191b2e]">当前视图暂无展示卡片</div>
-                <p className="mt-1 text-[12px] text-[#647189]">通过勾选业务分析卡片，构建专属于您的数据工作台</p>
-                <button
-                  type="button"
-                  onClick={() => setCustomizeOpen(true)}
-                  className="mw-btn-primary mt-4 px-4 py-2 text-[12px] font-medium"
-                >
-                  开始设置 →
-                </button>
-              </div>
-            ) : (
-              <div className="mw-stagger grid grid-cols-1 gap-3.5 lg:grid-cols-12">
-                {/* Occupancy + 3 Business-Type Bars (6 cols) */}
-                {isVisible('occupancy') && (
-                  <div className="mw-hero-panel p-4 lg:col-span-6">
-                    <div className="flex items-center justify-between">
-                      <div className="flex items-center gap-2">
-                        <span className="rounded-lg bg-[#e4eeff] p-1.5 text-[#185bb1]">
-                          <Home className="h-4 w-4" />
-                        </span>
-                        <div>
-                          <div className="text-[13px] font-semibold text-[#191b2e]">在租出租率与业态分布</div>
-                          <div className="text-[11px] text-[#647189]">点击任意状态或业态直达对应房态视图</div>
-                        </div>
-                      </div>
-                      <Link href="/reports?tab=operation" className="text-[12px] font-medium text-[#245ce5] hover:underline">
-                        运营报表 →
-                      </Link>
-                    </div>
-
-                    <div className="mt-4 flex flex-wrap items-end justify-between gap-4">
-                      <div>
-                        <div className="flex items-baseline gap-2">
-                          <span className="text-[30px] font-semibold tracking-tight text-[#191b2e] tabular-nums">
-                            {dash?.roomOverview.occupancyRate ?? 0}%
-                          </span>
-                          <span className="text-[12px] text-[#647189] tabular-nums">
-                            ({dash?.roomOverview.leasedRooms ?? 0} / {dash?.roomOverview.totalRooms ?? 0} 间)
-                          </span>
-                        </div>
-                        <div className="mt-2 h-2 w-48 overflow-hidden rounded-full bg-[#dce6f7]">
-                          <div
-                            className="mw-bar-fill h-full rounded-full bg-[#245ce5]"
-                            style={{ width: `${Math.min(100, dash?.roomOverview.occupancyRate ?? 0)}%` }}
-                          />
-                        </div>
-                      </div>
-
-                      <div className="grid grid-cols-4 gap-2 text-center">
-                        {[
-                          { label: '空置', val: dash?.roomOverview.vacantRooms ?? 0, tone: 'text-[#216c54]' },
-                          { label: '已定', val: dash?.roomOverview.reservedRooms ?? 0, tone: 'text-[#9a5b10]' },
-                          { label: '在租', val: dash?.roomOverview.leasedRooms ?? 0, tone: 'text-[#185bb1]' },
-                          { label: '到期', val: dash?.roomOverview.expiredRooms ?? 0, tone: 'text-[#a43e42]' },
-                        ].map((s) => (
-                          <Link
-                            key={s.label}
-                            href="/property"
-                            className="rounded-[10px] border border-white/90 bg-white/85 px-2.5 py-1.5 transition hover:border-[#245ce5]/40"
-                          >
-                            <div className="text-[10px] text-[#647189]">{s.label}</div>
-                            <div className={`text-[15px] font-semibold tabular-nums ${s.tone}`}>{s.val}</div>
-                          </Link>
-                        ))}
-                      </div>
-                    </div>
-
-                    <div className="mt-4 grid grid-cols-1 gap-2.5 sm:grid-cols-3">
-                      {bizCards.map((item) => {
-                        const stat = dash?.roomOverview.byBusinessType[item.key];
-                        const pct = stat && stat.total > 0 ? Math.round((stat.leased / stat.total) * 100) : 0;
-                        return (
-                          <Link
-                            key={item.key}
-                            href={item.href}
-                            className="mw-well rounded-[11px] p-2.5 transition hover:border-[#3a7af0]/40 hover:bg-white"
-                          >
-                            <div className="flex items-center justify-between text-[12px]">
-                              <span className="font-semibold text-[#191b2e]">{item.label}</span>
-                              <span className="font-mono text-[#245ce5] tabular-nums">{pct}%</span>
-                            </div>
-                            <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-[#dfe7f3]">
-                              <div className="mw-bar-fill h-full rounded-full bg-[#245ce5]" style={{ width: `${pct}%` }} />
-                            </div>
-                            <div className="mt-1.5 text-[10.5px] text-[#647189] tabular-nums">
-                              已租 {stat?.leased ?? 0}/{stat?.total ?? 0} · 空置 {stat?.vacant ?? 0}
-                            </div>
-                          </Link>
-                        );
-                      })}
-                    </div>
-                  </div>
-                )}
-
-                {/* Finance Overview & Overdue Buckets (6 cols) */}
-                {isVisible('finance_overdue') && (
-                  <div className="mw-card p-4 lg:col-span-6">
-                    <div className="flex items-center justify-between">
-                      <div className="flex items-center gap-2">
-                        <span className="rounded-lg bg-[#fef7ec] p-1.5 text-[#9a5b10]">
-                          <Wallet className="h-4 w-4" />
-                        </span>
-                        <div>
-                          <div className="text-[13px] font-semibold text-[#191b2e]">应收付概况与欠款逾期分桶</div>
-                          <div className="text-[11px] text-[#647189]">实时账务未结额与租客逾期账龄结构</div>
-                        </div>
-                      </div>
-                      <Link href="/finance?tab=arrears" className="inline-flex items-center gap-1 text-[12px] font-medium text-[#245ce5] hover:underline">
-                        欠款统计 <ArrowUpRight className="h-3.5 w-3.5" />
-                      </Link>
-                    </div>
-
-                    <div className="mt-3.5 grid grid-cols-3 gap-2.5">
-                      <Link href="/finance?tab=bills" className="mw-well rounded-[11px] p-2.5 hover:bg-white">
-                        <div className="text-[11px] text-[#647189]">应收未结欠款</div>
-                        <div className="mt-1 text-[18px] font-semibold text-[#a43e42] tabular-nums">
-                          ¥{dash?.financeSummary.openReceivableDebt ?? '0.00'}
-                        </div>
-                      </Link>
-                      <Link href="/finance?tab=bills" className="mw-well rounded-[11px] p-2.5 hover:bg-white">
-                        <div className="text-[11px] text-[#647189]">应付待结额</div>
-                        <div className="mt-1 text-[18px] font-semibold text-[#9a5b10] tabular-nums">
-                          ¥{dash?.financeSummary.openPayableDebt ?? '0.00'}
-                        </div>
-                      </Link>
-                      <Link href="/finance?tab=flows" className="mw-well rounded-[11px] p-2.5 hover:bg-white">
-                        <div className="text-[11px] text-[#647189]">已收累计实绩</div>
-                        <div className="mt-1 text-[18px] font-semibold text-[#216c54] tabular-nums">
-                          ¥{dash?.financeSummary.settledReceivable ?? '0.00'}
-                        </div>
-                      </Link>
-                    </div>
-
-                    <div className="mt-3 grid grid-cols-4 gap-2 text-[12px]">
-                      {[
-                        { label: '逾期 1-3 天', val: dash?.financeSummary.overdueBuckets.d1_3 ?? 0 },
-                        { label: '逾期 4-7 天', val: dash?.financeSummary.overdueBuckets.d4_7 ?? 0 },
-                        { label: '逾期 8-15 天', val: dash?.financeSummary.overdueBuckets.d8_15 ?? 0 },
-                        { label: '15 天以上', val: dash?.financeSummary.overdueBuckets.d15plus ?? 0 },
-                      ].map((b) => (
-                        <Link
-                          key={b.label}
-                          href="/finance?tab=arrears"
-                          className="rounded-[10px] border border-[#f3c9cb]/65 bg-[#fff8f7] px-2.5 py-2 transition hover:bg-[#fff3f2]"
-                        >
-                          <div className="text-[10.5px] text-[#647189]">{b.label}</div>
-                          <div className="mt-0.5 text-[16px] font-semibold text-[#a43e42] tabular-nums">{b.val} 笔</div>
-                        </Link>
-                      ))}
-                    </div>
-                  </div>
-                )}
-
-                {/* Vacancy Warning Buckets (4 cols) */}
-                {isVisible('vacancy_alert') && (
-                  <div className="mw-card flex flex-col justify-between p-4 lg:col-span-4">
-                    <div>
-                      <div className="mb-3 flex items-center justify-between">
-                        <h2 className="text-[13.5px] font-semibold text-[#191b2e]">空置天数分段预警</h2>
-                        <span className="text-[11px] text-[#8b8fa3] tabular-nums">空置总 {dash?.roomOverview.vacantRooms ?? 0} 间</span>
-                      </div>
-                      <div className="grid grid-cols-2 gap-2 text-[12px]">
-                        {[
-                          { label: '0 - 7 天（新空置）', val: dash?.roomOverview.vacancyBuckets.d0_7 ?? 0, tone: 'text-[#216c54]' },
-                          { label: '8 - 15 天（关注）', val: dash?.roomOverview.vacancyBuckets.d8_15 ?? 0, tone: 'text-[#185bb1]' },
-                          { label: '16 - 30 天（重点）', val: dash?.roomOverview.vacancyBuckets.d16_30 ?? 0, tone: 'text-[#9a5b10]' },
-                          { label: '30 天以上（滞销）', val: dash?.roomOverview.vacancyBuckets.d30plus ?? 0, tone: 'text-[#a43e42]' },
-                        ].map((b) => (
-                          <div key={b.label} className="mw-well rounded-[10px] p-2">
-                            <div className="text-[11px] text-[#647189]">{b.label}</div>
-                            <div className={`mt-0.5 text-[16px] font-semibold tabular-nums ${b.tone}`}>{b.val} 间</div>
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                    <div className="mt-3 flex items-center justify-between rounded-[8px] bg-[#f4f6fa] px-3 py-2 text-[11px] text-[#526077]">
-                      <span>储备客源跟进中：{dash?.operationsSummary.reserveCustomersFollowing ?? 0} 位</span>
-                      <Link href="/crm?tab=customers" className="font-medium text-[#245ce5] hover:underline">
-                        客源配房 →
-                      </Link>
-                    </div>
-                  </div>
-                )}
-
-                {/* Contract Summary (4 cols) */}
-                {isVisible('contracts') && (
-                  <div className="mw-card-interactive flex flex-col justify-between p-4 lg:col-span-4">
-                    <div>
-                      <div className="flex items-center justify-between">
-                        <h2 className="text-[13.5px] font-semibold text-[#191b2e]">租客合同概况</h2>
-                        <Link href="/contracts?tab=tenant" className="text-[12px] font-medium text-[#245ce5] hover:underline">
-                          合同中心 →
-                        </Link>
-                      </div>
-                      <div className="mt-3 flex items-baseline gap-2">
-                        <span className="text-[26px] font-semibold text-[#191b2e] tabular-nums">
-                          {dash?.contractSummary.total ?? 0}
-                        </span>
-                        <span className="text-[12px] text-[#647189]">份合同台账</span>
-                      </div>
-                      <div className="mt-3 grid grid-cols-3 gap-2 text-center text-[11px]">
-                        <Link href="/contracts?tab=tenant" className="mw-well rounded-[10px] py-2 hover:bg-white">
-                          <div className="text-[#647189]">履约中</div>
-                          <div className="mt-0.5 text-[15px] font-semibold text-[#216c54] tabular-nums">
-                            {dash?.contractSummary.active ?? 0}
-                          </div>
-                        </Link>
-                        <Link href="/contracts?tab=tenant" className="mw-well rounded-[10px] py-2 hover:bg-white">
-                          <div className="text-[#647189]">待签签署</div>
-                          <div className="mt-0.5 text-[15px] font-semibold text-[#185bb1] tabular-nums">
-                            {dash?.contractSummary.toBeSigned ?? 0}
-                          </div>
-                        </Link>
-                        <Link href="/contracts?tab=tenant" className="mw-well rounded-[10px] py-2 hover:bg-white">
-                          <div className="text-[#647189]">30天到期</div>
-                          <div className="mt-0.5 text-[15px] font-semibold text-[#9a5b10] tabular-nums">
-                            {dash?.contractSummary.willExpireIn30Days ?? 0}
-                          </div>
-                        </Link>
-                      </div>
-                    </div>
-                    <div className="mt-3 flex items-center justify-between rounded-[8px] bg-[#f4f6fa] px-3 py-2 text-[11px] text-[#526077]">
-                      <span>合同续签与归档进度追踪</span>
-                      <Link href="/contracts?tab=tenant" className="font-medium text-[#245ce5] hover:underline">
-                        查看待签与临期合同 →
-                      </Link>
-                    </div>
-                  </div>
-                )}
-
-                {/* Smart Hardware Health (4 cols) */}
-                {isVisible('iot_health') && (
-                  <div className="mw-card-interactive flex flex-col justify-between p-4 lg:col-span-4">
-                    <div>
-                      <div className="flex items-center justify-between">
-                        <h2 className="text-[13.5px] font-semibold text-[#191b2e]">智能硬件工况</h2>
-                        <Link href="/iot" className="text-[12px] font-medium text-[#245ce5] hover:underline">
-                          设备台账 →
-                        </Link>
-                      </div>
-                      <div className="mt-3 flex items-baseline gap-2.5">
-                        <span className="text-[26px] font-semibold text-[#191b2e] tabular-nums">
-                          {dash?.iotSummary.onlineTotal ?? 0}/{dash?.iotSummary.total ?? 0}
-                        </span>
-                        <span className="inline-flex items-center gap-1.5 text-[12px] font-medium text-[#216c54]">
-                          <span className="mw-live-dot h-2 w-2 rounded-full bg-[#216c54]" />
-                          在线联网
-                        </span>
-                      </div>
-                      <div className="mt-3 grid grid-cols-3 gap-2 text-center text-[11px]">
-                        <div className="mw-well rounded-[10px] py-2">
-                          <div className="text-[#647189]">离线设备</div>
-                          <div className="mt-0.5 text-[15px] font-semibold text-[#a43e42] tabular-nums">
-                            {dash?.iotSummary.offlineTotal ?? 0}
-                          </div>
-                        </div>
-                        <div className="mw-well rounded-[10px] py-2">
-                          <div className="text-[#647189]">断闸控电</div>
-                          <div className="mt-0.5 text-[15px] font-semibold text-[#9a5b10] tabular-nums">
-                            {dash?.iotSummary.offTotal ?? 0}
-                          </div>
-                        </div>
-                        <div className="mw-well rounded-[10px] py-2">
-                          <div className="text-[#647189]">低电告警</div>
-                          <div className="mt-0.5 text-[15px] font-semibold text-[#185bb1] tabular-nums">
-                            {dash?.iotSummary.lowBatteryTotal ?? 0}
-                          </div>
-                        </div>
-                      </div>
-                    </div>
-                    <div className="mt-3 flex items-center justify-between rounded-[8px] bg-[#f4f6fa] px-3 py-2 text-[11px] text-[#526077]">
-                      <span>门锁电表在线巡检与欠费断闸</span>
-                      <Link href="/iot" className="font-medium text-[#245ce5] hover:underline">
-                        离线与低电设备巡检 →
-                      </Link>
-                    </div>
-                  </div>
-                )}
-
-                {/* Recent Open Receivables (6 cols) */}
-                {isVisible('open_bills') && (
-                  <div className="mw-card p-4 lg:col-span-6">
-                    <div className="mb-3 flex items-center justify-between">
-                      <h2 className="text-[14px] font-semibold text-[#191b2e]">近期未结清应收账单</h2>
-                      <Link href="/finance?tab=bills" className="inline-flex items-center gap-1 text-[12px] font-medium text-[#245ce5] hover:underline">
-                        进入日常账目 <ArrowUpRight className="h-3.5 w-3.5" />
-                      </Link>
-                    </div>
-                    <div className="space-y-2">
-                      {openReceivables.length === 0 && (
-                        <div className="rounded-[10px] bg-[#f8fbff] p-6 text-center text-[12px] text-[#8b8fa3]">
-                          当前授权门店范围内暂无未平账应收单据
-                        </div>
-                      )}
-                      {openReceivables.slice(0, 5).map((b) => {
-                        const badge = BILL_STATUS_BADGES[b.billStatus] || BILL_STATUS_BADGES.PENDING;
-                        return (
-                          <div
-                            key={b.id}
-                            className="flex items-center justify-between rounded-[10px] border border-[#dce4ec] bg-[#f8fbff] px-3.5 py-2 text-[12px]"
-                          >
-                            <div className="min-w-0 pr-3">
-                              <div className="truncate font-medium text-[#191b2e]">
-                                {b.billCode} · {b.counterpartyName}
-                              </div>
-                              <div className="mt-0.5 truncate text-[11px] text-[#647189]">
-                                {b.propertyAddressSnapshot || '综合账目'} · 应收日 {b.tradeDate}
-                              </div>
-                            </div>
-                            <div className="flex shrink-0 items-center gap-2.5">
-                              <span className="font-mono font-semibold text-[#a43e42] tabular-nums">¥{b.debtAmount}</span>
-                              <span className={badge.className}>{badge.label}</span>
-                            </div>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  </div>
-                )}
-
-                {/* Pending Approvals & Work Orders (6 cols) */}
-                {isVisible('pending_approvals') && (
-                  <div className="mw-card flex flex-col justify-between p-4 lg:col-span-6">
-                    <div>
-                      <div className="mb-3 flex items-center justify-between">
-                        <h2 className="text-[14px] font-semibold text-[#191b2e]">待审批流程中心</h2>
-                        <Link href="/approvals?tab=business" className="inline-flex items-center gap-1 text-[12px] font-medium text-[#245ce5] hover:underline">
-                          立即处理 ({dash?.operationsSummary.pendingApprovals ?? approvals?.length ?? 0}) <ArrowUpRight className="h-3.5 w-3.5" />
-                        </Link>
-                      </div>
-                      <div className="space-y-2">
-                        {(!approvals || approvals.length === 0) && (
-                          <div className="rounded-[10px] bg-[#f8fbff] p-6 text-center text-[12px] text-[#8b8fa3]">
-                            暂无待处理业务审批单
-                          </div>
-                        )}
-                        {approvals?.slice(0, 4).map((a) => (
-                          <Link
-                            key={a.id}
-                            href="/approvals?tab=business"
-                            className="flex items-center justify-between rounded-[10px] border border-[#dce4ec] bg-[#f8fbff] px-3.5 py-2 text-[12px] transition hover:border-[#3a7af0]"
-                          >
-                            <div className="flex items-center gap-2">
-                              <ClipboardCheck className="h-4 w-4 text-[#245ce5]" />
-                              <div>
-                                <div className="font-medium text-[#191b2e]">
-                                  {APPROVAL_SCENE_LABELS[a.bizScene] || a.bizScene} · {a.approvalNo}
-                                </div>
-                                <div className="mt-0.5 text-[11px] text-[#647189] tabular-nums">
-                                  提交时间：{formatDashDateTime(a.submittedAt)}
-                                </div>
-                              </div>
-                            </div>
-                            <span className="whitespace-nowrap rounded-full border border-[#f3d9a8] bg-[#fef7ec] px-2.5 py-0.5 text-[11px] font-medium text-[#9a5b10]">
-                              待审核
-                            </span>
-                          </Link>
-                        ))}
-                      </div>
-                    </div>
-
-                    <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-[10px] bg-[#f2f5fb] px-3 py-2 text-[11px] text-[#526077]">
-                      <span className="flex items-center gap-1.5">
-                        <AlertTriangle className="h-3.5 w-3.5 text-[#9a5b10]" />
-                        待入账工单：{dash?.operationsSummary.unpostedWorkOrders ?? 0} 单 · 待审拿房：
-                        {dash?.operationsSummary.reserveHousingsPending ?? 0} 条
-                      </span>
-                      <div className="flex items-center gap-3">
-                        <Link href="/work-orders" className="font-medium text-[#245ce5] hover:underline">
-                          工单处理 →
-                        </Link>
-                        <Link href="/approvals?tab=reserve" className="font-medium text-[#245ce5] hover:underline">
-                          储备审批 →
-                        </Link>
-                      </div>
-                    </div>
-                  </div>
-                )}
-              </div>
-            )}
+            <FinanceReminderDetailModal
+              open={Boolean(reminderModalTab)}
+              initialTab={reminderModalTab || 'dueRecv'}
+              data={overview}
+              onClose={() => setReminderModalTab(null)}
+            />
+            <CompanyPerformanceDetailModal
+              open={Boolean(perfModalTab)}
+              initialTab={perfModalTab || 'out'}
+              data={overview}
+              onClose={() => setPerfModalTab(null)}
+            />
+            <VacancyDetailModal
+              open={vacancyModalOpen}
+              data={overview}
+              onClose={() => setVacancyModalOpen(false)}
+            />
+            <TodoListModal
+              open={todosModalOpen}
+              data={overview}
+              onClose={() => setTodosModalOpen(false)}
+              onMarkRead={async (id, source) => {
+                await apiRequest(`/api/v1/workbench/todos/${id}/read?source=${source}`, { method: 'POST' });
+                await refreshWorkbench();
+              }}
+              onDeleteTodo={async (id, source) => {
+                await apiRequest(`/api/v1/workbench/todos/${id}?source=${source}`, { method: 'DELETE' });
+                await refreshWorkbench();
+              }}
+            />
+            <AnnouncementModal
+              open={Boolean(announcementModalMode)}
+              initialMode={announcementModalMode || 'list'}
+              announcements={overview.announcements}
+              onClose={() => setAnnouncementModalMode(null)}
+              onCreate={async (input) => {
+                await apiRequest('/api/v1/workbench/announcements', {
+                  method: 'POST',
+                  body: input,
+                });
+                setStatusNotice('已发布系统公告');
+                await refreshWorkbench();
+              }}
+              onDelete={async (id) => {
+                await apiRequest(`/api/v1/workbench/announcements/${id}`, { method: 'DELETE' });
+                setStatusNotice('已删除系统公告');
+                await refreshWorkbench();
+              }}
+            />
           </>
         )}
 
-        {/* VIEW 2: PERSONAL TODO VIEW */}
-        {homepageType === 'personal' && (
-          <div className="mw-stagger grid grid-cols-1 gap-4 lg:grid-cols-2">
-            <div className="mw-card p-5">
-              <div className="mb-3 flex items-center justify-between">
-                <div className="flex items-center gap-2">
-                  <ClipboardCheck className="h-4 w-4 text-[#245ce5]" />
-                  <h2 className="text-[14px] font-semibold text-[#191b2e]">
-                    待我审批 ({dash?.operationsSummary.pendingApprovals ?? approvals?.length ?? 0})
-                  </h2>
-                </div>
-                <Link href="/approvals?tab=business" className="text-[12px] font-medium text-[#245ce5] hover:underline">
-                  进入审批中心 →
-                </Link>
-              </div>
-              <div className="space-y-2">
-                {(!approvals || approvals.length === 0) && (
-                  <div className="rounded-[10px] bg-[#f8fbff] p-6 text-center text-[12px] text-[#8b8fa3]">暂无待审批任务</div>
-                )}
-                {approvals?.slice(0, 5).map((a) => (
-                  <Link
-                    key={a.id}
-                    href="/approvals?tab=business"
-                    className="flex items-center justify-between rounded-[10px] border border-[#dce4ec] bg-[#f8fbff] px-3.5 py-2.5 text-[12px] hover:border-[#245ce5]/40"
-                  >
-                    <span className="font-medium text-[#191b2e]">
-                      {APPROVAL_SCENE_LABELS[a.bizScene] || a.bizScene} · {a.approvalNo}
-                    </span>
-                    <span className="text-[11px] text-[#9a5b10]">待处理</span>
-                  </Link>
-                ))}
-              </div>
-            </div>
-
-            <div className="mw-card p-5">
-              <div className="mb-3 flex items-center justify-between">
-                <div className="flex items-center gap-2">
-                  <Wallet className="h-4 w-4 text-[#9a5b10]" />
-                  <h2 className="text-[14px] font-semibold text-[#191b2e]">待催收与待平账应收 ({openReceivables.length})</h2>
-                </div>
-                <Link href="/finance?tab=bills" className="text-[12px] font-medium text-[#245ce5] hover:underline">
-                  去收款平账 →
-                </Link>
-              </div>
-              <div className="space-y-2">
-                {openReceivables.length === 0 && (
-                  <div className="rounded-[10px] bg-[#f8fbff] p-6 text-center text-[12px] text-[#8b8fa3]">暂无待平账应收</div>
-                )}
-                {openReceivables.slice(0, 5).map((b) => (
-                  <Link
-                    key={b.id}
-                    href="/finance?tab=bills"
-                    className="flex items-center justify-between rounded-[10px] border border-[#dce4ec] bg-[#f8fbff] px-3.5 py-2.5 text-[12px] hover:border-[#245ce5]/40"
-                  >
-                    <span className="truncate font-medium text-[#191b2e]">
-                      {b.billCode} · {b.counterpartyName}
-                    </span>
-                    <span className="font-mono font-semibold text-[#a43e42] tabular-nums">¥{b.debtAmount}</span>
-                  </Link>
-                ))}
-              </div>
-            </div>
-
-            <div className="mw-card p-5">
-              <div className="mb-3 flex items-center justify-between">
-                <div className="flex items-center gap-2">
-                  <Wrench className="h-4 w-4 text-[#245ce5]" />
-                  <h2 className="text-[14px] font-semibold text-[#191b2e]">待处理维修保洁工单</h2>
-                </div>
-                <Link href="/work-orders" className="text-[12px] font-medium text-[#245ce5] hover:underline">
-                  维修保洁台 →
-                </Link>
-              </div>
-              <div className="grid grid-cols-2 gap-3 text-[12px]">
-                <Link href="/work-orders" className="mw-well rounded-[12px] p-3.5 hover:bg-white">
-                  <div className="text-[#647189]">进行中工单</div>
-                  <div className="mt-1 text-[22px] font-semibold text-[#191b2e] tabular-nums">
-                    {dash?.operationsSummary.openWorkOrders ?? 0} 单
-                  </div>
-                </Link>
-                <Link href="/work-orders" className="mw-well rounded-[12px] p-3.5 hover:bg-white">
-                  <div className="text-[#647189]">待入账核销工单</div>
-                  <div className="mt-1 text-[22px] font-semibold text-[#9a5b10] tabular-nums">
-                    {dash?.operationsSummary.unpostedWorkOrders ?? 0} 单
-                  </div>
-                </Link>
-              </div>
-            </div>
-
-            <div className="mw-card p-5">
-              <div className="mb-3 flex items-center justify-between">
-                <div className="flex items-center gap-2">
-                  <UserCheck className="h-4 w-4 text-[#216c54]" />
-                  <h2 className="text-[14px] font-semibold text-[#191b2e]">储备拿房与客源跟进</h2>
-                </div>
-                <Link href="/crm?tab=customers" className="text-[12px] font-medium text-[#245ce5] hover:underline">
-                  进入客源池 →
-                </Link>
-              </div>
-              <div className="grid grid-cols-2 gap-3 text-[12px]">
-                <Link href="/crm?tab=housings" className="mw-well rounded-[12px] p-3.5 hover:bg-white">
-                  <div className="text-[#647189]">待审批储备拿房</div>
-                  <div className="mt-1 text-[22px] font-semibold text-[#185bb1] tabular-nums">
-                    {dash?.operationsSummary.reserveHousingsPending ?? 0} 套
-                  </div>
-                </Link>
-                <Link href="/crm?tab=customers" className="mw-well rounded-[12px] p-3.5 hover:bg-white">
-                  <div className="text-[#647189]">跟进中客源线索</div>
-                  <div className="mt-1 text-[22px] font-semibold text-[#216c54] tabular-nums">
-                    {dash?.operationsSummary.reserveCustomersFollowing ?? 0} 位
-                  </div>
-                </Link>
-              </div>
-            </div>
-          </div>
-        )}
+        <CreateCustomViewModal
+          open={createViewOpen}
+          onClose={() => setCreateViewOpen(false)}
+          onCreate={async ({ viewName, roleType: nextRole, scope }) => {
+            const preset = getPresetOrderForRole(nextRole);
+            const res = await apiRequest<WorkbenchSavedView>('/api/v1/workbench/views', {
+              method: 'POST',
+              body: {
+                viewName,
+                roleType: nextRole,
+                scope,
+                selectedCardIds: preset.filter((id) => WORKBENCH_CARD_MAP[id] && !WORKBENCH_CARD_MAP[id].hiddenFromCatalog),
+                cardOrder: preset,
+                futureRecvDays: 4,
+                futurePayDays: 4,
+              },
+            });
+            await queryClient.invalidateQueries({ queryKey: ['workbench-views'] });
+            setActiveViewKey(res.data.id);
+            setRoleType(nextRole);
+            setCardOrder(preset);
+            setStatusNotice(`已创建并切换至自定义视图「${viewName}」`);
+          }}
+        />
       </div>
-
-      {/* QFT Customize Cards Right Drawer */}
-      {customizeOpen && (
-        <div className="fixed inset-0 z-40 flex justify-end bg-[#191b2e]/25 backdrop-blur-xs">
-          <div className="flex h-full w-full max-w-md flex-col border-l border-[#dce4ec] bg-white shadow-2xl">
-            <div className="flex items-center justify-between border-b border-[#dce4ec] px-5 py-4">
-              <div>
-                <h3 className="text-[15px] font-semibold text-[#191b2e]">自定义工作台卡片</h3>
-                <p className="text-[12px] text-[#647189]">勾选需要在当前工作台呈现的业务分析模块</p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setCustomizeOpen(false)}
-                className="rounded-lg p-1.5 text-[#8b8fa3] hover:bg-[#f3f6fa]"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-            <div className="flex-1 space-y-2.5 overflow-y-auto p-5">
-              {BOSS_CARD_CATALOG.map((item) => {
-                const checked = isVisible(item.code);
-                return (
-                  <button
-                    key={item.code}
-                    type="button"
-                    onClick={() => toggleCard(item.code)}
-                    className={`flex w-full items-center justify-between rounded-[12px] border p-3.5 text-left transition ${
-                      checked
-                        ? 'border-[#245ce5]/40 bg-[#f6f9ff]'
-                        : 'border-[#dce4ec] bg-white hover:bg-[#f8fbff]'
-                    }`}
-                  >
-                    <div>
-                      <div className="text-[11px] font-medium text-[#8b8fa3]">{item.group}</div>
-                      <div className="mt-0.5 text-[13px] font-semibold text-[#191b2e]">{item.title}</div>
-                    </div>
-                    <span
-                      className={`flex h-5 w-5 items-center justify-center rounded-md border ${
-                        checked ? 'border-[#245ce5] bg-[#245ce5] text-white' : 'border-[#cbd5e1] bg-white'
-                      }`}
-                    >
-                      {checked && <Check className="h-3.5 w-3.5" />}
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
-            <div className="flex items-center justify-between border-t border-[#dce4ec] px-5 py-3.5">
-              <button
-                type="button"
-                onClick={() => updateVisibleCards(DEFAULT_VISIBLE_CARDS)}
-                className="mw-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 text-[12px]"
-              >
-                <RotateCcw className="h-3.5 w-3.5" />
-                恢复默认布局
-              </button>
-              <button
-                type="button"
-                onClick={() => setCustomizeOpen(false)}
-                className="mw-btn-primary px-4 py-1.5 text-[12px] font-medium"
-              >
-                完成
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
     </AppShell>
+  );
+}
+
+export default function DashboardPage() {
+  return (
+    <Suspense
+      fallback={
+        <AppShell>
+          <div className="p-8 text-center text-[13px] text-[#647189]">正在加载工作台...</div>
+        </AppShell>
+      }
+    >
+      <DashboardWorkbenchContent />
+    </Suspense>
   );
 }

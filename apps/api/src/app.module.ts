@@ -18,6 +18,7 @@ import { IotController } from './modules/iot/iot.controller';
 import { IotService } from './modules/iot/iot.service';
 import { OperationsController } from './modules/operations/operations.controller';
 import { OperationsService } from './modules/operations/operations.service';
+import { WorkbenchService } from './modules/operations/workbench.service';
 import { PropertyController } from './modules/property/property.controller';
 import { PropertyService } from './modules/property/property.service';
 import { RoomMediaService } from './modules/property/room-media.service';
@@ -45,6 +46,7 @@ import { RoomMediaService } from './modules/property/room-media.service';
     CrmService,
     IotService,
     OperationsService,
+    WorkbenchService,
     { provide: APP_GUARD, useClass: JwtAuthGuard },
     { provide: APP_GUARD, useClass: RbacGuard },
     { provide: APP_INTERCEPTOR, useClass: ResponseEnvelopeInterceptor },

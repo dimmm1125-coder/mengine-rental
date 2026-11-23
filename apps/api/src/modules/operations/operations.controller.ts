@@ -7,6 +7,7 @@ import {
   CreateCheckoutSubleaseRequestSchema,
   CreateLandlordFeedbackRequestSchema,
   CreatePayrollBatchRequestSchema,
+  CreateSystemAnnouncementSchema,
   CreateViewingRequestSchema,
   CreateWeChatComplainRequestSchema,
   CreateWechatListingRequestSchema,
@@ -14,6 +15,8 @@ import {
   PostWorkOrderToFinanceRequestSchema,
   ProcessCheckoutSubleaseRequestSchema,
   ReplyLandlordFeedbackRequestSchema,
+  SaveHomepageSettingsSchema,
+  SaveWorkbenchViewSchema,
   TransitionWorkOrderRequestSchema,
   UpdateAttendanceRecordRequestSchema,
   UpdateViewingResultRequestSchema,
@@ -25,10 +28,14 @@ import { paginated } from '../../common/http-envelope';
 import { CurrentTenant, RequirePermission, type TenantContext } from '../../common/tenant.context';
 import { ZodValidationPipe } from '../../common/zod-validation.pipe';
 import { OperationsService } from './operations.service';
+import { WorkbenchService } from './workbench.service';
 
 @Controller('api/v1')
 export class OperationsController {
-  constructor(private readonly operationsService: OperationsService) {}
+  constructor(
+    private readonly operationsService: OperationsService,
+    private readonly workbenchService: WorkbenchService,
+  ) {}
 
   // ============================================================================
   // Omni-channel Work Orders (Repair / Cleaning / Patrol)
@@ -423,5 +430,98 @@ export class OperationsController {
     @Query('keyword') keyword?: string,
   ) {
     return this.operationsService.getOperationAnalytics(tenant, { storeId, businessType, keyword });
+  }
+
+  // ============================================================================
+  // QFT 1:1 Workbench Overview, Role/Custom Views, Home Settings, Announcements & Todos
+  // ============================================================================
+  @Get('workbench/overview')
+  getWorkbenchOverview(
+    @CurrentTenant() tenant: TenantContext,
+    @Query('role') role?: string,
+    @Query('futureRecvDays') futureRecvDaysStr?: string,
+    @Query('futurePayDays') futurePayDaysStr?: string,
+  ) {
+    return this.workbenchService.getOverview(tenant, {
+      role,
+      futureRecvDays: futureRecvDaysStr ? Number(futureRecvDaysStr) : undefined,
+      futurePayDays: futurePayDaysStr ? Number(futurePayDaysStr) : undefined,
+    });
+  }
+
+  @Get('workbench/views')
+  listWorkbenchViews(@CurrentTenant() tenant: TenantContext) {
+    return this.workbenchService.listViews(tenant);
+  }
+
+  @Post('workbench/views')
+  createWorkbenchView(
+    @CurrentTenant() tenant: TenantContext,
+    @Body(new ZodValidationPipe(SaveWorkbenchViewSchema))
+    body: ReturnType<typeof SaveWorkbenchViewSchema.parse>,
+  ) {
+    return this.workbenchService.createCustomView(tenant, body);
+  }
+
+  @Put('workbench/views/:viewKey')
+  saveWorkbenchView(
+    @CurrentTenant() tenant: TenantContext,
+    @Param('viewKey') viewKey: string,
+    @Body(new ZodValidationPipe(SaveWorkbenchViewSchema))
+    body: ReturnType<typeof SaveWorkbenchViewSchema.parse>,
+  ) {
+    return this.workbenchService.saveView(tenant, viewKey, body);
+  }
+
+  @Delete('workbench/views/:id')
+  deleteWorkbenchView(@CurrentTenant() tenant: TenantContext, @Param('id', ParseUUIDPipe) id: string) {
+    return this.workbenchService.deleteCustomView(tenant, id);
+  }
+
+  @Get('workbench/home-settings')
+  getWorkbenchHomeSettings(@CurrentTenant() tenant: TenantContext) {
+    return this.workbenchService.getHomeSettings(tenant);
+  }
+
+  @Put('workbench/home-settings')
+  saveWorkbenchHomeSettings(
+    @CurrentTenant() tenant: TenantContext,
+    @Body(new ZodValidationPipe(SaveHomepageSettingsSchema))
+    body: ReturnType<typeof SaveHomepageSettingsSchema.parse>,
+  ) {
+    return this.workbenchService.saveHomeSettings(tenant, body);
+  }
+
+  @Post('workbench/announcements')
+  createWorkbenchAnnouncement(
+    @CurrentTenant() tenant: TenantContext,
+    @Body(new ZodValidationPipe(CreateSystemAnnouncementSchema))
+    body: ReturnType<typeof CreateSystemAnnouncementSchema.parse>,
+  ) {
+    return this.workbenchService.createAnnouncement(tenant, body);
+  }
+
+  @Delete('workbench/announcements/:id')
+  deleteWorkbenchAnnouncement(@CurrentTenant() tenant: TenantContext, @Param('id', ParseUUIDPipe) id: string) {
+    return this.workbenchService.deleteAnnouncement(tenant, id);
+  }
+
+  @Post('workbench/todos/:id/read')
+  @HttpCode(HttpStatus.OK)
+  markWorkbenchTodoRead(
+    @CurrentTenant() tenant: TenantContext,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Query('source') source?: string,
+  ) {
+    return this.workbenchService.markTodoRead(tenant, id, source);
+  }
+
+  @Delete('workbench/todos/:id')
+  deleteWorkbenchTodo(
+    @CurrentTenant() tenant: TenantContext,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Query('source') source?: string,
+  ) {
+    return this.workbenchService.deleteTodo(tenant, id, source);
   }
 }

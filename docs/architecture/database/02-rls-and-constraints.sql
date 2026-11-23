@@ -111,7 +111,7 @@ DECLARE
     'utility_rule_configs', 'repair_work_orders', 'wechat_complains',
     'checkout_sublease_requests', 'hr_payroll_batches',
     'hr_attendance_records', 'wechat_landlord_feedbacks', 'wechat_house_listings',
-    'room_media_assets', 'room_memo_reminders'
+    'room_media_assets', 'room_memo_reminders', 'system_announcements'
   ];
 BEGIN
   FOREACH t IN ARRAY mutable_tables LOOP
@@ -196,7 +196,8 @@ DECLARE
     'iot_meter_records',
     'room_media_assets',
     'room_follow_up_records',
-    'room_memo_reminders'
+    'room_memo_reminders',
+    'system_announcements'
   ];
 BEGIN
   FOREACH t IN ARRAY tenant_tables LOOP
