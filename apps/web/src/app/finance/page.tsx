@@ -4,7 +4,21 @@ import React, { Suspense, useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Banknote, CheckCircle2, Download, Edit3, FilePlus2, Layers, Plus, RotateCcw, Search, Send, Trash2, X } from 'lucide-react';
+import {
+  Banknote,
+  CheckCircle2,
+  ChevronDown,
+  Download,
+  Edit3,
+  FilePlus2,
+  Layers,
+  Plus,
+  RotateCcw,
+  Search,
+  Send,
+  Trash2,
+  X,
+} from 'lucide-react';
 import { AUTH_CODES } from '@mengine/contracts';
 import { AppShell } from '@/components/app-shell';
 import { useAuth } from '@/components/auth-provider';
@@ -142,6 +156,21 @@ function FinanceContent() {
   });
   const [deleteBillTarget, setDeleteBillTarget] = useState<BillRow | null>(null);
   const [deleteBillReason, setDeleteBillReason] = useState('录入重复/费用科目有误');
+  const [billActionMenu, setBillActionMenu] = useState<{ bill: BillRow; x: number; y: number } | null>(null);
+
+  useEffect(() => {
+    if (!billActionMenu) return;
+    const close = () => setBillActionMenu(null);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') close();
+    };
+    window.addEventListener('click', close);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('click', close);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [billActionMenu]);
 
   const [walletOpen, setWalletOpen] = useState(false);
   const [walletForm, setWalletForm] = useState({
@@ -174,7 +203,7 @@ function FinanceContent() {
     channelFee: '3.00',
     payeeName: '示例房东收款人',
     bankAccountNo: '6222021001112228888',
-    bankName: '中国工商银行示范支行',
+    bankName: '中国工商银行',
   });
 
   const [invoiceOpen, setInvoiceOpen] = useState(false);
@@ -718,13 +747,21 @@ function FinanceContent() {
     Number(payoutForm.channelFee || 0)
   ).toFixed(2);
 
+  const settleableBills = useMemo(
+    () => bills.filter((b) => Number(b.debtAmount) > 0 && b.billStatus !== 'CANCELLED'),
+    [bills],
+  );
+  const allSettleableSelected =
+    settleableBills.length > 0 && settleableBills.every((b) => selectedBillIds.includes(b.id));
+
   return (
     <AppShell>
       <div className="space-y-3">
         <h1 className="sr-only">财务中心</h1>
 
-        {/* QFT VToolbar: Left Sub-Tabs | Right Summary/Item Switch + Batch + Create CTA */}
-        <div className="mw-qft-toolbar mw-page-header">
+        <div className="mw-saas-sheet">
+          {/* QFT VToolbar: Left Sub-Tabs | Right Summary/Item Switch + Batch + Create CTA */}
+          <div className="mw-saas-sheet-toolbar">
           <div className="flex flex-wrap gap-1 rounded-[10px] border border-[#dce4ec] bg-[#f2f5fb] p-0.5 text-[12px] font-medium">
             {[
               { id: 'bills', label: '日常账目' },
@@ -860,11 +897,11 @@ function FinanceContent() {
 
         {/* QFT 9-State Bill Radio Strip + Search */}
         {tab === 'bills' && (
-          <div className="mw-qft-statusbar">
+          <div className="mw-saas-sheet-filters">
             <div className="flex flex-wrap items-center gap-1.5 text-[11.5px]">
               {[
-                { key: 'UNSETTLED', label: '待平账' },
                 { key: 'ALL', label: '全部' },
+                { key: 'UNSETTLED', label: '待平账' },
                 { key: 'RECEIVABLE', label: '应收' },
                 { key: 'PAYABLE', label: '应付' },
                 { key: 'PENDING_RECV', label: '待收' },
@@ -880,7 +917,7 @@ function FinanceContent() {
                   className={`whitespace-nowrap rounded-full border px-2.5 py-1 transition ${
                     quickFilter === s.key
                       ? 'border-[#245ce5]/45 bg-[#e4eeff] font-semibold text-[#185bb1]'
-                      : 'border-white/90 bg-white/85 text-[#526077] hover:border-[#c7d3e3] hover:bg-white'
+                      : 'border-[#dce4ec] bg-white text-[#526077] hover:border-[#c7d3e3]'
                   }`}
                 >
                   {s.label}
@@ -893,195 +930,215 @@ function FinanceContent() {
                 value={keyword}
                 onChange={(e) => setKeyword(e.target.value)}
                 placeholder="搜账单号 / 房源 / 交易对象"
-                className="h-[30px] w-48 rounded-[8px] border border-[#dce4ec] bg-white/95 pl-8 pr-2.5 text-[12px] focus:border-[#245ce5] focus:outline-none"
+                className="h-[30px] w-52 rounded-[8px] border border-[#dce4ec] bg-white pl-8 pr-2.5 text-[12px] focus:border-[#245ce5] focus:outline-none"
               />
             </div>
           </div>
         )}
 
         {errorMsg && (
-          <div className="rounded-[10px] border border-[#f3c9cb] bg-[#fff6f5] px-4 py-2 text-[12px] text-[#a43e42]">
+          <div className="mx-4 mt-3 rounded-[10px] border border-[#f3c9cb] bg-[#fff6f5] px-4 py-2 text-[12px] text-[#a43e42]">
             {errorMsg}
           </div>
         )}
         {statusNotice && (
-          <div className="rounded-[10px] border border-[#bfe5d2] bg-[#edf8f2] px-4 py-2 text-[12px] text-[#216c54]">
+          <div className="mx-4 mt-3 rounded-[10px] border border-[#bfe5d2] bg-[#edf8f2] px-4 py-2 text-[12px] text-[#216c54]">
             {statusNotice}
           </div>
         )}
 
         {/* TAB 1: BILLS (SUMMARY VS ITEMS) */}
         {tab === 'bills' && billViewMode === 'summary' && (
-          <div className="mw-card overflow-x-auto">
-            <table className="w-full text-left text-[12px]">
-              <thead className="border-b border-[#dce4ec] bg-[#f8fbff] text-[12px] font-semibold text-[#596b7d]">
-                <tr>
-                  <th className="w-8 px-2.5 py-2.5">
-                    <span className="sr-only">选择</span>
-                  </th>
-                  <th className="whitespace-nowrap px-2.5 py-2.5">账单 / 房源</th>
-                  <th className="whitespace-nowrap px-2.5 py-2.5">方向 / 对方</th>
-                  <th className="whitespace-nowrap px-2.5 py-2.5">应收付日</th>
-                  <th className="whitespace-nowrap px-2.5 py-2.5">应 / 实 / 欠金额</th>
-                  <th className="whitespace-nowrap px-2.5 py-2.5">状态</th>
-                  <th className="whitespace-nowrap px-2.5 py-2.5">操作</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-[#f3f6fa]">
-                {bills.map((b) => {
-                  const statusBadge = BILL_STATUS_BADGES[b.billStatus] || BILL_STATUS_BADGES.PENDING;
-                  const hasDebt = Number(b.debtAmount) > 0;
-                  const canSettle = hasDebt && b.billStatus !== 'CANCELLED';
-                  return (
-                    <tr key={b.id} className="hover:bg-[#f8fbff]">
-                      <td className="px-2.5 py-2.5">
-                        {canSettle && (
-                          <input
-                            type="checkbox"
-                            checked={selectedBillIds.includes(b.id)}
-                            onChange={(e) => {
-                              setSelectedBillIds((prev) =>
-                                e.target.checked ? [...prev, b.id] : prev.filter((id) => id !== b.id),
-                              );
-                            }}
-                          />
-                        )}
-                      </td>
-                      <td className="px-2.5 py-2.5">
-                        <button
-                          type="button"
-                          onClick={() => setBillDetailId(b.id)}
-                          className="whitespace-nowrap font-mono text-[12px] font-semibold text-[#245ce5] hover:underline"
-                        >
-                          {b.billCode}
-                        </button>
-                        <div className="max-w-[210px] truncate text-[11px] text-[#647189]">
-                          {b.propertyAddressSnapshot || '手工记账'} {b.billTerm ? `(${b.billTerm})` : ''}
-                        </div>
-                      </td>
-                      <td className="whitespace-nowrap px-2.5 py-2.5 text-[12px]">
-                        <span
-                          className={`mr-1.5 whitespace-nowrap rounded-full border px-2 py-0.5 text-[11px] font-medium ${
-                            b.tradeDirection === 'RECEIVABLE'
-                              ? 'border-[#bfe5d2] bg-[#edf8f2] text-[#216c54]'
-                              : 'border-[#f3d9a8] bg-[#fef7ec] text-[#9a5b10]'
-                          }`}
-                        >
-                          {b.tradeDirection === 'RECEIVABLE' ? '应收' : '应付'}
-                        </span>
-                        <span className="font-medium text-[#191b2e]">{b.counterpartyName}</span>
-                      </td>
-                      <td className="whitespace-nowrap px-2.5 py-2.5 text-[12px] text-[#4f5368] tabular-nums">
-                        {b.tradeDate}
-                        {b.isOverdue && b.billStatus !== 'SETTLED' && (
-                          <span className="ml-1 text-[11px] font-medium text-[#a43e42]">(逾期{b.overdueDays}天)</span>
-                        )}
-                      </td>
-                      <td className="whitespace-nowrap px-2.5 py-2.5 font-mono text-[12px] tabular-nums">
-                        <div className="text-[#191b2e]">应 ¥{b.receivableAmount}</div>
-                        <div className="text-[#647189]">
-                          实 ¥{b.realAmount} ·{' '}
-                          <span className={hasDebt ? 'font-semibold text-[#a43e42]' : 'text-[#8b8fa3]'}>
-                            欠 ¥{b.debtAmount}
-                          </span>
-                        </div>
-                      </td>
-                      <td className="whitespace-nowrap px-2.5 py-2.5">
-                        <span className={statusBadge.className}>{statusBadge.label}</span>
-                        <div className="mt-0.5 text-[11px] text-[#8b8fa3]">{READ_SYNC_LABELS[b.syncStatus] || b.syncStatus}</div>
-                      </td>
-                      <td className="px-2.5 py-2.5">
-                        <div className="flex flex-wrap gap-1">
-                          <button
-                            type="button"
-                            onClick={() => setBillDetailId(b.id)}
-                            className="mw-btn-secondary whitespace-nowrap px-2 py-1 text-[11px]"
-                          >
-                            明细
-                          </button>
-                          {canSettle && hasPermission(AUTH_CODES.FINANCE_BILL_SETTLE) && (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setModalError(null);
-                                setSettleTarget(b);
-                                setSettleAmount(b.debtAmount);
-                              }}
-                              className="mw-btn-primary inline-flex items-center gap-1 whitespace-nowrap px-2 py-1 text-[11px] font-medium"
-                            >
-                              <CheckCircle2 className="h-3 w-3" />
-                              核销
-                            </button>
-                          )}
-                          {b.billStatus !== 'SETTLED' && b.billStatus !== 'CANCELLED' && hasPermission(AUTH_CODES.FINANCE_BILL_CREATE) && (
-                            <>
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setModalError(null);
-                                  setEditBillForm({
-                                    receivableAmount: b.receivableAmount,
-                                    tradeDate: b.tradeDate,
-                                    remark: b.remark || '',
-                                    isBadDebt: Boolean(b.isBadDebt),
-                                    isFrozen: Boolean(b.isFrozen),
-                                  });
-                                  setEditBillTarget(b);
-                                }}
-                                className="mw-btn-secondary inline-flex items-center gap-1 whitespace-nowrap px-2 py-1 text-[11px]"
-                              >
-                                <Edit3 className="h-3 w-3" />
-                                改价
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setModalError(null);
-                                  setDeleteBillReason('录入重复/费用科目有误');
-                                  setDeleteBillTarget(b);
-                                }}
-                                className="inline-flex items-center gap-1 whitespace-nowrap rounded-[8px] border border-[#f3c9cb] bg-[#fff6f5] px-2 py-1 text-[11px] text-[#a43e42]"
-                              >
-                                <Trash2 className="h-3 w-3" />
-                                作废
-                              </button>
-                            </>
-                          )}
-                        </div>
+          <>
+            <div className="mw-saas-sheet-body">
+              <table className="w-full text-left text-[12px]">
+                <thead className="border-b border-[#e2e8f0] bg-[#f8fafc] text-[12px] font-semibold text-[#475569]">
+                  <tr>
+                    <th className="w-9 px-3 py-2.5">
+                      <input
+                        type="checkbox"
+                        aria-label="全选待核销账单"
+                        disabled={settleableBills.length === 0}
+                        checked={allSettleableSelected}
+                        onChange={(e) => {
+                          if (e.target.checked) {
+                            setSelectedBillIds(settleableBills.map((b) => b.id));
+                          } else {
+                            setSelectedBillIds([]);
+                          }
+                        }}
+                      />
+                    </th>
+                    <th className="whitespace-nowrap px-3 py-2.5">账单 / 房源</th>
+                    <th className="whitespace-nowrap px-3 py-2.5">方向 / 对方</th>
+                    <th className="whitespace-nowrap px-3 py-2.5">应收付日</th>
+                    <th className="whitespace-nowrap px-3 py-2.5">应 / 实 / 欠金额</th>
+                    <th className="whitespace-nowrap px-3 py-2.5">状态</th>
+                    <th className="whitespace-nowrap px-3 py-2.5 text-right">操作</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#f1f5f9]">
+                  {bills.length === 0 ? (
+                    <tr>
+                      <td colSpan={7} className="px-4 py-14 text-center text-[12.5px] text-[#8b8fa3]">
+                        当前筛选条件下暂无账单记录
                       </td>
                     </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-            {bills.length > 0 && (
-              <div className="mw-qft-footer rounded-t-none border-x-0 border-b-0">
-                <div className="tabular-nums">
-                  当前页 <strong className="font-semibold text-[#191b2e]">{bills.length}</strong> 笔账单
-                </div>
-                <div className="flex flex-wrap items-center gap-4 font-mono tabular-nums">
-                  <span>
-                    应收付合计：
-                    <strong className="font-semibold text-[#191b2e]">
-                      ¥{bills.reduce((acc, b) => acc + Number(b.receivableAmount || 0), 0).toFixed(2)}
-                    </strong>
-                  </span>
-                  <span className="text-[#216c54]">
-                    已实收付：¥{bills.reduce((acc, b) => acc + Number(b.realAmount || 0), 0).toFixed(2)}
-                  </span>
-                  <span className="text-[#a43e42]">
-                    剩余未结：
-                    <strong>¥{bills.reduce((acc, b) => acc + Number(b.debtAmount || 0), 0).toFixed(2)}</strong>
-                  </span>
-                </div>
+                  ) : (
+                    bills.map((b) => {
+                      const statusBadge = BILL_STATUS_BADGES[b.billStatus] || BILL_STATUS_BADGES.PENDING;
+                      const hasDebt = Number(b.debtAmount) > 0;
+                      const canSettle = hasDebt && b.billStatus !== 'CANCELLED';
+                      const canModify =
+                        b.billStatus !== 'SETTLED' &&
+                        b.billStatus !== 'CANCELLED' &&
+                        hasPermission(AUTH_CODES.FINANCE_BILL_CREATE);
+                      const subLabel = `${b.propertyAddressSnapshot || '手工记账'}${b.billTerm ? ` (${b.billTerm})` : ''}`;
+                      return (
+                        <tr key={b.id} className="hover:bg-[#f8fafc]">
+                          <td className="px-3 py-2.5">
+                            {canSettle ? (
+                              <input
+                                type="checkbox"
+                                checked={selectedBillIds.includes(b.id)}
+                                onChange={(e) => {
+                                  setSelectedBillIds((prev) =>
+                                    e.target.checked ? [...prev, b.id] : prev.filter((id) => id !== b.id),
+                                  );
+                                }}
+                              />
+                            ) : (
+                              <input
+                                type="checkbox"
+                                disabled
+                                aria-label="已结清或已作废不可勾选"
+                                className="cursor-not-allowed opacity-35"
+                              />
+                            )}
+                          </td>
+                          <td className="px-3 py-2.5">
+                            <button
+                              type="button"
+                              onClick={() => setBillDetailId(b.id)}
+                              className="whitespace-nowrap font-mono text-[12px] font-semibold text-[#245ce5] hover:underline"
+                            >
+                              {b.billCode}
+                            </button>
+                            <div className="max-w-[340px] truncate text-[11px] text-[#647189]" title={subLabel}>
+                              {subLabel}
+                            </div>
+                          </td>
+                          <td className="whitespace-nowrap px-3 py-2.5 text-[12px]">
+                            <span
+                              className={`mr-1.5 whitespace-nowrap rounded-full border px-2 py-0.5 text-[11px] font-medium ${
+                                b.tradeDirection === 'RECEIVABLE'
+                                  ? 'border-[#bfe5d2] bg-[#edf8f2] text-[#216c54]'
+                                  : 'border-[#f3d9a8] bg-[#fef7ec] text-[#9a5b10]'
+                              }`}
+                            >
+                              {b.tradeDirection === 'RECEIVABLE' ? '应收' : '应付'}
+                            </span>
+                            <span className="font-medium text-[#191b2e]">{b.counterpartyName}</span>
+                          </td>
+                          <td className="whitespace-nowrap px-3 py-2.5 text-[12px] text-[#4f5368] tabular-nums">
+                            {b.tradeDate}
+                            {b.isOverdue && b.billStatus !== 'SETTLED' && (
+                              <span className="ml-1 text-[11px] font-medium text-[#a43e42]">(逾期{b.overdueDays}天)</span>
+                            )}
+                          </td>
+                          <td className="whitespace-nowrap px-3 py-2.5 font-mono text-[12px] tabular-nums">
+                            <div className="text-[#191b2e]">应 ¥{b.receivableAmount}</div>
+                            <div className="text-[#647189]">
+                              实 ¥{b.realAmount} ·{' '}
+                              <span className={hasDebt ? 'font-semibold text-[#a43e42]' : 'text-[#8b8fa3]'}>
+                                欠 ¥{b.debtAmount}
+                              </span>
+                            </div>
+                          </td>
+                          <td className="whitespace-nowrap px-3 py-2.5">
+                            <span className={statusBadge.className}>{statusBadge.label}</span>
+                            {b.syncStatus && b.syncStatus !== 'SYNCED' && (
+                              <div className="mt-0.5 text-[11px] text-[#8b8fa3]">
+                                {READ_SYNC_LABELS[b.syncStatus] || b.syncStatus}
+                              </div>
+                            )}
+                          </td>
+                          <td className="whitespace-nowrap px-3 py-2.5 text-right">
+                            <div className="inline-flex items-center justify-end gap-1.5">
+                              {canSettle && hasPermission(AUTH_CODES.FINANCE_BILL_SETTLE) && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setModalError(null);
+                                    setSettleTarget(b);
+                                    setSettleAmount(b.debtAmount);
+                                  }}
+                                  className="inline-flex items-center gap-1 whitespace-nowrap rounded-[7px] border border-[#bfd6ff] bg-[#eef4ff] px-2.5 py-1 text-[11.5px] font-medium text-[#185bb1] transition hover:bg-[#e0ecff]"
+                                >
+                                  <CheckCircle2 className="h-3 w-3" />
+                                  核销
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => setBillDetailId(b.id)}
+                                className="mw-btn-secondary whitespace-nowrap px-2.5 py-1 text-[11.5px]"
+                              >
+                                明细
+                              </button>
+                              {canModify && (
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    const rect = e.currentTarget.getBoundingClientRect();
+                                    setBillActionMenu({
+                                      bill: b,
+                                      x: Math.min(rect.right - 132, window.innerWidth - 144),
+                                      y: Math.min(rect.bottom + 6, window.innerHeight - 130),
+                                    });
+                                  }}
+                                  className="mw-btn-secondary inline-flex items-center gap-1 whitespace-nowrap px-2 py-1 text-[11.5px]"
+                                >
+                                  更多
+                                  <ChevronDown className="h-3 w-3" />
+                                </button>
+                              )}
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })
+                  )}
+                </tbody>
+              </table>
+            </div>
+            <div className="mw-saas-sheet-footer">
+              <div className="tabular-nums">
+                当前页 <strong className="font-semibold text-[#191b2e]">{bills.length}</strong> 笔账单
               </div>
-            )}
-          </div>
+              <div className="flex flex-wrap items-center gap-4 font-mono tabular-nums">
+                <span>
+                  应收付合计：
+                  <strong className="font-semibold text-[#191b2e]">
+                    ¥{bills.reduce((acc, b) => acc + Number(b.receivableAmount || 0), 0).toFixed(2)}
+                  </strong>
+                </span>
+                <span className="text-[#216c54]">
+                  已实收付：¥{bills.reduce((acc, b) => acc + Number(b.realAmount || 0), 0).toFixed(2)}
+                </span>
+                <span className="text-[#a43e42]">
+                  剩余未结：
+                  <strong>¥{bills.reduce((acc, b) => acc + Number(b.debtAmount || 0), 0).toFixed(2)}</strong>
+                </span>
+              </div>
+            </div>
+          </>
         )}
 
         {/* TAB 1B: BILL ITEMS FLATTENED MODE */}
         {tab === 'bills' && billViewMode === 'items' && (
-          <div className="mw-card overflow-x-auto">
+          <div className="mw-saas-sheet-body">
             <table className="w-full text-left text-[12px]">
               <thead className="border-b border-[#dce4ec] bg-[#f8fbff] font-semibold text-[#596b7d]">
                 <tr>
@@ -1125,6 +1182,9 @@ function FinanceContent() {
             </table>
           </div>
         )}
+
+        {tab !== 'bills' && (
+          <div className="flex-1 space-y-3 bg-[#f9fbfd] p-4">
 
         {/* TAB 3B: ARREARS STATISTICS */}
         {tab === 'arrears' && (
@@ -1523,6 +1583,54 @@ function FinanceContent() {
                 </div>
               )}
             </div>
+          </div>
+        )}
+          </div>
+        )}
+        </div>
+
+        {/* Fixed Bill More Actions Popover */}
+        {billActionMenu && (
+          <div
+            onClick={(e) => e.stopPropagation()}
+            style={{ left: billActionMenu.x, top: billActionMenu.y }}
+            className="mw-popover fixed z-50 w-32 p-1.5 text-[12px]"
+          >
+            <button
+              type="button"
+              onClick={() => {
+                const b = billActionMenu.bill;
+                setBillActionMenu(null);
+                setModalError(null);
+                setEditBillForm({
+                  receivableAmount: b.receivableAmount,
+                  tradeDate: b.tradeDate,
+                  remark: b.remark || '',
+                  isBadDebt: Boolean(b.isBadDebt),
+                  isFrozen: Boolean(b.isFrozen),
+                });
+                setEditBillTarget(b);
+              }}
+              className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[#3b4459] hover:bg-[#f3f6fa]"
+            >
+              <Edit3 className="h-3.5 w-3.5 text-[#526077]" />
+              改价调整
+            </button>
+            <div className="my-1 border-t border-[#e8eef5]" />
+            <button
+              type="button"
+              onClick={() => {
+                const b = billActionMenu.bill;
+                setBillActionMenu(null);
+                setModalError(null);
+                setDeleteBillReason('录入重复/费用科目有误');
+                setDeleteBillTarget(b);
+              }}
+              className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[#a43e42] hover:bg-[#fff6f5]"
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+              作废账单
+            </button>
           </div>
         )}
 

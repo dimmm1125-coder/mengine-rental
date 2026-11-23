@@ -1474,8 +1474,9 @@ function PropertyContent() {
       <div className="space-y-3">
         <h1 className="sr-only">房态看板</h1>
 
-        {/* QFT VToolbar: Left [房间信息 | 房东信息] + Mode Switch | Right Search + ViewSelector + 批量 + 偏好设置 + 登记房东 */}
-        <div className="mw-qft-toolbar mw-page-header">
+        {/* Toolbar: Left [房间信息 | 房东信息] + Mode Switch | Right Search + ViewSelector + 批量 + 偏好设置 + 登记房东 */}
+        <div className="mw-saas-sheet">
+        <div className="mw-saas-sheet-toolbar">
           <div className="flex flex-wrap items-center gap-2">
             {/* QFT Flat Tabs: 房间信息 | 房东信息 */}
             <div className="flex rounded-[10px] border border-[#dce4ec] bg-[#f2f5fb] p-0.5 text-[12px] font-medium">
@@ -1724,8 +1725,8 @@ function PropertyContent() {
           </div>
         </div>
 
-        {/* QFT Compact Single-Row Status Radio Strip + Store Filter + Grid/Table Switch */}
-        <div className="mw-qft-statusbar">
+        {/* Compact Status Radio Strip + Store Filter + Grid/Table Switch */}
+        <div className="mw-saas-sheet-filters">
           <div className="flex flex-wrap items-center gap-1.5 text-[11.5px]">
             {[
               {
@@ -1839,7 +1840,7 @@ function PropertyContent() {
                 className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-1 transition ${
                   item.active
                     ? 'border-[#245ce5]/45 bg-[#e4eeff] font-semibold text-[#185bb1]'
-                    : 'border-white/90 bg-white/85 text-[#526077] hover:border-[#c7d3e3] hover:bg-white'
+                    : 'border-[#dce4ec] bg-white text-[#526077] hover:border-[#c7d3e3]'
                 }`}
               >
                 {item.dot && <span className={`h-1.5 w-1.5 rounded-full ${item.dot}`} />}
@@ -1951,7 +1952,7 @@ function PropertyContent() {
 
         {/* Collapsible QFT More Filters Panel */}
         {subView === 'rooms' && moreFiltersOpen && (
-          <div className="mw-card flex flex-wrap items-center gap-3 p-3 text-[12px]">
+          <div className="flex flex-wrap items-center gap-3 border-b border-[#edf1f7] bg-[#f8fafd] px-4 py-2.5 text-[12px]">
             <div className="flex items-center gap-1.5">
               <span className="text-[#526077]">月租区间:</span>
               <input
@@ -1997,12 +1998,12 @@ function PropertyContent() {
         )}
 
         {actionError && (
-          <div className="mw-toast-enter rounded-[12px] border border-[#f3c9cb] bg-[#fff6f5] px-4 py-2.5 text-[12px] text-[#a43e42]">
+          <div className="mw-toast-enter mx-4 mt-3 rounded-[10px] border border-[#f3c9cb] bg-[#fff6f5] px-4 py-2 text-[12px] text-[#a43e42]">
             {actionError}
           </div>
         )}
         {statusNotice && (
-          <div className="mw-toast-enter flex items-center justify-between rounded-[12px] border border-[#bfe5d2] bg-[#edf8f2] px-4 py-2.5 text-[12px] text-[#216c54]">
+          <div className="mw-toast-enter mx-4 mt-3 flex items-center justify-between rounded-[10px] border border-[#bfe5d2] bg-[#edf8f2] px-4 py-2 text-[12px] text-[#216c54]">
             <span>{statusNotice}</span>
             <button type="button" onClick={() => setStatusNotice(null)} className="text-[#216c54]/70 hover:text-[#216c54]">
               关闭
@@ -2012,9 +2013,9 @@ function PropertyContent() {
 
         {/* LANDLORD / HOUSING GROUP VIEW (房东信息) */}
         {subView === 'landlords' && (
-          <div className="mw-card overflow-x-auto">
+          <div className="mw-saas-sheet-body">
             <table className="w-full text-left text-[12px]">
-              <thead className="border-b border-[#dce4ec] bg-[#f8fbff] text-[12px] font-semibold text-[#596b7d]">
+              <thead className="border-b border-[#e2e8f0] bg-[#f8fafc] text-[12px] font-semibold text-[#475569]">
                 <tr>
                   <th className="whitespace-nowrap px-3 py-2.5">房源 / 门牌地址</th>
                   <th className="whitespace-nowrap px-3 py-2.5">业态</th>
@@ -2104,7 +2105,7 @@ function PropertyContent() {
 
         {/* VIEW 1: ROOM GRID BOARD (房态图) */}
         {subView === 'rooms' && viewMode === 'grid' && (
-          <div className="space-y-4">
+          <div className="flex-1 space-y-4 bg-[#f9fbfd] p-4">
             {isLoading && (
               <div className="mw-card space-y-3 p-5">
                 <div className="mw-skeleton h-5 w-48 rounded-md" />
@@ -2305,9 +2306,9 @@ function PropertyContent() {
 
         {/* VIEW 2: HIGH-DENSITY TABLE VIEW (ZERO WRAP, FITS 1280PX DESKTOP) */}
         {subView === 'rooms' && viewMode === 'table' && (
-          <div className="space-y-2">
+          <div className="flex flex-1 flex-col">
             {selectedRoomIds.length > 0 && (
-              <div className="mw-card flex flex-wrap items-center justify-between gap-2 border-[#bfd6ff] bg-[#f4f8ff] px-3.5 py-2 text-[12px]">
+              <div className="mx-4 mt-3 flex flex-wrap items-center justify-between gap-2 rounded-[10px] border border-[#bfd6ff] bg-[#f4f8ff] px-3.5 py-2 text-[12px]">
                 <span className="font-medium text-[#185bb1]">已勾选 {selectedRoomIds.length} 间房源</span>
                 <div className="flex items-center gap-2">
                   {hasPermission(AUTH_CODES.LEASE_HOUSING_WRITE) && (
@@ -2333,9 +2334,9 @@ function PropertyContent() {
                 </div>
               </div>
             )}
-            <div className="mw-card overflow-x-auto">
+            <div className="mw-saas-sheet-body">
               <table className="w-full text-left text-[12px]">
-                <thead className="border-b border-[#dce4ec] bg-[#f8fbff] text-[12px] font-semibold text-[#596b7d]">
+                <thead className="border-b border-[#e2e8f0] bg-[#f8fafc] text-[12px] font-semibold text-[#475569]">
                   <tr>
                     <th className="w-8 px-2.5 py-2.5">
                       <input
@@ -2494,8 +2495,8 @@ function PropertyContent() {
           </div>
         )}
 
-        {/* QFT Summary Footer Bar (v-table-pro__footer) */}
-        <div className="mw-qft-footer">
+        {/* Summary Footer Bar */}
+        <div className="mw-saas-sheet-footer">
           <div className="flex flex-wrap items-center gap-3 tabular-nums">
             <span>
               当前展示：<strong className="font-semibold text-[#191b2e]">{groupedHousings.length}</strong> 套 /{' '}
@@ -2511,6 +2512,7 @@ function PropertyContent() {
               月租盘口合计：<strong className="font-mono font-semibold text-[#191b2e]">¥{stats?.expectedMonthlyRentTotal ?? '0.00'}</strong>
             </span>
           </div>
+        </div>
         </div>
 
         {/* Inline Floating State-Driven Action Menu Popover (Card & Table 操作 ▾) */}

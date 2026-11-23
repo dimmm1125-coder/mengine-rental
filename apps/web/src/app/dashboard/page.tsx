@@ -163,6 +163,13 @@ export default function DashboardPage() {
     (b) => b.tradeDirection === 'RECEIVABLE' && Number(b.debtAmount) > 0 && b.billStatus !== 'CANCELLED',
   );
 
+  const formatDashDateTime = (iso: string) => {
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return iso.slice(0, 16);
+    const pad = (n: number) => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  };
+
   const bizCards = [
     { key: 'JOINT' as const, label: '合租公寓', href: '/property?mode=JOINT' },
     { key: 'WHOLE' as const, label: '整租房源', href: '/property?mode=WHOLE' },
@@ -171,7 +178,7 @@ export default function DashboardPage() {
 
   return (
     <AppShell>
-      <div className="space-y-4">
+      <div className="space-y-3.5">
         {/* QFT Configurable Workbench Toolbar */}
         <div className="mw-qft-toolbar mw-page-header">
           <div className="flex flex-wrap items-center gap-3">
@@ -219,16 +226,16 @@ export default function DashboardPage() {
             )}
             <Link
               href="/property?mode=JOINT"
-              className="mw-btn-primary inline-flex h-[34px] items-center gap-1.5 px-3 text-[12px] font-medium"
+              className="mw-btn-secondary inline-flex h-[34px] items-center gap-1.5 px-3 text-[12px] font-medium"
             >
-              <Home className="h-3.5 w-3.5" />
+              <Home className="h-3.5 w-3.5 text-[#245ce5]" />
               房态看板
             </Link>
             <Link
               href="/property"
-              className="mw-btn-secondary inline-flex h-[34px] items-center gap-1.5 px-3 text-[12px] font-medium"
+              className="mw-btn-primary inline-flex h-[34px] items-center gap-1.5 px-3 text-[12px] font-medium"
             >
-              <LayoutGrid className="h-3.5 w-3.5 text-[#245ce5]" />
+              <LayoutGrid className="h-3.5 w-3.5" />
               登记房源
             </Link>
             <Link
@@ -258,10 +265,10 @@ export default function DashboardPage() {
                 </button>
               </div>
             ) : (
-              <div className="mw-stagger grid grid-cols-1 gap-4 lg:grid-cols-12">
+              <div className="mw-stagger grid grid-cols-1 gap-3.5 lg:grid-cols-12">
                 {/* Occupancy + 3 Business-Type Bars (6 cols) */}
                 {isVisible('occupancy') && (
-                  <div className="mw-hero-panel p-5 lg:col-span-6">
+                  <div className="mw-hero-panel p-4 lg:col-span-6">
                     <div className="flex items-center justify-between">
                       <div className="flex items-center gap-2">
                         <span className="rounded-lg bg-[#e4eeff] p-1.5 text-[#185bb1]">
@@ -343,7 +350,7 @@ export default function DashboardPage() {
 
                 {/* Finance Overview & Overdue Buckets (6 cols) */}
                 {isVisible('finance_overdue') && (
-                  <div className="mw-card p-5 lg:col-span-6">
+                  <div className="mw-card p-4 lg:col-span-6">
                     <div className="flex items-center justify-between">
                       <div className="flex items-center gap-2">
                         <span className="rounded-lg bg-[#fef7ec] p-1.5 text-[#9a5b10]">
@@ -402,25 +409,27 @@ export default function DashboardPage() {
 
                 {/* Vacancy Warning Buckets (4 cols) */}
                 {isVisible('vacancy_alert') && (
-                  <div className="mw-card p-5 lg:col-span-4">
-                    <div className="mb-3 flex items-center justify-between">
-                      <h2 className="text-[13.5px] font-semibold text-[#191b2e]">空置天数分段预警</h2>
-                      <span className="text-[11px] text-[#8b8fa3] tabular-nums">空置总 {dash?.roomOverview.vacantRooms ?? 0} 间</span>
+                  <div className="mw-card flex flex-col justify-between p-4 lg:col-span-4">
+                    <div>
+                      <div className="mb-3 flex items-center justify-between">
+                        <h2 className="text-[13.5px] font-semibold text-[#191b2e]">空置天数分段预警</h2>
+                        <span className="text-[11px] text-[#8b8fa3] tabular-nums">空置总 {dash?.roomOverview.vacantRooms ?? 0} 间</span>
+                      </div>
+                      <div className="grid grid-cols-2 gap-2 text-[12px]">
+                        {[
+                          { label: '0 - 7 天（新空置）', val: dash?.roomOverview.vacancyBuckets.d0_7 ?? 0, tone: 'text-[#216c54]' },
+                          { label: '8 - 15 天（关注）', val: dash?.roomOverview.vacancyBuckets.d8_15 ?? 0, tone: 'text-[#185bb1]' },
+                          { label: '16 - 30 天（重点）', val: dash?.roomOverview.vacancyBuckets.d16_30 ?? 0, tone: 'text-[#9a5b10]' },
+                          { label: '30 天以上（滞销）', val: dash?.roomOverview.vacancyBuckets.d30plus ?? 0, tone: 'text-[#a43e42]' },
+                        ].map((b) => (
+                          <div key={b.label} className="mw-well rounded-[10px] p-2">
+                            <div className="text-[11px] text-[#647189]">{b.label}</div>
+                            <div className={`mt-0.5 text-[16px] font-semibold tabular-nums ${b.tone}`}>{b.val} 间</div>
+                          </div>
+                        ))}
+                      </div>
                     </div>
-                    <div className="grid grid-cols-2 gap-2.5 text-[12px]">
-                      {[
-                        { label: '0 - 7 天（新空置）', val: dash?.roomOverview.vacancyBuckets.d0_7 ?? 0, tone: 'text-[#216c54]' },
-                        { label: '8 - 15 天（关注）', val: dash?.roomOverview.vacancyBuckets.d8_15 ?? 0, tone: 'text-[#185bb1]' },
-                        { label: '16 - 30 天（重点）', val: dash?.roomOverview.vacancyBuckets.d16_30 ?? 0, tone: 'text-[#9a5b10]' },
-                        { label: '30 天以上（滞销）', val: dash?.roomOverview.vacancyBuckets.d30plus ?? 0, tone: 'text-[#a43e42]' },
-                      ].map((b) => (
-                        <div key={b.label} className="mw-well rounded-[11px] p-2.5">
-                          <div className="text-[11px] text-[#647189]">{b.label}</div>
-                          <div className={`mt-1 text-[18px] font-semibold tabular-nums ${b.tone}`}>{b.val} 间</div>
-                        </div>
-                      ))}
-                    </div>
-                    <div className="mt-3 flex items-center justify-between rounded-[10px] bg-[#f2f5fb] px-3 py-2 text-[11px] text-[#526077]">
+                    <div className="mt-3 flex items-center justify-between rounded-[8px] bg-[#f4f6fa] px-3 py-2 text-[11px] text-[#526077]">
                       <span>储备客源跟进中：{dash?.operationsSummary.reserveCustomersFollowing ?? 0} 位</span>
                       <Link href="/crm?tab=customers" className="font-medium text-[#245ce5] hover:underline">
                         客源配房 →
@@ -431,37 +440,45 @@ export default function DashboardPage() {
 
                 {/* Contract Summary (4 cols) */}
                 {isVisible('contracts') && (
-                  <div className="mw-card-interactive p-5 lg:col-span-4">
-                    <div className="flex items-center justify-between">
-                      <h2 className="text-[13.5px] font-semibold text-[#191b2e]">租客合同概况</h2>
-                      <Link href="/contracts?tab=tenant" className="text-[12px] font-medium text-[#245ce5] hover:underline">
-                        合同中心 →
-                      </Link>
+                  <div className="mw-card-interactive flex flex-col justify-between p-4 lg:col-span-4">
+                    <div>
+                      <div className="flex items-center justify-between">
+                        <h2 className="text-[13.5px] font-semibold text-[#191b2e]">租客合同概况</h2>
+                        <Link href="/contracts?tab=tenant" className="text-[12px] font-medium text-[#245ce5] hover:underline">
+                          合同中心 →
+                        </Link>
+                      </div>
+                      <div className="mt-3 flex items-baseline gap-2">
+                        <span className="text-[26px] font-semibold text-[#191b2e] tabular-nums">
+                          {dash?.contractSummary.total ?? 0}
+                        </span>
+                        <span className="text-[12px] text-[#647189]">份合同台账</span>
+                      </div>
+                      <div className="mt-3 grid grid-cols-3 gap-2 text-center text-[11px]">
+                        <Link href="/contracts?tab=tenant" className="mw-well rounded-[10px] py-2 hover:bg-white">
+                          <div className="text-[#647189]">履约中</div>
+                          <div className="mt-0.5 text-[15px] font-semibold text-[#216c54] tabular-nums">
+                            {dash?.contractSummary.active ?? 0}
+                          </div>
+                        </Link>
+                        <Link href="/contracts?tab=tenant" className="mw-well rounded-[10px] py-2 hover:bg-white">
+                          <div className="text-[#647189]">待签签署</div>
+                          <div className="mt-0.5 text-[15px] font-semibold text-[#185bb1] tabular-nums">
+                            {dash?.contractSummary.toBeSigned ?? 0}
+                          </div>
+                        </Link>
+                        <Link href="/contracts?tab=tenant" className="mw-well rounded-[10px] py-2 hover:bg-white">
+                          <div className="text-[#647189]">30天到期</div>
+                          <div className="mt-0.5 text-[15px] font-semibold text-[#9a5b10] tabular-nums">
+                            {dash?.contractSummary.willExpireIn30Days ?? 0}
+                          </div>
+                        </Link>
+                      </div>
                     </div>
-                    <div className="mt-3 flex items-baseline gap-2">
-                      <span className="text-[28px] font-semibold text-[#191b2e] tabular-nums">
-                        {dash?.contractSummary.total ?? 0}
-                      </span>
-                      <span className="text-[12px] text-[#647189]">份合同台账</span>
-                    </div>
-                    <div className="mt-3.5 grid grid-cols-3 gap-2 text-center text-[11px]">
-                      <Link href="/contracts?tab=tenant" className="mw-well rounded-[10px] py-2 hover:bg-white">
-                        <div className="text-[#647189]">履约中</div>
-                        <div className="mt-0.5 text-[15px] font-semibold text-[#216c54] tabular-nums">
-                          {dash?.contractSummary.active ?? 0}
-                        </div>
-                      </Link>
-                      <Link href="/contracts?tab=tenant" className="mw-well rounded-[10px] py-2 hover:bg-white">
-                        <div className="text-[#647189]">待签签署</div>
-                        <div className="mt-0.5 text-[15px] font-semibold text-[#185bb1] tabular-nums">
-                          {dash?.contractSummary.toBeSigned ?? 0}
-                        </div>
-                      </Link>
-                      <Link href="/contracts?tab=tenant" className="mw-well rounded-[10px] py-2 hover:bg-white">
-                        <div className="text-[#647189]">30天到期</div>
-                        <div className="mt-0.5 text-[15px] font-semibold text-[#9a5b10] tabular-nums">
-                          {dash?.contractSummary.willExpireIn30Days ?? 0}
-                        </div>
+                    <div className="mt-3 flex items-center justify-between rounded-[8px] bg-[#f4f6fa] px-3 py-2 text-[11px] text-[#526077]">
+                      <span>合同续签与归档进度追踪</span>
+                      <Link href="/contracts?tab=tenant" className="font-medium text-[#245ce5] hover:underline">
+                        查看待签与临期合同 →
                       </Link>
                     </div>
                   </div>
@@ -469,48 +486,56 @@ export default function DashboardPage() {
 
                 {/* Smart Hardware Health (4 cols) */}
                 {isVisible('iot_health') && (
-                  <div className="mw-card-interactive p-5 lg:col-span-4">
-                    <div className="flex items-center justify-between">
-                      <h2 className="text-[13.5px] font-semibold text-[#191b2e]">智能硬件工况</h2>
-                      <Link href="/iot" className="text-[12px] font-medium text-[#245ce5] hover:underline">
-                        设备台账 →
+                  <div className="mw-card-interactive flex flex-col justify-between p-4 lg:col-span-4">
+                    <div>
+                      <div className="flex items-center justify-between">
+                        <h2 className="text-[13.5px] font-semibold text-[#191b2e]">智能硬件工况</h2>
+                        <Link href="/iot" className="text-[12px] font-medium text-[#245ce5] hover:underline">
+                          设备台账 →
+                        </Link>
+                      </div>
+                      <div className="mt-3 flex items-baseline gap-2.5">
+                        <span className="text-[26px] font-semibold text-[#191b2e] tabular-nums">
+                          {dash?.iotSummary.onlineTotal ?? 0}/{dash?.iotSummary.total ?? 0}
+                        </span>
+                        <span className="inline-flex items-center gap-1.5 text-[12px] font-medium text-[#216c54]">
+                          <span className="mw-live-dot h-2 w-2 rounded-full bg-[#216c54]" />
+                          在线联网
+                        </span>
+                      </div>
+                      <div className="mt-3 grid grid-cols-3 gap-2 text-center text-[11px]">
+                        <div className="mw-well rounded-[10px] py-2">
+                          <div className="text-[#647189]">离线设备</div>
+                          <div className="mt-0.5 text-[15px] font-semibold text-[#a43e42] tabular-nums">
+                            {dash?.iotSummary.offlineTotal ?? 0}
+                          </div>
+                        </div>
+                        <div className="mw-well rounded-[10px] py-2">
+                          <div className="text-[#647189]">断闸控电</div>
+                          <div className="mt-0.5 text-[15px] font-semibold text-[#9a5b10] tabular-nums">
+                            {dash?.iotSummary.offTotal ?? 0}
+                          </div>
+                        </div>
+                        <div className="mw-well rounded-[10px] py-2">
+                          <div className="text-[#647189]">低电告警</div>
+                          <div className="mt-0.5 text-[15px] font-semibold text-[#185bb1] tabular-nums">
+                            {dash?.iotSummary.lowBatteryTotal ?? 0}
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                    <div className="mt-3 flex items-center justify-between rounded-[8px] bg-[#f4f6fa] px-3 py-2 text-[11px] text-[#526077]">
+                      <span>门锁电表在线巡检与欠费断闸</span>
+                      <Link href="/iot" className="font-medium text-[#245ce5] hover:underline">
+                        离线与低电设备巡检 →
                       </Link>
-                    </div>
-                    <div className="mt-3 flex items-baseline gap-2.5">
-                      <span className="text-[28px] font-semibold text-[#191b2e] tabular-nums">
-                        {dash?.iotSummary.onlineTotal ?? 0}/{dash?.iotSummary.total ?? 0}
-                      </span>
-                      <span className="inline-flex items-center gap-1.5 text-[12px] font-medium text-[#216c54]">
-                        <span className="mw-live-dot h-2 w-2 rounded-full bg-[#216c54]" />
-                        在线联网
-                      </span>
-                    </div>
-                    <div className="mt-3.5 grid grid-cols-3 gap-2 text-center text-[11px]">
-                      <div className="mw-well rounded-[10px] py-2">
-                        <div className="text-[#647189]">离线设备</div>
-                        <div className="mt-0.5 text-[15px] font-semibold text-[#a43e42] tabular-nums">
-                          {dash?.iotSummary.offlineTotal ?? 0}
-                        </div>
-                      </div>
-                      <div className="mw-well rounded-[10px] py-2">
-                        <div className="text-[#647189]">断闸控电</div>
-                        <div className="mt-0.5 text-[15px] font-semibold text-[#9a5b10] tabular-nums">
-                          {dash?.iotSummary.offTotal ?? 0}
-                        </div>
-                      </div>
-                      <div className="mw-well rounded-[10px] py-2">
-                        <div className="text-[#647189]">低电告警</div>
-                        <div className="mt-0.5 text-[15px] font-semibold text-[#185bb1] tabular-nums">
-                          {dash?.iotSummary.lowBatteryTotal ?? 0}
-                        </div>
-                      </div>
                     </div>
                   </div>
                 )}
 
                 {/* Recent Open Receivables (6 cols) */}
                 {isVisible('open_bills') && (
-                  <div className="mw-card p-5 lg:col-span-6">
+                  <div className="mw-card p-4 lg:col-span-6">
                     <div className="mb-3 flex items-center justify-between">
                       <h2 className="text-[14px] font-semibold text-[#191b2e]">近期未结清应收账单</h2>
                       <Link href="/finance?tab=bills" className="inline-flex items-center gap-1 text-[12px] font-medium text-[#245ce5] hover:underline">
@@ -551,7 +576,7 @@ export default function DashboardPage() {
 
                 {/* Pending Approvals & Work Orders (6 cols) */}
                 {isVisible('pending_approvals') && (
-                  <div className="mw-card flex flex-col justify-between p-5 lg:col-span-6">
+                  <div className="mw-card flex flex-col justify-between p-4 lg:col-span-6">
                     <div>
                       <div className="mb-3 flex items-center justify-between">
                         <h2 className="text-[14px] font-semibold text-[#191b2e]">待审批流程中心</h2>
@@ -577,8 +602,8 @@ export default function DashboardPage() {
                                 <div className="font-medium text-[#191b2e]">
                                   {APPROVAL_SCENE_LABELS[a.bizScene] || a.bizScene} · {a.approvalNo}
                                 </div>
-                                <div className="mt-0.5 text-[11px] text-[#647189]">
-                                  提交时间：{new Date(a.submittedAt).toLocaleString('zh-CN')}
+                                <div className="mt-0.5 text-[11px] text-[#647189] tabular-nums">
+                                  提交时间：{formatDashDateTime(a.submittedAt)}
                                 </div>
                               </div>
                             </div>

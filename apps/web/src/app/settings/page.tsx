@@ -1497,7 +1497,7 @@ function SettingsContent() {
                 {legalSubjects?.map((ls) => (
                   <div key={ls.id} className="rounded-[10px] border border-[#dce4ec] bg-[#f8fbff] p-3 text-[12px]">
                     <div className="font-semibold text-[#191b2e]">{ls.subjectName}</div>
-                    <div className="mt-0.5 text-[#647189]">法人：{ls.legalPersonName || '企业示范法人'}</div>
+                    <div className="mt-0.5 text-[#647189]">法人：{ls.legalPersonName || '待完善'}</div>
                   </div>
                 ))}
               </div>

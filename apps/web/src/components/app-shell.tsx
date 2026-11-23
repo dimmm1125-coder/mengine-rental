@@ -22,7 +22,6 @@ import {
   Pin,
   QrCode,
   Settings,
-  ShieldCheck,
   Users,
   Wallet,
   X,
@@ -90,6 +89,14 @@ function AppShellInner({ children }: { children: React.ReactNode }) {
   const [openModuleKeys, setOpenModuleKeys] = useState<string[]>(['lease']);
   const [flyout, setFlyout] = useState<{ key: string; top: number } | null>(null);
   const flyoutTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const tabStripRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    const strip = tabStripRef.current;
+    if (!strip || !activeKey) return;
+    const activeEl = strip.querySelector(`[data-tab-key="${CSS.escape(activeKey)}"]`) as HTMLElement | null;
+    activeEl?.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'nearest' });
+  }, [activeKey, tabs.length]);
 
   useEffect(() => {
     if (!loading && !profile) {
@@ -534,12 +541,16 @@ function AppShellInner({ children }: { children: React.ReactNode }) {
 
         {/* Center Multi-Tab Strip (HeaderTabs) */}
         <div className="relative flex min-w-0 flex-1 items-center gap-1 px-2">
-          <div className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto py-1">
+          <div
+            ref={tabStripRef}
+            className="mw-no-scrollbar flex min-w-0 flex-1 items-center gap-1 overflow-x-auto py-1 pr-6"
+          >
             {tabs.map((t) => {
               const isActive = t.key === activeKey;
               return (
                 <div
                   key={t.key}
+                  data-tab-key={t.key}
                   onClick={() => router.push(t.href)}
                   onContextMenu={(e) => {
                     e.preventDefault();
@@ -578,6 +589,8 @@ function AppShellInner({ children }: { children: React.ReactNode }) {
               );
             })}
           </div>
+
+          <div className="pointer-events-none absolute right-10 top-0 bottom-0 w-7 bg-gradient-to-l from-white/95 to-transparent" />
 
           {/* Tab Actions Dropdown */}
           <div className="relative shrink-0">
@@ -691,11 +704,11 @@ function AppShellInner({ children }: { children: React.ReactNode }) {
             leadingIcon={<Building2 className="h-3.5 w-3.5 text-[#245ce5]" />}
             value={profile.companyId}
             onChange={(e) => void switchCompany(e.target.value)}
-            className="w-[196px]"
+            className="w-[184px]"
           >
             {profile.availableCompanies.map((c) => (
               <option key={c.companyId} value={c.companyId}>
-                {c.companyName} ({c.companyCode})
+                {c.companyName}
               </option>
             ))}
           </MwSelect>
@@ -836,39 +849,19 @@ function AppShellInner({ children }: { children: React.ReactNode }) {
           </nav>
 
           {/* Bottom SidebarToggle Bar */}
-          <div className="border-t border-[#dce4ec]/70 px-2 py-2.5">
-            <div
-              className={`flex items-center ${
-                sidebarCollapsed ? 'flex-col gap-2' : 'justify-between gap-2 px-1'
+          <div className="border-t border-[#e2e8f0]/80 p-2">
+            <button
+              type="button"
+              onClick={toggleSidebar}
+              aria-label={sidebarCollapsed ? '展开导航菜单' : '收起导航菜单'}
+              title={sidebarCollapsed ? '展开导航菜单' : '收起导航菜单'}
+              className={`flex items-center rounded-[9px] text-[12px] font-medium text-[#526077] transition hover:bg-[#f2f5fb] hover:text-[#191b2e] ${
+                sidebarCollapsed ? 'mx-auto h-8 w-8 justify-center' : 'w-full justify-between px-2.5 py-2'
               }`}
             >
-              {!sidebarCollapsed ? (
-                <div
-                  title={profile.isSuperManager ? '全企业数据访问权限' : DATA_RANGE_LABELS[profile.dataRange]}
-                  className="flex min-w-0 items-center gap-1.5 rounded-lg bg-[#edf8f2]/90 px-2 py-1 text-[11px] font-medium text-[#216c54]"
-                >
-                  <span className="mw-live-dot h-2 w-2 shrink-0 rounded-full bg-[#216c54]" />
-                  <span className="truncate">数据隔离正常</span>
-                </div>
-              ) : (
-                <div
-                  title="企业数据隔离正常"
-                  className="flex h-8 w-8 items-center justify-center rounded-lg bg-[#edf8f2]/90 text-[#216c54]"
-                >
-                  <ShieldCheck className="h-4 w-4" />
-                </div>
-              )}
-
-              <button
-                type="button"
-                onClick={toggleSidebar}
-                aria-label={sidebarCollapsed ? '展开菜单' : '收起菜单'}
-                title={sidebarCollapsed ? '展开菜单' : '收起菜单'}
-                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-[#dce4ec]/80 bg-white/85 text-[#526077] transition hover:bg-white hover:text-[#185bb1]"
-              >
-                {sidebarCollapsed ? <PanelLeftOpen className="h-4 w-4" /> : <PanelLeftClose className="h-4 w-4" />}
-              </button>
-            </div>
+              {!sidebarCollapsed && <span>收起导航</span>}
+              {sidebarCollapsed ? <PanelLeftOpen className="h-4 w-4" /> : <PanelLeftClose className="h-4 w-4" />}
+            </button>
           </div>
         </aside>
 
