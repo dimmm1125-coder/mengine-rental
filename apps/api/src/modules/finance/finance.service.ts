@@ -120,6 +120,7 @@ export class FinanceService {
       isReversed: boolean;
       reversedFromFlowId: string | null;
       reverseReason: string | null;
+      remark?: string | null;
       transactionAt: Date;
       version: number;
       allocations?: Array<{
@@ -161,6 +162,7 @@ export class FinanceService {
       isReversed: f.isReversed,
       reversedFromFlowId: f.reversedFromFlowId,
       reverseReason: f.reverseReason,
+      remark: f.remark ?? null,
       transactionAt: f.transactionAt.toISOString(),
       linkedBills: Array.from(linkedBillMap.values()),
       version: f.version,
@@ -287,7 +289,14 @@ export class FinanceService {
       sourceType: 'CONTRACT_CYCLE' | 'DEPOSIT_EARNEST' | 'CHECKOUT_SETTLEMENT' | 'WORK_ORDER' | 'UTILITY_METER' | 'MANUAL_ENTRY' | 'OTHER_INCOME_EXPEND';
       counterpartyType: string;
       counterpartyName: string;
+      propertyAddressSnapshot?: string | null;
+      billPeriodStart?: string | null;
+      billPeriodEnd?: string | null;
+      billTerm?: string | null;
       tradeDate: string;
+      settleImmediately?: boolean;
+      paymentMethodCode?: string;
+      transactionAt?: string;
       items: Array<{
         feeSubjectId: string;
         itemTradeDate: string;
@@ -335,6 +344,10 @@ export class FinanceService {
           tradeDirection: input.tradeDirection,
           counterpartyType: input.counterpartyType,
           counterpartyName: input.counterpartyName,
+          propertyAddressSnapshot: input.propertyAddressSnapshot ?? null,
+          billPeriodStart: input.billPeriodStart ? new Date(`${input.billPeriodStart}T00:00:00Z`) : null,
+          billPeriodEnd: input.billPeriodEnd ? new Date(`${input.billPeriodEnd}T00:00:00Z`) : null,
+          billTerm: input.billTerm ?? null,
           tradeDate: new Date(`${input.tradeDate}T00:00:00Z`),
           receivableAmount: receivableStr,
           realAmount: '0.00',
@@ -357,6 +370,8 @@ export class FinanceService {
             level2Code: s.subjectCode,
             tradeDirection: input.tradeDirection,
             itemTradeDate: new Date(`${it.itemTradeDate}T00:00:00Z`),
+            periodStart: input.billPeriodStart ? new Date(`${input.billPeriodStart}T00:00:00Z`) : null,
+            periodEnd: input.billPeriodEnd ? new Date(`${input.billPeriodEnd}T00:00:00Z`) : null,
             amount: it.amount,
             couponMoney: it.couponMoney,
             earnestMoney: it.earnestMoney,
@@ -376,6 +391,17 @@ export class FinanceService {
 
       return bill.id;
     });
+
+    if (input.settleImmediately) {
+      const created = await this.getBillDetail(tenant.companyId, billId);
+      await this.settleBill(tenant, billId, `auto-settle-${billId}`, {
+        paymentMethodCode: input.paymentMethodCode || 'wechat_pay',
+        tradeAmount: created.debtAmount,
+        transactionAt: input.transactionAt || new Date().toISOString(),
+        evidencePictureUrls: [],
+        version: created.version,
+      });
+    }
 
     return this.getBillDetail(tenant.companyId, billId);
   }

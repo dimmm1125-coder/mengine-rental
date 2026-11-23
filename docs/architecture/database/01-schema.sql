@@ -973,6 +973,7 @@ CREATE TABLE "finance_flow_records" (
     "is_reversed" BOOLEAN NOT NULL DEFAULT false,
     "reversed_from_flow_id" UUID,
     "reverse_reason" VARCHAR(255),
+    "remark" VARCHAR(255),
     "idempotency_key" VARCHAR(128),
     "transaction_at" TIMESTAMPTZ(6) NOT NULL,
     "sync_status" "ReadSyncStatus" NOT NULL DEFAULT 'PENDING_SYNC',

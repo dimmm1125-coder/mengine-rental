@@ -1,4 +1,5 @@
-import { Body, Controller, Delete, Get, HttpCode, HttpStatus, Param, ParseUUIDPipe, Patch, Post, Query } from '@nestjs/common';
+import { Body, Controller, Delete, Get, HttpCode, HttpStatus, Param, ParseUUIDPipe, Patch, Post, Query, Res } from '@nestjs/common';
+import type { FastifyReply } from 'fastify';
 import {
   AUTH_CODES,
   ContractSignRequestSchema,
@@ -16,6 +17,7 @@ import {
   SubleaseContractRequestSchema,
   UpdateEnterpriseContractStatusRequestSchema,
 } from '@mengine/contracts';
+import { sendExcelReply } from '../../common/excel.util';
 import { paginated } from '../../common/http-envelope';
 import { CurrentTenant, RequirePermission, type TenantContext } from '../../common/tenant.context';
 import { ZodValidationPipe } from '../../common/zod-validation.pipe';
@@ -32,6 +34,8 @@ export class ContractController {
     @Query('rentType', new ZodValidationPipe(RentTypeSchema)) rentType: ReturnType<typeof RentTypeSchema.parse>,
     @Query('businessType') businessType?: string,
     @Query('contractStatus') contractStatus?: string,
+    @Query('contractType') contractType?: string,
+    @Query('contractNature') contractNature?: string,
     @Query('keyword') keyword?: string,
     @Query('page') pageStr?: string,
     @Query('pageSize') pageSizeStr?: string,
@@ -40,11 +44,34 @@ export class ContractController {
     const pageSize = Math.min(100, Math.max(1, Number(pageSizeStr || 20)));
     const { items, total } = await this.contractService.listContracts(
       tenant,
-      { rentType, businessType, contractStatus, keyword },
+      { rentType, businessType, contractStatus, contractType, contractNature, keyword },
       page,
       pageSize,
     );
     return paginated(items, page, pageSize, total);
+  }
+
+  @Get('contracts/export')
+  @RequirePermission(AUTH_CODES.CONTRACT_TREATY_VIEW)
+  async exportContractsExcel(
+    @CurrentTenant() tenant: TenantContext,
+    @Res() reply: FastifyReply,
+    @Query('rentType', new ZodValidationPipe(RentTypeSchema)) rentType: ReturnType<typeof RentTypeSchema.parse>,
+    @Query('businessType') businessType?: string,
+    @Query('contractStatus') contractStatus?: string,
+    @Query('contractType') contractType?: string,
+    @Query('contractNature') contractNature?: string,
+    @Query('keyword') keyword?: string,
+  ) {
+    const file = await this.contractService.exportContractsExcel(tenant, {
+      rentType,
+      businessType,
+      contractStatus,
+      contractType,
+      contractNature,
+      keyword,
+    });
+    sendExcelReply(reply, file.filename, file.buffer);
   }
 
   @Post('contracts/preview-bills')

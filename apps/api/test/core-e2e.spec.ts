@@ -5,8 +5,15 @@ import dotenv from 'dotenv';
 import { NestFactory } from '@nestjs/core';
 import { FastifyAdapter, type NestFastifyApplication } from '@nestjs/platform-fastify';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import * as XLSX from 'xlsx';
 import { DEMO_IDS } from '@mengine/database/scripts/seed-demo';
 import { AppModule } from '../src/app.module';
+import {
+  QFT_BILLS_ITEMS_HEADERS,
+  QFT_BILLS_SUMMARY_HEADERS,
+  QFT_FLOWS_ITEMS_HEADERS,
+  QFT_FLOWS_SUMMARY_HEADERS,
+} from '../src/modules/finance/finance-excel.service';
 
 dotenv.config({ path: path.resolve(__dirname, '../../../.env') });
 
@@ -28,6 +35,15 @@ describe('mengine-rental Core 5-Domain NestJS Fastify E2E (Live PostgreSQL 16 FO
     const text = res.body;
     const json = text ? JSON.parse(text) : null;
     return { status: res.statusCode, json };
+  }
+
+  async function reqBinary(url: string, token: string) {
+    const res = await app.inject({
+      method: 'GET',
+      url,
+      headers: { authorization: `Bearer ${token}` },
+    });
+    return { status: res.statusCode, headers: res.headers, buffer: res.rawPayload };
   }
 
   beforeAll(async () => {
@@ -1665,5 +1681,260 @@ describe('mengine-rental Core 5-Domain NestJS Fastify E2E (Live PostgreSQL 16 FO
       token: adminAlphaToken,
     });
     expect(delMemoRes.status).toBe(204);
+  });
+
+  it('exports QFT-parity Excel workbooks and imports bills, flow remarks, and payouts', async () => {
+    const parseWorkbook = (buf: Buffer) => {
+      const wb = XLSX.read(buf, { type: 'buffer' });
+      const firstSheet = wb.SheetNames[0];
+      const rows = XLSX.utils.sheet_to_json<string[]>(wb.Sheets[firstSheet], { header: 1, defval: '' });
+      return { wb, firstSheet, rows };
+    };
+
+    const subjectsRes = await req('GET', '/api/v1/finance/fee-subjects', { token: adminAlphaToken });
+    expect(subjectsRes.status).toBe(200);
+    const rentSubjectId = (subjectsRes.json.data as Array<{ id: string }>)[0].id;
+
+    // 1. Extended manual bill entry with address snapshot, period dates & immediate settlement
+    const createRecvRes = await req('POST', '/api/v1/finance/bills', {
+      token: adminAlphaToken,
+      headers: { 'x-idempotency-key': `e2e-manual-recv-${randomUUID()}` },
+      body: {
+        storeId: DEMO_IDS.storePudong,
+        tradeDirection: 'RECEIVABLE',
+        sourceType: 'MANUAL_ENTRY',
+        counterpartyType: 'OTHER',
+        counterpartyName: 'E2E同数测试对象',
+        propertyAddressSnapshot: 'E2E星光公寓 2栋101室',
+        billPeriodStart: '2026-11-23',
+        billPeriodEnd: '2026-12-22',
+        tradeDate: '2026-11-23',
+        settleImmediately: true,
+        paymentMethodCode: 'wechat_pay',
+        items: [
+          {
+            feeSubjectId: rentSubjectId,
+            itemTradeDate: '2026-11-23',
+            amount: '188.00',
+            costBearingParty: 'TENANT',
+            remark: 'E2E立即平账记账',
+          },
+        ],
+      },
+    });
+    expect([200, 201]).toContain(createRecvRes.status);
+    expect(createRecvRes.json.data.billStatus).toBe('SETTLED');
+    expect(createRecvRes.json.data.debtAmount).toBe('0.00');
+
+    // Also create a settled PAYABLE bill so a payable flow exists for payout Excel import
+    const createPayRes = await req('POST', '/api/v1/finance/bills', {
+      token: adminAlphaToken,
+      headers: { 'x-idempotency-key': `e2e-manual-pay-${randomUUID()}` },
+      body: {
+        storeId: DEMO_IDS.storePudong,
+        tradeDirection: 'PAYABLE',
+        sourceType: 'MANUAL_ENTRY',
+        counterpartyType: 'LANDLORD',
+        counterpartyName: 'E2E代付测试房东',
+        propertyAddressSnapshot: 'E2E星光公寓 2栋102室',
+        billPeriodStart: '2026-11-23',
+        billPeriodEnd: '2026-12-22',
+        tradeDate: '2026-11-23',
+        settleImmediately: true,
+        paymentMethodCode: 'bank_transfer',
+        items: [
+          {
+            feeSubjectId: rentSubjectId,
+            itemTradeDate: '2026-11-23',
+            amount: '500.00',
+            costBearingParty: 'COMPANY',
+            remark: 'E2E代付前置应付流水',
+          },
+        ],
+      },
+    });
+    expect([200, 201]).toContain(createPayRes.status);
+
+    // 2. Verify all Excel export endpoints against exact QFT sheet name & headers
+    const billsSummaryBin = await reqBinary('/api/v1/finance/bills/export?viewMode=summary', adminAlphaToken);
+    expect(billsSummaryBin.status).toBe(200);
+    const billsSummaryParsed = parseWorkbook(billsSummaryBin.buffer);
+    expect(billsSummaryParsed.firstSheet).toBe('第1页');
+    expect(billsSummaryParsed.rows[0]).toEqual(QFT_BILLS_SUMMARY_HEADERS);
+    expect(billsSummaryParsed.rows[0]).toHaveLength(30);
+    expect(billsSummaryParsed.rows.some((r) => String(r[6]) === 'E2E同数测试对象' && Number(r[15]) === 188)).toBe(true);
+
+    const billsItemsBin = await reqBinary('/api/v1/finance/bills/export?viewMode=items', adminAlphaToken);
+    expect(billsItemsBin.status).toBe(200);
+    const billsItemsParsed = parseWorkbook(billsItemsBin.buffer);
+    expect(billsItemsParsed.firstSheet).toBe('第1页');
+    expect(billsItemsParsed.rows[0]).toEqual(QFT_BILLS_ITEMS_HEADERS);
+    expect(billsItemsParsed.rows[0]).toHaveLength(32);
+
+    const flowsSummaryBin = await reqBinary('/api/v1/finance/flows/export?viewMode=summary', adminAlphaToken);
+    expect(flowsSummaryBin.status).toBe(200);
+    const flowsSummaryParsed = parseWorkbook(flowsSummaryBin.buffer);
+    expect(flowsSummaryParsed.firstSheet).toBe('第1页');
+    expect(flowsSummaryParsed.rows[0]).toEqual(QFT_FLOWS_SUMMARY_HEADERS);
+    expect(flowsSummaryParsed.rows[0]).toHaveLength(30);
+
+    const flowsItemsBin = await reqBinary('/api/v1/finance/flows/export?viewMode=items', adminAlphaToken);
+    expect(flowsItemsBin.status).toBe(200);
+    const flowsItemsParsed = parseWorkbook(flowsItemsBin.buffer);
+    expect(flowsItemsParsed.firstSheet).toBe('第1页');
+    expect(flowsItemsParsed.rows[0]).toEqual(QFT_FLOWS_ITEMS_HEADERS);
+    expect(flowsItemsParsed.rows[0]).toHaveLength(36);
+
+    for (const url of [
+      '/api/v1/finance/arrears/export',
+      '/api/v1/finance/plan/export',
+      '/api/v1/finance/payouts/export',
+    ]) {
+      const bin = await reqBinary(url, adminAlphaToken);
+      expect(bin.status).toBe(200);
+      const parsed = parseWorkbook(bin.buffer);
+      expect(parsed.firstSheet).toBe('第1页');
+      expect(parsed.rows[0].length).toBeGreaterThanOrEqual(6);
+    }
+
+    const expectedTenantContractHeaders = [
+      '店面',
+      '合同状态',
+      '合同类别',
+      '合同种类',
+      '合同类型',
+      '合同性质',
+      '房源地址',
+      '租客姓名',
+      '租客电话',
+      '合同期限',
+      '租金',
+      '押金',
+      '业务员',
+      '生成日期',
+      '签约日期',
+      '业务类型',
+    ];
+    const tenantContractBin = await reqBinary('/api/v1/contracts/export?rentType=TENANT_RECEIVABLE', adminAlphaToken);
+    expect(tenantContractBin.status).toBe(200);
+    const tenantContractParsed = parseWorkbook(tenantContractBin.buffer);
+    expect(tenantContractParsed.firstSheet).toBe('第1页');
+    expect(tenantContractParsed.rows[0]).toEqual(expectedTenantContractHeaders);
+    expect(tenantContractParsed.rows[0]).toHaveLength(16);
+
+    const expectedLandlordContractHeaders = [
+      '店面',
+      '合同状态',
+      '合同种类',
+      '合同类型',
+      '合同性质',
+      '房源地址',
+      '房东姓名',
+      '房东电话',
+      '合同期限',
+      '租金',
+      '押金',
+      '业务员',
+      '生成日期',
+      '签约日期',
+      '业务类型',
+    ];
+    const landlordContractBin = await reqBinary('/api/v1/contracts/export?rentType=LANDLORD_PAYABLE', adminAlphaToken);
+    expect(landlordContractBin.status).toBe(200);
+    const landlordContractParsed = parseWorkbook(landlordContractBin.buffer);
+    expect(landlordContractParsed.firstSheet).toBe('第1页');
+    expect(landlordContractParsed.rows[0]).toEqual(expectedLandlordContractHeaders);
+    expect(landlordContractParsed.rows[0]).toHaveLength(15);
+
+    // 3. Round-trip Bills Import Template -> Import Bills -> Verify Export
+    const billTplBin = await reqBinary('/api/v1/finance/bills/import-template', adminAlphaToken);
+    expect(billTplBin.status).toBe(200);
+    const billTplParsed = parseWorkbook(billTplBin.buffer);
+    expect(billTplParsed.firstSheet).toBe('第1页');
+    const billImportWb = XLSX.utils.book_new();
+    const billImportSheet = XLSX.utils.aoa_to_sheet([
+      billTplParsed.rows[0],
+      ['', '其他', '其他', 'E2E导入公馆 808', 'E2E批量导入租客', '应收', '租金', '2026-11-23', '2026-11-23', '2026-12-22', 266.0, '未收付', '微信', 'E2E模板导入测试'],
+    ]);
+    XLSX.utils.book_append_sheet(billImportWb, billImportSheet, '第1页');
+    const billImportBuf = XLSX.write(billImportWb, { type: 'buffer', bookType: 'xlsx' }) as Buffer;
+    const importBillsRes = await req('POST', '/api/v1/finance/bills/import', {
+      token: adminAlphaToken,
+      body: {
+        fileName: 'e2e-bills-import.xlsx',
+        dataBase64: `data:application/vnd.openxmlformats-officedocument.spreadsheetml.sheet;base64,${billImportBuf.toString('base64')}`,
+      },
+    });
+    expect([200, 201]).toContain(importBillsRes.status);
+    expect(importBillsRes.json.data.successCount).toBe(1);
+    expect(importBillsRes.json.data.failedCount).toBe(0);
+
+    const importedCheckBin = await reqBinary(
+      `/api/v1/finance/bills/export?viewMode=summary&keyword=${encodeURIComponent('E2E批量导入租客')}`,
+      adminAlphaToken,
+    );
+    expect(importedCheckBin.status).toBe(200);
+    const importedCheckRows = parseWorkbook(importedCheckBin.buffer).rows;
+    expect(importedCheckRows.some((r) => String(r[6]) === 'E2E批量导入租客' && Number(r[15]) === 266)).toBe(true);
+
+    // 4. Flow Remarks Import -> Verify in Flows Export
+    const flowsListRes = await req('GET', '/api/v1/finance/flows?pageSize=20', { token: adminAlphaToken });
+    expect(flowsListRes.status).toBe(200);
+    const allFlows = flowsListRes.json.data as Array<{ id: string; serialNumber: string; tradeDirection: string }>;
+    expect(allFlows.length).toBeGreaterThan(0);
+    const targetFlow = allFlows[0];
+
+    const remarkWb = XLSX.utils.book_new();
+    const remarkSheet = XLSX.utils.aoa_to_sheet([
+      ['财务流水号', '备注'],
+      [targetFlow.serialNumber, 'E2E流水备注对齐'],
+    ]);
+    XLSX.utils.book_append_sheet(remarkWb, remarkSheet, '第1页');
+    const remarkBuf = XLSX.write(remarkWb, { type: 'buffer', bookType: 'xlsx' }) as Buffer;
+    const remarkImportRes = await req('POST', '/api/v1/finance/flows/import-remarks', {
+      token: adminAlphaToken,
+      body: {
+        fileName: 'e2e-flow-remarks.xlsx',
+        dataBase64: `data:application/vnd.openxmlformats-officedocument.spreadsheetml.sheet;base64,${remarkBuf.toString('base64')}`,
+      },
+    });
+    expect([200, 201]).toContain(remarkImportRes.status);
+    expect(remarkImportRes.json.data.updatedCount).toBe(1);
+    expect(remarkImportRes.json.data.notFoundSerials).toEqual([]);
+
+    const flowsAfterRemarkBin = await reqBinary('/api/v1/finance/flows/export?viewMode=summary', adminAlphaToken);
+    const flowsAfterRemarkRows = parseWorkbook(flowsAfterRemarkBin.buffer).rows;
+    const remarkRow = flowsAfterRemarkRows.find((r) => String(r[0]) === targetFlow.serialNumber);
+    expect(remarkRow?.[25]).toBe('E2E流水备注对齐');
+
+    // 5. Payouts Import Template + Batch Import
+    const payoutTplBin = await reqBinary('/api/v1/finance/payouts/import-template', adminAlphaToken);
+    expect(payoutTplBin.status).toBe(200);
+    const payoutTplParsed = parseWorkbook(payoutTplBin.buffer);
+    expect(payoutTplParsed.firstSheet).toBe('第1页');
+
+    const walletsRes = await req('GET', '/api/v1/finance/wallets', { token: adminAlphaToken });
+    expect(walletsRes.status).toBe(200);
+    const walletsList = walletsRes.json.data as Array<{ id: string; walletName: string }>;
+    expect(walletsList.length).toBeGreaterThan(0);
+
+    const payableFlow = allFlows.find((f) => f.tradeDirection === 'PAYABLE') || targetFlow;
+    const payoutImportWb = XLSX.utils.book_new();
+    const payoutImportSheet = XLSX.utils.aoa_to_sheet([
+      payoutTplParsed.rows[0],
+      [payableFlow.serialNumber, walletsList[0].walletName, 500.0, 2.5, 1.5, 'E2E代付房东', '招商银行', '6225880100001234'],
+    ]);
+    XLSX.utils.book_append_sheet(payoutImportWb, payoutImportSheet, '第1页');
+    const payoutImportBuf = XLSX.write(payoutImportWb, { type: 'buffer', bookType: 'xlsx' }) as Buffer;
+    const payoutImportRes = await req('POST', '/api/v1/finance/payouts/import', {
+      token: adminAlphaToken,
+      body: {
+        fileName: 'e2e-payouts-import.xlsx',
+        dataBase64: `data:application/vnd.openxmlformats-officedocument.spreadsheetml.sheet;base64,${payoutImportBuf.toString('base64')}`,
+      },
+    });
+    expect([200, 201]).toContain(payoutImportRes.status);
+    expect(payoutImportRes.json.data.successCount).toBe(1);
+    expect(payoutImportRes.json.data.failedCount).toBe(0);
   });
 });

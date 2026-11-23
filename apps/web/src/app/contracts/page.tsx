@@ -8,12 +8,14 @@ import {
   Ban,
   CalendarPlus,
   Check,
+  Download,
   FileSignature,
   FileUp,
   Lock,
   LogOut,
   Plus,
   RefreshCw,
+  Search,
   ShieldAlert,
   Trash2,
   Unlock,
@@ -30,7 +32,7 @@ import {
   type ContractMeterReadingsDraft,
 } from '@/components/contract-bill-preview-panel';
 import { MwSelect } from '@/components/mw-select';
-import { apiRequest } from '@/lib/api';
+import { apiDownloadFile, apiRequest } from '@/lib/api';
 import { normalizeMoneyInput } from '@/lib/format';
 import { AUDIT_GATE_LABELS, BUSINESS_TYPE_LABELS, CONTRACT_STATUS_BADGES } from '@/lib/labels';
 
@@ -136,6 +138,10 @@ function ContractsContent() {
   }, [urlTab]);
 
   const [statusFilter, setStatusFilter] = useState('');
+  const [keyword, setKeyword] = useState('');
+  const [businessTypeFilter, setBusinessTypeFilter] = useState('');
+  const [contractTypeFilter, setContractTypeFilter] = useState('');
+  const [contractNatureFilter, setContractNatureFilter] = useState('');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
   const [detailId, setDetailId] = useState<string | null>(null);
@@ -227,14 +233,41 @@ function ContractsContent() {
   });
 
   const rentType = tab === 'landlord' ? 'LANDLORD_PAYABLE' : 'TENANT_RECEIVABLE';
-  const statusQuery = statusFilter ? `&contractStatus=${statusFilter}` : '';
+  const contractSearchParams = new URLSearchParams({ rentType });
+  if (statusFilter) contractSearchParams.set('contractStatus', statusFilter);
+  if (businessTypeFilter) contractSearchParams.set('businessType', businessTypeFilter);
+  if (contractTypeFilter) contractSearchParams.set('contractType', contractTypeFilter);
+  if (contractNatureFilter) contractSearchParams.set('contractNature', contractNatureFilter);
+  if (keyword.trim()) contractSearchParams.set('keyword', keyword.trim());
+  const contractQueryString = contractSearchParams.toString();
 
   const { data: contracts, isLoading } = useQuery({
-    queryKey: ['contracts', profile?.companyId, rentType, statusFilter],
+    queryKey: [
+      'contracts',
+      profile?.companyId,
+      rentType,
+      statusFilter,
+      businessTypeFilter,
+      contractTypeFilter,
+      contractNatureFilter,
+      keyword.trim(),
+    ],
     enabled: Boolean(profile && (tab === 'tenant' || tab === 'landlord')),
     queryFn: async () =>
-      (await apiRequest<ContractRow[]>(`/api/v1/contracts?rentType=${rentType}${statusQuery}&pageSize=50`)).data,
+      (await apiRequest<ContractRow[]>(`/api/v1/contracts?${contractQueryString}&pageSize=50`)).data,
   });
+
+  const handleExportContractsExcel = async () => {
+    setErrorMsg(null);
+    const today = new Date().toISOString().slice(0, 10);
+    try {
+      const fallback = tab === 'landlord' ? `房东合同_${today}.xlsx` : `租客合同_${today}.xlsx`;
+      const fname = await apiDownloadFile(`/api/v1/contracts/export?${contractQueryString}`, fallback);
+      setStatusNotice(`已导出与全房通对齐的合同 Excel：${fname}`);
+    } catch (err) {
+      setErrorMsg((err as Error).message || '导出合同 Excel 失败');
+    }
+  };
 
   useEffect(() => {
     if (!profile || !checkoutContractIdParam || handledCheckoutIdRef.current === checkoutContractIdParam) return;
@@ -738,122 +771,182 @@ function ContractsContent() {
       <div className="space-y-3">
         <h1 className="sr-only">合同中心</h1>
 
-        {/* QFT VToolbar */}
-        <div className="mw-qft-toolbar mw-page-header">
-          <div className="flex flex-wrap rounded-[10px] border border-[#dce4ec] bg-[#f2f5fb] p-0.5 text-[12px] font-medium">
-            {[
-              { id: 'tenant', label: '租客合同' },
-              { id: 'landlord', label: '房东合同' },
-              { id: 'enterprise', label: '企业包租' },
-              { id: 'templates', label: '电子合同模板' },
-            ].map((t) => (
-              <button
-                key={t.id}
-                type="button"
-                onClick={() => switchTab(t.id as typeof tab)}
-                className={`rounded-[8px] px-3.5 py-1.5 whitespace-nowrap transition ${
-                  tab === t.id ? 'bg-white text-[#245ce5] shadow-xs font-semibold' : 'text-[#526077] hover:text-[#191b2e]'
-                }`}
-              >
-                {t.label}
-              </button>
-            ))}
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2">
-            {(tab === 'tenant' || tab === 'landlord') && hasPermission(AUTH_CODES.CONTRACT_TREATY_CREATE) && (
-              <button
-                type="button"
-                onClick={() => {
-                  setModalError(null);
-                  setCreateStep(1);
-                  setBillPreview(null);
-                  setCreateOpen(true);
-                }}
-                className="mw-btn-primary inline-flex h-[34px] items-center gap-1.5 px-3 text-[12px] font-medium"
-              >
-                <Plus className="h-3.5 w-3.5" />
-                {tab === 'landlord' ? '登记房东' : '登记租客'}
-              </button>
-            )}
-            {tab === 'enterprise' && hasPermission(AUTH_CODES.CONTRACT_ENTERPRISE_MANAGE) && (
-              <button
-                type="button"
-                onClick={() => {
-                  setModalError(null);
-                  setEnterpriseCreateOpen(true);
-                }}
-                className="mw-btn-primary inline-flex h-[34px] items-center gap-1.5 px-3 text-[12px] font-medium"
-              >
-                <Plus className="h-3.5 w-3.5" />
-                包租配租
-              </button>
-            )}
-            {tab === 'templates' && hasPermission(AUTH_CODES.CONTRACT_TREATY_CREATE) && (
-              <button
-                type="button"
-                onClick={() => {
-                  setModalError(null);
-                  setTemplateCreateOpen(true);
-                }}
-                className="mw-btn-primary inline-flex h-[34px] items-center gap-1.5 px-3 text-[12px] font-medium"
-              >
-                <Plus className="h-3.5 w-3.5" />
-                新建模板
-              </button>
-            )}
-          </div>
-        </div>
-
-        {/* QFT Compact Status Count Strip */}
-        {(tab === 'tenant' || tab === 'landlord') && (
-          <div className="mw-qft-statusbar">
-            <div className="flex flex-wrap items-center gap-1.5 text-[11.5px]">
+        <div className="mw-saas-sheet">
+          {/* QFT VToolbar */}
+          <div className="mw-saas-sheet-toolbar">
+            <div className="flex flex-wrap rounded-[10px] border border-[#dce4ec] bg-[#f2f5fb] p-0.5 text-[12px] font-medium">
               {[
-                { key: '', label: `全部 (${counts?.allCount ?? 0})` },
-                { key: 'PENDING_BEFORE_AUDIT', label: '待签前审' },
-                { key: 'TO_BE_SIGNED', label: `待签署 (${counts?.toBeSignCount ?? 0})` },
-                { key: 'PENDING_AFTER_AUDIT', label: '待签后复核' },
-                { key: 'ACTIVE', label: '履约中' },
-                { key: 'CHECKING_OUT', label: '退房待批' },
-                { key: 'SETTLED_CLOSED', label: '已归档' },
-              ].map((s) => (
+                { id: 'tenant', label: '租客合同' },
+                { id: 'landlord', label: '房东合同' },
+                { id: 'enterprise', label: '企业包租' },
+                { id: 'templates', label: '电子合同模板' },
+              ].map((t) => (
                 <button
-                  key={s.key}
+                  key={t.id}
                   type="button"
-                  onClick={() => setStatusFilter(s.key)}
-                  className={`whitespace-nowrap rounded-full border px-2.5 py-1 transition ${
-                    statusFilter === s.key
-                      ? 'border-[#245ce5]/45 bg-[#e4eeff] font-semibold text-[#185bb1]'
-                      : 'border-white/90 bg-white/85 text-[#526077] hover:border-[#c7d3e3] hover:bg-white'
+                  onClick={() => switchTab(t.id as typeof tab)}
+                  className={`rounded-[8px] px-3.5 py-1.5 whitespace-nowrap transition ${
+                    tab === t.id ? 'bg-white text-[#245ce5] shadow-xs font-semibold' : 'text-[#526077] hover:text-[#191b2e]'
                   }`}
                 >
-                  {s.label}
+                  {t.label}
                 </button>
               ))}
             </div>
-          </div>
-        )}
 
-        {statusNotice && (
-          <div className="mw-toast-enter flex items-center justify-between rounded-[12px] border border-[#bfe5d2] bg-[#edf8f2] px-4 py-2.5 text-[12px] text-[#216c54]">
-            <span>{statusNotice}</span>
-            <button type="button" onClick={() => setStatusNotice(null)} className="text-[#216c54]/70 hover:text-[#216c54]">
-              关闭
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              {(tab === 'tenant' || tab === 'landlord') && (
+                <button
+                  type="button"
+                  onClick={() => void handleExportContractsExcel()}
+                  className="mw-btn-secondary inline-flex h-[32px] items-center gap-1.5 px-2.5 text-[12px]"
+                >
+                  <Download className="h-3.5 w-3.5" />
+                  导出 Excel
+                </button>
+              )}
+              {(tab === 'tenant' || tab === 'landlord') && hasPermission(AUTH_CODES.CONTRACT_TREATY_CREATE) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setModalError(null);
+                    setCreateStep(1);
+                    setBillPreview(null);
+                    setCreateOpen(true);
+                  }}
+                  className="mw-btn-primary inline-flex h-[32px] items-center gap-1.5 px-3 text-[12px] font-medium"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  {tab === 'landlord' ? '登记房东' : '登记租客'}
+                </button>
+              )}
+              {tab === 'enterprise' && hasPermission(AUTH_CODES.CONTRACT_ENTERPRISE_MANAGE) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setModalError(null);
+                    setEnterpriseCreateOpen(true);
+                  }}
+                  className="mw-btn-primary inline-flex h-[32px] items-center gap-1.5 px-3 text-[12px] font-medium"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  包租配租
+                </button>
+              )}
+              {tab === 'templates' && hasPermission(AUTH_CODES.CONTRACT_TREATY_CREATE) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setModalError(null);
+                    setTemplateCreateOpen(true);
+                  }}
+                  className="mw-btn-primary inline-flex h-[32px] items-center gap-1.5 px-3 text-[12px] font-medium"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  新建模板
+                </button>
+              )}
+            </div>
           </div>
-        )}
 
-        {errorMsg && (
-          <div className="mw-toast-enter rounded-[12px] border border-[#f3c9cb] bg-[#fff6f5] px-4 py-2.5 text-[12px] text-[#a43e42]">
-            {errorMsg}
-          </div>
-        )}
+          {/* QFT Compact Status Count + Multi-dimension Filter Strip */}
+          {(tab === 'tenant' || tab === 'landlord') && (
+            <div className="mw-saas-sheet-filters">
+              <div className="flex flex-wrap items-center gap-1.5 text-[11.5px]">
+                {[
+                  { key: '', label: `全部 (${counts?.allCount ?? 0})` },
+                  { key: 'PENDING_BEFORE_AUDIT', label: '待签前审' },
+                  { key: 'TO_BE_SIGNED', label: `待签署 (${counts?.toBeSignCount ?? 0})` },
+                  { key: 'PENDING_AFTER_AUDIT', label: '待签后复核' },
+                  { key: 'ACTIVE', label: '履约中' },
+                  { key: 'CHECKING_OUT', label: '退房待批' },
+                  { key: 'SETTLED_CLOSED', label: '已归档' },
+                ].map((s) => (
+                  <button
+                    key={s.key}
+                    type="button"
+                    onClick={() => setStatusFilter(s.key)}
+                    className={`whitespace-nowrap rounded-full border px-2.5 py-1 transition ${
+                      statusFilter === s.key
+                        ? 'border-[#245ce5]/45 bg-[#e4eeff] font-semibold text-[#185bb1]'
+                        : 'border-[#dce4ec] bg-white text-[#526077] hover:border-[#c7d3e3]'
+                    }`}
+                  >
+                    {s.label}
+                  </button>
+                ))}
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="relative flex items-center">
+                  <Search className="pointer-events-none absolute left-2.5 h-3.5 w-3.5 text-[#8b8fa3]" />
+                  <input
+                    value={keyword}
+                    onChange={(e) => setKeyword(e.target.value)}
+                    placeholder="搜合同编号 / 房源 / 签约人"
+                    className="h-[30px] w-48 rounded-[8px] border border-[#dce4ec] bg-white pl-8 pr-2.5 text-[12px] focus:border-[#245ce5] focus:outline-none"
+                  />
+                </div>
+                <MwSelect
+                  aria-label="业务类型筛选"
+                  size="sm"
+                  value={businessTypeFilter}
+                  onChange={(e) => setBusinessTypeFilter(e.target.value)}
+                  className="min-w-[104px]"
+                >
+                  <option value="">全部业务类型</option>
+                  <option value="CENTRALIZED">集中式</option>
+                  <option value="WHOLE">整租</option>
+                  <option value="JOINT">合租</option>
+                </MwSelect>
+                <MwSelect
+                  aria-label="合同类型筛选"
+                  size="sm"
+                  value={contractTypeFilter}
+                  onChange={(e) => setContractTypeFilter(e.target.value)}
+                  className="min-w-[104px]"
+                >
+                  <option value="">全部合同类型</option>
+                  <option value="STANDARD_ELECTRONIC">电子合同</option>
+                  <option value="PAPER_ARCHIVE">纸质合同</option>
+                  <option value="ENTRUST_MANAGED">托管代办</option>
+                </MwSelect>
+                <MwSelect
+                  aria-label="合同性质筛选"
+                  size="sm"
+                  value={contractNatureFilter}
+                  onChange={(e) => setContractNatureFilter(e.target.value)}
+                  className="min-w-[104px]"
+                >
+                  <option value="">全部合同性质</option>
+                  <option value="NEW_SIGN">新签合同</option>
+                  <option value="RENEWAL">续签合同</option>
+                  <option value="SUBLEASE">转租合同</option>
+                  <option value="ROOM_EXCHANGE">换房合同</option>
+                </MwSelect>
+              </div>
+            </div>
+          )}
 
-        {/* TENANT / LANDLORD CONTRACT TABLE */}
-        {(tab === 'tenant' || tab === 'landlord') && (
-          <div className="mw-card overflow-x-auto">
-            <table className="w-full text-left text-[12px]">
+          {statusNotice && (
+            <div className="mw-toast-enter mx-4 mt-2.5 flex items-center justify-between rounded-[12px] border border-[#bfe5d2] bg-[#edf8f2] px-4 py-2 text-[12px] text-[#216c54]">
+              <span>{statusNotice}</span>
+              <button type="button" onClick={() => setStatusNotice(null)} className="text-[#216c54]/70 hover:text-[#216c54]">
+                关闭
+              </button>
+            </div>
+          )}
+
+          {errorMsg && (
+            <div className="mw-toast-enter mx-4 mt-2.5 rounded-[12px] border border-[#f3c9cb] bg-[#fff6f5] px-4 py-2 text-[12px] text-[#a43e42]">
+              {errorMsg}
+            </div>
+          )}
+
+          {/* TENANT / LANDLORD CONTRACT TABLE */}
+          {(tab === 'tenant' || tab === 'landlord') && (
+            <>
+              <div className="mw-saas-sheet-body">
+                <table className="w-full text-left text-[12px]">
               <thead className="border-b border-[#dce4ec] bg-[#f8fbff] text-[12px] font-semibold text-[#596b7d]">
                 <tr>
                   <th className="whitespace-nowrap px-2 py-2.5">合同编号 / 物业快照</th>
@@ -992,33 +1085,35 @@ function ContractsContent() {
                 })}
               </tbody>
             </table>
-            {contracts && contracts.length > 0 && (
-              <div className="mw-qft-footer rounded-t-none border-x-0 border-b-0">
-                <div className="tabular-nums">
-                  共 <strong className="font-semibold text-[#191b2e]">{contracts.length}</strong> 份合同
-                </div>
-                <div className="flex flex-wrap items-center gap-4 font-mono tabular-nums">
-                  <span>
-                    月租合计：
-                    <strong className="font-semibold text-[#191b2e]">
-                      ¥{contracts.reduce((acc, c) => acc + Number(c.rentPrice || 0), 0).toFixed(2)}
-                    </strong>
-                  </span>
-                  <span>
-                    押金合计：
-                    <strong className="font-semibold text-[#191b2e]">
-                      ¥{contracts.reduce((acc, c) => acc + Number(c.depositMoney || 0), 0).toFixed(2)}
-                    </strong>
-                  </span>
-                </div>
               </div>
-            )}
-          </div>
-        )}
+              {contracts && contracts.length > 0 && (
+                <div className="mw-saas-sheet-footer">
+                  <div className="tabular-nums">
+                    共 <strong className="font-semibold text-[#191b2e]">{contracts.length}</strong> 份合同
+                  </div>
+                  <div className="flex flex-wrap items-center gap-4 font-mono tabular-nums">
+                    <span>
+                      月租合计：
+                      <strong className="font-semibold text-[#191b2e]">
+                        ¥{contracts.reduce((acc, c) => acc + Number(c.rentPrice || 0), 0).toFixed(2)}
+                      </strong>
+                    </span>
+                    <span>
+                      押金合计：
+                      <strong className="font-semibold text-[#191b2e]">
+                        ¥{contracts.reduce((acc, c) => acc + Number(c.depositMoney || 0), 0).toFixed(2)}
+                      </strong>
+                    </span>
+                  </div>
+                </div>
+              )}
+            </>
+          )}
 
-        {/* ENTERPRISE TAB */}
-        {tab === 'enterprise' && (
-          <div className="mw-card p-5">
+          {/* ENTERPRISE TAB */}
+          {tab === 'enterprise' && (
+            <div className="flex-1 bg-[#f9fbfd] p-5">
+              <div className="mw-card p-5">
             <h2 className="mb-3 text-[15px] font-semibold text-[#191b2e]">企业批量包租合同</h2>
             {!enterpriseList || enterpriseList.length === 0 ? (
               <div className="rounded-[12px] border border-dashed border-[#dce4ec] p-8 text-center text-[13px] text-[#8b8fa3]">
@@ -1064,12 +1159,14 @@ function ContractsContent() {
                 ))}
               </div>
             )}
-          </div>
-        )}
+              </div>
+            </div>
+          )}
 
-        {/* TEMPLATES TAB */}
-        {tab === 'templates' && (
-          <div className="mw-card p-5">
+          {/* TEMPLATES TAB */}
+          {tab === 'templates' && (
+            <div className="flex-1 bg-[#f9fbfd] p-5">
+              <div className="mw-card p-5">
             <h2 className="mb-3 text-[15px] font-semibold text-[#191b2e]">标准电子合同模板库</h2>
             {!templatesList || templatesList.length === 0 ? (
               <div className="rounded-[12px] border border-dashed border-[#dce4ec] p-8 text-center text-[13px] text-[#8b8fa3]">
@@ -1092,8 +1189,10 @@ function ContractsContent() {
                 ))}
               </div>
             )}
-          </div>
-        )}
+              </div>
+            </div>
+          )}
+        </div>
 
         {/* Contract Detail Drawer (Snapshots & RentStages + Strict QFT Toolbar) */}
         {contractDetail && (

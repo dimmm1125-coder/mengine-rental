@@ -1528,6 +1528,7 @@ model FinanceFlowRecord {
   isReversed           Boolean              @default(false) @map("is_reversed")
   reversedFromFlowId   String?              @map("reversed_from_flow_id") @db.Uuid
   reverseReason        String?              @map("reverse_reason") @db.VarChar(255)
+  remark               String?              @map("remark") @db.VarChar(255)
   idempotencyKey       String?              @map("idempotency_key") @db.VarChar(128)
   transactionAt        DateTime             @map("transaction_at") @db.Timestamptz(6)
   syncStatus           ReadSyncStatus       @default(PENDING_SYNC) @map("sync_status")

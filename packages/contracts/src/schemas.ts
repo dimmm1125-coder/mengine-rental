@@ -393,8 +393,19 @@ export const CreateFinanceBillRequestSchema = z.object({
   ]),
   counterpartyType: z.string().min(1).max(32),
   counterpartyName: z.string().min(1).max(120),
+  propertyAddressSnapshot: z.string().max(255).nullable().optional(),
+  billPeriodStart: dateStringSchema.nullable().optional(),
+  billPeriodEnd: dateStringSchema.nullable().optional(),
+  billTerm: z.string().max(32).nullable().optional(),
   tradeDate: dateStringSchema,
+  settleImmediately: z.boolean().optional(),
+  paymentMethodCode: z.string().max(64).optional(),
+  transactionAt: z.string().datetime().optional(),
   items: z.array(CreateFinanceBillItemInputSchema).min(1),
+});
+export const ExcelImportPayloadSchema = z.object({
+  fileName: z.string().min(1).max(200),
+  dataBase64: z.string().min(4),
 });
 export const SettleBillRequestSchema = z.object({
   walletId: uuidSchema.nullable().optional(),

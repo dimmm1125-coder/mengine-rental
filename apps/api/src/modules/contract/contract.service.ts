@@ -16,6 +16,7 @@ import {
   type CheckoutAdjustmentItem,
   type RentStagePreview,
 } from '@mengine/domain-rules';
+import { buildQftExcelBuffer } from '../../common/excel.util';
 import { DomainHttpException } from '../../common/http-envelope';
 import { appendAuditLog, appendOutboxEvent } from '../../common/outbox.service';
 import type { TenantContext } from '../../common/tenant.context';
@@ -83,7 +84,14 @@ export class ContractService {
 
   async listContracts(
     tenant: TenantContext,
-    filters: { rentType: 'TENANT_RECEIVABLE' | 'LANDLORD_PAYABLE'; businessType?: string; contractStatus?: string; keyword?: string },
+    filters: {
+      rentType: 'TENANT_RECEIVABLE' | 'LANDLORD_PAYABLE';
+      businessType?: string;
+      contractStatus?: string;
+      contractType?: string;
+      contractNature?: string;
+      keyword?: string;
+    },
     page = 1,
     pageSize = 20,
   ) {
@@ -93,6 +101,8 @@ export class ContractService {
         rentType: filters.rentType,
         ...(filters.businessType ? { businessType: filters.businessType as Prisma.EnumBusinessTypeFilter } : {}),
         ...(filters.contractStatus ? { contractStatus: filters.contractStatus as Prisma.EnumContractStatusFilter } : {}),
+        ...(filters.contractType ? { contractType: filters.contractType as Prisma.EnumContractTypeFilter } : {}),
+        ...(filters.contractNature ? { contractNature: filters.contractNature as Prisma.EnumContractNatureFilter } : {}),
         ...(filters.keyword
           ? {
               OR: [
@@ -117,6 +127,159 @@ export class ContractService {
       return {
         items: items.map((c) => this.serializeContractSummary(c, tenant)),
         total,
+      };
+    });
+  }
+
+  async exportContractsExcel(
+    tenant: TenantContext,
+    filters: {
+      rentType: 'TENANT_RECEIVABLE' | 'LANDLORD_PAYABLE';
+      businessType?: string;
+      contractStatus?: string;
+      contractType?: string;
+      contractNature?: string;
+      keyword?: string;
+    },
+  ): Promise<{ filename: string; buffer: Buffer }> {
+    const canSeePhone = tenant.isSuperManager || tenant.fieldMaskingConfig.viewTenantsPhone === true;
+    const canSeeName = tenant.isSuperManager || tenant.fieldMaskingConfig.viewTenantsName === true;
+    const isTenant = filters.rentType === 'TENANT_RECEIVABLE';
+
+    const tenantHeaders = [
+      '店面',
+      '合同状态',
+      '合同类别',
+      '合同种类',
+      '合同类型',
+      '合同性质',
+      '房源地址',
+      '租客姓名',
+      '租客电话',
+      '合同期限',
+      '租金',
+      '押金',
+      '业务员',
+      '生成日期',
+      '签约日期',
+      '业务类型',
+    ];
+    const landlordHeaders = [
+      '店面',
+      '合同状态',
+      '合同种类',
+      '合同类型',
+      '合同性质',
+      '房源地址',
+      '房东姓名',
+      '房东电话',
+      '合同期限',
+      '租金',
+      '押金',
+      '业务员',
+      '生成日期',
+      '签约日期',
+      '业务类型',
+    ];
+
+    const bizMap: Record<string, string> = { JOINT: '合租', WHOLE: '整租', CENTRALIZED: '集中式' };
+    const typeMap: Record<string, string> = {
+      STANDARD_ELECTRONIC: '电子合同',
+      PAPER_ARCHIVE: '纸质合同',
+      ENTRUST_MANAGED: '电子合同',
+    };
+    const natureMap: Record<string, string> = {
+      NEW_SIGN: '新签合同',
+      RENEWAL: '续签合同',
+      SUBLEASE: '转租合同',
+      ROOM_EXCHANGE: '换房合同',
+    };
+    const statusText = (c: { isRenewed: boolean; contractStatus: string; signStatus: string }) => {
+      if (c.isRenewed) return '已被续约';
+      if (c.contractStatus === 'ACTIVE') return '在租中';
+      if (c.contractStatus === 'TO_BE_SIGNED' || c.signStatus === 'PENDING_SIGN') return '待签字';
+      if (c.contractStatus === 'SETTLED_CLOSED' || c.contractStatus === 'TERMINATED') return '已退房';
+      if (c.contractStatus === 'CHECKING_OUT') return '退房中';
+      if (c.contractStatus === 'PENDING_BEFORE_AUDIT' || c.contractStatus === 'PENDING_AFTER_AUDIT') return '审核中';
+      return c.contractStatus;
+    };
+
+    return this.prisma.withTenant(tenant.companyId, async (tx) => {
+      const where: Prisma.ContractTreatyWhereInput = {
+        deletedAt: null,
+        rentType: filters.rentType,
+        ...(filters.businessType ? { businessType: filters.businessType as Prisma.EnumBusinessTypeFilter } : {}),
+        ...(filters.contractStatus ? { contractStatus: filters.contractStatus as Prisma.EnumContractStatusFilter } : {}),
+        ...(filters.contractType ? { contractType: filters.contractType as Prisma.EnumContractTypeFilter } : {}),
+        ...(filters.contractNature ? { contractNature: filters.contractNature as Prisma.EnumContractNatureFilter } : {}),
+        ...(filters.keyword
+          ? {
+              OR: [
+                { contractNo: { contains: filters.keyword, mode: 'insensitive' } },
+                { propertyAddressSnapshot: { contains: filters.keyword, mode: 'insensitive' } },
+                { counterpartyNameSnapshot: { contains: filters.keyword, mode: 'insensitive' } },
+              ],
+            }
+          : {}),
+      };
+
+      const rowsRaw = await tx.contractTreaty.findMany({
+        where,
+        include: { store: true, salesman: true },
+        orderBy: { createdAt: 'desc' },
+        take: 3000,
+      });
+
+      const rows = rowsRaw.map((c) => {
+        const personName = canSeeName ? c.counterpartyNameSnapshot : maskPersonName(c.counterpartyNameSnapshot);
+        const personPhone = canSeePhone ? c.counterpartyPhoneMasked : maskPhone(c.counterpartyPhoneMasked);
+        const period = `${c.contractStart.toISOString().slice(0, 10)}至${c.contractEnd.toISOString().slice(0, 10)}`;
+        const createdStr = c.createdAt.toISOString().slice(0, 16).replace('T', ' ');
+        const signedStr = c.signedAt ? c.signedAt.toISOString().slice(0, 16).replace('T', ' ') : '';
+        const addr = c.roomNumberSnapshot ? `${c.propertyAddressSnapshot}-${c.roomNumberSnapshot}` : c.propertyAddressSnapshot;
+        if (isTenant) {
+          return [
+            c.store.storeName,
+            statusText(c),
+            '双方合同',
+            '租赁合同',
+            typeMap[c.contractType] || '电子合同',
+            natureMap[c.contractNature] || '新签合同',
+            addr,
+            personName,
+            personPhone,
+            period,
+            Number(c.rentPrice),
+            Number(c.depositMoney),
+            c.salesman?.displayName || '',
+            createdStr,
+            signedStr,
+            bizMap[c.businessType] || c.businessType,
+          ];
+        }
+        return [
+          c.store.storeName,
+          statusText(c),
+          '租赁合同',
+          typeMap[c.contractType] || '电子合同',
+          natureMap[c.contractNature] || '新签合同',
+          addr,
+          personName,
+          personPhone,
+          period,
+          Number(c.rentPrice),
+          Number(c.depositMoney),
+          c.salesman?.displayName || '',
+          createdStr,
+          signedStr,
+          bizMap[c.businessType] || c.businessType,
+        ];
+      });
+
+      const stamp = Date.now();
+      return {
+        filename: `${isTenant ? '租客合同' : '房东合同'}${stamp}.xlsx`,
+        buffer: buildQftExcelBuffer(isTenant ? tenantHeaders : landlordHeaders, rows, '第1页'),
       };
     });
   }

@@ -8,6 +8,7 @@ import { ContractService } from './modules/contract/contract.service';
 import { CrmController } from './modules/crm/crm.controller';
 import { CrmService } from './modules/crm/crm.service';
 import { FinanceController } from './modules/finance/finance.controller';
+import { FinanceExcelService } from './modules/finance/finance-excel.service';
 import { FinanceService } from './modules/finance/finance.service';
 import { GovernanceController } from './modules/governance/governance.controller';
 import { GovernanceService } from './modules/governance/governance.service';
@@ -39,6 +40,7 @@ import { RoomMediaService } from './modules/property/room-media.service';
     RoomMediaService,
     ContractService,
     FinanceService,
+    FinanceExcelService,
     GovernanceService,
     CrmService,
     IotService,

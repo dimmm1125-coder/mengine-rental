@@ -118,3 +118,63 @@ export async function apiRequest<T>(
   }
   return json as ApiSuccessEnvelope<T>;
 }
+
+/**
+ * Download an authenticated binary file (such as server-generated Excel workbooks) via Blob URL.
+ */
+export async function apiDownloadFile(path: string, fallbackFilename: string): Promise<string> {
+  const base = process.env.NEXT_PUBLIC_API_BASE_URL || '';
+  const { accessToken } = getStoredTokens();
+
+  const doFetch = (token: string | null) =>
+    fetch(`${base}${path}`, {
+      method: 'GET',
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+    });
+
+  let res = await doFetch(accessToken);
+  if (res.status === 401) {
+    const refreshed = await tryRefreshToken();
+    if (refreshed) {
+      res = await doFetch(refreshed);
+    }
+  }
+
+  if (!res.ok) {
+    let msg = res.statusText || '下载失败';
+    let code = 'DOWNLOAD_FAILED';
+    try {
+      const errJson = (await res.json()) as ApiErrorEnvelope;
+      if (errJson?.error?.message) msg = errJson.error.message;
+      if (errJson?.error?.code) code = errJson.error.code;
+    } catch {
+      // ignore non-JSON error body
+    }
+    throw new ApiClientError(res.status, code, msg);
+  }
+
+  const disposition = res.headers.get('Content-Disposition') || '';
+  let filename = fallbackFilename;
+  const utf8Match = disposition.match(/filename\*=UTF-8''([^;]+)/i);
+  const plainMatch = disposition.match(/filename="([^"]+)"/i);
+  if (utf8Match?.[1]) {
+    try {
+      filename = decodeURIComponent(utf8Match[1]);
+    } catch {
+      filename = utf8Match[1];
+    }
+  } else if (plainMatch?.[1]) {
+    filename = plainMatch[1];
+  }
+
+  const blob = await res.blob();
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  URL.revokeObjectURL(url);
+  return filename;
+}

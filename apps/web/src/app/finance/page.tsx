@@ -17,14 +17,14 @@ import {
   Search,
   Send,
   Trash2,
+  Upload,
   X,
 } from 'lucide-react';
 import { AUTH_CODES } from '@mengine/contracts';
 import { AppShell } from '@/components/app-shell';
 import { useAuth } from '@/components/auth-provider';
 import { MwSelect } from '@/components/mw-select';
-import { apiRequest } from '@/lib/api';
-import { exportToCsv } from '@/lib/csv-export';
+import { apiDownloadFile, apiRequest } from '@/lib/api';
 import { normalizeMoneyInput } from '@/lib/format';
 import {
   BILL_STATUS_BADGES,
@@ -87,6 +87,7 @@ interface FlowRow {
   finalAuditStatus: string;
   ledgerStatus: string;
   isReversed: boolean;
+  remark?: string | null;
   transactionAt: string;
   linkedBills?: Array<{
     billId: string;
@@ -184,12 +185,26 @@ function FinanceContent() {
   const [createBillOpen, setCreateBillOpen] = useState(false);
   const [billCreateForm, setBillCreateForm] = useState({
     tradeDirection: 'RECEIVABLE' as 'RECEIVABLE' | 'PAYABLE',
-    counterpartyName: '手工记账对象（示例）',
+    counterpartyType: 'TENANT' as 'TENANT' | 'LANDLORD' | 'OTHER',
+    counterpartyName: '手工记账对象',
+    propertyAddressSnapshot: '',
     feeSubjectId: '',
     amount: '300.00',
     tradeDate: new Date().toISOString().slice(0, 10),
+    billPeriodStart: new Date().toISOString().slice(0, 10),
+    billPeriodEnd: new Date().toISOString().slice(0, 10),
+    settleImmediately: false,
+    paymentMethodCode: 'wechat_pay',
     remark: '物业代垫费用',
   });
+
+  const [importModalKind, setImportModalKind] = useState<null | 'bills' | 'flowRemarks' | 'payouts'>(null);
+  const [importUploading, setImportUploading] = useState(false);
+  const [importResult, setImportResult] = useState<{
+    summary: string;
+    errors?: Array<{ rowNo: number; message: string }>;
+    notFound?: string[];
+  } | null>(null);
 
   const [reverseTarget, setReverseTarget] = useState<FlowRow | null>(null);
   const [reverseReason, setReverseReason] = useState('收付方式录入错误，需红冲重核');
@@ -557,44 +572,111 @@ function FinanceContent() {
     }
   };
 
-  const handleExportFinanceCsv = () => {
+  const handleDownloadExcel = async (opts?: { flowViewMode?: 'summary' | 'items' }) => {
+    setErrorMsg(null);
     const today = new Date().toISOString().slice(0, 10);
-    if (tab === 'flows' && flows) {
-      exportToCsv(
-        `实收付流水_${today}`,
-        ['流水号', '收支方向', '支付方式', '性质', '金额', '关联账单', '终审状态', '交易时间'],
-        flows.map((f) => [
-          f.serialNumber,
-          f.tradeDirection === 'RECEIVABLE' ? '收款' : '付款',
-          PAYMENT_METHOD_LABELS[f.paymentMethodCode] || f.paymentMethodCode,
-          f.natureCode,
-          f.tradeAmount,
-          (f.linkedBills || []).map((lb) => lb.billCode).join('; '),
-          FLOW_STAGE_BADGES[f.finalAuditStatus]?.label || f.finalAuditStatus,
-          f.transactionAt.slice(0, 16).replace('T', ' '),
-        ]),
-      );
-      setStatusNotice(`已导出 ${flows.length} 条流水 CSV`);
-      return;
+    try {
+      if (tab === 'bills') {
+        const qs = new URLSearchParams({ viewMode: billViewMode });
+        if (quickFilter) qs.set('quickFilter', quickFilter);
+        if (keyword.trim()) qs.set('keyword', keyword.trim());
+        const fname = await apiDownloadFile(
+          `/api/v1/finance/bills/export?${qs.toString()}`,
+          `账单${billViewMode === 'items' ? '明细' : '汇总'}报表_${today}.xlsx`,
+        );
+        setStatusNotice(`已导出与全房通对齐的 Excel 报表：${fname}`);
+        return;
+      }
+      if (tab === 'flows') {
+        const vm = opts?.flowViewMode || 'summary';
+        const fname = await apiDownloadFile(
+          `/api/v1/finance/flows/export?viewMode=${vm}`,
+          `流水账${vm === 'items' ? '明细' : '汇总'}列表_${today}.xlsx`,
+        );
+        setStatusNotice(`已导出实收付流水 Excel：${fname}`);
+        return;
+      }
+      if (tab === 'arrears') {
+        const qs = arrearsCounterparty ? `?counterpartyType=${encodeURIComponent(arrearsCounterparty)}` : '';
+        const fname = await apiDownloadFile(`/api/v1/finance/arrears/export${qs}`, `欠款统计明细_${today}.xlsx`);
+        setStatusNotice(`已导出欠款统计 Excel：${fname}`);
+        return;
+      }
+      if (tab === 'plan') {
+        const qs = planHousingFilter ? `?hasHousing=${encodeURIComponent(planHousingFilter)}` : '';
+        const fname = await apiDownloadFile(`/api/v1/finance/plan/export${qs}`, `收支计划汇总_${today}.xlsx`);
+        setStatusNotice(`已导出收支计划 Excel：${fname}`);
+        return;
+      }
+      if (tab === 'payouts') {
+        const fname = await apiDownloadFile('/api/v1/finance/payouts/export', `代付清分报表_${today}.xlsx`);
+        setStatusNotice(`已导出代付报表 Excel：${fname}`);
+      }
+    } catch (err) {
+      setErrorMsg((err as Error).message || '导出 Excel 失败');
     }
-    if (tab === 'bills') {
-      exportToCsv(
-        `财务账单_${today}`,
-        ['账单编号', '收支方向', '交易对方', '房源地址', '账期', '应收付日', '应金额', '实结金额', '待结欠款', '状态'],
-        bills.map((b) => [
-          b.billCode,
-          b.tradeDirection === 'RECEIVABLE' ? '应收' : '应付',
-          b.counterpartyName,
-          b.propertyAddressSnapshot || '',
-          b.billTerm || '',
-          b.tradeDate,
-          b.receivableAmount,
-          b.realAmount,
-          b.debtAmount,
-          BILL_STATUS_BADGES[b.billStatus]?.label || b.billStatus,
-        ]),
-      );
-      setStatusNotice(`已导出 ${bills.length} 条账单 CSV`);
+  };
+
+  const handleImportExcelFile = async (file: File) => {
+    if (!importModalKind) return;
+    setModalError(null);
+    setImportResult(null);
+    setImportUploading(true);
+    try {
+      const dataBase64 = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => (typeof reader.result === 'string' ? resolve(reader.result) : reject(new Error('文件读取失败')));
+        reader.onerror = () => reject(new Error('文件读取失败'));
+        reader.readAsDataURL(file);
+      });
+
+      if (importModalKind === 'bills') {
+        const res = await apiRequest<{
+          totalRows: number;
+          successCount: number;
+          failedCount: number;
+          errors: Array<{ rowNo: number; message: string }>;
+        }>('/api/v1/finance/bills/import', {
+          method: 'POST',
+          body: { fileName: file.name, dataBase64 },
+        });
+        setImportResult({
+          summary: `共解析 ${res.data.totalRows} 行：成功导入 ${res.data.successCount} 笔账单，失败 ${res.data.failedCount} 笔`,
+          errors: res.data.errors,
+        });
+      } else if (importModalKind === 'flowRemarks') {
+        const res = await apiRequest<{
+          totalRows: number;
+          updatedCount: number;
+          notFoundSerials: string[];
+        }>('/api/v1/finance/flows/import-remarks', {
+          method: 'POST',
+          body: { fileName: file.name, dataBase64 },
+        });
+        setImportResult({
+          summary: `共解析 ${res.data.totalRows} 行：成功更新 ${res.data.updatedCount} 笔流水备注，未匹配流水号 ${res.data.notFoundSerials.length} 条`,
+          notFound: res.data.notFoundSerials,
+        });
+      } else if (importModalKind === 'payouts') {
+        const res = await apiRequest<{
+          totalRows: number;
+          successCount: number;
+          failedCount: number;
+          errors: Array<{ rowNo: number; message: string }>;
+        }>('/api/v1/finance/payouts/import', {
+          method: 'POST',
+          body: { fileName: file.name, dataBase64 },
+        });
+        setImportResult({
+          summary: `共解析 ${res.data.totalRows} 行：成功提交 ${res.data.successCount} 笔代付，失败 ${res.data.failedCount} 笔`,
+          errors: res.data.errors,
+        });
+      }
+      await refreshFinance();
+    } catch (err) {
+      setModalError((err as Error).message || '导入处理失败');
+    } finally {
+      setImportUploading(false);
     }
   };
 
@@ -612,22 +694,36 @@ function FinanceContent() {
           storeId: profile.storeId,
           tradeDirection: billCreateForm.tradeDirection,
           sourceType: 'MANUAL_ENTRY',
-          counterpartyType: billCreateForm.tradeDirection === 'RECEIVABLE' ? 'TENANT' : 'LANDLORD',
-          counterpartyName: billCreateForm.counterpartyName,
+          counterpartyType: billCreateForm.counterpartyType,
+          counterpartyName: billCreateForm.counterpartyName.trim(),
+          propertyAddressSnapshot: billCreateForm.propertyAddressSnapshot.trim() || null,
+          billPeriodStart: billCreateForm.billPeriodStart || null,
+          billPeriodEnd: billCreateForm.billPeriodEnd || null,
           tradeDate: billCreateForm.tradeDate,
+          settleImmediately: billCreateForm.settleImmediately,
+          paymentMethodCode: billCreateForm.paymentMethodCode,
           items: [
             {
               feeSubjectId: subjId,
               itemTradeDate: billCreateForm.tradeDate,
               amount: normalizeMoneyInput(billCreateForm.amount),
-              costBearingParty: billCreateForm.tradeDirection === 'RECEIVABLE' ? 'TENANT' : 'COMPANY',
+              costBearingParty:
+                billCreateForm.counterpartyType === 'LANDLORD'
+                  ? 'LANDLORD'
+                  : billCreateForm.tradeDirection === 'RECEIVABLE'
+                    ? 'TENANT'
+                    : 'COMPANY',
               remark: billCreateForm.remark,
             },
           ],
         },
       });
       setCreateBillOpen(false);
-      setStatusNotice('手工记账已入账并写入异步索引投递队列');
+      setStatusNotice(
+        billCreateForm.settleImmediately
+          ? '手工记账已入账并自动生成实收付流水'
+          : '手工记账已入账并生成待平账账单',
+      );
       await refreshFinance();
     } catch (err) {
       setModalError((err as Error).message);
@@ -817,15 +913,105 @@ function FinanceContent() {
                 批量催收 ({selectedBillIds.length})
               </button>
             )}
-            {(tab === 'bills' || tab === 'flows') && (
+            {tab === 'bills' && hasPermission(AUTH_CODES.FINANCE_BILL_CREATE) && (
               <button
                 type="button"
-                onClick={handleExportFinanceCsv}
+                onClick={() => {
+                  setModalError(null);
+                  setImportResult(null);
+                  setImportModalKind('bills');
+                }}
+                className="mw-btn-secondary inline-flex h-[34px] items-center gap-1 px-2.5 text-[12px] font-medium"
+              >
+                <Upload className="h-3.5 w-3.5 text-[#245ce5]" />
+                批量导入
+              </button>
+            )}
+            {tab === 'bills' && (
+              <button
+                type="button"
+                onClick={() => void handleDownloadExcel()}
                 className="mw-btn-secondary inline-flex h-[34px] items-center gap-1 px-2.5 text-[12px] font-medium"
               >
                 <Download className="h-3.5 w-3.5 text-[#245ce5]" />
-                导出 CSV
+                {billViewMode === 'items' ? '导出明细' : '导出汇总'}
               </button>
+            )}
+            {tab === 'flows' && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setModalError(null);
+                    setImportResult(null);
+                    setImportModalKind('flowRemarks');
+                  }}
+                  className="mw-btn-secondary inline-flex h-[34px] items-center gap-1 px-2.5 text-[12px] font-medium"
+                >
+                  <Upload className="h-3.5 w-3.5 text-[#245ce5]" />
+                  导入备注
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleDownloadExcel({ flowViewMode: 'summary' })}
+                  className="mw-btn-secondary inline-flex h-[34px] items-center gap-1 px-2.5 text-[12px] font-medium"
+                >
+                  <Download className="h-3.5 w-3.5 text-[#245ce5]" />
+                  导出汇总
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleDownloadExcel({ flowViewMode: 'items' })}
+                  className="mw-btn-secondary inline-flex h-[34px] items-center gap-1 px-2.5 text-[12px] font-medium"
+                >
+                  <Download className="h-3.5 w-3.5 text-[#245ce5]" />
+                  导出明细
+                </button>
+              </>
+            )}
+            {tab === 'arrears' && (
+              <button
+                type="button"
+                onClick={() => void handleDownloadExcel()}
+                className="mw-btn-secondary inline-flex h-[34px] items-center gap-1 px-2.5 text-[12px] font-medium"
+              >
+                <Download className="h-3.5 w-3.5 text-[#245ce5]" />
+                导出欠款
+              </button>
+            )}
+            {tab === 'plan' && (
+              <button
+                type="button"
+                onClick={() => void handleDownloadExcel()}
+                className="mw-btn-secondary inline-flex h-[34px] items-center gap-1 px-2.5 text-[12px] font-medium"
+              >
+                <Download className="h-3.5 w-3.5 text-[#245ce5]" />
+                导出计划
+              </button>
+            )}
+            {tab === 'payouts' && hasPermission(AUTH_CODES.FINANCE_PAYOUT_MANAGE) && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setModalError(null);
+                    setImportResult(null);
+                    setImportModalKind('payouts');
+                  }}
+                  className="mw-btn-secondary inline-flex h-[34px] items-center gap-1 px-2.5 text-[12px] font-medium"
+                >
+                  <Upload className="h-3.5 w-3.5 text-[#245ce5]" />
+                  批量代付导入
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleDownloadExcel()}
+                  className="mw-btn-secondary inline-flex h-[34px] items-center gap-1 px-2.5 text-[12px] font-medium"
+                >
+                  <Download className="h-3.5 w-3.5 text-[#245ce5]" />
+                  导出报表
+                </button>
+              </>
             )}
             {tab === 'bills' && hasPermission(AUTH_CODES.FINANCE_BILL_SETTLE) && selectedBillIds.length > 0 && (
               <button
@@ -937,8 +1123,13 @@ function FinanceContent() {
         )}
 
         {errorMsg && (
-          <div className="mx-4 mt-3 rounded-[10px] border border-[#f3c9cb] bg-[#fff6f5] px-4 py-2 text-[12px] text-[#a43e42]">
-            {errorMsg}
+          <div className="mx-4 mt-3 flex flex-wrap items-center justify-between gap-2 rounded-[10px] border border-[#f3c9cb] bg-[#fff6f5] px-4 py-2 text-[12px] text-[#a43e42]">
+            <span>{errorMsg}</span>
+            {(errorMsg.includes('风控规则') || errorMsg.includes('改价') || errorMsg.includes('删除账单')) && (
+              <Link href="/settings?tab=rules" className="font-semibold text-[#245ce5] hover:underline">
+                前往系统设置调整风控开关 →
+              </Link>
+            )}
           </div>
         )}
         {statusNotice && (
@@ -1349,6 +1540,11 @@ function FinanceContent() {
                         {f.natureCode === 'REVERSAL' ? '红冲负向流水' : '正常收付流水'}{' '}
                         {f.isReversed && <span className="font-semibold text-[#a43e42]">(已被冲正)</span>}
                       </div>
+                      {f.remark && (
+                        <div className="mt-0.5 text-[11px] text-[#245ce5]">
+                          备注：{f.remark}
+                        </div>
+                      )}
                       {f.linkedBills && f.linkedBills.length > 0 && (
                         <div className="mt-1 flex flex-wrap gap-1">
                           {f.linkedBills.map((lb) => (
@@ -1718,10 +1914,10 @@ function FinanceContent() {
         {/* Manual Bill Modal */}
         {createBillOpen && (
           <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#191b2e]/35 p-4">
-            <form onSubmit={(e) => void handleCreateManualBill(e)} className="w-full max-w-md space-y-3.5 rounded-[20px] bg-white p-6 shadow-2xl">
+            <form onSubmit={(e) => void handleCreateManualBill(e)} className="w-full max-w-lg space-y-3 rounded-[20px] bg-white p-6 shadow-2xl">
               <h3 className="text-[16px] font-semibold text-[#191b2e]">手工制单记账</h3>
               {renderModalError()}
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-3 gap-3">
                 <div>
                   <label className="text-[12px] font-medium text-[#526077]">收付方向</label>
                   <MwSelect
@@ -1732,6 +1928,19 @@ function FinanceContent() {
                   >
                     <option value="RECEIVABLE">应收账单</option>
                     <option value="PAYABLE">应付账单</option>
+                  </MwSelect>
+                </div>
+                <div>
+                  <label className="text-[12px] font-medium text-[#526077]">对象类型</label>
+                  <MwSelect
+                    size="md"
+                    value={billCreateForm.counterpartyType}
+                    onChange={(e) => setBillCreateForm({ ...billCreateForm, counterpartyType: e.target.value as 'TENANT' | 'LANDLORD' | 'OTHER' })}
+                    className="mt-1 w-full"
+                  >
+                    <option value="TENANT">租客</option>
+                    <option value="LANDLORD">房东</option>
+                    <option value="OTHER">其他</option>
                   </MwSelect>
                 </div>
                 <div>
@@ -1750,11 +1959,17 @@ function FinanceContent() {
                   </MwSelect>
                 </div>
               </div>
-              <div>
-                <label className="text-[12px] font-medium text-[#526077]">收付款人姓名</label>
-                <input required value={billCreateForm.counterpartyName} onChange={(e) => setBillCreateForm({ ...billCreateForm, counterpartyName: e.target.value })} className="mt-1 h-[38px] w-full rounded-[8px] border border-[#dce4ec] px-2.5 text-[13px]" />
-              </div>
               <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="text-[12px] font-medium text-[#526077]">收付款人姓名</label>
+                  <input required value={billCreateForm.counterpartyName} onChange={(e) => setBillCreateForm({ ...billCreateForm, counterpartyName: e.target.value })} className="mt-1 h-[38px] w-full rounded-[8px] border border-[#dce4ec] px-2.5 text-[13px]" />
+                </div>
+                <div>
+                  <label className="text-[12px] font-medium text-[#526077]">关联房源/地址摘要</label>
+                  <input placeholder="如：云栖公馆 1栋302室" value={billCreateForm.propertyAddressSnapshot} onChange={(e) => setBillCreateForm({ ...billCreateForm, propertyAddressSnapshot: e.target.value })} className="mt-1 h-[38px] w-full rounded-[8px] border border-[#dce4ec] px-2.5 text-[13px]" />
+                </div>
+              </div>
+              <div className="grid grid-cols-3 gap-3">
                 <div>
                   <label className="text-[12px] font-medium text-[#526077]">金额 (元)</label>
                   <input required value={billCreateForm.amount} onChange={(e) => setBillCreateForm({ ...billCreateForm, amount: e.target.value })} className="mt-1 h-[38px] w-full rounded-[8px] border border-[#dce4ec] px-2.5 text-[13px] font-mono" />
@@ -1763,6 +1978,46 @@ function FinanceContent() {
                   <label className="text-[12px] font-medium text-[#526077]">应收付日期</label>
                   <input type="date" required value={billCreateForm.tradeDate} onChange={(e) => setBillCreateForm({ ...billCreateForm, tradeDate: e.target.value })} className="mt-1 h-[38px] w-full rounded-[8px] border border-[#dce4ec] px-2.5 text-[13px]" />
                 </div>
+                <div>
+                  <label className="text-[12px] font-medium text-[#526077]">费用备注</label>
+                  <input value={billCreateForm.remark} onChange={(e) => setBillCreateForm({ ...billCreateForm, remark: e.target.value })} className="mt-1 h-[38px] w-full rounded-[8px] border border-[#dce4ec] px-2.5 text-[13px]" />
+                </div>
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="text-[12px] font-medium text-[#526077]">账期开始</label>
+                  <input type="date" value={billCreateForm.billPeriodStart} onChange={(e) => setBillCreateForm({ ...billCreateForm, billPeriodStart: e.target.value })} className="mt-1 h-[38px] w-full rounded-[8px] border border-[#dce4ec] px-2.5 text-[13px]" />
+                </div>
+                <div>
+                  <label className="text-[12px] font-medium text-[#526077]">账期结束</label>
+                  <input type="date" value={billCreateForm.billPeriodEnd} onChange={(e) => setBillCreateForm({ ...billCreateForm, billPeriodEnd: e.target.value })} className="mt-1 h-[38px] w-full rounded-[8px] border border-[#dce4ec] px-2.5 text-[13px]" />
+                </div>
+              </div>
+              <div className="rounded-[10px] border border-[#e3ebf5] bg-[#f8fbff] p-3">
+                <label className="flex cursor-pointer items-center gap-2 text-[12px] font-medium text-[#191b2e]">
+                  <input
+                    type="checkbox"
+                    checked={billCreateForm.settleImmediately}
+                    onChange={(e) => setBillCreateForm({ ...billCreateForm, settleImmediately: e.target.checked })}
+                  />
+                  已收/已付（制单同时平账并自动生成实收付流水）
+                </label>
+                {billCreateForm.settleImmediately && (
+                  <div className="mt-2">
+                    <label className="text-[11px] text-[#526077]">收支方式</label>
+                    <MwSelect
+                      size="sm"
+                      value={billCreateForm.paymentMethodCode}
+                      onChange={(e) => setBillCreateForm({ ...billCreateForm, paymentMethodCode: e.target.value })}
+                      className="mt-1 w-full"
+                    >
+                      <option value="wechat_pay">微信线上支付</option>
+                      <option value="alipay">支付宝</option>
+                      <option value="bank_transfer">银行转账</option>
+                      <option value="cash">现金</option>
+                    </MwSelect>
+                  </div>
+                )}
               </div>
               <div className="flex justify-end gap-2 pt-2">
                 <button type="button" onClick={() => setCreateBillOpen(false)} className="mw-btn-secondary px-3.5 py-2 text-[13px]">
@@ -1773,6 +2028,113 @@ function FinanceContent() {
                 </button>
               </div>
             </form>
+          </div>
+        )}
+
+        {/* Excel Import Modal (Bills / Flow Remarks / Payouts) */}
+        {importModalKind && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#191b2e]/35 p-4">
+            <div className="w-full max-w-lg space-y-4 rounded-[20px] bg-white p-6 shadow-2xl">
+              <div className="flex items-center justify-between">
+                <h3 className="text-[16px] font-semibold text-[#191b2e]">
+                  {importModalKind === 'bills'
+                    ? '批量导入账单（全房通模板对齐）'
+                    : importModalKind === 'flowRemarks'
+                      ? '导入实收付流水备注'
+                      : '文件批量代付导入'}
+                </h3>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setImportModalKind(null);
+                    setImportResult(null);
+                  }}
+                  className="rounded-lg p-1.5 text-[#8b8fa3] hover:bg-[#f3f6fa]"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+
+              {renderModalError()}
+
+              <div className="rounded-[12px] border border-[#dce4ec] bg-[#f8fbff] p-3.5 text-[12px] text-[#526077]">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span>第 1 步：下载标准 Excel 模板，按列填报（保留首行表头）。</span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const path =
+                        importModalKind === 'bills'
+                          ? '/api/v1/finance/bills/import-template'
+                          : importModalKind === 'flowRemarks'
+                            ? '/api/v1/finance/flows/remark-template'
+                            : '/api/v1/finance/payouts/import-template';
+                      const fallback =
+                        importModalKind === 'bills'
+                          ? '账单批量导入模板.xlsx'
+                          : importModalKind === 'flowRemarks'
+                            ? '流水备注导入模板.xlsx'
+                            : '文件批量代付模板.xlsx';
+                      void apiDownloadFile(path, fallback);
+                    }}
+                    className="mw-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 text-[12px]"
+                  >
+                    <Download className="h-3.5 w-3.5" />
+                    下载导入模板
+                  </button>
+                </div>
+              </div>
+
+              <div className="rounded-[12px] border border-dashed border-[#c7d3e3] bg-[#fafcff] p-4 text-center">
+                <label className="inline-flex cursor-pointer items-center gap-2 rounded-[10px] bg-[#245ce5] px-4 py-2 text-[13px] font-medium text-white hover:bg-[#1c4bc4]">
+                  <Upload className="h-4 w-4" />
+                  {importUploading ? '正在解析并入库...' : '选择 Excel 文件并上传导入'}
+                  <input
+                    type="file"
+                    accept=".xlsx,.xls,.csv"
+                    disabled={importUploading}
+                    onChange={(e) => {
+                      const file = e.target.files?.[0];
+                      if (file) void handleImportExcelFile(file);
+                      e.target.value = '';
+                    }}
+                    className="hidden"
+                  />
+                </label>
+                <div className="mt-2 text-[11px] text-[#647189]">支持 `.xlsx` / `.xls` / `.csv`，上传后将自动校验并写入当前企业台账。</div>
+              </div>
+
+              {importResult && (
+                <div className="space-y-2 rounded-[12px] border border-[#bce3d4] bg-[#f4fbf8] p-3 text-[12px] text-[#1f5c47]">
+                  <div className="font-semibold">{importResult.summary}</div>
+                  {importResult.errors && importResult.errors.length > 0 && (
+                    <div className="max-h-32 space-y-1 overflow-y-auto rounded bg-white/80 p-2 text-[11px] text-[#a43e42]">
+                      {importResult.errors.map((errItem, idx) => (
+                        <div key={idx}>第 {errItem.rowNo} 行：{errItem.message}</div>
+                      ))}
+                    </div>
+                  )}
+                  {importResult.notFound && importResult.notFound.length > 0 && (
+                    <div className="max-h-24 overflow-y-auto rounded bg-white/80 p-2 text-[11px] text-[#9a5b10]">
+                      未匹配到的财务流水号：{importResult.notFound.join('、')}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              <div className="flex justify-end">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setImportModalKind(null);
+                    setImportResult(null);
+                  }}
+                  className="mw-btn-secondary px-4 py-2 text-[13px]"
+                >
+                  关闭
+                </button>
+              </div>
+            </div>
           </div>
         )}
 

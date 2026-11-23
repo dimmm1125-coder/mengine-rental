@@ -1,4 +1,5 @@
-import { Body, Controller, Delete, Get, Headers, HttpCode, HttpStatus, Param, ParseUUIDPipe, Patch, Post, Query } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Headers, HttpCode, HttpStatus, Param, ParseUUIDPipe, Patch, Post, Query, Res } from '@nestjs/common';
+import type { FastifyReply } from 'fastify';
 import {
   AUTH_CODES,
   BatchRemindBillsRequestSchema,
@@ -8,20 +9,26 @@ import {
   CreateInvoiceRequestSchema,
   CreateWalletRequestSchema,
   DeleteFinanceBillRequestSchema,
+  ExcelImportPayloadSchema,
   FlowAuditTransitionRequestSchema,
   ReverseFlowRequestSchema,
   SettleBillRequestSchema,
   UpdateFinanceBillRequestSchema,
   UpdateInvoiceStatusRequestSchema,
 } from '@mengine/contracts';
+import { sendExcelReply } from '../../common/excel.util';
 import { paginated } from '../../common/http-envelope';
 import { CurrentTenant, RequirePermission, type TenantContext } from '../../common/tenant.context';
 import { ZodValidationPipe } from '../../common/zod-validation.pipe';
+import { FinanceExcelService } from './finance-excel.service';
 import { FinanceService } from './finance.service';
 
 @Controller('api/v1/finance')
 export class FinanceController {
-  constructor(private readonly financeService: FinanceService) {}
+  constructor(
+    private readonly financeService: FinanceService,
+    private readonly financeExcelService: FinanceExcelService,
+  ) {}
 
   @Get('bills')
   @RequirePermission(AUTH_CODES.FINANCE_BILL_VIEW)
@@ -56,6 +63,42 @@ export class FinanceController {
     body: ReturnType<typeof CreateFinanceBillRequestSchema.parse>,
   ) {
     return this.financeService.createBill(tenant, body);
+  }
+
+  @Get('bills/export')
+  @RequirePermission(AUTH_CODES.FINANCE_BILL_VIEW)
+  async exportBillsExcel(
+    @CurrentTenant() tenant: TenantContext,
+    @Res() reply: FastifyReply,
+    @Query('viewMode') viewMode?: string,
+    @Query('quickFilter') quickFilter?: string,
+    @Query('keyword') keyword?: string,
+    @Query('storeId') storeId?: string,
+  ) {
+    const file = await this.financeExcelService.exportBillsExcel(tenant, {
+      viewMode,
+      quickFilter,
+      keyword,
+      storeId,
+    });
+    sendExcelReply(reply, file.filename, file.buffer);
+  }
+
+  @Get('bills/import-template')
+  @RequirePermission(AUTH_CODES.FINANCE_BILL_CREATE)
+  downloadBillsImportTemplate(@Res() reply: FastifyReply) {
+    const file = this.financeExcelService.buildBillsImportTemplate();
+    sendExcelReply(reply, file.filename, file.buffer);
+  }
+
+  @Post('bills/import')
+  @RequirePermission(AUTH_CODES.FINANCE_BILL_CREATE)
+  importBillsFromExcel(
+    @CurrentTenant() tenant: TenantContext,
+    @Body(new ZodValidationPipe(ExcelImportPayloadSchema))
+    body: ReturnType<typeof ExcelImportPayloadSchema.parse>,
+  ) {
+    return this.financeExcelService.importBillsFromExcel(tenant, body);
   }
 
   @Get('bills/:billId')
@@ -131,6 +174,43 @@ export class FinanceController {
     return paginated(items, page, pageSize, total);
   }
 
+  @Get('flows/export')
+  @RequirePermission(AUTH_CODES.FINANCE_FLOW_VIEW)
+  async exportFlowsExcel(
+    @CurrentTenant() tenant: TenantContext,
+    @Res() reply: FastifyReply,
+    @Query('viewMode') viewMode?: string,
+    @Query('finalAuditStatus') finalAuditStatus?: string,
+    @Query('storeId') storeId?: string,
+    @Query('tradeDirection') tradeDirection?: string,
+  ) {
+    const file = await this.financeExcelService.exportFlowsExcel(tenant, {
+      viewMode,
+      finalAuditStatus,
+      storeId,
+      tradeDirection,
+    });
+    sendExcelReply(reply, file.filename, file.buffer);
+  }
+
+  @Get('flows/remark-template')
+  @RequirePermission(AUTH_CODES.FINANCE_FLOW_VIEW)
+  downloadFlowRemarksTemplate(@Res() reply: FastifyReply) {
+    const file = this.financeExcelService.buildFlowRemarksTemplate();
+    sendExcelReply(reply, file.filename, file.buffer);
+  }
+
+  @Post('flows/import-remarks')
+  @HttpCode(HttpStatus.OK)
+  @RequirePermission(AUTH_CODES.FINANCE_FLOW_VIEW)
+  importFlowRemarks(
+    @CurrentTenant() tenant: TenantContext,
+    @Body(new ZodValidationPipe(ExcelImportPayloadSchema))
+    body: ReturnType<typeof ExcelImportPayloadSchema.parse>,
+  ) {
+    return this.financeExcelService.importFlowRemarksFromExcel(tenant, body);
+  }
+
   @Post('flows/:flowId/audit-transition')
   @HttpCode(HttpStatus.OK)
   @RequirePermission(AUTH_CODES.FINANCE_FLOW_AUDIT)
@@ -190,6 +270,52 @@ export class FinanceController {
   @RequirePermission(AUTH_CODES.FINANCE_PAYOUT_MANAGE)
   getPayoutSummary(@CurrentTenant() tenant: TenantContext) {
     return this.financeService.getPayoutSummary(tenant.companyId);
+  }
+
+  @Get('payouts/export')
+  @RequirePermission(AUTH_CODES.FINANCE_PAYOUT_MANAGE)
+  async exportPayoutsExcel(@CurrentTenant() tenant: TenantContext, @Res() reply: FastifyReply) {
+    const file = await this.financeExcelService.exportPayoutsExcel(tenant);
+    sendExcelReply(reply, file.filename, file.buffer);
+  }
+
+  @Get('payouts/import-template')
+  @RequirePermission(AUTH_CODES.FINANCE_PAYOUT_MANAGE)
+  downloadPayoutsImportTemplate(@Res() reply: FastifyReply) {
+    const file = this.financeExcelService.buildPayoutsImportTemplate();
+    sendExcelReply(reply, file.filename, file.buffer);
+  }
+
+  @Post('payouts/import')
+  @RequirePermission(AUTH_CODES.FINANCE_PAYOUT_MANAGE)
+  importPayoutsFromExcel(
+    @CurrentTenant() tenant: TenantContext,
+    @Body(new ZodValidationPipe(ExcelImportPayloadSchema))
+    body: ReturnType<typeof ExcelImportPayloadSchema.parse>,
+  ) {
+    return this.financeExcelService.importPayoutsFromExcel(tenant, body);
+  }
+
+  @Get('arrears/export')
+  @RequirePermission(AUTH_CODES.FINANCE_BILL_VIEW)
+  async exportArrearsExcel(
+    @CurrentTenant() tenant: TenantContext,
+    @Res() reply: FastifyReply,
+    @Query('counterpartyType') counterpartyType?: string,
+  ) {
+    const file = await this.financeExcelService.exportArrearsExcel(tenant, counterpartyType);
+    sendExcelReply(reply, file.filename, file.buffer);
+  }
+
+  @Get('plan/export')
+  @RequirePermission(AUTH_CODES.FINANCE_BILL_VIEW)
+  async exportPlanExcel(
+    @CurrentTenant() tenant: TenantContext,
+    @Res() reply: FastifyReply,
+    @Query('hasHousing') hasHousing?: string,
+  ) {
+    const file = await this.financeExcelService.exportPlanExcel(tenant, hasHousing);
+    sendExcelReply(reply, file.filename, file.buffer);
   }
 
   @Get('wallets')

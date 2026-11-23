@@ -1,0 +1,948 @@
+import { HttpStatus, Injectable } from '@nestjs/common';
+import { ERROR_CODES } from '@mengine/contracts';
+import { Prisma } from '@mengine/database';
+import { toDecimal, toMoneyStr } from '@mengine/domain-rules';
+import { buildQftExcelBuffer, normalizeExcelDateString, parseUploadedExcelRows } from '../../common/excel.util';
+import { DomainHttpException } from '../../common/http-envelope';
+import { appendAuditLog } from '../../common/outbox.service';
+import type { TenantContext } from '../../common/tenant.context';
+import { TenantPrismaService } from '../../common/tenant-prisma.service';
+import { FinanceService } from './finance.service';
+
+export const QFT_BILLS_SUMMARY_HEADERS = [
+  '账单编号',
+  '房源编号',
+  '店面',
+  '区域',
+  '业务类型',
+  '物业地址',
+  '收付款人',
+  '收付款人电话',
+  '应收付日',
+  '缴费次数',
+  '账单开始日期',
+  '账单结束日期',
+  '收付标记',
+  '账单来源',
+  '逾期费用',
+  '应收付金额',
+  '实收金额',
+  '实付金额',
+  '收付状态',
+  '代金券',
+  '定金抵扣',
+  '欠款抵扣',
+  '优惠',
+  '免租期',
+  '未生成流水',
+  '逾期费减免',
+  '抵扣其它账单',
+  '业务员',
+  '管家',
+  '备注',
+];
+
+export const QFT_BILLS_ITEMS_HEADERS = [
+  '账单编号',
+  '账单明细编号',
+  '房源编号',
+  '店面',
+  '区域',
+  '业务类型',
+  '物业地址',
+  '收付款人',
+  '收付款人电话',
+  '应收付日',
+  '缴费次数',
+  '账单开始日期',
+  '账单结束日期',
+  '收付标记',
+  '账单明细类型',
+  '是否逾期',
+  '逾期费用',
+  '应收付金额',
+  '实收金额',
+  '实付金额',
+  '收付状态',
+  '代金券',
+  '定金抵扣',
+  '欠款抵扣',
+  '优惠',
+  '免租期',
+  '未生成流水',
+  '逾期费减免',
+  '抵扣其它账单',
+  '业务员',
+  '管家',
+  '备注',
+];
+
+export const QFT_FLOWS_SUMMARY_HEADERS = [
+  '财务流水号',
+  '城市',
+  '店面',
+  '分组',
+  '区域',
+  '房源编号',
+  '物业地址',
+  '楼栋',
+  '单元',
+  '门牌号',
+  '房间号',
+  '收付款人',
+  '流水来源',
+  '入账日期',
+  '应收付时间',
+  '登记日期',
+  '登记人',
+  '收付标记',
+  '逾期费',
+  '应收付金额',
+  '实收金额',
+  '实付金额',
+  '交易方式',
+  '收支账号',
+  '在线支付订单号',
+  '备注',
+  '初审',
+  '复审',
+  '出纳',
+  '代付摘要',
+];
+
+export const QFT_FLOWS_ITEMS_HEADERS = [
+  '财务流水号',
+  '城市',
+  '店面',
+  '分组',
+  '区域',
+  '房源编号',
+  '物业地址',
+  '楼栋',
+  '单元',
+  '门牌号',
+  '房间号',
+  '收付款人',
+  '流水来源',
+  '入账日期',
+  '应收付时间',
+  '登记日期',
+  '登记人',
+  '账单开始日期',
+  '账单结束日期',
+  '流水明细',
+  '收支种类',
+  '收支原因',
+  '收付标记',
+  '逾期费',
+  '应收付金额',
+  '实收金额',
+  '实付金额',
+  '交易方式',
+  '收支账号',
+  '在线支付订单号',
+  '备注',
+  '初审',
+  '复审',
+  '出纳',
+  '终审',
+  '代付摘要',
+];
+
+const BIZ_LABELS: Record<string, string> = {
+  JOINT: '合租',
+  WHOLE: '整租',
+  CENTRALIZED: '集中式',
+};
+
+const PAYMENT_METHOD_ZH: Record<string, string> = {
+  wechat_pay: '微信',
+  alipay: '支付宝',
+  bank_transfer: '银行渠道收付',
+  online_collect: '线上收款',
+  online_pay: '线上付款',
+  cash: '现金',
+  other: '其他',
+};
+
+const BILL_SOURCE_ZH: Record<string, string> = {
+  CONTRACT_CYCLE: '租客账单',
+  DEPOSIT_EARNEST: '定金',
+  CHECKOUT_SETTLEMENT: '租客退房',
+  WORK_ORDER: '维修保洁',
+  UTILITY_METER: '水电气',
+  MANUAL_ENTRY: '手动记账',
+  OTHER_INCOME_EXPEND: '其他收支',
+};
+
+function fmtDate(d: Date | null | undefined): string {
+  return d ? d.toISOString().slice(0, 10) : '';
+}
+
+function fmtDateTime(d: Date | null | undefined): string {
+  return d ? d.toISOString().slice(0, 19).replace('T', ' ') : '';
+}
+
+function formatBillStatusQft(billStatus: string, tradeDirection: string, debtStr: string): string {
+  if (billStatus === 'CANCELLED') return '已作废';
+  const debt = Number(debtStr || 0);
+  if (debt <= 0 || billStatus === 'SETTLED') return '已平账';
+  const sign = tradeDirection === 'RECEIVABLE' ? '+' : '-';
+  return `待平账：${sign}${Number(debt.toFixed(2))}`;
+}
+
+function formatBillSourceQft(sourceType: string, counterpartyType: string, contractRentType?: string | null): string {
+  if (sourceType === 'CONTRACT_CYCLE') {
+    return contractRentType === 'LANDLORD_PAYABLE' || counterpartyType === 'LANDLORD' ? '房东账单' : '租客账单';
+  }
+  return BILL_SOURCE_ZH[sourceType] || '手动记账';
+}
+
+function normalizeMoneyCell(raw: string | undefined): string | null {
+  const s = (raw || '').replace(/[,，￥¥\s]/g, '').trim();
+  if (!s) return null;
+  const num = Number(s);
+  if (!Number.isFinite(num) || num <= 0) return null;
+  return num.toFixed(2);
+}
+
+@Injectable()
+export class FinanceExcelService {
+  constructor(
+    private readonly prisma: TenantPrismaService,
+    private readonly financeService: FinanceService,
+  ) {}
+
+  async exportBillsExcel(
+    tenant: TenantContext,
+    query: { viewMode?: string; quickFilter?: string; keyword?: string; storeId?: string },
+  ): Promise<{ filename: string; buffer: Buffer }> {
+    const viewMode = query.viewMode === 'items' ? 'items' : 'summary';
+    const stamp = new Date().toISOString().slice(0, 19).replace(/[-:T]/g, '').slice(0, 14);
+
+    return this.prisma.withTenant(tenant.companyId, async (tx) => {
+      const quickWhere: Prisma.FinanceBillWhereInput = {};
+      if (query.quickFilter === 'UNSETTLED') {
+        quickWhere.billStatus = { in: ['PENDING', 'PARTIAL', 'OVERDUE'] };
+      } else if (query.quickFilter === 'RECEIVABLE') {
+        quickWhere.tradeDirection = 'RECEIVABLE';
+      } else if (query.quickFilter === 'PAYABLE') {
+        quickWhere.tradeDirection = 'PAYABLE';
+      } else if (query.quickFilter === 'PENDING_RECV') {
+        quickWhere.tradeDirection = 'RECEIVABLE';
+        quickWhere.billStatus = { in: ['PENDING', 'PARTIAL', 'OVERDUE'] };
+      } else if (query.quickFilter === 'PENDING_PAY') {
+        quickWhere.tradeDirection = 'PAYABLE';
+        quickWhere.billStatus = { in: ['PENDING', 'PARTIAL', 'OVERDUE'] };
+      } else if (query.quickFilter === 'PAID_RECV') {
+        quickWhere.tradeDirection = 'RECEIVABLE';
+        quickWhere.billStatus = 'SETTLED';
+      } else if (query.quickFilter === 'PAID_PAY') {
+        quickWhere.tradeDirection = 'PAYABLE';
+        quickWhere.billStatus = 'SETTLED';
+      } else if (query.quickFilter === 'OVERDUE') {
+        quickWhere.OR = [{ billStatus: 'OVERDUE' }, { isOverdue: true }];
+      }
+
+      const kw = (query.keyword || '').trim();
+      const where: Prisma.FinanceBillWhereInput = {
+        deletedAt: null,
+        ...quickWhere,
+        ...(query.storeId ? { storeId: query.storeId } : {}),
+        ...(kw
+          ? {
+              AND: [
+                {
+                  OR: [
+                    { billCode: { contains: kw, mode: 'insensitive' } },
+                    { counterpartyName: { contains: kw, mode: 'insensitive' } },
+                    { propertyAddressSnapshot: { contains: kw, mode: 'insensitive' } },
+                    { houseCodeSnapshot: { contains: kw, mode: 'insensitive' } },
+                  ],
+                },
+              ],
+            }
+          : {}),
+      };
+
+      const bills = await tx.financeBill.findMany({
+        where,
+        include: {
+          store: { include: { city: true } },
+          housing: { include: { community: true } },
+          room: true,
+          contract: true,
+          salesman: true,
+          butler: true,
+          items: {
+            include: { feeSubject: true },
+            orderBy: { createdAt: 'asc' },
+          },
+        },
+        orderBy: [{ tradeDate: 'desc' }, { createdAt: 'desc' }],
+        take: 3000,
+      });
+
+      if (viewMode === 'items') {
+        const rows: Array<Array<string | number>> = [];
+        for (const b of bills) {
+          const isRecv = b.tradeDirection === 'RECEIVABLE';
+          const houseCode = b.houseCodeSnapshot || b.room?.houseCode || b.housing?.houseCode || '';
+          const areaName = b.housing?.community?.areaName || b.store.city?.cityName || '';
+          const bizLabel = BIZ_LABELS[b.housing?.businessType || b.contract?.businessType || ''] || '其他';
+          const address = b.propertyAddressSnapshot || (b.housing ? `${b.housing.community.communityName} ${b.housing.doorNumber}` : '手工记账');
+          const phone = b.contract?.counterpartyPhoneMasked || '';
+          const statusText = formatBillStatusQft(b.billStatus, b.tradeDirection, toMoneyStr(b.debtAmount));
+          const salesmanName = b.salesman?.displayName || '';
+          const butlerName = b.butler?.displayName || '';
+
+          for (const it of b.items) {
+            const itRecv = Number(it.amount);
+            const itReal = Number(it.realAmount);
+            rows.push([
+              b.billCode,
+              it.billItemCode,
+              houseCode,
+              b.store.storeName,
+              areaName,
+              bizLabel,
+              address,
+              b.counterpartyName,
+              phone,
+              fmtDate(it.itemTradeDate || b.tradeDate),
+              b.billTerm || '',
+              fmtDate(it.periodStart || b.billPeriodStart),
+              fmtDate(it.periodEnd || b.billPeriodEnd),
+              isRecv ? '收' : '付',
+              it.feeSubject?.subjectName || it.level2Code,
+              b.isOverdue ? '是' : '否',
+              Number(it.lateMoney),
+              itRecv,
+              isRecv ? itReal : '',
+              !isRecv ? itReal : '',
+              statusText,
+              Number(it.couponMoney),
+              Number(it.earnestMoney),
+              Number(it.arrearsCarryMoney),
+              Number(it.discountMoney),
+              Number(it.rentFreeMoney),
+              Number(it.unfinanceMoney),
+              Number(it.reductionLateMoney),
+              0,
+              salesmanName,
+              butlerName,
+              it.remark || '',
+            ]);
+          }
+        }
+        return {
+          filename: `账单明细报表_${stamp}.xlsx`,
+          buffer: buildQftExcelBuffer(QFT_BILLS_ITEMS_HEADERS, rows, '第1页'),
+        };
+      }
+
+      const rows: Array<Array<string | number>> = bills.map((b) => {
+        const isRecv = b.tradeDirection === 'RECEIVABLE';
+        const houseCode = b.houseCodeSnapshot || b.room?.houseCode || b.housing?.houseCode || '';
+        const areaName = b.housing?.community?.areaName || b.store.city?.cityName || '';
+        const bizLabel = BIZ_LABELS[b.housing?.businessType || b.contract?.businessType || ''] || '其他';
+        const address = b.propertyAddressSnapshot || (b.housing ? `${b.housing.community.communityName} ${b.housing.doorNumber}` : '手工记账');
+        const phone = b.contract?.counterpartyPhoneMasked || '';
+        const statusText = formatBillStatusQft(b.billStatus, b.tradeDirection, toMoneyStr(b.debtAmount));
+        const sourceText = formatBillSourceQft(b.sourceType, b.counterpartyType, b.contract?.rentType);
+
+        let coupon = 0;
+        let earnest = 0;
+        let arrearsCarry = 0;
+        let discount = 0;
+        let rentFree = 0;
+        let unfinance = 0;
+        let reductionLate = 0;
+        const remarkParts: string[] = [];
+        for (const it of b.items) {
+          coupon += Number(it.couponMoney);
+          earnest += Number(it.earnestMoney);
+          arrearsCarry += Number(it.arrearsCarryMoney);
+          discount += Number(it.discountMoney);
+          rentFree += Number(it.rentFreeMoney);
+          unfinance += Number(it.unfinanceMoney);
+          reductionLate += Number(it.reductionLateMoney);
+          if (it.remark) remarkParts.push(it.remark);
+        }
+        const realNum = Number(b.realAmount);
+        return [
+          b.billCode,
+          houseCode,
+          b.store.storeName,
+          areaName,
+          bizLabel,
+          address,
+          b.counterpartyName,
+          phone,
+          fmtDate(b.tradeDate),
+          b.billTerm || '',
+          fmtDate(b.billPeriodStart),
+          fmtDate(b.billPeriodEnd),
+          isRecv ? '收' : '付',
+          sourceText,
+          Number(b.lateFeeAmount),
+          Number(b.receivableAmount),
+          isRecv ? realNum : '',
+          !isRecv ? realNum : '',
+          statusText,
+          Number(coupon.toFixed(2)),
+          Number(earnest.toFixed(2)),
+          Number(arrearsCarry.toFixed(2)),
+          Number(discount.toFixed(2)),
+          Number(rentFree.toFixed(2)),
+          Number(unfinance.toFixed(2)),
+          Number(reductionLate.toFixed(2)),
+          0,
+          b.salesman?.displayName || '',
+          b.butler?.displayName || '',
+          Array.from(new Set(remarkParts)).join('；'),
+        ];
+      });
+
+      return {
+        filename: `账单汇总报表_${stamp}.xlsx`,
+        buffer: buildQftExcelBuffer(QFT_BILLS_SUMMARY_HEADERS, rows, '第1页'),
+      };
+    });
+  }
+
+  async exportFlowsExcel(
+    tenant: TenantContext,
+    query: { viewMode?: string; finalAuditStatus?: string; storeId?: string; tradeDirection?: string },
+  ): Promise<{ filename: string; buffer: Buffer }> {
+    const viewMode = query.viewMode === 'items' ? 'items' : 'summary';
+    const stamp = new Date().toISOString().slice(0, 19).replace(/[-:T]/g, '').slice(0, 14);
+
+    return this.prisma.withTenant(tenant.companyId, async (tx) => {
+      const flows = await tx.financeFlowRecord.findMany({
+        where: {
+          ...(query.finalAuditStatus
+            ? { finalAuditStatus: query.finalAuditStatus as Prisma.EnumFlowAuditStageStatusFilter }
+            : {}),
+          ...(query.storeId ? { storeId: query.storeId } : {}),
+          ...(query.tradeDirection
+            ? { tradeDirection: query.tradeDirection as Prisma.EnumTradeDirectionFilter }
+            : {}),
+        },
+        include: {
+          store: { include: { city: true } },
+          wallet: true,
+          auditor: true,
+          reviewer: true,
+          cashier: true,
+          finalAuditor: true,
+          entrustPayoutOrders: true,
+          allocations: {
+            include: {
+              bill: {
+                include: {
+                  housing: { include: { community: true } },
+                  room: true,
+                  contract: true,
+                },
+              },
+              billItem: { include: { feeSubject: true } },
+            },
+          },
+        },
+        orderBy: { transactionAt: 'desc' },
+        take: 3000,
+      });
+
+      const fmtAudit = (status: string, name?: string | null, passWord = '通过', waitWord = '未审核') =>
+        status === 'APPROVED' ? (name ? `${passWord}(${name})` : passWord) : waitWord;
+
+      if (viewMode === 'items') {
+        const rows: Array<Array<string | number>> = [];
+        for (const f of flows) {
+          const isRecv = f.tradeDirection === 'RECEIVABLE';
+          const cashierText =
+            f.cashierStatus === 'APPROVED'
+              ? isRecv
+                ? '已收入'
+                : '已支出'
+              : isRecv
+                ? '未收入'
+                : '未支出';
+          const payoutNote = f.entrustPayoutOrders.map((p) => `${p.orderNo}(¥${p.finalNetAmount})`).join('; ');
+          const allocs = f.allocations.length > 0 ? f.allocations : [null];
+
+          for (const alloc of allocs) {
+            const bill = alloc?.bill;
+            const item = alloc?.billItem;
+            const housing = bill?.housing;
+            const amt = alloc ? Number(alloc.allocatedAmount) : Number(f.tradeAmount);
+            rows.push([
+              f.serialNumber,
+              f.store.city?.cityName || '',
+              f.store.storeName,
+              '',
+              housing?.community?.areaName || '',
+              bill?.houseCodeSnapshot || bill?.room?.houseCode || housing?.houseCode || '',
+              bill?.propertyAddressSnapshot || housing?.community?.communityName || '手工记账',
+              housing?.building || '',
+              housing?.unitName || '',
+              housing?.doorNumber || '',
+              bill?.room?.roomNumber || '',
+              bill?.counterpartyName || '',
+              bill ? formatBillSourceQft(bill.sourceType, bill.counterpartyType, bill.contract?.rentType) : '手动记账',
+              fmtDate(f.transactionAt),
+              fmtDate(bill?.tradeDate || f.transactionAt),
+              fmtDateTime(f.createdAt),
+              f.auditor?.displayName || f.cashier?.displayName || '',
+              fmtDate(item?.periodStart || bill?.billPeriodStart),
+              fmtDate(item?.periodEnd || bill?.billPeriodEnd),
+              item?.feeSubject?.subjectName || item?.level2Code || '综合款项',
+              isRecv ? '房租或押金类收入' : '房租或押金类支出',
+              item?.remark || item?.feeSubject?.subjectName || '',
+              isRecv ? '收入' : '支出',
+              item ? Number(item.lateMoney) : Number(f.lateAmount),
+              item ? Number(item.amount) : Number(f.tradeAmount),
+              isRecv ? amt : '',
+              !isRecv ? amt : '',
+              PAYMENT_METHOD_ZH[f.paymentMethodCode] || f.paymentMethodCode,
+              f.wallet?.walletName || '',
+              f.outTradeNo || '',
+              f.remark || item?.remark || '',
+              fmtAudit(f.auditStatus, f.auditor?.displayName, '通过', '未审核'),
+              fmtAudit(f.reviewStatus, f.reviewer?.displayName, '通过', '未复核'),
+              cashierText,
+              f.finalAuditStatus === 'APPROVED' ? '已终审' : '未终审',
+              payoutNote,
+            ]);
+          }
+        }
+        return {
+          filename: `流水账明细列表_${stamp}.xlsx`,
+          buffer: buildQftExcelBuffer(QFT_FLOWS_ITEMS_HEADERS, rows, '第1页'),
+        };
+      }
+
+      const rows: Array<Array<string | number>> = flows.map((f) => {
+        const isRecv = f.tradeDirection === 'RECEIVABLE';
+        const firstBill = f.allocations[0]?.bill;
+        const housing = firstBill?.housing;
+        const tradeAmt = Number(f.tradeAmount);
+        const cashierText =
+          f.cashierStatus === 'APPROVED'
+            ? isRecv
+              ? '已收入'
+              : '已支出'
+            : isRecv
+              ? '未收入'
+              : '未支出';
+        const payoutNote = f.entrustPayoutOrders.map((p) => `${p.orderNo}(¥${p.finalNetAmount})`).join('; ');
+        return [
+          f.serialNumber,
+          f.store.city?.cityName || '',
+          f.store.storeName,
+          '',
+          housing?.community?.areaName || '',
+          firstBill?.houseCodeSnapshot || firstBill?.room?.houseCode || housing?.houseCode || '',
+          firstBill?.propertyAddressSnapshot || housing?.community?.communityName || '手工记账',
+          housing?.building || '',
+          housing?.unitName || '',
+          housing?.doorNumber || '',
+          firstBill?.room?.roomNumber || '',
+          firstBill?.counterpartyName || '',
+          firstBill
+            ? formatBillSourceQft(firstBill.sourceType, firstBill.counterpartyType, firstBill.contract?.rentType)
+            : '手动记账',
+          fmtDate(f.transactionAt),
+          fmtDate(firstBill?.tradeDate || f.transactionAt),
+          fmtDateTime(f.createdAt),
+          f.auditor?.displayName || f.cashier?.displayName || '',
+          isRecv ? '收入' : '支出',
+          Number(f.lateAmount),
+          firstBill ? Number(firstBill.receivableAmount) : tradeAmt,
+          isRecv ? tradeAmt : '',
+          !isRecv ? tradeAmt : '',
+          PAYMENT_METHOD_ZH[f.paymentMethodCode] || f.paymentMethodCode,
+          f.wallet?.walletName || '',
+          f.outTradeNo || '',
+          f.remark || '',
+          fmtAudit(f.auditStatus, f.auditor?.displayName, '通过', '未审核'),
+          fmtAudit(f.reviewStatus, f.reviewer?.displayName, '通过', '未复核'),
+          cashierText,
+          payoutNote,
+        ];
+      });
+
+      return {
+        filename: `流水账汇总列表_${stamp}.xlsx`,
+        buffer: buildQftExcelBuffer(QFT_FLOWS_SUMMARY_HEADERS, rows, '第1页'),
+      };
+    });
+  }
+
+  async exportArrearsExcel(tenant: TenantContext, counterpartyType?: string): Promise<{ filename: string; buffer: Buffer }> {
+    const report = await this.financeService.getArrearsReport(tenant.companyId, { counterpartyType });
+    const headers = ['账单编号', '交易方向', '欠款人身份', '欠款人姓名', '物业地址', '应收付日', '逾期天数', '应收金额', '已结金额', '待结欠款', '状态'];
+    const rows = report.items.map((b) => [
+      b.billCode,
+      b.tradeDirection === 'RECEIVABLE' ? '应收' : '应付',
+      b.counterpartyType === 'LANDLORD' ? '房东' : b.counterpartyType === 'TENANT' ? '租客' : '其他',
+      b.counterpartyName,
+      b.propertyAddressSnapshot || '',
+      b.tradeDate,
+      b.overdueDays,
+      Number(b.receivableAmount),
+      Number(b.realAmount),
+      Number(b.debtAmount),
+      b.billStatus,
+    ]);
+    const stamp = new Date().toISOString().slice(0, 10);
+    return {
+      filename: `欠款统计明细_${stamp}.xlsx`,
+      buffer: buildQftExcelBuffer(headers, rows, '第1页'),
+    };
+  }
+
+  async exportPlanExcel(tenant: TenantContext, hasHousing?: string): Promise<{ filename: string; buffer: Buffer }> {
+    const plans = await this.financeService.getFinancePlan(tenant.companyId, hasHousing);
+    const headers = ['账期月份', '计划应收', '已收金额', '待收余额', '计划应付', '已付金额', '待付余额', '计划净现金流', '账单笔数'];
+    const rows = plans.map((m) => [
+      m.month,
+      Number(m.receivableTotal),
+      Number(m.settledReceivable),
+      Number(m.openReceivable),
+      Number(m.payableTotal),
+      Number(m.settledPayable),
+      Number(m.openPayable),
+      Number(m.netPlanned),
+      m.billCount,
+    ]);
+    const stamp = new Date().toISOString().slice(0, 10);
+    return {
+      filename: `收支计划汇总_${stamp}.xlsx`,
+      buffer: buildQftExcelBuffer(headers, rows, '第1页'),
+    };
+  }
+
+  async exportPayoutsExcel(tenant: TenantContext): Promise<{ filename: string; buffer: Buffer }> {
+    const { items } = await this.financeService.listPayouts(tenant.companyId, {}, 1, 3000);
+    const headers = ['代付单号', '批次号', '收款人', '银行名称', '收款账号', '应代付金额', '平台服务费', '渠道手续费', '最终实付净额', '状态', '通道回执'];
+    const rows = items.map((p) => [
+      p.orderNo,
+      p.batchNo || '',
+      p.payeeName,
+      p.bankName,
+      p.bankAccountMasked,
+      Number(p.shouldAmount),
+      Number(p.platformFee),
+      Number(p.channelFee),
+      Number(p.finalNetAmount),
+      p.orderStatus,
+      p.channelRetMsg || '',
+    ]);
+    const stamp = new Date().toISOString().slice(0, 10);
+    return {
+      filename: `代付清分报表_${stamp}.xlsx`,
+      buffer: buildQftExcelBuffer(headers, rows, '第1页'),
+    };
+  }
+
+  buildBillsImportTemplate(): { filename: string; buffer: Buffer } {
+    const headers = [
+      '房源编号',
+      '业务类型',
+      '交易人类型',
+      '物业地址',
+      '收付款人',
+      '收付标记',
+      '费用科目',
+      '应收付日',
+      '账单开始日期',
+      '账单结束日期',
+      '应收付金额',
+      '是否已收付',
+      '交易方式',
+      '备注',
+    ];
+    const sample = [
+      '',
+      '其他',
+      '其他',
+      '示例未来公寓 3栋1单元601室',
+      '示例：李租客（此行导入时将自动跳过）',
+      '应收',
+      '租金',
+      new Date().toISOString().slice(0, 10),
+      new Date().toISOString().slice(0, 10),
+      new Date().toISOString().slice(0, 10),
+      188.0,
+      '未收付',
+      '微信',
+      '批量导入模板示例行',
+    ];
+    return {
+      filename: '批量导入账单模板.xlsx',
+      buffer: buildQftExcelBuffer(headers, [sample], '第1页'),
+    };
+  }
+
+  async importBillsFromExcel(tenant: TenantContext, input: { fileName: string; dataBase64: string }) {
+    const { rows } = parseUploadedExcelRows(input.dataBase64, 1000);
+    const { subjects, stores, rooms } = await this.prisma.withTenant(tenant.companyId, async (tx) => {
+      const [s, st, r] = await Promise.all([
+        tx.feeSubject.findMany({ where: { isActive: true }, orderBy: { sortOrder: 'asc' } }),
+        tx.storeFront.findMany({ where: { deletedAt: null }, orderBy: { sortOrder: 'asc' } }),
+        tx.room.findMany({
+          where: { deletedAt: null },
+          include: { housing: { include: { community: true } } },
+        }),
+      ]);
+      return { subjects: s, stores: st, rooms: r };
+    });
+
+    const fallbackStoreId = tenant.storeId || stores[0]?.id;
+    const fallbackSubject = subjects[0];
+    if (!fallbackStoreId || !fallbackSubject) {
+      throw new DomainHttpException(HttpStatus.BAD_REQUEST, ERROR_CODES.VALIDATION_ERROR, '企业缺少门店或费用科目字典');
+    }
+
+    const roomByCode = new Map(rooms.map((r) => [r.houseCode.trim().toUpperCase(), r]));
+    const payMethodMap: Record<string, string> = {
+      微信: 'wechat_pay',
+      支付宝: 'alipay',
+      银行: 'bank_transfer',
+      银行卡: 'bank_transfer',
+      银行渠道收付: 'bank_transfer',
+      现金: 'cash',
+      线上收款: 'online_collect',
+    };
+
+    const createdBillCodes: string[] = [];
+    const errors: Array<{ rowNo: number; message: string }> = [];
+
+    for (const { rowNo, values } of rows) {
+      const partyName = (values['收付款人'] || values['交易人'] || '').trim();
+      if (partyName.startsWith('示例：')) continue;
+      if (!partyName) {
+        errors.push({ rowNo, message: '缺少「收付款人」' });
+        continue;
+      }
+
+      const amtStr = normalizeMoneyCell(values['应收付金额'] || values['金额']);
+      if (!amtStr) {
+        errors.push({ rowNo, message: '「应收付金额」必须为大于 0 的数字' });
+        continue;
+      }
+
+      const tradeDate = normalizeExcelDateString(values['应收付日'] || values['应收付日期']);
+      if (!tradeDate) {
+        errors.push({ rowNo, message: '「应收付日」格式需为 YYYY-MM-DD' });
+        continue;
+      }
+
+      const dirRaw = (values['收付标记'] || values['收支方向'] || '收').trim();
+      const tradeDirection: 'RECEIVABLE' | 'PAYABLE' =
+        dirRaw.includes('付') || dirRaw.includes('支') ? 'PAYABLE' : 'RECEIVABLE';
+
+      const pTypeRaw = (values['交易人类型'] || '').trim();
+      const counterpartyType = pTypeRaw.includes('房东') ? 'LANDLORD' : pTypeRaw.includes('其他') ? 'OTHER' : 'TENANT';
+
+      const houseCode = (values['房源编号'] || '').trim().toUpperCase();
+      const matchedRoom = houseCode ? roomByCode.get(houseCode) : undefined;
+      const subjRaw = (values['费用科目'] || values['明细'] || '').trim().toLowerCase();
+      const matchedSubject =
+        subjects.find((s) => s.subjectName.toLowerCase() === subjRaw || s.subjectCode.toLowerCase() === subjRaw) ||
+        subjects.find((s) => subjRaw && s.subjectName.toLowerCase().includes(subjRaw)) ||
+        fallbackSubject;
+
+      const settledRaw = (values['是否已收付'] || '').trim();
+      const settleImmediately = settledRaw === '已收付' || settledRaw === '是' || settledRaw === '已结清';
+      const payRaw = (values['交易方式'] || '').trim();
+      const paymentMethodCode = payMethodMap[payRaw] || 'wechat_pay';
+
+      try {
+        const created = await this.financeService.createBill(tenant, {
+          storeId: matchedRoom?.storeId || fallbackStoreId,
+          housingId: matchedRoom?.housingId ?? null,
+          roomId: matchedRoom?.id ?? null,
+          tradeDirection,
+          sourceType: 'MANUAL_ENTRY',
+          counterpartyType,
+          counterpartyName: partyName,
+          propertyAddressSnapshot:
+            (values['物业地址'] || '').trim() ||
+            (matchedRoom ? `${matchedRoom.housing.community.communityName} ${matchedRoom.housing.doorNumber} ${matchedRoom.roomNumber}` : null),
+          billPeriodStart: normalizeExcelDateString(values['账单开始日期']),
+          billPeriodEnd: normalizeExcelDateString(values['账单结束日期']),
+          tradeDate,
+          settleImmediately,
+          paymentMethodCode,
+          items: [
+            {
+              feeSubjectId: matchedSubject.id,
+              itemTradeDate: tradeDate,
+              amount: amtStr,
+              couponMoney: '0.00',
+              earnestMoney: '0.00',
+              discountMoney: '0.00',
+              rentFreeMoney: '0.00',
+              lateMoney: '0.00',
+              costBearingParty: counterpartyType === 'LANDLORD' ? 'LANDLORD' : 'TENANT',
+              remark: (values['备注'] || '').trim() || `Excel批量导入(${input.fileName})`,
+            },
+          ],
+        });
+        createdBillCodes.push(created.billCode);
+      } catch (err) {
+        errors.push({ rowNo, message: (err as Error).message });
+      }
+    }
+
+    return {
+      totalRows: createdBillCodes.length + errors.length,
+      successCount: createdBillCodes.length,
+      failedCount: errors.length,
+      createdBillCodes,
+      errors,
+    };
+  }
+
+  buildFlowRemarksTemplate(): { filename: string; buffer: Buffer } {
+    return {
+      filename: '批量导入流水备注模板.xlsx',
+      buffer: buildQftExcelBuffer(['财务流水号', '备注'], [['示例：LS-XXXX', '批量核对备注说明']], '第1页'),
+    };
+  }
+
+  async importFlowRemarksFromExcel(tenant: TenantContext, input: { fileName: string; dataBase64: string }) {
+    const { headers, rows } = parseUploadedExcelRows(input.dataBase64, 5000);
+    if (!headers.includes('财务流水号') || !headers.includes('备注')) {
+      throw new DomainHttpException(
+        HttpStatus.BAD_REQUEST,
+        ERROR_CODES.VALIDATION_ERROR,
+        'Excel 表头必须包含「财务流水号」和「备注」两列',
+      );
+    }
+
+    const notFoundSerials: string[] = [];
+    let updatedCount = 0;
+
+    await this.prisma.withTenant(tenant.companyId, async (tx) => {
+      for (const { values } of rows) {
+        const serial = (values['财务流水号'] || '').trim();
+        const remark = (values['备注'] || '').trim();
+        if (!serial || serial.startsWith('示例：')) continue;
+
+        const existing = await tx.financeFlowRecord.findFirst({ where: { serialNumber: serial } });
+        if (!existing) {
+          notFoundSerials.push(serial);
+          continue;
+        }
+        await tx.financeFlowRecord.update({
+          where: { id: existing.id },
+          data: { remark: remark.slice(0, 255), version: { increment: 1 } },
+        });
+        await appendAuditLog(tx, {
+          companyId: tenant.companyId,
+          entityType: 'FinanceFlowRecord',
+          entityId: existing.id,
+          actionCode: 'FLOW_REMARK_IMPORTED',
+          actorMemberId: tenant.memberId,
+          requestId: tenant.requestId,
+          beforeState: { remark: existing.remark ?? null },
+          afterState: { remark },
+        });
+        updatedCount += 1;
+      }
+    });
+
+    return {
+      totalRows: updatedCount + notFoundSerials.length,
+      updatedCount,
+      notFoundSerials,
+    };
+  }
+
+  buildPayoutsImportTemplate(): { filename: string; buffer: Buffer } {
+    const headers = ['关联财务流水号', '商户钱包名称', '应代付金额', '平台服务费', '渠道手续费', '收款人姓名', '收款银行', '银行卡号'];
+    const sample = ['示例：LS-XXXX', '默认商户子钱包', 1000.0, 5.0, 3.0, '赵房东', '中国工商银行', '6222021001112228888'];
+    return {
+      filename: '文件批量代付导入模板.xlsx',
+      buffer: buildQftExcelBuffer(headers, [sample], '第1页'),
+    };
+  }
+
+  async importPayoutsFromExcel(tenant: TenantContext, input: { fileName: string; dataBase64: string }) {
+    const { rows } = parseUploadedExcelRows(input.dataBase64, 1000);
+    const { flows, wallets } = await this.prisma.withTenant(tenant.companyId, async (tx) => {
+      const [fl, wl] = await Promise.all([
+        tx.financeFlowRecord.findMany({ where: { isReversed: false } }),
+        tx.paymentMerchantWallet.findMany({ where: { isActive: true } }),
+      ]);
+      return { flows: fl, wallets: wl };
+    });
+
+    const flowBySerial = new Map(flows.map((f) => [f.serialNumber, f]));
+    const walletByName = new Map(wallets.map((w) => [w.walletName, w]));
+
+    const createdPayoutIds: string[] = [];
+    const errors: Array<{ rowNo: number; message: string }> = [];
+
+    for (const { rowNo, values } of rows) {
+      const serial = (values['关联财务流水号'] || '').trim();
+      if (!serial || serial.startsWith('示例：')) continue;
+      const flow = flowBySerial.get(serial);
+      if (!flow) {
+        errors.push({ rowNo, message: `未找到财务流水号「${serial}」` });
+        continue;
+      }
+      const wallet = walletByName.get((values['商户钱包名称'] || '').trim()) || wallets[0];
+      if (!wallet) {
+        errors.push({ rowNo, message: '缺少可用的商户清分钱包' });
+        continue;
+      }
+
+      const shouldAmount = normalizeMoneyCell(values['应代付金额']);
+      const platformFee = toMoneyStr(toDecimal((values['平台服务费'] || '0').trim() || '0'));
+      const channelFee = toMoneyStr(toDecimal((values['渠道手续费'] || '0').trim() || '0'));
+      const payeeName = (values['收款人姓名'] || '').trim();
+      const bankName = (values['收款银行'] || '').trim();
+      const bankAccountNo = (values['银行卡号'] || '').trim();
+
+      if (!shouldAmount || !payeeName || !bankName || bankAccountNo.length < 6) {
+        errors.push({ rowNo, message: '代付金额、收款人、收款银行与银行卡号不能为空' });
+        continue;
+      }
+
+      try {
+        const order = await this.financeService.submitEntrustPayout(
+          tenant,
+          `excel-payout-${flow.id}-${rowNo}-${Date.now()}`,
+          {
+            financeFlowId: flow.id,
+            walletId: wallet.id,
+            storeId: flow.storeId,
+            publicTag: 'PRIVATE_PERSON',
+            shouldAmount,
+            platformFee,
+            channelFee,
+            payeeName,
+            bankAccountNo,
+            bankName,
+          },
+        );
+        createdPayoutIds.push(order.id);
+      } catch (err) {
+        errors.push({ rowNo, message: (err as Error).message });
+      }
+    }
+
+    return {
+      totalRows: createdPayoutIds.length + errors.length,
+      successCount: createdPayoutIds.length,
+      failedCount: errors.length,
+      createdPayoutIds,
+      errors,
+    };
+  }
+}
