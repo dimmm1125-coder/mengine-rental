@@ -1,4 +1,4 @@
-import { Body, Controller, Get, HttpCode, HttpStatus, Param, ParseUUIDPipe, Post, Query } from '@nestjs/common';
+import { Body, Controller, Delete, Get, HttpCode, HttpStatus, Param, ParseUUIDPipe, Patch, Post, Query } from '@nestjs/common';
 import {
   AuditPayrollBatchRequestSchema,
   AUTH_CODES,
@@ -12,6 +12,7 @@ import {
   ProcessCheckoutSubleaseRequestSchema,
   TransitionWorkOrderRequestSchema,
   UpdateViewingResultRequestSchema,
+  UpdateWorkOrderRequestSchema,
 } from '@mengine/contracts';
 import { paginated } from '../../common/http-envelope';
 import { CurrentTenant, RequirePermission, type TenantContext } from '../../common/tenant.context';
@@ -62,6 +63,24 @@ export class OperationsController {
     body: ReturnType<typeof CreateWorkOrderRequestSchema.parse>,
   ) {
     return this.operationsService.createWorkOrder(tenant, body);
+  }
+
+  @Patch('work-orders/:orderId')
+  @RequirePermission(AUTH_CODES.WORKORDER_REPAIR_MANAGE)
+  updateWorkOrder(
+    @CurrentTenant() tenant: TenantContext,
+    @Param('orderId', ParseUUIDPipe) orderId: string,
+    @Body(new ZodValidationPipe(UpdateWorkOrderRequestSchema))
+    body: ReturnType<typeof UpdateWorkOrderRequestSchema.parse>,
+  ) {
+    return this.operationsService.updateWorkOrder(tenant, orderId, body);
+  }
+
+  @Delete('work-orders/:orderId')
+  @HttpCode(HttpStatus.NO_CONTENT)
+  @RequirePermission(AUTH_CODES.WORKORDER_REPAIR_MANAGE)
+  async deleteWorkOrder(@CurrentTenant() tenant: TenantContext, @Param('orderId', ParseUUIDPipe) orderId: string) {
+    await this.operationsService.deleteWorkOrder(tenant, orderId);
   }
 
   @Post('work-orders/:orderId/transition')

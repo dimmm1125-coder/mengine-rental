@@ -942,4 +942,319 @@ describe('mengine-rental Core 5-Domain NestJS Fastify E2E (Live PostgreSQL 16 FO
       ]);
     }
   });
+
+  it('阶段一 P0：金额兼容、单间回收站、CRM/工单完整 CRUD 与合同两步账单试算', async () => {
+    const suffix = randomUUID().slice(0, 6).toUpperCase();
+
+    // 1. 整数与一位小数金额标准化 + CRM 编辑、跟进记录与删除
+    const rhCreate = await req('POST', '/api/v1/crm/reserve-housings', {
+      token: adminAlphaToken,
+      body: {
+        storeId: DEMO_IDS.storePudong,
+        businessType: 'WHOLE',
+        plateType: 'PRIVATE',
+        propertyAddress: `P0储备房源_${suffix}`,
+        ownerSurname: '林先生',
+        ownerPhone: '13800002222',
+        expectedPrice: '1888',
+      },
+    });
+    expect(rhCreate.status).toBe(201);
+    expect(rhCreate.json.data.expectedPrice).toBe('1888.00');
+    const rhId = rhCreate.json.data.id as string;
+
+    const rhPatch = await req('PATCH', `/api/v1/crm/reserve-housings/${rhId}`, {
+      token: adminAlphaToken,
+      body: {
+        expectedPrice: '1999',
+        followUpNow: true,
+        followUpNote: '已核对业主底价',
+      },
+    });
+    expect(rhPatch.status).toBe(200);
+    expect(rhPatch.json.data.expectedPrice).toBe('1999.00');
+    expect(rhPatch.json.data.followUpLogs?.[0]?.content).toBe('已核对业主底价');
+
+    const rhDel = await req('DELETE', `/api/v1/crm/reserve-housings/${rhId}`, {
+      token: adminAlphaToken,
+    });
+    expect(rhDel.status).toBe(204);
+    const rhListAfterDel = await req('GET', '/api/v1/crm/reserve-housings', { token: adminAlphaToken });
+    expect(rhListAfterDel.status).toBe(200);
+    expect(rhListAfterDel.json.data.some((item: { id: string }) => item.id === rhId)).toBe(false);
+
+    const rcCreate = await req('POST', '/api/v1/crm/reserve-customers', {
+      token: adminAlphaToken,
+      body: {
+        storeId: DEMO_IDS.storePudong,
+        clientSurname: `P0客源_${suffix}`,
+        phone: '13900003333',
+        minMoney: '1500',
+        maxMoney: '2800.5',
+        publicOrPrivate: 1,
+      },
+    });
+    expect(rcCreate.status).toBe(201);
+    const rcId = rcCreate.json.data.id as string;
+    const rcListCreated = await req('GET', '/api/v1/crm/reserve-customers', { token: adminAlphaToken });
+    expect(rcListCreated.status).toBe(200);
+    const createdRcRow = rcListCreated.json.data.find((item: { id: string }) => item.id === rcId);
+    expect(createdRcRow?.minMoney).toBe('1500.00');
+    expect(createdRcRow?.maxMoney).toBe('2800.50');
+
+    const rcPatch = await req('PATCH', `/api/v1/crm/reserve-customers/${rcId}`, {
+      token: adminAlphaToken,
+      body: {
+        clientState: 'BOOKED',
+        followUpNow: true,
+        followUpNote: '预约看房',
+      },
+    });
+    expect(rcPatch.status).toBe(200);
+    expect(rcPatch.json.data.clientState).toBe('BOOKED');
+    expect(rcPatch.json.data.followUpLogs?.[0]?.content).toBe('预约看房');
+
+    const rcDel = await req('DELETE', `/api/v1/crm/reserve-customers/${rcId}`, {
+      token: adminAlphaToken,
+    });
+    expect(rcDel.status).toBe(204);
+    const rcListAfterDel = await req('GET', '/api/v1/crm/reserve-customers', { token: adminAlphaToken });
+    expect(rcListAfterDel.status).toBe(200);
+    expect(rcListAfterDel.json.data.some((item: { id: string }) => item.id === rcId)).toBe(false);
+
+    // 2. 单间软删 / 恢复 / 彻底删除与房源彻底删除（含 409 引用保护）
+    const jointHousing = await req('POST', '/api/v1/housings', {
+      token: adminAlphaToken,
+      body: {
+        storeId: DEMO_IDS.storePudong,
+        communityId: DEMO_IDS.communityAlpha1,
+        businessType: 'JOINT',
+        houseCode: `P0-J-${suffix}`,
+        doorNumber: `P0J-${suffix}`,
+        roomCount: 2,
+        defaultPricingAmount: '2600',
+        ownerFloorPrice: '2000',
+      },
+    });
+    expect(jointHousing.status).toBe(201);
+    const jointDetail = await req('GET', `/api/v1/housings/${jointHousing.json.data.id}`, { token: adminAlphaToken });
+    expect(jointDetail.status).toBe(200);
+    const targetRoomId = jointDetail.json.data.rooms[0].id as string;
+
+    const roomSoftDel = await req('POST', `/api/v1/rooms/${targetRoomId}/soft-delete`, { token: adminAlphaToken });
+    expect(roomSoftDel.status).toBe(200);
+
+    const binRooms1 = await req('GET', '/api/v1/recycle-bin/rooms', { token: adminAlphaToken });
+    expect(binRooms1.status).toBe(200);
+    expect(binRooms1.json.data.some((r: { id: string }) => r.id === targetRoomId)).toBe(true);
+
+    const roomRestore = await req('POST', `/api/v1/recycle-bin/rooms/${targetRoomId}/restore`, { token: adminAlphaToken });
+    expect(roomRestore.status).toBe(200);
+    const binRooms2 = await req('GET', '/api/v1/recycle-bin/rooms', { token: adminAlphaToken });
+    expect(binRooms2.json.data.some((r: { id: string }) => r.id === targetRoomId)).toBe(false);
+
+    const roomSoftDelAgain = await req('POST', `/api/v1/rooms/${targetRoomId}/soft-delete`, { token: adminAlphaToken });
+    expect(roomSoftDelAgain.status).toBe(200);
+    const roomPurge = await req('DELETE', `/api/v1/recycle-bin/rooms/${targetRoomId}`, { token: adminAlphaToken });
+    expect(roomPurge.status).toBe(204);
+
+    const wholePurgeHousing = await req('POST', '/api/v1/housings', {
+      token: adminAlphaToken,
+      body: {
+        storeId: DEMO_IDS.storePudong,
+        communityId: DEMO_IDS.communityAlpha1,
+        businessType: 'WHOLE',
+        houseCode: `P0-H-${suffix}`,
+        doorNumber: `P0H-${suffix}`,
+        roomCount: 1,
+        defaultPricingAmount: '3100',
+      },
+    });
+    expect(wholePurgeHousing.status).toBe(201);
+    const wholeSoftDel = await req('POST', `/api/v1/housings/${wholePurgeHousing.json.data.id}/soft-delete`, {
+      token: adminAlphaToken,
+    });
+    expect(wholeSoftDel.status).toBe(200);
+    const wholePurge = await req('DELETE', `/api/v1/recycle-bin/housings/${wholePurgeHousing.json.data.id}`, {
+      token: adminAlphaToken,
+    });
+    expect(wholePurge.status).toBe(204);
+
+    // Linked WorkOrder -> purge room should return 409
+    const guardedHousing = await req('POST', '/api/v1/housings', {
+      token: adminAlphaToken,
+      body: {
+        storeId: DEMO_IDS.storePudong,
+        communityId: DEMO_IDS.communityAlpha1,
+        businessType: 'WHOLE',
+        houseCode: `P0-G-${suffix}`,
+        doorNumber: `P0G-${suffix}`,
+        roomCount: 1,
+        defaultPricingAmount: '2900',
+      },
+    });
+    expect(guardedHousing.status).toBe(201);
+    const guardedDetail = await req('GET', `/api/v1/housings/${guardedHousing.json.data.id}`, { token: adminAlphaToken });
+    const guardedRoomId = guardedDetail.json.data.rooms[0].id as string;
+
+    const linkedWo = await req('POST', '/api/v1/work-orders', {
+      token: adminAlphaToken,
+      body: {
+        storeId: DEMO_IDS.storePudong,
+        roomId: guardedRoomId,
+        kind: 'REPAIR',
+        source: 'PC',
+        description: `引用完整性测试工单_${suffix}`,
+        directEnterRepair: true,
+        responsibility: 'COMPANY',
+        collectCost: '0',
+        partsCost: '20',
+      },
+    });
+    expect(linkedWo.status).toBe(201);
+    const guardedSoftDel = await req('POST', `/api/v1/rooms/${guardedRoomId}/soft-delete`, { token: adminAlphaToken });
+    expect(guardedSoftDel.status).toBe(200);
+    const guardedPurge = await req('DELETE', `/api/v1/recycle-bin/rooms/${guardedRoomId}`, { token: adminAlphaToken });
+    expect(guardedPurge.status).toBe(409);
+
+    // 3. 工单编辑、删除与已入账 409 拦截
+    const wo1Create = await req('POST', '/api/v1/work-orders', {
+      token: adminAlphaToken,
+      body: {
+        storeId: DEMO_IDS.storePudong,
+        roomId: DEMO_IDS.roomAlphaJointA,
+        kind: 'REPAIR',
+        source: 'PC',
+        description: `P0待修改工单_${suffix}`,
+        directEnterRepair: true,
+        responsibility: 'TENANT',
+        collectCost: '120',
+        partsCost: '50.5',
+      },
+    });
+    expect(wo1Create.status).toBe(201);
+    const wo1Id = wo1Create.json.data.id as string;
+    const woListCreated = await req('GET', '/api/v1/work-orders', { token: adminAlphaToken });
+    expect(woListCreated.status).toBe(200);
+    const createdWoRow = woListCreated.json.data.find((w: { id: string }) => w.id === wo1Id);
+    expect(createdWoRow?.collectCost).toBe('120.00');
+    expect(createdWoRow?.partsCost).toBe('50.50');
+
+    const wo1Patch = await req('PATCH', `/api/v1/work-orders/${wo1Id}`, {
+      token: adminAlphaToken,
+      body: {
+        description: '更新描述',
+        collectCost: '150',
+        version: 1,
+      },
+    });
+    expect(wo1Patch.status).toBe(200);
+    expect(wo1Patch.json.data.version).toBe(2);
+    expect(wo1Patch.json.data.collectCost).toBe('150.00');
+
+    const wo1Del = await req('DELETE', `/api/v1/work-orders/${wo1Id}`, { token: adminAlphaToken });
+    expect(wo1Del.status).toBe(204);
+    const woListAfterDel = await req('GET', '/api/v1/work-orders', { token: adminAlphaToken });
+    expect(woListAfterDel.status).toBe(200);
+    expect(woListAfterDel.json.data.some((w: { id: string }) => w.id === wo1Id)).toBe(false);
+
+    const wo2Create = await req('POST', '/api/v1/work-orders', {
+      token: adminAlphaToken,
+      body: {
+        storeId: DEMO_IDS.storePudong,
+        roomId: DEMO_IDS.roomAlphaJointA,
+        kind: 'CLEANING',
+        source: 'PC',
+        description: `P0已入账工单_${suffix}`,
+        directEnterRepair: true,
+        responsibility: 'TENANT',
+        collectCost: '90',
+        partsCost: '30',
+      },
+    });
+    expect(wo2Create.status).toBe(201);
+    const wo2Id = wo2Create.json.data.id as string;
+    const wo2Post = await req('POST', `/api/v1/work-orders/${wo2Id}/post-to-finance`, {
+      token: adminAlphaToken,
+      body: { tradeDate: '2026-11-23', version: 1 },
+    });
+    expect(wo2Post.status).toBe(200);
+    const wo2DelBlocked = await req('DELETE', `/api/v1/work-orders/${wo2Id}`, { token: adminAlphaToken });
+    expect(wo2DelBlocked.status).toBe(409);
+
+    // 4. 合同两步试算 (preview-bills) 与 contractExtrasJson 持久化
+    const contractHousing = await req('POST', '/api/v1/housings', {
+      token: adminAlphaToken,
+      body: {
+        storeId: DEMO_IDS.storePudong,
+        communityId: DEMO_IDS.communityAlpha1,
+        businessType: 'WHOLE',
+        houseCode: `P0-C-${suffix}`,
+        doorNumber: `P0C-${suffix}`,
+        roomCount: 1,
+        defaultPricingAmount: '2000',
+      },
+    });
+    expect(contractHousing.status).toBe(201);
+    const contractHousingDetail = await req('GET', `/api/v1/housings/${contractHousing.json.data.id}`, {
+      token: adminAlphaToken,
+    });
+    const contractRoomId = contractHousingDetail.json.data.rooms[0].id as string;
+
+    const previewRes = await req('POST', '/api/v1/contracts/preview-bills', {
+      token: adminAlphaToken,
+      body: {
+        rentType: 'TENANT_RECEIVABLE',
+        housingId: contractHousing.json.data.id,
+        roomId: contractRoomId,
+        contractStart: '2026-01-01',
+        contractEnd: '2027-12-31',
+        rentPrice: '2000',
+        depositMoney: '2000',
+        paymentMethodCode: 'yearly',
+        annualEscalationPct: 5,
+        generateAllStageBills: true,
+      },
+    });
+    expect(previewRes.status).toBe(200);
+    expect(previewRes.json.data.stages.length).toBe(2);
+    expect(previewRes.json.data.stages[0].grossRentAmount).toBe('24000.00');
+    expect(previewRes.json.data.stages[1].grossRentAmount).toBe('25200.00');
+
+    const cCreateRes = await req('POST', '/api/v1/contracts', {
+      token: adminAlphaToken,
+      body: {
+        rentType: 'TENANT_RECEIVABLE',
+        businessType: 'WHOLE',
+        contractType: 'PAPER_ARCHIVE',
+        housingId: contractHousing.json.data.id,
+        roomId: contractRoomId,
+        counterpartyName: `年递增租客_${suffix}`,
+        counterpartyPhone: '13955556666',
+        contractStart: '2026-01-01',
+        contractEnd: '2027-12-31',
+        rentPrice: '2000',
+        depositMoney: '2000',
+        paymentMethodCode: 'yearly',
+        annualEscalationPct: 5,
+        generateAllStageBills: true,
+        cohabitants: [{ name: '同住人甲', phone: '13800001111' }],
+        meterReadings: { coldWater: '12.5', electricity: '340' },
+        remark: '允许养猫',
+      },
+    });
+    expect(cCreateRes.status).toBe(201);
+
+    const cDetailRes = await req('GET', `/api/v1/contracts/${cCreateRes.json.data.id}`, {
+      token: adminAlphaToken,
+    });
+    expect(cDetailRes.status).toBe(200);
+    expect(cDetailRes.json.data.contractType).toBe('PAPER_ARCHIVE');
+    expect(cDetailRes.json.data.contractExtrasJson).toMatchObject({
+      annualEscalationPct: 5,
+      cohabitants: [{ name: '同住人甲', phoneMasked: '138****1111' }],
+      meterReadings: { coldWater: '12.5', electricity: '340' },
+      remark: '允许养猫',
+    });
+  });
 });

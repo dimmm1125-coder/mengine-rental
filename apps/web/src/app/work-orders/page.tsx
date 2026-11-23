@@ -2,12 +2,14 @@
 
 import React, { useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { CheckCircle2, ClipboardCheck, Plus, Receipt, ShieldCheck, Wrench } from 'lucide-react';
+import { CheckCircle2, ClipboardCheck, Edit3, Plus, Receipt, ShieldCheck, Trash2, Wrench } from 'lucide-react';
 import { AUTH_CODES } from '@mengine/contracts';
 import { AppShell } from '@/components/app-shell';
 import { useAuth } from '@/components/auth-provider';
+import { MwConfirmDialog } from '@/components/mw-confirm-dialog';
 import { MwSelect } from '@/components/mw-select';
 import { apiRequest } from '@/lib/api';
+import { normalizeMoneyInput } from '@/lib/format';
 import {
   CREDIT_POST_LABELS,
   WORK_ORDER_KIND_LABELS,
@@ -20,6 +22,7 @@ interface WorkOrderRow {
   id: string;
   orderNo: string;
   storeName: string;
+  roomId: string;
   roomLabel: string;
   kind: string;
   source: string;
@@ -58,29 +61,43 @@ export default function WorkOrdersPage() {
   const [sourceFilter, setSourceFilter] = useState('');
   const [kindFilter, setKindFilter] = useState('');
   const [createOpen, setCreateOpen] = useState(false);
+  const [editTarget, setEditTarget] = useState<WorkOrderRow | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<WorkOrderRow | null>(null);
+  const [deleting, setDeleting] = useState(false);
   const [dispatchTarget, setDispatchTarget] = useState<WorkOrderRow | null>(null);
   const [assigneeId, setAssigneeId] = useState('');
   const [completeTarget, setCompleteTarget] = useState<WorkOrderRow | null>(null);
   const [completeForm, setCompleteForm] = useState({
-    responsibility: 'TENANT' as 'COMPANY' | 'TENANT' | 'LANDLORD' | 'THIRD_PARTY',
+    responsibility: 'COMPANY' as 'COMPANY' | 'TENANT' | 'LANDLORD' | 'THIRD_PARTY',
     collectCost: '0.00',
     partsCost: '0.00',
     tenantCommentRating: '5',
-    tenantCommentText: '师傅响应及时，已完工验收',
+    tenantCommentText: '',
   });
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [modalError, setModalError] = useState<string | null>(null);
 
   const [form, setForm] = useState({
     storeId: '',
     roomId: '',
     kind: 'REPAIR' as 'REPAIR' | 'CLEANING' | 'PATROL',
     source: 'PC' as 'PC' | 'APP' | 'WECHAT_TENANT',
-    description: '玄关感应灯闪烁及橱柜合页紧固',
-    directEnterRepair: true,
-    responsibility: 'TENANT' as 'COMPANY' | 'TENANT' | 'LANDLORD' | 'THIRD_PARTY',
-    collectCost: '120.00',
-    partsCost: '65.00',
+    description: '',
+    directEnterRepair: false,
+    responsibility: 'COMPANY' as 'COMPANY' | 'TENANT' | 'LANDLORD' | 'THIRD_PARTY',
+    collectCost: '0.00',
+    partsCost: '0.00',
+  });
+  const [editForm, setEditForm] = useState({
+    roomId: '',
+    kind: 'REPAIR' as 'REPAIR' | 'CLEANING' | 'PATROL',
+    source: 'PC' as 'PC' | 'APP' | 'WECHAT_TENANT',
+    description: '',
+    directEnterRepair: false,
+    responsibility: 'COMPANY' as 'COMPANY' | 'TENANT' | 'LANDLORD' | 'THIRD_PARTY',
+    collectCost: '0.00',
+    partsCost: '0.00',
   });
 
   const params = new URLSearchParams({ pageSize: '50' });
@@ -101,7 +118,7 @@ export default function WorkOrdersPage() {
 
   const { data: rooms } = useQuery({
     queryKey: ['wo-rooms', profile?.companyId],
-    enabled: Boolean(profile && createOpen),
+    enabled: Boolean(profile && (createOpen || Boolean(editTarget))),
     queryFn: async () =>
       (await apiRequest<Array<{ id: string; storeId: string; houseCode: string; roomNumber: string; communityName?: string }>>('/api/v1/rooms?pageSize=50')).data,
   });
@@ -123,19 +140,68 @@ export default function WorkOrdersPage() {
 
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
+    setModalError(null);
     setErrorMsg(null);
     const chosenRoom = rooms?.find((r) => r.id === form.roomId) || rooms?.[0];
-    if (!chosenRoom) return;
+    if (!chosenRoom) {
+      setModalError('请先选择关联房源房间');
+      return;
+    }
     try {
       await apiRequest('/api/v1/work-orders', {
         method: 'POST',
-        body: { ...form, storeId: chosenRoom.storeId, roomId: chosenRoom.id },
+        body: {
+          ...form,
+          storeId: chosenRoom.storeId,
+          roomId: chosenRoom.id,
+          collectCost: normalizeMoneyInput(form.collectCost),
+          partsCost: normalizeMoneyInput(form.partsCost),
+        },
       });
       setCreateOpen(false);
+      setForm({ ...form, description: '', collectCost: '0.00', partsCost: '0.00' });
       setStatusNotice('已创建全渠道维修/保洁工单');
       await refreshOrders();
     } catch (err) {
-      setErrorMsg((err as Error).message);
+      setModalError((err as Error).message);
+    }
+  };
+
+  const handleUpdateOrder = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editTarget) return;
+    setModalError(null);
+    try {
+      await apiRequest(`/api/v1/work-orders/${editTarget.id}`, {
+        method: 'PATCH',
+        body: {
+          ...editForm,
+          collectCost: normalizeMoneyInput(editForm.collectCost),
+          partsCost: normalizeMoneyInput(editForm.partsCost),
+          version: editTarget.version,
+        },
+      });
+      setEditTarget(null);
+      setStatusNotice(`已保存工单 ${editTarget.orderNo} 的内容与费用修改`);
+      await refreshOrders();
+    } catch (err) {
+      setModalError((err as Error).message);
+    }
+  };
+
+  const handleConfirmDelete = async () => {
+    if (!deleteTarget) return;
+    setDeleting(true);
+    setModalError(null);
+    try {
+      await apiRequest(`/api/v1/work-orders/${deleteTarget.id}`, { method: 'DELETE' });
+      setStatusNotice(`已删除工单 ${deleteTarget.orderNo}`);
+      setDeleteTarget(null);
+      await refreshOrders();
+    } catch (err) {
+      setModalError((err as Error).message);
+    } finally {
+      setDeleting(false);
     }
   };
 
@@ -177,7 +243,7 @@ export default function WorkOrdersPage() {
   const handleConfirmDispatch = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!dispatchTarget) return;
-    setErrorMsg(null);
+    setModalError(null);
     try {
       await apiRequest(`/api/v1/work-orders/${dispatchTarget.id}/transition`, {
         method: 'POST',
@@ -187,22 +253,22 @@ export default function WorkOrdersPage() {
       setDispatchTarget(null);
       await refreshOrders();
     } catch (err) {
-      setErrorMsg((err as Error).message);
+      setModalError((err as Error).message);
     }
   };
 
   const handleConfirmComplete = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!completeTarget) return;
-    setErrorMsg(null);
+    setModalError(null);
     try {
       await apiRequest(`/api/v1/work-orders/${completeTarget.id}/transition`, {
         method: 'POST',
         body: {
           nextStatus: 'COMPLETED_WAIT_CONFIRM',
           responsibility: completeForm.responsibility,
-          collectCost: completeForm.collectCost,
-          partsCost: completeForm.partsCost,
+          collectCost: normalizeMoneyInput(completeForm.collectCost),
+          partsCost: normalizeMoneyInput(completeForm.partsCost),
           intersectionDone: true,
           tenantCommentRating: Number(completeForm.tenantCommentRating || 5),
           tenantCommentText: completeForm.tenantCommentText,
@@ -214,7 +280,7 @@ export default function WorkOrdersPage() {
       await refreshOrders();
       await queryClient.invalidateQueries({ queryKey: ['rooms'] });
     } catch (err) {
-      setErrorMsg((err as Error).message);
+      setModalError((err as Error).message);
     }
   };
 
@@ -253,7 +319,14 @@ export default function WorkOrdersPage() {
               收 ¥{summary?.collectTotal ?? '0.00'} / 料 ¥{summary?.partsTotal ?? '0.00'}
             </span>
             {hasPermission(AUTH_CODES.WORKORDER_REPAIR_MANAGE) && (
-              <button type="button" onClick={() => setCreateOpen(true)} className="mw-btn-primary inline-flex h-[34px] items-center gap-1.5 px-3 text-[12px] font-medium">
+              <button
+                type="button"
+                onClick={() => {
+                  setModalError(null);
+                  setCreateOpen(true);
+                }}
+                className="mw-btn-primary inline-flex h-[34px] items-center gap-1.5 px-3 text-[12px] font-medium"
+              >
                 <Plus className="h-3.5 w-3.5" />
                 新建工单
               </button>
@@ -347,6 +420,7 @@ export default function WorkOrdersPage() {
                           <button
                             type="button"
                             onClick={() => {
+                              setModalError(null);
                               setAssigneeId('');
                               setDispatchTarget(wo);
                             }}
@@ -359,12 +433,13 @@ export default function WorkOrdersPage() {
                           <button
                             type="button"
                             onClick={() => {
+                              setModalError(null);
                               setCompleteForm({
                                 responsibility: wo.responsibility as typeof completeForm.responsibility,
                                 collectCost: wo.collectCost,
                                 partsCost: wo.partsCost,
                                 tenantCommentRating: '5',
-                                tenantCommentText: '师傅响应及时，已完工验收',
+                                tenantCommentText: '',
                               });
                               setCompleteTarget(wo);
                             }}
@@ -383,6 +458,40 @@ export default function WorkOrdersPage() {
                             <CheckCircle2 className="h-3 w-3" /> 回访归档
                           </button>
                         )}
+                        {wo.creditPostStatus !== 'POSTED' && wo.orderStatus !== 'CLOSED_ARCHIVED' && wo.orderStatus !== 'CANCELLED' && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setModalError(null);
+                              setEditForm({
+                                roomId: wo.roomId,
+                                kind: wo.kind as typeof editForm.kind,
+                                source: (wo.source === 'SYSTEM_AUTO' ? 'PC' : wo.source) as typeof editForm.source,
+                                description: wo.description,
+                                directEnterRepair: wo.directEnterRepair,
+                                responsibility: wo.responsibility as typeof editForm.responsibility,
+                                collectCost: wo.collectCost,
+                                partsCost: wo.partsCost,
+                              });
+                              setEditTarget(wo);
+                            }}
+                            className="mw-btn-secondary inline-flex items-center gap-1 px-2 py-1 text-[11px]"
+                          >
+                            <Edit3 className="h-3 w-3" /> 修改
+                          </button>
+                        )}
+                        {wo.creditPostStatus !== 'POSTED' && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setModalError(null);
+                              setDeleteTarget(wo);
+                            }}
+                            className="inline-flex items-center gap-1 rounded border border-[#f3c9cb] px-2 py-1 text-[11px] text-[#a43e42] hover:bg-[#fff6f5]"
+                          >
+                            <Trash2 className="h-3 w-3" /> 删除
+                          </button>
+                        )}
                       </div>
                     </td>
                   </tr>
@@ -396,6 +505,7 @@ export default function WorkOrdersPage() {
           <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#191b2e]/35 p-4">
             <form onSubmit={(e) => void handleCreate(e)} className="w-full max-w-md space-y-3.5 rounded-[20px] bg-white p-6 shadow-2xl">
               <h3 className="text-[16px] font-semibold text-[#191b2e]">新建维修 / 保洁工单</h3>
+              {modalError && <div className="rounded-[10px] border border-[#f3c9cb] bg-[#fff6f5] px-3 py-2 text-[12px] text-[#a43e42]">{modalError}</div>}
               <MwSelect
                 size="md"
                 value={form.roomId || rooms?.[0]?.id || ''}
@@ -440,15 +550,15 @@ export default function WorkOrdersPage() {
                   <option value="LANDLORD">房东承担</option>
                 </MwSelect>
               </div>
-              <textarea required rows={3} value={form.description} onChange={(e) => setForm({ ...form, description: e.target.value })} className="w-full rounded border border-[#dce4ec] p-2.5 text-[13px]" />
+              <textarea required rows={3} placeholder="请描述具体报修物品及故障问题（至少2字）" value={form.description} onChange={(e) => setForm({ ...form, description: e.target.value })} className="w-full rounded border border-[#dce4ec] p-2.5 text-[13px]" />
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="text-[11px] text-[#526077]">向租客收费 (元)</label>
-                  <input value={form.collectCost} onChange={(e) => setForm({ ...form, collectCost: e.target.value })} className="mt-1 h-[36px] w-full rounded border border-[#dce4ec] px-2 font-mono text-[12px]" />
+                  <input placeholder="0.00" value={form.collectCost} onChange={(e) => setForm({ ...form, collectCost: e.target.value })} className="mt-1 h-[36px] w-full rounded border border-[#dce4ec] px-2 font-mono text-[12px]" />
                 </div>
                 <div>
                   <label className="text-[11px] text-[#526077]">配件支出成本 (元)</label>
-                  <input value={form.partsCost} onChange={(e) => setForm({ ...form, partsCost: e.target.value })} className="mt-1 h-[36px] w-full rounded border border-[#dce4ec] px-2 font-mono text-[12px]" />
+                  <input placeholder="0.00" value={form.partsCost} onChange={(e) => setForm({ ...form, partsCost: e.target.value })} className="mt-1 h-[36px] w-full rounded border border-[#dce4ec] px-2 font-mono text-[12px]" />
                 </div>
               </div>
               <label className="flex items-center gap-2 text-[12px] text-[#4f5368]">
@@ -463,10 +573,84 @@ export default function WorkOrdersPage() {
           </div>
         )}
 
+        {editTarget && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#191b2e]/35 p-4">
+            <form onSubmit={(e) => void handleUpdateOrder(e)} className="w-full max-w-md space-y-3.5 rounded-[20px] bg-white p-6 shadow-2xl">
+              <h3 className="text-[16px] font-semibold text-[#191b2e]">修改工单 — {editTarget.orderNo}</h3>
+              {modalError && <div className="rounded-[10px] border border-[#f3c9cb] bg-[#fff6f5] px-3 py-2 text-[12px] text-[#a43e42]">{modalError}</div>}
+              <MwSelect
+                size="md"
+                value={editForm.roomId}
+                onChange={(e) => setEditForm({ ...editForm, roomId: e.target.value })}
+                className="w-full"
+              >
+                {rooms?.map((r) => (
+                  <option key={r.id} value={r.id}>
+                    {r.communityName} · {r.houseCode} · {r.roomNumber}
+                  </option>
+                ))}
+              </MwSelect>
+              <div className="grid grid-cols-3 gap-2">
+                <MwSelect
+                  size="md"
+                  value={editForm.kind}
+                  onChange={(e) => setEditForm({ ...editForm, kind: e.target.value as typeof editForm.kind })}
+                  className="w-full"
+                >
+                  <option value="REPAIR">工程维修</option>
+                  <option value="CLEANING">保洁</option>
+                  <option value="PATROL">巡房</option>
+                </MwSelect>
+                <MwSelect
+                  size="md"
+                  value={editForm.source}
+                  onChange={(e) => setEditForm({ ...editForm, source: e.target.value as typeof editForm.source })}
+                  className="w-full"
+                >
+                  <option value="PC">PC后台</option>
+                  <option value="APP">管家App</option>
+                  <option value="WECHAT_TENANT">微信报修</option>
+                </MwSelect>
+                <MwSelect
+                  size="md"
+                  value={editForm.responsibility}
+                  onChange={(e) => setEditForm({ ...editForm, responsibility: e.target.value as typeof editForm.responsibility })}
+                  className="w-full"
+                >
+                  <option value="COMPANY">公司承担</option>
+                  <option value="TENANT">租客承担</option>
+                  <option value="LANDLORD">房东承担</option>
+                  <option value="THIRD_PARTY">物业/质保</option>
+                </MwSelect>
+              </div>
+              <textarea required rows={3} value={editForm.description} onChange={(e) => setEditForm({ ...editForm, description: e.target.value })} className="w-full rounded border border-[#dce4ec] p-2.5 text-[13px]" />
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="text-[11px] text-[#526077]">向租客收费 (元)</label>
+                  <input value={editForm.collectCost} onChange={(e) => setEditForm({ ...editForm, collectCost: e.target.value })} className="mt-1 h-[36px] w-full rounded border border-[#dce4ec] px-2 font-mono text-[12px]" />
+                </div>
+                <div>
+                  <label className="text-[11px] text-[#526077]">配件支出成本 (元)</label>
+                  <input value={editForm.partsCost} onChange={(e) => setEditForm({ ...editForm, partsCost: e.target.value })} className="mt-1 h-[36px] w-full rounded border border-[#dce4ec] px-2 font-mono text-[12px]" />
+                </div>
+              </div>
+              <label className="flex items-center gap-2 text-[12px] text-[#4f5368]">
+                <input type="checkbox" checked={editForm.directEnterRepair} onChange={(e) => setEditForm({ ...editForm, directEnterRepair: e.target.checked })} />
+                允许师傅直接进门维修
+              </label>
+              <div className="flex justify-end gap-2 pt-2">
+                <button type="button" onClick={() => setEditTarget(null)} className="mw-btn-secondary px-3.5 py-2 text-[12px]">取消</button>
+                <button type="submit" className="mw-btn-primary px-4 py-2 text-[12px]">保存修改</button>
+              </div>
+            </form>
+          </div>
+        )}
+
         {dispatchTarget && (
           <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#191b2e]/35 p-4">
             <form onSubmit={(e) => void handleConfirmDispatch(e)} className="w-full max-w-sm space-y-3 rounded-[20px] bg-white p-6 shadow-2xl">
               <h3 className="text-[16px] font-semibold text-[#191b2e]">派单指派师傅 — {dispatchTarget.orderNo}</h3>
+              {modalError && <div className="rounded-[10px] border border-[#f3c9cb] bg-[#fff6f5] px-3 py-2 text-[12px] text-[#a43e42]">{modalError}</div>}
               <MwSelect
                 size="md"
                 value={assigneeId || members?.[0]?.id || ''}
@@ -491,6 +675,7 @@ export default function WorkOrdersPage() {
           <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#191b2e]/35 p-4">
             <form onSubmit={(e) => void handleConfirmComplete(e)} className="w-full max-w-md space-y-3 rounded-[20px] bg-white p-6 shadow-2xl">
               <h3 className="text-[16px] font-semibold text-[#191b2e]">完工定损交差 — {completeTarget.orderNo}</h3>
+              {modalError && <div className="rounded-[10px] border border-[#f3c9cb] bg-[#fff6f5] px-3 py-2 text-[12px] text-[#a43e42]">{modalError}</div>}
               <div className="grid grid-cols-3 gap-2">
                 <div>
                   <label className="text-[11px] text-[#526077]">责任承担方</label>
@@ -523,6 +708,17 @@ export default function WorkOrdersPage() {
             </form>
           </div>
         )}
+
+        <MwConfirmDialog
+          open={Boolean(deleteTarget)}
+          title="删除维修 / 保洁工单确认"
+          description={`确认删除工单「${deleteTarget?.orderNo || ''}」吗？删除后将自动关闭并撤回未审批流程；已财务入账的工单不可直接删除。`}
+          confirmText="确认删除"
+          loading={deleting}
+          error={modalError}
+          onConfirm={handleConfirmDelete}
+          onCancel={() => setDeleteTarget(null)}
+        />
       </div>
     </AppShell>
   );

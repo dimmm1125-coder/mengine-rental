@@ -1019,6 +1019,7 @@ model ReserveHousing {
   salesmanMemberId String?         @map("salesman_member_id") @db.Uuid
   followerMemberId String?         @map("follower_member_id") @db.Uuid
   followUpAt       DateTime?       @map("follow_up_at") @db.Timestamptz(6)
+  followUpLogs     Json            @default("[]") @map("follow_up_logs")
   deletedAt        DateTime?       @map("deleted_at") @db.Timestamptz(6)
   createdAt        DateTime        @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt        DateTime        @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
@@ -1056,6 +1057,7 @@ model ReserveCustomer {
   salesmanMemberId    String?      @map("salesman_member_id") @db.Uuid
   followerMemberId    String?      @map("follower_member_id") @db.Uuid
   followUpAt          DateTime?    @map("follow_up_at") @db.Timestamptz(6)
+  followUpLogs        Json         @default("[]") @map("follow_up_logs")
   deletedAt           DateTime?    @map("deleted_at") @db.Timestamptz(6)
   createdAt           DateTime     @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt           DateTime     @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
@@ -1230,6 +1232,7 @@ model ContractTreaty {
   renewedFromContractId String?   @map("renewed_from_contract_id") @db.Uuid
   declaredStatus        String?   @map("declared_status") @db.VarChar(32)
   paperFilesJson        Json      @default("[]") @map("paper_files_json")
+  contractExtrasJson    Json      @default("{}") @map("contract_extras_json")
   salesmanMemberId      String?   @map("salesman_member_id") @db.Uuid
   housekeeperMemberId   String?   @map("housekeeper_member_id") @db.Uuid
   version               Int       @default(1)
@@ -1828,6 +1831,7 @@ model RepairWorkOrder {
   tenantCommentRating Int?                    @map("tenant_comment_rating")
   tenantCommentText   String?                 @map("tenant_comment_text") @db.VarChar(500)
   version             Int                     @default(1)
+  deletedAt           DateTime?               @map("deleted_at") @db.Timestamptz(6)
   createdAt           DateTime                @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt           DateTime                @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
 

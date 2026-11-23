@@ -32,6 +32,7 @@ export function generateContractRentStages(input: {
   rentPrice: string;
   paymentMethodCode: string;
   freeRentDays?: number;
+  annualEscalationPct?: number;
 }): RentStagePreview[] {
   const start = new Date(`${input.contractStart}T00:00:00Z`);
   const end = new Date(`${input.contractEnd}T00:00:00Z`);
@@ -49,9 +50,11 @@ export function generateContractRentStages(input: {
           : 1;
 
   const monthlyRent = new Decimal(input.rentPrice);
+  const annualRate = input.annualEscalationPct ? new Decimal(input.annualEscalationPct).div(100) : new Decimal(0);
   const stages: RentStagePreview[] = [];
   let cursor = start;
   let payCount = 1;
+  let elapsedMonths = 0;
   let remainingFreeDays = input.freeRentDays ?? 0;
 
   while (cursor <= end && payCount <= 120) {
@@ -63,7 +66,9 @@ export function generateContractRentStages(input: {
     const stageFree = Math.min(remainingFreeDays, totalStageDays);
     remainingFreeDays -= stageFree;
 
-    const grossAmount = monthlyRent.mul(periodMonths);
+    const yearIndex = Math.floor(elapsedMonths / 12);
+    const escalationFactor = annualRate.gt(0) && yearIndex > 0 ? new Decimal(1).plus(annualRate).pow(yearIndex) : new Decimal(1);
+    const grossAmount = monthlyRent.mul(escalationFactor).mul(periodMonths);
     const discountRatio = stageFree > 0 ? new Decimal(totalStageDays - stageFree).div(totalStageDays) : new Decimal(1);
     const stageAmount = toMoneyStr(grossAmount.mul(discountRatio));
 
@@ -77,6 +82,7 @@ export function generateContractRentStages(input: {
     });
 
     cursor = nextCursor;
+    elapsedMonths += periodMonths;
     payCount += 1;
   }
 

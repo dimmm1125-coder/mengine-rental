@@ -4,11 +4,13 @@ import React, { Suspense, useEffect, useState } from 'react';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { ArrowRightLeft, Building2, CheckCircle2, PhoneCall, Plus, Send, Users } from 'lucide-react';
+import { ArrowRightLeft, Building2, CheckCircle2, Edit3, MessageSquarePlus, PhoneCall, Plus, Send, Trash2, Users } from 'lucide-react';
 import { AppShell } from '@/components/app-shell';
 import { useAuth } from '@/components/auth-provider';
+import { MwConfirmDialog } from '@/components/mw-confirm-dialog';
 import { MwSelect } from '@/components/mw-select';
 import { apiRequest } from '@/lib/api';
+import { normalizeMoneyInput } from '@/lib/format';
 import {
   AUDIT_GATE_LABELS,
   BUSINESS_TYPE_LABELS,
@@ -16,6 +18,13 @@ import {
   RESERVE_PLATE_BADGES,
   URGENCY_LABELS,
 } from '@/lib/labels';
+
+interface FollowUpLogEntry {
+  id: string;
+  content: string;
+  actorName: string;
+  createdAt: string;
+}
 
 interface ReserveHousingRow {
   id: string;
@@ -31,6 +40,7 @@ interface ReserveHousingRow {
   renovationState: string | null;
   expectedPrice: string | null;
   followUpAt: string | null;
+  followUpLogs?: FollowUpLogEntry[];
 }
 
 interface ReserveCustomerRow {
@@ -48,6 +58,7 @@ interface ReserveCustomerRow {
   clientState: string;
   publicOrPrivate: number;
   followUpAt: string | null;
+  followUpLogs?: FollowUpLogEntry[];
 }
 
 function CrmContent() {
@@ -66,41 +77,73 @@ function CrmContent() {
   const [poolFilter, setPoolFilter] = useState<string>('');
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [modalError, setModalError] = useState<string | null>(null);
 
   const [newHousingOpen, setNewHousingOpen] = useState(false);
   const [rhForm, setRhForm] = useState({
     storeId: '',
     businessType: 'JOINT' as 'CENTRALIZED' | 'WHOLE' | 'JOINT',
     plateType: 'PRIVATE' as 'PRIVATE' | 'PUBLIC',
-    propertyAddress: '张江示范路 88 弄 5 栋 402 室',
-    ownerSurname: '周先生',
-    ownerPhone: '13766668888',
-    renovationState: '精装修拎包',
-    expectedPrice: '5200.00',
+    propertyAddress: '',
+    ownerSurname: '',
+    ownerPhone: '',
+    renovationState: '',
+    expectedPrice: '',
   });
+
+  const [editHousingTarget, setEditHousingTarget] = useState<ReserveHousingRow | null>(null);
+  const [editRhForm, setEditRhForm] = useState({
+    businessType: 'JOINT' as 'CENTRALIZED' | 'WHOLE' | 'JOINT',
+    plateType: 'PRIVATE' as 'PRIVATE' | 'PUBLIC',
+    propertyAddress: '',
+    ownerSurname: '',
+    ownerPhone: '',
+    renovationState: '',
+    expectedPrice: '',
+  });
+  const [followHousingTarget, setFollowHousingTarget] = useState<ReserveHousingRow | null>(null);
+  const [deleteHousingTarget, setDeleteHousingTarget] = useState<ReserveHousingRow | null>(null);
 
   const [convertTarget, setConvertTarget] = useState<ReserveHousingRow | null>(null);
   const [convertForm, setConvertForm] = useState({
     communityId: '',
-    doorNumber: '402室',
+    doorNumber: '',
     roomNumber: '整套',
-    pricingAmount: '5800.00',
-    ownerFloorPrice: '4800.00',
+    pricingAmount: '',
+    ownerFloorPrice: '',
   });
 
   const [newCustomerOpen, setNewCustomerOpen] = useState(false);
   const [rcForm, setRcForm] = useState({
     storeId: '',
-    clientSurname: '孙',
-    salutation: '女士',
-    phone: '13655557777',
-    seekRentAddress: '张江地铁站 1km 内',
+    clientSurname: '',
+    salutation: '先生',
+    phone: '',
+    seekRentAddress: '',
     businessType: 'JOINT' as 'CENTRALIZED' | 'WHOLE' | 'JOINT',
-    minMoney: '2200.00',
-    maxMoney: '2900.00',
+    minMoney: '',
+    maxMoney: '',
     urgencyLevel: 'HIGH',
     publicOrPrivate: 1 as 1 | 2,
   });
+
+  const [editCustomerTarget, setEditCustomerTarget] = useState<ReserveCustomerRow | null>(null);
+  const [editRcForm, setEditRcForm] = useState({
+    clientSurname: '',
+    salutation: '',
+    phone: '',
+    seekRentAddress: '',
+    businessType: 'JOINT' as 'CENTRALIZED' | 'WHOLE' | 'JOINT',
+    minMoney: '',
+    maxMoney: '',
+    urgencyLevel: 'HIGH',
+    publicOrPrivate: 1 as 1 | 2,
+  });
+  const [followCustomerTarget, setFollowCustomerTarget] = useState<ReserveCustomerRow | null>(null);
+  const [followNote, setFollowNote] = useState('');
+  const [followNextState, setFollowNextState] = useState<'FOLLOWING' | 'BOOKED' | 'SIGNED' | 'LOST'>('FOLLOWING');
+  const [deleteCustomerTarget, setDeleteCustomerTarget] = useState<ReserveCustomerRow | null>(null);
+  const [deleting, setDeleting] = useState(false);
 
   const { data: housings } = useQuery({
     queryKey: ['reserve-housings', profile?.companyId, plateFilter],
@@ -152,17 +195,87 @@ function CrmContent() {
 
   const handleCreateReserveHousing = async (e: React.FormEvent) => {
     e.preventDefault();
+    setModalError(null);
     setErrorMsg(null);
     try {
       await apiRequest('/api/v1/crm/reserve-housings', {
         method: 'POST',
-        body: { ...rhForm, storeId: rhForm.storeId || stores?.[0]?.id || profile?.storeId },
+        body: {
+          storeId: rhForm.storeId || stores?.[0]?.id || profile?.storeId,
+          businessType: rhForm.businessType,
+          plateType: rhForm.plateType,
+          propertyAddress: rhForm.propertyAddress.trim(),
+          ownerSurname: rhForm.ownerSurname.trim() || null,
+          ownerPhone: rhForm.ownerPhone.trim() || null,
+          renovationState: rhForm.renovationState.trim() || null,
+          expectedPrice: rhForm.expectedPrice.trim() ? normalizeMoneyInput(rhForm.expectedPrice) : null,
+        },
       });
       setNewHousingOpen(false);
+      setRhForm({ ...rhForm, propertyAddress: '', ownerSurname: '', ownerPhone: '', renovationState: '', expectedPrice: '' });
       setStatusNotice('已录入储备收房线索，默认置于私盘保护期');
       await refreshCrm();
     } catch (err) {
-      setErrorMsg((err as Error).message);
+      setModalError((err as Error).message);
+    }
+  };
+
+  const handleEditReserveHousing = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editHousingTarget) return;
+    setModalError(null);
+    try {
+      await apiRequest(`/api/v1/crm/reserve-housings/${editHousingTarget.id}`, {
+        method: 'PATCH',
+        body: {
+          businessType: editRhForm.businessType,
+          plateType: editRhForm.plateType,
+          propertyAddress: editRhForm.propertyAddress.trim(),
+          ownerSurname: editRhForm.ownerSurname.trim() || null,
+          ...(editRhForm.ownerPhone.trim() ? { ownerPhone: editRhForm.ownerPhone.trim() } : {}),
+          renovationState: editRhForm.renovationState.trim() || null,
+          expectedPrice: editRhForm.expectedPrice.trim() ? normalizeMoneyInput(editRhForm.expectedPrice) : null,
+        },
+      });
+      setEditHousingTarget(null);
+      setStatusNotice('已保存储备房源修改');
+      await refreshCrm();
+    } catch (err) {
+      setModalError((err as Error).message);
+    }
+  };
+
+  const handleSaveHousingFollowUp = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!followHousingTarget || !followNote.trim()) return;
+    setModalError(null);
+    try {
+      await apiRequest(`/api/v1/crm/reserve-housings/${followHousingTarget.id}`, {
+        method: 'PATCH',
+        body: { followUpNow: true, followUpNote: followNote.trim() },
+      });
+      setFollowHousingTarget(null);
+      setFollowNote('');
+      setStatusNotice('已记录储备房源跟进流水');
+      await refreshCrm();
+    } catch (err) {
+      setModalError((err as Error).message);
+    }
+  };
+
+  const handleDeleteReserveHousing = async () => {
+    if (!deleteHousingTarget) return;
+    setDeleting(true);
+    setModalError(null);
+    try {
+      await apiRequest(`/api/v1/crm/reserve-housings/${deleteHousingTarget.id}`, { method: 'DELETE' });
+      setDeleteHousingTarget(null);
+      setStatusNotice('已删除储备房源线索并撤回待审批单');
+      await refreshCrm();
+    } catch (err) {
+      setModalError((err as Error).message);
+    } finally {
+      setDeleting(false);
     }
   };
 
@@ -191,40 +304,121 @@ function CrmContent() {
   const handleConvert = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!convertTarget) return;
+    setModalError(null);
     setErrorMsg(null);
     try {
       const commId = convertForm.communityId || communities?.[0]?.id;
       const res = await apiRequest<{ houseCode: string }>(`/api/v1/crm/reserve-housings/${convertTarget.id}/convert`, {
         method: 'POST',
-        body: { ...convertForm, communityId: commId },
+        body: {
+          ...convertForm,
+          communityId: commId,
+          pricingAmount: normalizeMoneyInput(convertForm.pricingAmount),
+          ownerFloorPrice: convertForm.ownerFloorPrice.trim() ? normalizeMoneyInput(convertForm.ownerFloorPrice) : null,
+        },
       });
       setConvertTarget(null);
       setStatusNotice(`储备房源已成功转为正式房源 (${res.data.houseCode})，已同步扣减配额并上架房态图`);
       await refreshCrm();
     } catch (err) {
-      setErrorMsg((err as Error).message);
+      setModalError((err as Error).message);
     }
   };
 
   const handleCreateCustomer = async (e: React.FormEvent) => {
     e.preventDefault();
+    setModalError(null);
     setErrorMsg(null);
     try {
       await apiRequest('/api/v1/crm/reserve-customers', {
         method: 'POST',
-        body: { ...rcForm, storeId: rcForm.storeId || stores?.[0]?.id || profile?.storeId },
+        body: {
+          ...rcForm,
+          storeId: rcForm.storeId || stores?.[0]?.id || profile?.storeId,
+          clientSurname: rcForm.clientSurname.trim(),
+          phone: rcForm.phone.trim(),
+          seekRentAddress: rcForm.seekRentAddress.trim() || null,
+          minMoney: rcForm.minMoney.trim() ? normalizeMoneyInput(rcForm.minMoney) : null,
+          maxMoney: rcForm.maxMoney.trim() ? normalizeMoneyInput(rcForm.maxMoney) : null,
+        },
       });
       setNewCustomerOpen(false);
+      setRcForm({ ...rcForm, clientSurname: '', phone: '', seekRentAddress: '', minMoney: '', maxMoney: '' });
       setStatusNotice('已录入储备租客求租线索');
       await refreshCrm();
     } catch (err) {
-      setErrorMsg((err as Error).message);
+      setModalError((err as Error).message);
+    }
+  };
+
+  const handleEditCustomer = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editCustomerTarget) return;
+    setModalError(null);
+    try {
+      await apiRequest(`/api/v1/crm/reserve-customers/${editCustomerTarget.id}`, {
+        method: 'PATCH',
+        body: {
+          clientSurname: editRcForm.clientSurname.trim(),
+          salutation: editRcForm.salutation.trim() || null,
+          ...(editRcForm.phone.trim() ? { phone: editRcForm.phone.trim() } : {}),
+          seekRentAddress: editRcForm.seekRentAddress.trim() || null,
+          businessType: editRcForm.businessType,
+          minMoney: editRcForm.minMoney.trim() ? normalizeMoneyInput(editRcForm.minMoney) : null,
+          maxMoney: editRcForm.maxMoney.trim() ? normalizeMoneyInput(editRcForm.maxMoney) : null,
+          urgencyLevel: editRcForm.urgencyLevel,
+          publicOrPrivate: editRcForm.publicOrPrivate,
+        },
+      });
+      setEditCustomerTarget(null);
+      setStatusNotice('已保存储备客源信息');
+      await refreshCrm();
+    } catch (err) {
+      setModalError((err as Error).message);
+    }
+  };
+
+  const handleSaveCustomerFollowUp = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!followCustomerTarget || !followNote.trim()) return;
+    setModalError(null);
+    try {
+      await apiRequest(`/api/v1/crm/reserve-customers/${followCustomerTarget.id}`, {
+        method: 'PATCH',
+        body: {
+          clientState: followNextState,
+          followUpNow: true,
+          followUpNote: followNote.trim(),
+        },
+      });
+      setFollowCustomerTarget(null);
+      setFollowNote('');
+      setStatusNotice(`已记录客源 ${followCustomerTarget.clientSurname}${followCustomerTarget.salutation || ''} 跟进记录`);
+      await refreshCrm();
+    } catch (err) {
+      setModalError((err as Error).message);
+    }
+  };
+
+  const handleDeleteCustomer = async () => {
+    if (!deleteCustomerTarget) return;
+    setDeleting(true);
+    setModalError(null);
+    try {
+      await apiRequest(`/api/v1/crm/reserve-customers/${deleteCustomerTarget.id}`, { method: 'DELETE' });
+      setDeleteCustomerTarget(null);
+      setStatusNotice('已删除该储备客源线索');
+      await refreshCrm();
+    } catch (err) {
+      setModalError((err as Error).message);
+    } finally {
+      setDeleting(false);
     }
   };
 
   const handleCustomerTransition = async (rc: ReserveCustomerRow, patch: { clientState?: string; publicOrPrivate?: number; followUpNow?: boolean }) => {
     await apiRequest(`/api/v1/crm/reserve-customers/${rc.id}`, { method: 'PATCH', body: patch });
-    setStatusNotice(`已更新客源 ${rc.clientSurname}${rc.salutation || ''} 跟进状态`);
+    setStatusNotice(`已更新客源 ${rc.clientSurname}${rc.salutation || ''} 状态`);
     await refreshCrm();
   };
 
@@ -255,12 +449,26 @@ function CrmContent() {
 
           <div>
             {tab === 'housings' ? (
-              <button type="button" onClick={() => setNewHousingOpen(true)} className="mw-btn-primary inline-flex h-[34px] items-center gap-1.5 px-3 text-[12px] font-medium">
+              <button
+                type="button"
+                onClick={() => {
+                  setModalError(null);
+                  setNewHousingOpen(true);
+                }}
+                className="mw-btn-primary inline-flex h-[34px] items-center gap-1.5 px-3 text-[12px] font-medium"
+              >
                 <Plus className="h-3.5 w-3.5" />
                 录入储备房源
               </button>
             ) : (
-              <button type="button" onClick={() => setNewCustomerOpen(true)} className="mw-btn-primary inline-flex h-[34px] items-center gap-1.5 px-3 text-[12px] font-medium">
+              <button
+                type="button"
+                onClick={() => {
+                  setModalError(null);
+                  setNewCustomerOpen(true);
+                }}
+                className="mw-btn-primary inline-flex h-[34px] items-center gap-1.5 px-3 text-[12px] font-medium"
+              >
                 <Plus className="h-3.5 w-3.5" />
                 新增储备客源
               </button>
@@ -332,7 +540,14 @@ function CrmContent() {
                         <div className="font-medium text-[#191b2e]">{rh.storeName}</div>
                         <div className="text-[11px] text-[#8b8fa3]">{BUSINESS_TYPE_LABELS[rh.businessType]}</div>
                       </td>
-                      <td className="px-3 py-2.5 font-medium text-[#191b2e]">{rh.propertyAddress}</td>
+                      <td className="px-3 py-2.5">
+                        <div className="font-medium text-[#191b2e]">{rh.propertyAddress}</div>
+                        {rh.followUpLogs?.[0] && (
+                          <div className="mt-0.5 max-w-[260px] truncate text-[11px] text-[#647189]">
+                            最新跟进：{rh.followUpLogs[0].content}
+                          </div>
+                        )}
+                      </td>
                       <td className="whitespace-nowrap px-3 py-2.5 text-[#4f5368]">
                         <div>{rh.ownerSurname || '—'} · {rh.ownerPhoneMasked || ''}</div>
                         <div className="text-[11px] text-[#8b8fa3]">{rh.renovationState || '未填装修态'}</div>
@@ -346,6 +561,38 @@ function CrmContent() {
                       </td>
                       <td className="whitespace-nowrap px-3 py-2.5">
                         <div className="flex flex-nowrap gap-1">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setModalError(null);
+                              setEditRhForm({
+                                businessType: rh.businessType,
+                                plateType: rh.plateType,
+                                propertyAddress: rh.propertyAddress,
+                                ownerSurname: rh.ownerSurname || '',
+                                ownerPhone: '',
+                                renovationState: rh.renovationState || '',
+                                expectedPrice: rh.expectedPrice || '',
+                              });
+                              setEditHousingTarget(rh);
+                            }}
+                            className="mw-btn-secondary inline-flex items-center gap-1 px-2 py-1 text-[11px]"
+                          >
+                            <Edit3 className="h-3 w-3" />
+                            编辑
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setModalError(null);
+                              setFollowNote('');
+                              setFollowHousingTarget(rh);
+                            }}
+                            className="mw-btn-secondary inline-flex items-center gap-1 px-2 py-1 text-[11px]"
+                          >
+                            <MessageSquarePlus className="h-3 w-3" />
+                            跟进 ({rh.followUpLogs?.length ?? 0})
+                          </button>
                           <button type="button" onClick={() => void handleTogglePlate(rh)} className="mw-btn-secondary inline-flex items-center gap-1 px-2 py-1 text-[11px]">
                             <ArrowRightLeft className="h-3 w-3" />
                             转{rh.plateType === 'PRIVATE' ? '公盘' : '私盘'}
@@ -360,6 +607,7 @@ function CrmContent() {
                             <button
                               type="button"
                               onClick={() => {
+                                setModalError(null);
                                 setConvertForm({
                                   communityId: '',
                                   doorNumber: '608室',
@@ -375,6 +623,17 @@ function CrmContent() {
                               转为正式房源
                             </button>
                           )}
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setModalError(null);
+                              setDeleteHousingTarget(rh);
+                            }}
+                            className="inline-flex items-center gap-1 rounded border border-[#f3c9cb] px-2 py-1 text-[11px] text-[#a43e42] hover:bg-[#fff6f5]"
+                          >
+                            <Trash2 className="h-3 w-3" />
+                            删除
+                          </button>
                         </div>
                       </td>
                     </tr>
@@ -410,6 +669,11 @@ function CrmContent() {
                       <td className="px-3 py-2.5">
                         <div className="text-[#191b2e]">{rc.seekRentAddress || '不限商圈'}</div>
                         <div className="text-[11px] text-[#8b8fa3]">{rc.storeName} · {rc.businessType ? BUSINESS_TYPE_LABELS[rc.businessType] : '全业态'}</div>
+                        {rc.followUpLogs?.[0] && (
+                          <div className="mt-0.5 max-w-[240px] truncate text-[11px] text-[#526077]">
+                            最近跟进：{rc.followUpLogs[0].content}
+                          </div>
+                        )}
                       </td>
                       <td className="whitespace-nowrap px-3 py-2.5 font-mono text-[#191b2e]">
                         ¥{rc.minMoney || '0'} ~ ¥{rc.maxMoney || '不限'}
@@ -422,9 +686,40 @@ function CrmContent() {
                       </td>
                       <td className="px-3 py-2.5">
                         <div className="flex flex-wrap gap-1">
-                          <button type="button" onClick={() => void handleCustomerTransition(rc, { followUpNow: true })} className="mw-btn-secondary inline-flex items-center gap-1 whitespace-nowrap px-1.5 py-0.5 text-[11px]">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setModalError(null);
+                              setFollowNote('');
+                              setFollowNextState((rc.clientState as 'FOLLOWING' | 'BOOKED' | 'SIGNED' | 'LOST') || 'FOLLOWING');
+                              setFollowCustomerTarget(rc);
+                            }}
+                            className="mw-btn-secondary inline-flex items-center gap-1 whitespace-nowrap px-1.5 py-0.5 text-[11px]"
+                          >
                             <PhoneCall className="h-3 w-3" />
-                            记跟进
+                            记跟进 ({rc.followUpLogs?.length ?? 0})
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setModalError(null);
+                              setEditRcForm({
+                                clientSurname: rc.clientSurname,
+                                salutation: rc.salutation || '',
+                                phone: '',
+                                seekRentAddress: rc.seekRentAddress || '',
+                                businessType: (rc.businessType as 'CENTRALIZED' | 'WHOLE' | 'JOINT') || 'JOINT',
+                                minMoney: rc.minMoney || '',
+                                maxMoney: rc.maxMoney || '',
+                                urgencyLevel: rc.urgencyLevel || 'MEDIUM',
+                                publicOrPrivate: rc.publicOrPrivate === 2 ? 2 : 1,
+                              });
+                              setEditCustomerTarget(rc);
+                            }}
+                            className="mw-btn-secondary inline-flex items-center gap-1 whitespace-nowrap px-1.5 py-0.5 text-[11px]"
+                          >
+                            <Edit3 className="h-3 w-3" />
+                            编辑
                           </button>
                           <button type="button" onClick={() => void handleCustomerTransition(rc, { publicOrPrivate: rc.publicOrPrivate === 1 ? 2 : 1 })} className="mw-btn-secondary whitespace-nowrap px-1.5 py-0.5 text-[11px]">
                             转{rc.publicOrPrivate === 1 ? '公客' : '私客'}
@@ -438,6 +733,17 @@ function CrmContent() {
                           >
                             选房签约
                           </Link>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setModalError(null);
+                              setDeleteCustomerTarget(rc);
+                            }}
+                            className="inline-flex items-center gap-0.5 whitespace-nowrap rounded border border-[#f3c9cb] px-1.5 py-0.5 text-[11px] text-[#a43e42] hover:bg-[#fff6f5]"
+                          >
+                            <Trash2 className="h-3 w-3" />
+                            删除
+                          </button>
                         </div>
                       </td>
                     </tr>
@@ -453,6 +759,7 @@ function CrmContent() {
           <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#191b2e]/35 p-4">
             <form onSubmit={(e) => void handleCreateReserveHousing(e)} className="w-full max-w-md space-y-3 rounded-[20px] bg-white p-6 shadow-2xl">
               <h3 className="text-[16px] font-semibold text-[#191b2e]">录入收房储备线索</h3>
+              {modalError && <div className="rounded-[10px] border border-[#f3c9cb] bg-[#fff6f5] px-3 py-2 text-[12px] text-[#a43e42]">{modalError}</div>}
               <div className="grid grid-cols-2 gap-3">
                 <MwSelect
                   size="md"
@@ -478,11 +785,86 @@ function CrmContent() {
               <div className="grid grid-cols-3 gap-2">
                 <input placeholder="业主姓氏" value={rhForm.ownerSurname} onChange={(e) => setRhForm({ ...rhForm, ownerSurname: e.target.value })} className="h-[36px] rounded border border-[#dce4ec] px-2 text-[12px]" />
                 <input placeholder="业主手机" value={rhForm.ownerPhone} onChange={(e) => setRhForm({ ...rhForm, ownerPhone: e.target.value })} className="h-[36px] rounded border border-[#dce4ec] px-2 text-[12px]" />
-                <input placeholder="预期底价" value={rhForm.expectedPrice} onChange={(e) => setRhForm({ ...rhForm, expectedPrice: e.target.value })} className="h-[36px] rounded border border-[#dce4ec] px-2 font-mono text-[12px]" />
+                <input placeholder="预期底价 (元)" value={rhForm.expectedPrice} onChange={(e) => setRhForm({ ...rhForm, expectedPrice: e.target.value })} className="h-[36px] rounded border border-[#dce4ec] px-2 font-mono text-[12px]" />
               </div>
+              <input placeholder="装修状况（选填，如精装修拎包）" value={rhForm.renovationState} onChange={(e) => setRhForm({ ...rhForm, renovationState: e.target.value })} className="h-[36px] w-full rounded border border-[#dce4ec] px-2.5 text-[12px]" />
               <div className="flex justify-end gap-2 pt-2">
                 <button type="button" onClick={() => setNewHousingOpen(false)} className="mw-btn-secondary px-3.5 py-2 text-[12px]">取消</button>
                 <button type="submit" className="mw-btn-primary px-4 py-2 text-[12px]">保存线索</button>
+              </div>
+            </form>
+          </div>
+        )}
+
+        {editHousingTarget && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#191b2e]/35 p-4">
+            <form onSubmit={(e) => void handleEditReserveHousing(e)} className="w-full max-w-md space-y-3 rounded-[20px] bg-white p-6 shadow-2xl">
+              <h3 className="text-[16px] font-semibold text-[#191b2e]">编辑储备房源</h3>
+              {modalError && <div className="rounded-[10px] border border-[#f3c9cb] bg-[#fff6f5] px-3 py-2 text-[12px] text-[#a43e42]">{modalError}</div>}
+              <div className="grid grid-cols-2 gap-3">
+                <MwSelect
+                  size="md"
+                  value={editRhForm.businessType}
+                  onChange={(e) => setEditRhForm({ ...editRhForm, businessType: e.target.value as typeof editRhForm.businessType })}
+                  className="w-full"
+                >
+                  <option value="JOINT">合租</option>
+                  <option value="WHOLE">整租</option>
+                  <option value="CENTRALIZED">集中式</option>
+                </MwSelect>
+                <MwSelect
+                  size="md"
+                  value={editRhForm.plateType}
+                  onChange={(e) => setEditRhForm({ ...editRhForm, plateType: e.target.value as typeof editRhForm.plateType })}
+                  className="w-full"
+                >
+                  <option value="PRIVATE">私盘保护</option>
+                  <option value="PUBLIC">公盘共享</option>
+                </MwSelect>
+              </div>
+              <input required placeholder="物业地址" value={editRhForm.propertyAddress} onChange={(e) => setEditRhForm({ ...editRhForm, propertyAddress: e.target.value })} className="h-[36px] w-full rounded border border-[#dce4ec] px-2.5 text-[13px]" />
+              <div className="grid grid-cols-3 gap-2">
+                <input placeholder="业主姓氏" value={editRhForm.ownerSurname} onChange={(e) => setEditRhForm({ ...editRhForm, ownerSurname: e.target.value })} className="h-[36px] rounded border border-[#dce4ec] px-2 text-[12px]" />
+                <input placeholder="新手机号(留空不变)" value={editRhForm.ownerPhone} onChange={(e) => setEditRhForm({ ...editRhForm, ownerPhone: e.target.value })} className="h-[36px] rounded border border-[#dce4ec] px-2 text-[12px]" />
+                <input placeholder="预期底价" value={editRhForm.expectedPrice} onChange={(e) => setEditRhForm({ ...editRhForm, expectedPrice: e.target.value })} className="h-[36px] rounded border border-[#dce4ec] px-2 font-mono text-[12px]" />
+              </div>
+              <input placeholder="装修状况" value={editRhForm.renovationState} onChange={(e) => setEditRhForm({ ...editRhForm, renovationState: e.target.value })} className="h-[36px] w-full rounded border border-[#dce4ec] px-2.5 text-[12px]" />
+              <div className="flex justify-end gap-2 pt-2">
+                <button type="button" onClick={() => setEditHousingTarget(null)} className="mw-btn-secondary px-3.5 py-2 text-[12px]">取消</button>
+                <button type="submit" className="mw-btn-primary px-4 py-2 text-[12px]">保存修改</button>
+              </div>
+            </form>
+          </div>
+        )}
+
+        {followHousingTarget && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#191b2e]/35 p-4">
+            <form onSubmit={(e) => void handleSaveHousingFollowUp(e)} className="w-full max-w-md space-y-3 rounded-[20px] bg-white p-6 shadow-2xl">
+              <h3 className="text-[16px] font-semibold text-[#191b2e]">储备房源跟进 — {followHousingTarget.propertyAddress}</h3>
+              {modalError && <div className="rounded-[10px] border border-[#f3c9cb] bg-[#fff6f5] px-3 py-2 text-[12px] text-[#a43e42]">{modalError}</div>}
+              <textarea
+                required
+                rows={3}
+                placeholder="填写此次电话/现场洽谈情况、房东底价让步等..."
+                value={followNote}
+                onChange={(e) => setFollowNote(e.target.value)}
+                className="w-full rounded border border-[#dce4ec] p-2.5 text-[12.5px]"
+              />
+              <div className="max-h-40 space-y-1.5 overflow-y-auto rounded-[10px] border border-[#dce4ec] bg-[#f8fbff] p-2.5 text-[11.5px]">
+                <div className="font-semibold text-[#526077]">历史跟进记录 ({followHousingTarget.followUpLogs?.length ?? 0})</div>
+                {(!followHousingTarget.followUpLogs || followHousingTarget.followUpLogs.length === 0) && (
+                  <div className="text-[#8b8fa3]">暂无跟进备注</div>
+                )}
+                {followHousingTarget.followUpLogs?.map((log) => (
+                  <div key={log.id} className="rounded bg-white px-2.5 py-1.5 border border-[#dce4ec]/70">
+                    <div className="text-[#191b2e]">{log.content}</div>
+                    <div className="mt-0.5 text-[10px] text-[#8b8fa3]">{log.actorName} · {new Date(log.createdAt).toLocaleString('zh-CN')}</div>
+                  </div>
+                ))}
+              </div>
+              <div className="flex justify-end gap-2 pt-1">
+                <button type="button" onClick={() => setFollowHousingTarget(null)} className="mw-btn-secondary px-3.5 py-2 text-[12px]">取消</button>
+                <button type="submit" className="mw-btn-primary px-4 py-2 text-[12px]">保存跟进</button>
               </div>
             </form>
           </div>
@@ -492,6 +874,7 @@ function CrmContent() {
           <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#191b2e]/35 p-4">
             <form onSubmit={(e) => void handleConvert(e)} className="w-full max-w-md space-y-3 rounded-[20px] bg-white p-6 shadow-2xl">
               <h3 className="text-[16px] font-semibold text-[#191b2e]">储备房源转正 — {convertTarget.propertyAddress}</h3>
+              {modalError && <div className="rounded-[10px] border border-[#f3c9cb] bg-[#fff6f5] px-3 py-2 text-[12px] text-[#a43e42]">{modalError}</div>}
               <MwSelect
                 size="md"
                 value={convertForm.communityId || communities?.[0]?.id || ''}
@@ -520,15 +903,16 @@ function CrmContent() {
           <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#191b2e]/35 p-4">
             <form onSubmit={(e) => void handleCreateCustomer(e)} className="w-full max-w-md space-y-3 rounded-[20px] bg-white p-6 shadow-2xl">
               <h3 className="text-[16px] font-semibold text-[#191b2e]">录入租客求租客源</h3>
+              {modalError && <div className="rounded-[10px] border border-[#f3c9cb] bg-[#fff6f5] px-3 py-2 text-[12px] text-[#a43e42]">{modalError}</div>}
               <div className="grid grid-cols-3 gap-2">
-                <input required placeholder="姓氏" value={rcForm.clientSurname} onChange={(e) => setRcForm({ ...rcForm, clientSurname: e.target.value })} className="h-[36px] rounded border border-[#dce4ec] px-2 text-[12px]" />
-                <input placeholder="称谓" value={rcForm.salutation} onChange={(e) => setRcForm({ ...rcForm, salutation: e.target.value })} className="h-[36px] rounded border border-[#dce4ec] px-2 text-[12px]" />
-                <input required placeholder="手机号" value={rcForm.phone} onChange={(e) => setRcForm({ ...rcForm, phone: e.target.value })} className="h-[36px] rounded border border-[#dce4ec] px-2 text-[12px]" />
+                <input required placeholder="客户姓氏 *" value={rcForm.clientSurname} onChange={(e) => setRcForm({ ...rcForm, clientSurname: e.target.value })} className="h-[36px] rounded border border-[#dce4ec] px-2 text-[12px]" />
+                <input placeholder="称谓（先生/女士）" value={rcForm.salutation} onChange={(e) => setRcForm({ ...rcForm, salutation: e.target.value })} className="h-[36px] rounded border border-[#dce4ec] px-2 text-[12px]" />
+                <input required placeholder="手机号 *" value={rcForm.phone} onChange={(e) => setRcForm({ ...rcForm, phone: e.target.value })} className="h-[36px] rounded border border-[#dce4ec] px-2 text-[12px]" />
               </div>
-              <input placeholder="意向区域地址" value={rcForm.seekRentAddress} onChange={(e) => setRcForm({ ...rcForm, seekRentAddress: e.target.value })} className="h-[36px] w-full rounded border border-[#dce4ec] px-2.5 text-[12px]" />
+              <input placeholder="意向区域 / 地铁站商圈" value={rcForm.seekRentAddress} onChange={(e) => setRcForm({ ...rcForm, seekRentAddress: e.target.value })} className="h-[36px] w-full rounded border border-[#dce4ec] px-2.5 text-[12px]" />
               <div className="grid grid-cols-3 gap-2">
-                <input placeholder="最低预算" value={rcForm.minMoney} onChange={(e) => setRcForm({ ...rcForm, minMoney: e.target.value })} className="h-[36px] rounded border border-[#dce4ec] px-2 font-mono text-[12px]" />
-                <input placeholder="最高预算" value={rcForm.maxMoney} onChange={(e) => setRcForm({ ...rcForm, maxMoney: e.target.value })} className="h-[36px] rounded border border-[#dce4ec] px-2 font-mono text-[12px]" />
+                <input placeholder="最低预算 (如 2000)" value={rcForm.minMoney} onChange={(e) => setRcForm({ ...rcForm, minMoney: e.target.value })} className="h-[36px] rounded border border-[#dce4ec] px-2 font-mono text-[12px]" />
+                <input placeholder="最高预算 (如 3000)" value={rcForm.maxMoney} onChange={(e) => setRcForm({ ...rcForm, maxMoney: e.target.value })} className="h-[36px] rounded border border-[#dce4ec] px-2 font-mono text-[12px]" />
                 <MwSelect
                   size="md"
                   value={rcForm.urgencyLevel}
@@ -547,6 +931,110 @@ function CrmContent() {
             </form>
           </div>
         )}
+
+        {editCustomerTarget && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#191b2e]/35 p-4">
+            <form onSubmit={(e) => void handleEditCustomer(e)} className="w-full max-w-md space-y-3 rounded-[20px] bg-white p-6 shadow-2xl">
+              <h3 className="text-[16px] font-semibold text-[#191b2e]">修改储备客源</h3>
+              {modalError && <div className="rounded-[10px] border border-[#f3c9cb] bg-[#fff6f5] px-3 py-2 text-[12px] text-[#a43e42]">{modalError}</div>}
+              <div className="grid grid-cols-3 gap-2">
+                <input required placeholder="姓氏" value={editRcForm.clientSurname} onChange={(e) => setEditRcForm({ ...editRcForm, clientSurname: e.target.value })} className="h-[36px] rounded border border-[#dce4ec] px-2 text-[12px]" />
+                <input placeholder="称谓" value={editRcForm.salutation} onChange={(e) => setEditRcForm({ ...editRcForm, salutation: e.target.value })} className="h-[36px] rounded border border-[#dce4ec] px-2 text-[12px]" />
+                <input placeholder="新手机号(留空不变)" value={editRcForm.phone} onChange={(e) => setEditRcForm({ ...editRcForm, phone: e.target.value })} className="h-[36px] rounded border border-[#dce4ec] px-2 text-[12px]" />
+              </div>
+              <input placeholder="意向区域地址" value={editRcForm.seekRentAddress} onChange={(e) => setEditRcForm({ ...editRcForm, seekRentAddress: e.target.value })} className="h-[36px] w-full rounded border border-[#dce4ec] px-2.5 text-[12px]" />
+              <div className="grid grid-cols-3 gap-2">
+                <input placeholder="最低预算" value={editRcForm.minMoney} onChange={(e) => setEditRcForm({ ...editRcForm, minMoney: e.target.value })} className="h-[36px] rounded border border-[#dce4ec] px-2 font-mono text-[12px]" />
+                <input placeholder="最高预算" value={editRcForm.maxMoney} onChange={(e) => setEditRcForm({ ...editRcForm, maxMoney: e.target.value })} className="h-[36px] rounded border border-[#dce4ec] px-2 font-mono text-[12px]" />
+                <MwSelect
+                  size="md"
+                  value={editRcForm.urgencyLevel}
+                  onChange={(e) => setEditRcForm({ ...editRcForm, urgencyLevel: e.target.value })}
+                  className="w-full"
+                >
+                  <option value="HIGH">紧急入住</option>
+                  <option value="MEDIUM">一般需求</option>
+                  <option value="LOW">长期观望</option>
+                </MwSelect>
+              </div>
+              <div className="flex justify-end gap-2 pt-2">
+                <button type="button" onClick={() => setEditCustomerTarget(null)} className="mw-btn-secondary px-3.5 py-2 text-[12px]">取消</button>
+                <button type="submit" className="mw-btn-primary px-4 py-2 text-[12px]">保存修改</button>
+              </div>
+            </form>
+          </div>
+        )}
+
+        {followCustomerTarget && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#191b2e]/35 p-4">
+            <form onSubmit={(e) => void handleSaveCustomerFollowUp(e)} className="w-full max-w-md space-y-3 rounded-[20px] bg-white p-6 shadow-2xl">
+              <h3 className="text-[16px] font-semibold text-[#191b2e]">
+                客源跟进 — {followCustomerTarget.clientSurname}{followCustomerTarget.salutation || ''}
+              </h3>
+              {modalError && <div className="rounded-[10px] border border-[#f3c9cb] bg-[#fff6f5] px-3 py-2 text-[12px] text-[#a43e42]">{modalError}</div>}
+              <div>
+                <label className="text-[11.5px] font-medium text-[#526077]">推进客源阶段</label>
+                <MwSelect
+                  size="md"
+                  value={followNextState}
+                  onChange={(e) => setFollowNextState(e.target.value as typeof followNextState)}
+                  className="mt-1 w-full"
+                >
+                  <option value="FOLLOWING">跟进中</option>
+                  <option value="BOOKED">已约看房</option>
+                  <option value="SIGNED">已成交签约</option>
+                  <option value="LOST">已流失</option>
+                </MwSelect>
+              </div>
+              <textarea
+                required
+                rows={3}
+                placeholder="填写跟进沟通内容（例如：已推荐两套南向主卧，约明晚19:00带看）..."
+                value={followNote}
+                onChange={(e) => setFollowNote(e.target.value)}
+                className="w-full rounded border border-[#dce4ec] p-2.5 text-[12.5px]"
+              />
+              <div className="max-h-40 space-y-1.5 overflow-y-auto rounded-[10px] border border-[#dce4ec] bg-[#f8fbff] p-2.5 text-[11.5px]">
+                <div className="font-semibold text-[#526077]">历史跟进记录 ({followCustomerTarget.followUpLogs?.length ?? 0})</div>
+                {(!followCustomerTarget.followUpLogs || followCustomerTarget.followUpLogs.length === 0) && (
+                  <div className="text-[#8b8fa3]">暂无历史跟进记录</div>
+                )}
+                {followCustomerTarget.followUpLogs?.map((log) => (
+                  <div key={log.id} className="rounded bg-white px-2.5 py-1.5 border border-[#dce4ec]/70">
+                    <div className="text-[#191b2e]">{log.content}</div>
+                    <div className="mt-0.5 text-[10px] text-[#8b8fa3]">{log.actorName} · {new Date(log.createdAt).toLocaleString('zh-CN')}</div>
+                  </div>
+                ))}
+              </div>
+              <div className="flex justify-end gap-2 pt-1">
+                <button type="button" onClick={() => setFollowCustomerTarget(null)} className="mw-btn-secondary px-3.5 py-2 text-[12px]">取消</button>
+                <button type="submit" className="mw-btn-primary px-4 py-2 text-[12px]">保存跟进</button>
+              </div>
+            </form>
+          </div>
+        )}
+
+        <MwConfirmDialog
+          open={Boolean(deleteHousingTarget)}
+          title="删除储备房源确认"
+          description={`确认删除储备房源「${deleteHousingTarget?.propertyAddress || ''}」吗？若有未完结储备审批单将同步撤回。`}
+          confirmText="确认删除"
+          loading={deleting}
+          error={modalError}
+          onConfirm={handleDeleteReserveHousing}
+          onCancel={() => setDeleteHousingTarget(null)}
+        />
+
+        <MwConfirmDialog
+          open={Boolean(deleteCustomerTarget)}
+          title="删除储备客源确认"
+          description={`确认移除储备客源「${deleteCustomerTarget ? `${deleteCustomerTarget.clientSurname}${deleteCustomerTarget.salutation || ''}` : ''}」吗？`}
+          confirmText="确认删除"
+          loading={deleting}
+          error={modalError}
+          onConfirm={handleDeleteCustomer}
+          onCancel={() => setDeleteCustomerTarget(null)}
+        />
       </div>
     </AppShell>
   );

@@ -10,6 +10,7 @@ import {
   ExchangeContractRequestSchema,
   ExecuteCheckoutRequestSchema,
   ExtendContractRequestSchema,
+  PreviewContractBillsRequestSchema,
   RenewContractRequestSchema,
   RentTypeSchema,
   SubleaseContractRequestSchema,
@@ -44,6 +45,17 @@ export class ContractController {
       pageSize,
     );
     return paginated(items, page, pageSize, total);
+  }
+
+  @Post('contracts/preview-bills')
+  @HttpCode(HttpStatus.OK)
+  @RequirePermission(AUTH_CODES.CONTRACT_TREATY_CREATE)
+  previewContractBills(
+    @CurrentTenant() tenant: TenantContext,
+    @Body(new ZodValidationPipe(PreviewContractBillsRequestSchema))
+    body: ReturnType<typeof PreviewContractBillsRequestSchema.parse>,
+  ) {
+    return this.contractService.previewContractBills(tenant, body);
   }
 
   @Post('contracts')

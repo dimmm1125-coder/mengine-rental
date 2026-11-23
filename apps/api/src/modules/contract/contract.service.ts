@@ -31,6 +31,7 @@ export class ContractService {
     contractNo: string;
     rentType: 'TENANT_RECEIVABLE' | 'LANDLORD_PAYABLE';
     businessType: 'CENTRALIZED' | 'WHOLE' | 'JOINT';
+    contractType: string;
     contractStatus: string;
     signStatus: string;
     beforeAuditStatus: string;
@@ -60,6 +61,7 @@ export class ContractService {
       contractNo: c.contractNo,
       rentType: c.rentType,
       businessType: c.businessType,
+      contractType: c.contractType,
       contractStatus: c.contractStatus,
       signStatus: c.signStatus,
       beforeAuditStatus: c.beforeAuditStatus,
@@ -166,6 +168,7 @@ export class ContractService {
         ...this.serializeContractSummary(c, tenant),
         housingId: c.housingId,
         roomId: c.roomId,
+        contractExtrasJson: c.contractExtrasJson,
         rentStages: c.rentStages.map((s) => ({
           payCount: s.payCount,
           startDate: s.startDate.toISOString().slice(0, 10),
@@ -173,6 +176,186 @@ export class ContractService {
           dueDate: s.dueDate.toISOString().slice(0, 10),
           freeRentDays: s.freeRentDays,
           stageAmount: toMoneyStr(s.stageAmount),
+        })),
+      };
+    });
+  }
+
+  private computeStageBillPlan(params: {
+    stages: RentStagePreview[];
+    depositAmount: string;
+    hasDepositSubject: boolean;
+    otherFees?: Array<{ feeSubjectId: string; amount: string; remark?: string }>;
+    validOtherFeeIds: Set<string>;
+    earnestDeduction?: string;
+    couponAmount?: string;
+    generateAllStageBills?: boolean;
+  }) {
+    const countToCreate = params.generateAllStageBills === false ? Math.min(1, params.stages.length) : params.stages.length;
+    return params.stages.map((stage, idx) => {
+      const isFirst = idx === 0;
+      const stageRentDec = toDecimal(stage.stageAmount);
+      const earnestDec = isFirst && params.earnestDeduction ? toDecimal(params.earnestDeduction) : toDecimal(0);
+      const couponDec = isFirst && params.couponAmount ? toDecimal(params.couponAmount) : toDecimal(0);
+
+      const appliedEarnest = earnestDec.gt(stageRentDec) ? stageRentDec : earnestDec;
+      const afterEarnest = stageRentDec.minus(appliedEarnest);
+      const appliedCoupon = couponDec.gt(afterEarnest) ? afterEarnest : couponDec;
+      const netRentDec = afterEarnest.minus(appliedCoupon);
+
+      const includeDeposit = isFirst && toDecimal(params.depositAmount).greaterThan(0) && params.hasDepositSubject;
+      let stageBillTotal = includeDeposit ? addMoney(toMoneyStr(netRentDec), params.depositAmount) : toMoneyStr(netRentDec);
+
+      const stageOtherFees = isFirst ? params.otherFees || [] : [];
+      let stageOtherFeesTotal = '0.00';
+      for (const f of stageOtherFees) {
+        if (params.validOtherFeeIds.has(f.feeSubjectId) && toDecimal(f.amount).greaterThan(0)) {
+          stageBillTotal = addMoney(stageBillTotal, f.amount);
+          stageOtherFeesTotal = addMoney(stageOtherFeesTotal, f.amount);
+        }
+      }
+
+      return {
+        stage,
+        willGenerateBill: idx < countToCreate,
+        grossRentAmount: toMoneyStr(stageRentDec),
+        netRentAmount: toMoneyStr(netRentDec),
+        appliedEarnest: toMoneyStr(appliedEarnest),
+        appliedCoupon: toMoneyStr(appliedCoupon),
+        depositAmount: includeDeposit ? toMoneyStr(params.depositAmount) : '0.00',
+        otherFeesTotal: stageOtherFeesTotal,
+        stageOtherFees,
+        stageBillTotal,
+      };
+    });
+  }
+
+  private async getRoomEarnestDeductionInTx(tx: Prisma.TransactionClient, roomId: string): Promise<string> {
+    const room = await tx.room.findFirst({ where: { id: roomId, deletedAt: null }, select: { leaseState: true } });
+    if (!room || room.leaseState !== 'RESERVED') return '0.00';
+    const earnestBills = await tx.financeBill.findMany({
+      where: {
+        roomId,
+        deletedAt: null,
+        sourceType: 'DEPOSIT_EARNEST',
+        tradeDirection: 'RECEIVABLE',
+        billStatus: { in: ['SETTLED', 'PARTIAL', 'PENDING'] },
+      },
+      select: { receivableAmount: true },
+    });
+    let sum = '0.00';
+    for (const eb of earnestBills) {
+      sum = addMoney(sum, eb.receivableAmount);
+    }
+    return sum;
+  }
+
+  async previewContractBills(
+    tenant: TenantContext,
+    input: {
+      rentType: 'TENANT_RECEIVABLE' | 'LANDLORD_PAYABLE';
+      housingId: string;
+      roomId?: string | null;
+      contractStart: string;
+      contractEnd: string;
+      rentPrice: string;
+      depositMoney: string;
+      paymentMethodCode: string;
+      freeRentDays: number;
+      annualEscalationPct: number;
+      otherFees?: Array<{ feeSubjectId: string; amount: string; remark?: string }>;
+      applyEarnestDeduction?: boolean;
+      couponAmount?: string;
+      generateAllStageBills?: boolean;
+    },
+  ) {
+    return this.prisma.withTenant(tenant.companyId, async (tx) => {
+      const housing = await tx.housing.findFirst({ where: { id: input.housingId, deletedAt: null }, select: { id: true } });
+      if (!housing) {
+        throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, 'Housing not found');
+      }
+
+      let earnestDeduction = '0.00';
+      if (input.rentType === 'TENANT_RECEIVABLE' && input.roomId && input.applyEarnestDeduction !== false) {
+        earnestDeduction = await this.getRoomEarnestDeductionInTx(tx, input.roomId);
+      }
+
+      const [depositSubj, otherSubjs] = await Promise.all([
+        tx.feeSubject.findFirst({ where: { groupCode: '121', subjectCode: 'deposit' }, select: { id: true } }),
+        (input.otherFees?.length ?? 0) > 0
+          ? tx.feeSubject.findMany({
+              where: { id: { in: Array.from(new Set(input.otherFees!.map((f) => f.feeSubjectId))) } },
+              select: { id: true, subjectName: true },
+            })
+          : Promise.resolve([]),
+      ]);
+      const otherSubjMap = new Map(otherSubjs.map((s) => [s.id, s.subjectName]));
+
+      const rawStages = generateContractRentStages({
+        contractStart: input.contractStart,
+        contractEnd: input.contractEnd,
+        rentPrice: input.rentPrice,
+        paymentMethodCode: input.paymentMethodCode,
+        freeRentDays: input.freeRentDays,
+        annualEscalationPct: input.annualEscalationPct,
+      });
+
+      const plan = this.computeStageBillPlan({
+        stages: rawStages,
+        depositAmount: input.depositMoney,
+        hasDepositSubject: Boolean(depositSubj),
+        otherFees: input.otherFees,
+        validOtherFeeIds: new Set(otherSubjMap.keys()),
+        earnestDeduction,
+        couponAmount: input.couponAmount,
+        generateAllStageBills: input.generateAllStageBills,
+      });
+
+      let totalAmount = '0.00';
+      let totalRentAmount = '0.00';
+      let otherFeesTotal = '0.00';
+      let depositTotal = '0.00';
+      let earnestTotal = '0.00';
+      let couponTotal = '0.00';
+
+      for (const p of plan) {
+        if (!p.willGenerateBill) continue;
+        totalAmount = addMoney(totalAmount, p.stageBillTotal);
+        totalRentAmount = addMoney(totalRentAmount, p.netRentAmount);
+        otherFeesTotal = addMoney(otherFeesTotal, p.otherFeesTotal);
+        depositTotal = addMoney(depositTotal, p.depositAmount);
+        earnestTotal = addMoney(earnestTotal, p.appliedEarnest);
+        couponTotal = addMoney(couponTotal, p.appliedCoupon);
+      }
+
+      return {
+        totalStages: plan.length,
+        billsToGenerateCount: plan.filter((p) => p.willGenerateBill).length,
+        totalAmount,
+        totalRentAmount,
+        depositAmount: depositTotal,
+        earnestDeduction: earnestTotal,
+        couponDeduction: couponTotal,
+        otherFeesTotal,
+        stages: plan.map((p) => ({
+          payCount: p.stage.payCount,
+          startDate: p.stage.startDate,
+          endDate: p.stage.endDate,
+          dueDate: p.stage.dueDate,
+          freeRentDays: p.stage.freeRentDays,
+          willGenerateBill: p.willGenerateBill,
+          grossRentAmount: p.grossRentAmount,
+          netRentAmount: p.netRentAmount,
+          depositAmount: p.depositAmount,
+          earnestDeducted: p.appliedEarnest,
+          couponDeducted: p.appliedCoupon,
+          otherFeesAmount: p.otherFeesTotal,
+          otherFeeItems: p.stageOtherFees.map((f) => ({
+            subjectName: otherSubjMap.get(f.feeSubjectId) || '杂费',
+            amount: f.amount,
+            remark: f.remark,
+          })),
+          stageTotalAmount: p.stageBillTotal,
         })),
       };
     });
@@ -217,29 +400,20 @@ export class ContractService {
 
     const tradeDir = params.rentType === 'TENANT_RECEIVABLE' ? 'RECEIVABLE' : 'PAYABLE';
     const bearingParty = params.rentType === 'TENANT_RECEIVABLE' ? 'TENANT' : 'COMPANY';
-    const countToCreate = params.generateAllStageBills === false ? Math.min(1, params.stages.length) : params.stages.length;
+    const plan = this.computeStageBillPlan({
+      stages: params.stages,
+      depositAmount: params.depositAmount,
+      hasDepositSubject: Boolean(depositSubj),
+      otherFees: params.otherFees,
+      validOtherFeeIds: new Set(otherSubjMap.keys()),
+      earnestDeduction: params.earnestDeduction,
+      couponAmount: params.couponAmount,
+      generateAllStageBills: params.generateAllStageBills,
+    });
 
-    for (let idx = 0; idx < countToCreate; idx++) {
-      const stage = params.stages[idx];
-      const isFirst = idx === 0;
-      const stageRentDec = toDecimal(stage.stageAmount);
-      const earnestDec = isFirst && params.earnestDeduction ? toDecimal(params.earnestDeduction) : toDecimal(0);
-      const couponDec = isFirst && params.couponAmount ? toDecimal(params.couponAmount) : toDecimal(0);
-
-      const appliedEarnest = earnestDec.gt(stageRentDec) ? stageRentDec : earnestDec;
-      const afterEarnest = stageRentDec.minus(appliedEarnest);
-      const appliedCoupon = couponDec.gt(afterEarnest) ? afterEarnest : couponDec;
-      const netRentDec = afterEarnest.minus(appliedCoupon);
-
-      const includeDeposit = isFirst && toDecimal(params.depositAmount).greaterThan(0) && depositSubj;
-      let stageBillTotal = includeDeposit ? addMoney(toMoneyStr(netRentDec), params.depositAmount) : toMoneyStr(netRentDec);
-
-      const stageOtherFees = isFirst ? params.otherFees || [] : [];
-      for (const f of stageOtherFees) {
-        if (otherSubjMap.has(f.feeSubjectId) && toDecimal(f.amount).greaterThan(0)) {
-          stageBillTotal = addMoney(stageBillTotal, f.amount);
-        }
-      }
+    for (const item of plan) {
+      if (!item.willGenerateBill) continue;
+      const { stage } = item;
 
       const billCode = `ZD-${Date.now().toString().slice(-7)}-${randomUUID().slice(0, 4).toUpperCase()}`;
       const bill = await tx.financeBill.create({
@@ -260,9 +434,9 @@ export class ContractService {
           billPeriodStart: new Date(`${stage.startDate}T00:00:00Z`),
           billPeriodEnd: new Date(`${stage.endDate}T00:00:00Z`),
           tradeDate: new Date(`${stage.dueDate}T00:00:00Z`),
-          receivableAmount: stageBillTotal,
+          receivableAmount: item.stageBillTotal,
           realAmount: '0.00',
-          debtAmount: stageBillTotal,
+          debtAmount: item.stageBillTotal,
           billStatus: 'PENDING',
           salesmanMemberId: params.actorMemberId,
         },
@@ -285,14 +459,14 @@ export class ContractService {
           itemTradeDate: new Date(`${stage.dueDate}T00:00:00Z`),
           periodStart: new Date(`${stage.startDate}T00:00:00Z`),
           periodEnd: new Date(`${stage.endDate}T00:00:00Z`),
-          amount: toMoneyStr(netRentDec),
-          earnestMoney: toMoneyStr(appliedEarnest),
-          couponMoney: toMoneyStr(appliedCoupon),
+          amount: item.netRentAmount,
+          earnestMoney: item.appliedEarnest,
+          couponMoney: item.appliedCoupon,
           costBearingParty: bearingParty,
         },
       });
 
-      if (includeDeposit && depositSubj) {
+      if (toDecimal(item.depositAmount).greaterThan(0) && depositSubj) {
         await tx.financeBillItem.create({
           data: {
             companyId: params.companyId,
@@ -303,13 +477,13 @@ export class ContractService {
             level2Code: depositSubj.subjectCode,
             tradeDirection: tradeDir,
             itemTradeDate: new Date(`${stage.dueDate}T00:00:00Z`),
-            amount: params.depositAmount,
+            amount: item.depositAmount,
             costBearingParty: bearingParty,
           },
         });
       }
 
-      for (const f of stageOtherFees) {
+      for (const f of item.stageOtherFees) {
         const subj = otherSubjMap.get(f.feeSubjectId);
         if (!subj || !toDecimal(f.amount).greaterThan(0)) continue;
         await tx.financeBillItem.create({
@@ -350,6 +524,10 @@ export class ContractService {
       depositMoney: string;
       paymentMethodCode: string;
       freeRentDays: number;
+      annualEscalationPct?: number;
+      cohabitants?: Array<{ name: string; phone?: string; idNumber?: string }>;
+      meterReadings?: { coldWater?: string; hotWater?: string; electricity?: string; gas?: string; remark?: string };
+      remark?: string;
       rentStages?: Array<{
         payCount: number;
         startDate: string;
@@ -413,19 +591,7 @@ export class ContractService {
         roomNumberSnapshot = room.roomNumber;
 
         if (input.applyEarnestDeduction !== false && room.leaseState === 'RESERVED') {
-          const earnestBills = await tx.financeBill.findMany({
-            where: {
-              roomId: room.id,
-              deletedAt: null,
-              sourceType: 'DEPOSIT_EARNEST',
-              tradeDirection: 'RECEIVABLE',
-              billStatus: { in: ['SETTLED', 'PARTIAL', 'PENDING'] },
-            },
-            select: { receivableAmount: true },
-          });
-          for (const eb of earnestBills) {
-            earnestDeduction = addMoney(earnestDeduction, eb.receivableAmount);
-          }
+          earnestDeduction = await this.getRoomEarnestDeductionInTx(tx, room.id);
         }
       }
 
@@ -479,6 +645,20 @@ export class ContractService {
           paymentMethodCode: input.paymentMethodCode,
           freeRentDays: input.freeRentDays,
           otherExpensesSnapshot: (input.otherFees || []) as Prisma.InputJsonValue,
+          contractExtrasJson: {
+            annualEscalationPct: input.annualEscalationPct ?? 0,
+            cohabitants: (input.cohabitants || []).map((c) => ({
+              name: c.name,
+              phoneMasked: c.phone ? maskPhone(c.phone) : null,
+              idNumberMasked: c.idNumber
+                ? c.idNumber.length >= 8
+                  ? `${c.idNumber.slice(0, 4)}****${c.idNumber.slice(-4)}`
+                  : '****'
+                : null,
+            })),
+            meterReadings: input.meterReadings ?? null,
+            remark: input.remark ?? null,
+          } as Prisma.InputJsonValue,
           salesmanMemberId: tenant.memberId,
           housekeeperMemberId: tenant.memberId,
         },
@@ -493,6 +673,7 @@ export class ContractService {
               rentPrice: input.rentPrice,
               paymentMethodCode: input.paymentMethodCode,
               freeRentDays: input.freeRentDays,
+              annualEscalationPct: input.annualEscalationPct ?? 0,
             });
 
       for (const s of stages) {

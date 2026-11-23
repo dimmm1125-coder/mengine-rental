@@ -1,6 +1,7 @@
 'use client';
 
 import React, { Suspense, useEffect, useMemo, useState } from 'react';
+import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Banknote, CheckCircle2, Edit3, FilePlus2, Layers, Plus, RotateCcw, Search, Send, Trash2, X } from 'lucide-react';
@@ -9,6 +10,7 @@ import { AppShell } from '@/components/app-shell';
 import { useAuth } from '@/components/auth-provider';
 import { MwSelect } from '@/components/mw-select';
 import { apiRequest } from '@/lib/api';
+import { normalizeMoneyInput } from '@/lib/format';
 import {
   BILL_STATUS_BADGES,
   FLOW_STAGE_BADGES,
@@ -116,6 +118,7 @@ function FinanceContent() {
   const [selectedBillIds, setSelectedBillIds] = useState<string[]>([]);
   const [billDetailId, setBillDetailId] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [modalError, setModalError] = useState<string | null>(null);
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
 
   const [settleTarget, setSettleTarget] = useState<BillRow | null>(null);
@@ -381,7 +384,7 @@ function FinanceContent() {
   const handleSettle = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!settleTarget) return;
-    setErrorMsg(null);
+    setModalError(null);
     setStatusNotice(null);
     try {
       await apiRequest(`/api/v1/finance/bills/${settleTarget.id}/settle`, {
@@ -389,7 +392,7 @@ function FinanceContent() {
         withIdempotency: true,
         body: {
           paymentMethodCode: settleMethod,
-          tradeAmount: settleAmount || settleTarget.debtAmount,
+          tradeAmount: normalizeMoneyInput(settleAmount || settleTarget.debtAmount),
           transactionAt: new Date().toISOString(),
           evidencePictureUrls: settleEvidenceUrl.trim() ? [settleEvidenceUrl.trim()] : [],
           version: settleTarget.version,
@@ -400,20 +403,20 @@ function FinanceContent() {
       setStatusNotice('已生成实收付资金流水并完成账单核销');
       await refreshFinance();
     } catch (err) {
-      setErrorMsg((err as Error).message);
+      setModalError((err as Error).message);
     }
   };
 
   const handleEditBill = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!editBillTarget) return;
-    setErrorMsg(null);
+    setModalError(null);
     setStatusNotice(null);
     try {
       await apiRequest(`/api/v1/finance/bills/${editBillTarget.id}`, {
         method: 'PATCH',
         body: {
-          receivableAmount: editBillForm.receivableAmount,
+          receivableAmount: normalizeMoneyInput(editBillForm.receivableAmount),
           tradeDate: editBillForm.tradeDate,
           remark: editBillForm.remark || undefined,
           isBadDebt: editBillForm.isBadDebt,
@@ -425,14 +428,14 @@ function FinanceContent() {
       setStatusNotice('已更新账单金额/日期并同步向顶部高敏待办发出变更记录');
       await refreshFinance();
     } catch (err) {
-      setErrorMsg((err as Error).message);
+      setModalError((err as Error).message);
     }
   };
 
   const handleDeleteBill = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!deleteBillTarget) return;
-    setErrorMsg(null);
+    setModalError(null);
     setStatusNotice(null);
     try {
       await apiRequest(`/api/v1/finance/bills/${deleteBillTarget.id}`, {
@@ -446,7 +449,7 @@ function FinanceContent() {
       setStatusNotice('已作废/删除未平账账单并触发审计提醒');
       await refreshFinance();
     } catch (err) {
-      setErrorMsg((err as Error).message);
+      setModalError((err as Error).message);
     }
   };
 
@@ -454,10 +457,10 @@ function FinanceContent() {
     e.preventDefault();
     const subjectId = walletForm.legalSubjectId || legalSubjects?.[0]?.id;
     if (!subjectId) {
-      setErrorMsg('缺少合同主体 (LegalSubject)，请先在合同主体设置中添加');
+      setModalError('缺少合同主体 (LegalSubject)，请先在合同主体设置中添加');
       return;
     }
-    setErrorMsg(null);
+    setModalError(null);
     try {
       await apiRequest('/api/v1/finance/wallets', {
         method: 'POST',
@@ -473,7 +476,7 @@ function FinanceContent() {
       setStatusNotice('已创建企业支付商户四维钱包');
       await queryClient.invalidateQueries({ queryKey: ['finance-wallets'] });
     } catch (err) {
-      setErrorMsg((err as Error).message);
+      setModalError((err as Error).message);
     }
   };
 
@@ -522,7 +525,7 @@ function FinanceContent() {
     if (!profile) return;
     const subjId = billCreateForm.feeSubjectId || feeSubjects?.[0]?.id;
     if (!subjId) return;
-    setErrorMsg(null);
+    setModalError(null);
     try {
       await apiRequest('/api/v1/finance/bills', {
         method: 'POST',
@@ -538,7 +541,7 @@ function FinanceContent() {
             {
               feeSubjectId: subjId,
               itemTradeDate: billCreateForm.tradeDate,
-              amount: billCreateForm.amount,
+              amount: normalizeMoneyInput(billCreateForm.amount),
               costBearingParty: billCreateForm.tradeDirection === 'RECEIVABLE' ? 'TENANT' : 'COMPANY',
               remark: billCreateForm.remark,
             },
@@ -549,7 +552,7 @@ function FinanceContent() {
       setStatusNotice('手工记账已入账并写入异步索引投递队列');
       await refreshFinance();
     } catch (err) {
-      setErrorMsg((err as Error).message);
+      setModalError((err as Error).message);
     }
   };
 
@@ -578,7 +581,7 @@ function FinanceContent() {
   const handleReverseFlow = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!reverseTarget) return;
-    setErrorMsg(null);
+    setModalError(null);
     try {
       await apiRequest(`/api/v1/finance/flows/${reverseTarget.id}/reverse`, {
         method: 'POST',
@@ -589,13 +592,13 @@ function FinanceContent() {
       setStatusNotice('已完成反平账红冲，并向顶部「高敏待办」派发强制已读提醒');
       await refreshFinance();
     } catch (err) {
-      setErrorMsg((err as Error).message);
+      setModalError((err as Error).message);
     }
   };
 
   const handleSubmitPayout = async (e: React.FormEvent) => {
     e.preventDefault();
-    setErrorMsg(null);
+    setModalError(null);
     try {
       const flowId = payoutForm.financeFlowId || flows?.[0]?.id;
       const walletId = payoutForm.walletId || wallets?.[0]?.id;
@@ -604,6 +607,9 @@ function FinanceContent() {
         withIdempotency: true,
         body: {
           ...payoutForm,
+          shouldAmount: normalizeMoneyInput(payoutForm.shouldAmount),
+          platformFee: normalizeMoneyInput(payoutForm.platformFee),
+          channelFee: normalizeMoneyInput(payoutForm.channelFee),
           financeFlowId: flowId,
           walletId,
           storeId: profile?.storeId,
@@ -614,24 +620,47 @@ function FinanceContent() {
       setStatusNotice('四段净额守恒代付出款单已入队');
       await refreshFinance();
     } catch (err) {
-      setErrorMsg((err as Error).message);
+      setModalError((err as Error).message);
     }
   };
 
   const handleCreateInvoice = async (e: React.FormEvent) => {
     e.preventDefault();
-    setErrorMsg(null);
+    setModalError(null);
     try {
       await apiRequest('/api/v1/finance/invoices', {
         method: 'POST',
-        body: invoiceForm,
+        body: {
+          ...invoiceForm,
+          invoiceAmount: normalizeMoneyInput(invoiceForm.invoiceAmount),
+        },
       });
       setInvoiceOpen(false);
       setStatusNotice('已提交电子发票开票申请');
       await refreshFinance();
     } catch (err) {
-      setErrorMsg((err as Error).message);
+      setModalError((err as Error).message);
     }
+  };
+
+  const renderModalError = () => {
+    if (!modalError) return null;
+    const isPolicyLock = modalError.includes('财务风控') || modalError.includes('noUpdateMoney') || modalError.includes('directDeleteFinance');
+    return (
+      <div className="space-y-1.5 rounded-[10px] border border-[#f3c9cb] bg-[#fff6f5] px-3 py-2 text-[12px] text-[#a43e42]">
+        <div>{modalError}</div>
+        {isPolicyLock && (
+          <div>
+            <Link
+              href="/settings?tab=rules&domain=FINANCE_POLICY"
+              className="font-medium text-[#245ce5] underline hover:text-[#185bb1]"
+            >
+              前往「系统设置 → 业态默认规则（财务强控）」调整开关 →
+            </Link>
+          </div>
+        )}
+      </div>
+    );
   };
 
   const computedNet = (
@@ -715,7 +744,10 @@ function FinanceContent() {
             {tab === 'bills' && hasPermission(AUTH_CODES.FINANCE_BILL_CREATE) && (
               <button
                 type="button"
-                onClick={() => setCreateBillOpen(true)}
+                onClick={() => {
+                  setModalError(null);
+                  setCreateBillOpen(true);
+                }}
                 className="mw-btn-primary inline-flex h-[34px] items-center gap-1.5 px-3 text-[12px] font-medium"
               >
                 <FilePlus2 className="h-3.5 w-3.5" />
@@ -725,7 +757,10 @@ function FinanceContent() {
             {tab === 'payouts' && hasPermission(AUTH_CODES.FINANCE_PAYOUT_MANAGE) && (
               <button
                 type="button"
-                onClick={() => setPayoutOpen(true)}
+                onClick={() => {
+                  setModalError(null);
+                  setPayoutOpen(true);
+                }}
                 className="mw-btn-primary inline-flex h-[34px] items-center gap-1.5 px-3 text-[12px] font-medium"
               >
                 <Plus className="h-3.5 w-3.5" />
@@ -735,7 +770,10 @@ function FinanceContent() {
             {tab === 'wallets' && hasPermission(AUTH_CODES.FINANCE_PAYOUT_MANAGE) && (
               <button
                 type="button"
-                onClick={() => setWalletOpen(true)}
+                onClick={() => {
+                  setModalError(null);
+                  setWalletOpen(true);
+                }}
                 className="mw-btn-secondary inline-flex h-[34px] items-center gap-1.5 px-3 text-[12px] font-medium"
               >
                 <Plus className="h-3.5 w-3.5" />
@@ -745,7 +783,10 @@ function FinanceContent() {
             {tab === 'wallets' && hasPermission(AUTH_CODES.FINANCE_INVOICE_MANAGE) && (
               <button
                 type="button"
-                onClick={() => setInvoiceOpen(true)}
+                onClick={() => {
+                  setModalError(null);
+                  setInvoiceOpen(true);
+                }}
                 className="mw-btn-primary inline-flex h-[34px] items-center gap-1.5 px-3 text-[12px] font-medium"
               >
                 <Plus className="h-3.5 w-3.5" />
@@ -900,6 +941,7 @@ function FinanceContent() {
                             <button
                               type="button"
                               onClick={() => {
+                                setModalError(null);
                                 setSettleTarget(b);
                                 setSettleAmount(b.debtAmount);
                               }}
@@ -914,6 +956,7 @@ function FinanceContent() {
                               <button
                                 type="button"
                                 onClick={() => {
+                                  setModalError(null);
                                   setEditBillForm({
                                     receivableAmount: b.receivableAmount,
                                     tradeDate: b.tradeDate,
@@ -931,6 +974,7 @@ function FinanceContent() {
                               <button
                                 type="button"
                                 onClick={() => {
+                                  setModalError(null);
                                   setDeleteBillReason('录入重复/费用科目有误');
                                   setDeleteBillTarget(b);
                                 }}
@@ -1462,6 +1506,7 @@ function FinanceContent() {
           <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#191b2e]/35 p-4">
             <form onSubmit={(e) => void handleSettle(e)} className="w-full max-w-md space-y-4 rounded-[20px] bg-white p-6 shadow-2xl">
               <h3 className="text-[16px] font-semibold text-[#191b2e]">核销平账 — {settleTarget.billCode}</h3>
+              {renderModalError()}
               <div>
                 <label className="text-[12px] font-medium text-[#526077]">核销金额 (当前欠款 ¥{settleTarget.debtAmount})</label>
                 <input required value={settleAmount} onChange={(e) => setSettleAmount(e.target.value)} className="mt-1 h-[38px] w-full rounded-[8px] border border-[#dce4ec] px-3 text-[13px] font-mono" />
@@ -1505,6 +1550,7 @@ function FinanceContent() {
           <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#191b2e]/35 p-4">
             <form onSubmit={(e) => void handleCreateManualBill(e)} className="w-full max-w-md space-y-3.5 rounded-[20px] bg-white p-6 shadow-2xl">
               <h3 className="text-[16px] font-semibold text-[#191b2e]">手工制单记账</h3>
+              {renderModalError()}
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="text-[12px] font-medium text-[#526077]">收付方向</label>
@@ -1565,6 +1611,7 @@ function FinanceContent() {
           <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#191b2e]/35 p-4">
             <form onSubmit={(e) => void handleReverseFlow(e)} className="w-full max-w-md space-y-4 rounded-[20px] bg-white p-6 shadow-2xl">
               <h3 className="text-[16px] font-semibold text-[#a43e42]">反平账红冲 — {reverseTarget.serialNumber}</h3>
+              {renderModalError()}
               <p className="text-[12px] leading-relaxed text-[#4f5368]">
                 红冲将生成不可变负向冲正记录，重新打开关联账单欠款，并向顶部「高敏待办」推送强制已读审计提醒。
               </p>
@@ -1589,6 +1636,7 @@ function FinanceContent() {
           <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#191b2e]/35 p-4">
             <form onSubmit={(e) => void handleSubmitPayout(e)} className="w-full max-w-md space-y-3 rounded-[20px] bg-white p-6 shadow-2xl">
               <h3 className="text-[16px] font-semibold text-[#191b2e]">提交四段净额守恒代付单</h3>
+              {renderModalError()}
               <div className="grid grid-cols-3 gap-2">
                 <div>
                   <label className="text-[11px] text-[#526077]">应付金额</label>
@@ -1631,6 +1679,7 @@ function FinanceContent() {
           <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#191b2e]/35 p-4">
             <form onSubmit={(e) => void handleCreateInvoice(e)} className="w-full max-w-md space-y-3.5 rounded-[20px] bg-white p-6 shadow-2xl">
               <h3 className="text-[16px] font-semibold text-[#191b2e]">申请电子发票</h3>
+              {renderModalError()}
               <div>
                 <label className="text-[12px] text-[#526077]">发票抬头</label>
                 <input required value={invoiceForm.buyerTitle} onChange={(e) => setInvoiceForm({ ...invoiceForm, buyerTitle: e.target.value })} className="mt-1 h-[38px] w-full rounded-[8px] border border-[#dce4ec] px-2.5 text-[13px]" />
@@ -1660,6 +1709,7 @@ function FinanceContent() {
           <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#191b2e]/35 p-4">
             <form onSubmit={(e) => void handleEditBill(e)} className="w-full max-w-md space-y-3.5 rounded-[20px] bg-white p-6 shadow-2xl">
               <h3 className="text-[16px] font-semibold text-[#191b2e]">修改未结账单 — {editBillTarget.billCode}</h3>
+              {renderModalError()}
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="text-[12px] text-[#526077]">调整后应收/付金额 (元)</label>
@@ -1697,6 +1747,7 @@ function FinanceContent() {
           <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#191b2e]/35 p-4">
             <form onSubmit={(e) => void handleDeleteBill(e)} className="w-full max-w-md space-y-3.5 rounded-[20px] bg-white p-6 shadow-2xl">
               <h3 className="text-[16px] font-semibold text-[#191b2e]">作废未平账账单 — {deleteBillTarget.billCode}</h3>
+              {renderModalError()}
               <p className="text-[12px] text-[#647189]">
                 若当前「财务强控」禁止直接删除未结账单，系统将自动拦截；删除后将写入顶部「高敏待办」防吞款提醒。
               </p>
@@ -1717,6 +1768,7 @@ function FinanceContent() {
           <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#191b2e]/35 p-4">
             <form onSubmit={(e) => void handleCreateWallet(e)} className="w-full max-w-md space-y-3.5 rounded-[20px] bg-white p-6 shadow-2xl">
               <h3 className="text-[16px] font-semibold text-[#191b2e]">新增企业支付商户钱包</h3>
+              {renderModalError()}
               <div>
                 <label className="text-[12px] text-[#526077]">归属签约主体</label>
                 <MwSelect

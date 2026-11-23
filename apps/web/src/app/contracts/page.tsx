@@ -22,8 +22,16 @@ import {
 import { AUTH_CODES } from '@mengine/contracts';
 import { AppShell } from '@/components/app-shell';
 import { useAuth } from '@/components/auth-provider';
+import {
+  ContractBillPreviewStep,
+  ContractExtrasFields,
+  type ContractBillPreviewResponse,
+  type ContractCohabitantDraft,
+  type ContractMeterReadingsDraft,
+} from '@/components/contract-bill-preview-panel';
 import { MwSelect } from '@/components/mw-select';
 import { apiRequest } from '@/lib/api';
+import { normalizeMoneyInput } from '@/lib/format';
 import { AUDIT_GATE_LABELS, BUSINESS_TYPE_LABELS, CONTRACT_STATUS_BADGES } from '@/lib/labels';
 
 interface ContractRow {
@@ -31,6 +39,7 @@ interface ContractRow {
   contractNo: string;
   rentType: 'TENANT_RECEIVABLE' | 'LANDLORD_PAYABLE';
   businessType: 'CENTRALIZED' | 'WHOLE' | 'JOINT';
+  contractType?: string;
   contractStatus: string;
   signStatus: string;
   beforeAuditStatus: string;
@@ -51,6 +60,12 @@ interface ContractRow {
 interface ContractDetail extends ContractRow {
   housingId?: string;
   roomId?: string | null;
+  contractExtrasJson?: {
+    annualEscalationPct?: number;
+    cohabitants?: Array<{ name: string; phoneMasked?: string | null; idNumberMasked?: string | null }>;
+    meterReadings?: { coldWater?: string; hotWater?: string; electricity?: string; gas?: string; remark?: string } | null;
+    remark?: string | null;
+  };
   rentStages: Array<{
     payCount: number;
     startDate: string;
@@ -185,17 +200,26 @@ function ContractsContent() {
   });
 
   const [modalError, setModalError] = useState<string | null>(null);
+  const [createStep, setCreateStep] = useState<1 | 2>(1);
+  const [billPreview, setBillPreview] = useState<ContractBillPreviewResponse | null>(null);
+  const [previewLoading, setPreviewLoading] = useState(false);
+  const [submittingContract, setSubmittingContract] = useState(false);
   const [form, setForm] = useState({
     roomId: '',
     housingId: '',
-    counterpartyName: '王新签（示例）',
-    counterpartyPhone: '13988887777',
+    contractType: 'STANDARD_ELECTRONIC' as 'STANDARD_ELECTRONIC' | 'PAPER_ARCHIVE',
+    counterpartyName: '',
+    counterpartyPhone: '',
     contractStart: '2026-12-01',
     contractEnd: '2027-11-30',
-    rentPrice: '2600.00',
-    depositMoney: '2600.00',
+    rentPrice: '',
+    depositMoney: '',
     paymentMethodCode: 'monthly',
     freeRentDays: 0,
+    annualEscalationPct: 0,
+    cohabitants: [] as ContractCohabitantDraft[],
+    meterReadings: { coldWater: '', hotWater: '', electricity: '', gas: '' } as ContractMeterReadingsDraft,
+    remark: '',
     couponAmount: '0.00',
     applyEarnestDeduction: true,
     generateAllStageBills: true,
@@ -349,6 +373,7 @@ function ContractsContent() {
 
   const handleSign = async (c: ContractRow, signMode: 'ELECTRONIC_CA' | 'PAPER_UPLOAD' = 'ELECTRONIC_CA', paperFileUrls: string[] = []) => {
     setErrorMsg(null);
+    setModalError(null);
     setStatusNotice(null);
     try {
       await apiRequest(`/api/v1/contracts/${c.id}/sign`, {
@@ -360,7 +385,11 @@ function ContractsContent() {
       setStatusNotice(signMode === 'PAPER_UPLOAD' ? `合同 ${c.contractNo} 已完成纸质归档签约` : `合同 ${c.contractNo} 已触发电子签章生效`);
       await refresh();
     } catch (err) {
-      setErrorMsg((err as Error).message);
+      if (signMode === 'PAPER_UPLOAD') {
+        setModalError((err as Error).message);
+      } else {
+        setErrorMsg((err as Error).message);
+      }
     }
   };
 
@@ -388,8 +417,8 @@ function ContractsContent() {
         withIdempotency: true,
         body: {
           newContractEnd: renewForm.newContractEnd,
-          newRentPrice: renewForm.newRentPrice,
-          newDepositMoney: renewForm.newDepositMoney,
+          newRentPrice: normalizeMoneyInput(renewForm.newRentPrice),
+          newDepositMoney: normalizeMoneyInput(renewForm.newDepositMoney),
           paymentMethodCode: renewForm.paymentMethodCode,
           freeRentDays: Number(renewForm.freeRentDays || 0),
           version: renewTarget.version,
@@ -425,7 +454,7 @@ function ContractsContent() {
         withIdempotency: true,
         body: {
           newContractEnd: extendForm.newContractEnd,
-          extendRentPrice: extendForm.extendRentPrice,
+          extendRentPrice: normalizeMoneyInput(extendForm.extendRentPrice),
           remark: extendForm.remark || undefined,
           version: extendTarget.version,
         },
@@ -467,63 +496,113 @@ function ContractsContent() {
     }
   };
 
-  const handleCreate = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setErrorMsg(null);
-    setModalError(null);
-    setStatusNotice(null);
+  const buildCreateContractPayload = () => {
     const chosenRoom = vacantRooms?.find((r) => r.id === form.roomId) || vacantRooms?.[0];
     const chosenHousing = housingsList?.find((h) => h.id === form.housingId) || housingsList?.[0];
 
     if (rentType === 'TENANT_RECEIVABLE' && !chosenRoom) {
-      setModalError('暂无空置可签约房间');
-      return;
+      throw new Error('暂无空置可签约房间');
     }
     if (rentType === 'LANDLORD_PAYABLE' && !chosenHousing && !chosenRoom) {
-      setModalError('暂无可签约房源，请先在房态中心录入房源');
-      return;
+      throw new Error('暂无可签约房源，请先在房态中心录入房源');
     }
 
+    const meter = form.meterReadings;
+    const hasMeter = Boolean(meter.coldWater.trim() || meter.hotWater.trim() || meter.electricity.trim() || meter.gas.trim());
+    return {
+      rentType,
+      businessType: rentType === 'LANDLORD_PAYABLE' ? chosenHousing?.businessType || chosenRoom!.businessType : chosenRoom!.businessType,
+      contractType: form.contractType,
+      housingId: rentType === 'LANDLORD_PAYABLE' ? chosenHousing?.id || chosenRoom!.housingId : chosenRoom!.housingId,
+      roomId: rentType === 'TENANT_RECEIVABLE' ? chosenRoom!.id : null,
+      counterpartyName: form.counterpartyName.trim(),
+      counterpartyPhone: form.counterpartyPhone.trim(),
+      contractStart: form.contractStart,
+      contractEnd: form.contractEnd,
+      rentPrice: normalizeMoneyInput(form.rentPrice || chosenRoom?.pricingAmount || '0.00'),
+      depositMoney: normalizeMoneyInput(form.depositMoney || form.rentPrice || chosenRoom?.pricingAmount || '0.00'),
+      paymentMethodCode: form.paymentMethodCode,
+      freeRentDays: Number(form.freeRentDays || 0),
+      annualEscalationPct: Number(form.annualEscalationPct || 0),
+      cohabitants:
+        rentType === 'TENANT_RECEIVABLE'
+          ? form.cohabitants
+              .filter((c) => c.name.trim())
+              .map((c) => ({
+                name: c.name.trim(),
+                phone: c.phone.trim() || undefined,
+                idNumber: c.idNumber.trim() || undefined,
+              }))
+          : [],
+      meterReadings: hasMeter
+        ? {
+            coldWater: meter.coldWater.trim() || undefined,
+            hotWater: meter.hotWater.trim() || undefined,
+            electricity: meter.electricity.trim() || undefined,
+            gas: meter.gas.trim() || undefined,
+          }
+        : undefined,
+      remark: form.remark.trim() || undefined,
+      couponAmount: normalizeMoneyInput(form.couponAmount, '0.00'),
+      applyEarnestDeduction: form.applyEarnestDeduction,
+      generateAllStageBills: form.generateAllStageBills,
+      otherFees: form.otherFees
+        .filter((f) => f.feeSubjectId && Number(f.amount) > 0)
+        .map((f) => ({
+          feeSubjectId: f.feeSubjectId,
+          amount: normalizeMoneyInput(f.amount),
+          remark: f.remark || undefined,
+        })),
+    };
+  };
+
+  const handlePreviewBills = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setModalError(null);
     try {
+      const payload = buildCreateContractPayload();
+      setPreviewLoading(true);
+      const res = await apiRequest<ContractBillPreviewResponse>('/api/v1/contracts/preview-bills', {
+        method: 'POST',
+        body: payload,
+      });
+      setBillPreview(res.data);
+      setCreateStep(2);
+    } catch (err) {
+      setModalError((err as Error).message);
+    } finally {
+      setPreviewLoading(false);
+    }
+  };
+
+  const handleCreate = async () => {
+    setErrorMsg(null);
+    setModalError(null);
+    setStatusNotice(null);
+    try {
+      const payload = buildCreateContractPayload();
+      setSubmittingContract(true);
       await apiRequest('/api/v1/contracts', {
         method: 'POST',
         withIdempotency: true,
-        body: {
-          rentType,
-          businessType: rentType === 'LANDLORD_PAYABLE' ? chosenHousing?.businessType || chosenRoom!.businessType : chosenRoom!.businessType,
-          housingId: rentType === 'LANDLORD_PAYABLE' ? chosenHousing?.id || chosenRoom!.housingId : chosenRoom!.housingId,
-          roomId: rentType === 'TENANT_RECEIVABLE' ? chosenRoom!.id : null,
-          counterpartyName: form.counterpartyName,
-          counterpartyPhone: form.counterpartyPhone,
-          contractStart: form.contractStart,
-          contractEnd: form.contractEnd,
-          rentPrice: form.rentPrice,
-          depositMoney: form.depositMoney,
-          paymentMethodCode: form.paymentMethodCode,
-          freeRentDays: Number(form.freeRentDays || 0),
-          couponAmount: form.couponAmount || '0.00',
-          applyEarnestDeduction: form.applyEarnestDeduction,
-          generateAllStageBills: form.generateAllStageBills,
-          otherFees: form.otherFees
-            .filter((f) => f.feeSubjectId && Number(f.amount) > 0)
-            .map((f) => ({
-              feeSubjectId: f.feeSubjectId,
-              amount: Number(f.amount).toFixed(2),
-              remark: f.remark || undefined,
-            })),
-        },
+        body: payload,
       });
       setCreateOpen(false);
+      setCreateStep(1);
+      setBillPreview(null);
       setStatusNotice('已发起合同并按交费方式自动生成分期账单');
       await refresh();
     } catch (err) {
       setModalError((err as Error).message);
+    } finally {
+      setSubmittingContract(false);
     }
   };
 
   const handleConfirmExchange = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!exchangeTarget || !exchangeForm.targetRoomId) return;
+    setModalError(null);
     setErrorMsg(null);
     setStatusNotice(null);
     try {
@@ -533,10 +612,10 @@ function ContractsContent() {
           targetRoomId: exchangeForm.targetRoomId,
           exchangeDate: exchangeForm.exchangeDate,
           mode: exchangeForm.mode,
-          newRentPrice: exchangeForm.mode === 'ORIGINAL_TERMS' ? exchangeTarget.rentPrice : exchangeForm.newRentPrice,
-          newDepositMoney: exchangeForm.mode === 'ORIGINAL_TERMS' ? exchangeTarget.depositMoney : exchangeForm.newDepositMoney,
+          newRentPrice: normalizeMoneyInput(exchangeForm.mode === 'ORIGINAL_TERMS' ? exchangeTarget.rentPrice : exchangeForm.newRentPrice),
+          newDepositMoney: normalizeMoneyInput(exchangeForm.mode === 'ORIGINAL_TERMS' ? exchangeTarget.depositMoney : exchangeForm.newDepositMoney),
           paymentMethodCode: exchangeForm.paymentMethodCode,
-          serviceFee: exchangeForm.serviceFee || '0.00',
+          serviceFee: normalizeMoneyInput(exchangeForm.serviceFee || '0.00'),
           version: exchangeTarget.version,
         },
       });
@@ -549,12 +628,13 @@ function ContractsContent() {
       setDetailId(null);
       await refresh();
     } catch (err) {
-      setErrorMsg((err as Error).message);
+      setModalError((err as Error).message);
     }
   };
 
   const handleConfirmCheckout = async () => {
     if (!checkoutTarget) return;
+    setModalError(null);
     setErrorMsg(null);
     setStatusNotice(null);
     try {
@@ -572,7 +652,7 @@ function ContractsContent() {
             .map((a) => ({
               label: a.label.trim(),
               direction: a.direction,
-              amount: Number(a.amount).toFixed(2),
+              amount: normalizeMoneyInput(a.amount),
             })),
           version: checkoutTarget.version,
         },
@@ -588,7 +668,7 @@ function ContractsContent() {
       setDetailId(null);
       await refresh();
     } catch (err) {
-      setErrorMsg((err as Error).message);
+      setModalError((err as Error).message);
     }
   };
 
@@ -600,6 +680,8 @@ function ContractsContent() {
         method: 'POST',
         body: {
           ...enterpriseForm,
+          rentPricePerPeriod: normalizeMoneyInput(enterpriseForm.rentPricePerPeriod),
+          depositMoney: normalizeMoneyInput(enterpriseForm.depositMoney),
           bundleCount: Number(enterpriseForm.bundleCount),
         },
       });
@@ -684,6 +766,8 @@ function ContractsContent() {
                 type="button"
                 onClick={() => {
                   setModalError(null);
+                  setCreateStep(1);
+                  setBillPreview(null);
                   setCreateOpen(true);
                 }}
                 className="mw-btn-primary inline-flex h-[34px] items-center gap-1.5 px-3 text-[12px] font-medium"
@@ -889,6 +973,7 @@ function ContractsContent() {
                               <button
                                 type="button"
                                 onClick={() => {
+                                  setModalError(null);
                                   setCheckoutStep(1);
                                   setCheckoutAdjustments([]);
                                   setCheckoutTypeCode('normal_expire');
@@ -1038,7 +1123,10 @@ function ContractsContent() {
                       </button>
                       <button
                         type="button"
-                        onClick={() => setPaperSignTarget(contractDetail)}
+                        onClick={() => {
+                          setModalError(null);
+                          setPaperSignTarget(contractDetail);
+                        }}
                         className="mw-btn-secondary inline-flex items-center gap-1 px-2.5 py-1.5 text-[12px]"
                       >
                         <FileUp className="h-3.5 w-3.5" />
@@ -1071,6 +1159,7 @@ function ContractsContent() {
                       <button
                         type="button"
                         onClick={() => {
+                          setModalError(null);
                           setCheckoutStep(1);
                           setCheckoutAdjustments([]);
                           setCheckoutTypeCode('normal_expire');
@@ -1132,6 +1221,38 @@ function ContractsContent() {
                       )}
                     </div>
                   </div>
+                  <div>
+                    <div className="text-[11px] text-[#8b8fa3]">合同形式 / 递增</div>
+                    <div className="text-[#191b2e]">
+                      {contractDetail.contractType === 'PAPER_ARCHIVE' ? '纸质合同' : '电子合同'} · 年递增 {contractDetail.contractExtrasJson?.annualEscalationPct ?? 0}%
+                    </div>
+                  </div>
+                  {contractDetail.contractExtrasJson?.cohabitants && contractDetail.contractExtrasJson.cohabitants.length > 0 && (
+                    <div className="col-span-2">
+                      <div className="text-[11px] text-[#8b8fa3]">同住人 ({contractDetail.contractExtrasJson.cohabitants.length} 人)</div>
+                      <div className="mt-0.5 flex flex-wrap gap-2 text-[12px] text-[#4f5368]">
+                        {contractDetail.contractExtrasJson.cohabitants.map((ch, idx) => (
+                          <span key={idx} className="rounded bg-white px-2 py-0.5 border border-[#dce4ec]">
+                            {ch.name}{ch.phoneMasked ? ` · ${ch.phoneMasked}` : ''}
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                  {contractDetail.contractExtrasJson?.meterReadings && (
+                    <div className="col-span-2">
+                      <div className="text-[11px] text-[#8b8fa3]">交割初始表底数</div>
+                      <div className="mt-0.5 font-mono text-[11.5px] text-[#4f5368]">
+                        冷水:{contractDetail.contractExtrasJson.meterReadings.coldWater || '—'} · 热水:{contractDetail.contractExtrasJson.meterReadings.hotWater || '—'} · 电:{contractDetail.contractExtrasJson.meterReadings.electricity || '—'} · 气:{contractDetail.contractExtrasJson.meterReadings.gas || '—'}
+                      </div>
+                    </div>
+                  )}
+                  {contractDetail.contractExtrasJson?.remark && (
+                    <div className="col-span-2">
+                      <div className="text-[11px] text-[#8b8fa3]">合同备注</div>
+                      <div className="mt-0.5 text-[12px] text-[#4f5368]">{contractDetail.contractExtrasJson.remark}</div>
+                    </div>
+                  )}
                 </div>
 
                 <div>
@@ -1163,179 +1284,232 @@ function ContractsContent() {
           </div>
         )}
 
-        {/* Create Contract Modal */}
+        {/* Create Contract Modal (2-Step: Clauses -> Preview Bills) */}
         {createOpen && (
           <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#191b2e]/35 p-4">
-            <form onSubmit={(e) => void handleCreate(e)} className="max-h-[92vh] w-full max-w-lg space-y-3.5 overflow-y-auto rounded-[20px] bg-white p-6 shadow-2xl">
-              <h3 className="text-[16px] font-semibold text-[#191b2e]">发起{rentType === 'TENANT_RECEIVABLE' ? '租客' : '房东托管'}合同</h3>
-              {modalError && (
-                <div className="flex items-start gap-2 rounded-[10px] border border-[#f3c9cb] bg-[#fff6f5] p-3 text-[12px] text-[#a43e42]">
-                  <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0" />
-                  <span>{modalError}</span>
+            <div className="max-h-[92vh] w-full max-w-2xl space-y-3.5 overflow-y-auto rounded-[20px] bg-white p-6 shadow-2xl">
+              <div className="flex items-center justify-between">
+                <h3 className="text-[16px] font-semibold text-[#191b2e]">
+                  发起{rentType === 'TENANT_RECEIVABLE' ? '租客' : '房东托管'}合同
+                </h3>
+                <div className="flex items-center gap-1.5 text-[11.5px]">
+                  <span className={`rounded-full px-2.5 py-0.5 ${createStep === 1 ? 'bg-[#e4eeff] font-semibold text-[#245ce5]' : 'bg-[#f3f6fa] text-[#647189]'}`}>
+                    1. 录入签约条款
+                  </span>
+                  <span className="text-[#8b8fa3]">→</span>
+                  <span className={`rounded-full px-2.5 py-0.5 ${createStep === 2 ? 'bg-[#e4eeff] font-semibold text-[#245ce5]' : 'bg-[#f3f6fa] text-[#647189]'}`}>
+                    2. 核对分期账单
+                  </span>
                 </div>
-              )}
-              {rentType === 'TENANT_RECEIVABLE' ? (
-                <div>
-                  <label className="text-[12px] font-medium text-[#526077]">选择空置房间</label>
-                  <MwSelect
-                    size="md"
-                    value={form.roomId || vacantRooms?.[0]?.id || ''}
-                    onChange={(e) => setForm({ ...form, roomId: e.target.value })}
-                    className="mt-1 w-full"
-                  >
-                    {vacantRooms?.map((r) => (
-                      <option key={r.id} value={r.id}>
-                        {r.houseCode} · {r.roomNumber} (¥{r.pricingAmount})
-                      </option>
+              </div>
+
+              {createStep === 1 ? (
+                <form onSubmit={(e) => void handlePreviewBills(e)} className="space-y-3.5">
+                  {modalError && (
+                    <div className="flex items-start gap-2 rounded-[10px] border border-[#f3c9cb] bg-[#fff6f5] p-3 text-[12px] text-[#a43e42]">
+                      <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0" />
+                      <span>{modalError}</span>
+                    </div>
+                  )}
+                  {rentType === 'TENANT_RECEIVABLE' ? (
+                    <div>
+                      <label className="text-[12px] font-medium text-[#526077]">选择空置房间</label>
+                      <MwSelect
+                        size="md"
+                        value={form.roomId || vacantRooms?.[0]?.id || ''}
+                        onChange={(e) => {
+                          const picked = vacantRooms?.find((r) => r.id === e.target.value);
+                          setForm({
+                            ...form,
+                            roomId: e.target.value,
+                            rentPrice: form.rentPrice || picked?.pricingAmount || '',
+                            depositMoney: form.depositMoney || picked?.pricingAmount || '',
+                          });
+                        }}
+                        className="mt-1 w-full"
+                      >
+                        {vacantRooms?.map((r) => (
+                          <option key={r.id} value={r.id}>
+                            {r.houseCode} · {r.roomNumber} (¥{r.pricingAmount})
+                          </option>
+                        ))}
+                      </MwSelect>
+                    </div>
+                  ) : (
+                    <div>
+                      <label className="text-[12px] font-medium text-[#526077]">选择托管房源</label>
+                      <MwSelect
+                        size="md"
+                        value={form.housingId || housingsList?.[0]?.id || ''}
+                        onChange={(e) => setForm({ ...form, housingId: e.target.value })}
+                        className="mt-1 w-full"
+                      >
+                        {housingsList?.map((h) => (
+                          <option key={h.id} value={h.id}>
+                            {h.communityName} · {h.houseCode} ({h.doorNumber})
+                          </option>
+                        ))}
+                      </MwSelect>
+                    </div>
+                  )}
+                  <div className="grid grid-cols-2 gap-3">
+                    <div>
+                      <label className="text-[12px] font-medium text-[#526077]">签约人姓名</label>
+                      <input required placeholder="请输入姓名" value={form.counterpartyName} onChange={(e) => setForm({ ...form, counterpartyName: e.target.value })} className="mt-1 h-[38px] w-full rounded-[8px] border border-[#dce4ec] px-2.5 text-[13px]" />
+                    </div>
+                    <div>
+                      <label className="text-[12px] font-medium text-[#526077]">联系电话</label>
+                      <input required placeholder="11位手机号" value={form.counterpartyPhone} onChange={(e) => setForm({ ...form, counterpartyPhone: e.target.value })} className="mt-1 h-[38px] w-full rounded-[8px] border border-[#dce4ec] px-2.5 text-[13px]" />
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-2 gap-3">
+                    <div>
+                      <label className="text-[12px] font-medium text-[#526077]">起租日</label>
+                      <input type="date" required value={form.contractStart} onChange={(e) => setForm({ ...form, contractStart: e.target.value })} className="mt-1 h-[38px] w-full rounded-[8px] border border-[#dce4ec] px-2.5 text-[13px]" />
+                    </div>
+                    <div>
+                      <label className="text-[12px] font-medium text-[#526077]">到期日</label>
+                      <input type="date" required value={form.contractEnd} onChange={(e) => setForm({ ...form, contractEnd: e.target.value })} className="mt-1 h-[38px] w-full rounded-[8px] border border-[#dce4ec] px-2.5 text-[13px]" />
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-3 gap-2.5">
+                    <div>
+                      <label className="text-[12px] font-medium text-[#526077]">月租 (元)</label>
+                      <input required placeholder={vacantRooms?.[0]?.pricingAmount || '如 2600'} value={form.rentPrice} onChange={(e) => setForm({ ...form, rentPrice: e.target.value })} className="mt-1 h-[36px] w-full rounded-[8px] border border-[#dce4ec] px-2.5 font-mono text-[13px]" />
+                    </div>
+                    <div>
+                      <label className="text-[12px] font-medium text-[#526077]">押金 (元)</label>
+                      <input required placeholder="如 2600" value={form.depositMoney} onChange={(e) => setForm({ ...form, depositMoney: e.target.value })} className="mt-1 h-[36px] w-full rounded-[8px] border border-[#dce4ec] px-2.5 font-mono text-[13px]" />
+                    </div>
+                    <div>
+                      <label className="text-[12px] font-medium text-[#526077]">付款周期</label>
+                      <MwSelect
+                        size="md"
+                        value={form.paymentMethodCode}
+                        onChange={(e) => setForm({ ...form, paymentMethodCode: e.target.value })}
+                        className="mt-1 w-full"
+                      >
+                        <option value="monthly">按月付</option>
+                        <option value="quarterly">按季付</option>
+                        <option value="half_yearly">半年付</option>
+                        <option value="yearly">年付</option>
+                      </MwSelect>
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-2 gap-3">
+                    <div>
+                      <label className="text-[12px] font-medium text-[#526077]">首期免租期天数</label>
+                      <input type="number" min={0} value={form.freeRentDays} onChange={(e) => setForm({ ...form, freeRentDays: Number(e.target.value) })} className="mt-1 h-[36px] w-full rounded-[8px] border border-[#dce4ec] px-2.5 font-mono text-[13px]" />
+                    </div>
+                    <div>
+                      <label className="text-[12px] font-medium text-[#526077]">代金券抵扣金额 (元)</label>
+                      <input value={form.couponAmount} onChange={(e) => setForm({ ...form, couponAmount: e.target.value })} className="mt-1 h-[36px] w-full rounded-[8px] border border-[#dce4ec] px-2.5 font-mono text-[13px]" />
+                    </div>
+                  </div>
+                  <ContractExtrasFields
+                    showCohabitants={rentType === 'TENANT_RECEIVABLE'}
+                    contractType={form.contractType}
+                    onContractTypeChange={(contractType) => setForm({ ...form, contractType })}
+                    annualEscalationPct={form.annualEscalationPct}
+                    onAnnualEscalationChange={(annualEscalationPct) => setForm({ ...form, annualEscalationPct })}
+                    cohabitants={form.cohabitants}
+                    onCohabitantsChange={(cohabitants) => setForm({ ...form, cohabitants })}
+                    meterReadings={form.meterReadings}
+                    onMeterReadingsChange={(meterReadings) => setForm({ ...form, meterReadings })}
+                    remark={form.remark}
+                    onRemarkChange={(remark) => setForm({ ...form, remark })}
+                  />
+                  <div className="flex flex-wrap gap-4 text-[12px] text-[#4f5368]">
+                    <label className="inline-flex items-center gap-1.5">
+                      <input type="checkbox" checked={form.applyEarnestDeduction} onChange={(e) => setForm({ ...form, applyEarnestDeduction: e.target.checked })} />
+                      自动冲抵房源已收定金
+                    </label>
+                    <label className="inline-flex items-center gap-1.5">
+                      <input type="checkbox" checked={form.generateAllStageBills} onChange={(e) => setForm({ ...form, generateAllStageBills: e.target.checked })} />
+                      签约即生成全租期账单
+                    </label>
+                  </div>
+                  <div className="rounded-[12px] border border-[#dce4ec] bg-[#f8fbff] p-3">
+                    <div className="mb-2 flex items-center justify-between text-[12px] font-medium text-[#4f5368]">
+                      <span>合同其他一次性杂费 ({form.otherFees.length} 项)</span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setForm({
+                            ...form,
+                            otherFees: [
+                              ...form.otherFees,
+                              { feeSubjectId: feeSubjects?.[0]?.id || '', amount: '100.00', remark: '一次性杂费' },
+                            ],
+                          })
+                        }
+                        className="text-[#245ce5] hover:underline"
+                      >
+                        + 添加杂费
+                      </button>
+                    </div>
+                    {form.otherFees.map((fee, idx) => (
+                      <div key={idx} className="mb-1.5 flex items-center gap-1.5">
+                        <MwSelect
+                          size="xs"
+                          value={fee.feeSubjectId}
+                          onChange={(e) => {
+                            const next = [...form.otherFees];
+                            next[idx] = { ...fee, feeSubjectId: e.target.value };
+                            setForm({ ...form, otherFees: next });
+                          }}
+                          className="flex-1"
+                        >
+                          {feeSubjects?.map((s) => (
+                            <option key={s.id} value={s.id}>
+                              {s.subjectName}
+                            </option>
+                          ))}
+                        </MwSelect>
+                        <input
+                          value={fee.amount}
+                          onChange={(e) => {
+                            const next = [...form.otherFees];
+                            next[idx] = { ...fee, amount: e.target.value };
+                            setForm({ ...form, otherFees: next });
+                          }}
+                          className="h-[32px] w-24 rounded border border-[#dce4ec] bg-white px-2 font-mono text-[12px]"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setForm({ ...form, otherFees: form.otherFees.filter((_, i) => i !== idx) })}
+                          className="text-[#a43e42]"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
                     ))}
-                  </MwSelect>
-                </div>
-              ) : (
-                <div>
-                  <label className="text-[12px] font-medium text-[#526077]">选择托管房源</label>
-                  <MwSelect
-                    size="md"
-                    value={form.housingId || housingsList?.[0]?.id || ''}
-                    onChange={(e) => setForm({ ...form, housingId: e.target.value })}
-                    className="mt-1 w-full"
-                  >
-                    {housingsList?.map((h) => (
-                      <option key={h.id} value={h.id}>
-                        {h.communityName} · {h.houseCode} ({h.doorNumber})
-                      </option>
-                    ))}
-                  </MwSelect>
-                </div>
-              )}
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="text-[12px] font-medium text-[#526077]">签约人姓名</label>
-                  <input required value={form.counterpartyName} onChange={(e) => setForm({ ...form, counterpartyName: e.target.value })} className="mt-1 h-[38px] w-full rounded-[8px] border border-[#dce4ec] px-2.5 text-[13px]" />
-                </div>
-                <div>
-                  <label className="text-[12px] font-medium text-[#526077]">联系电话</label>
-                  <input required value={form.counterpartyPhone} onChange={(e) => setForm({ ...form, counterpartyPhone: e.target.value })} className="mt-1 h-[38px] w-full rounded-[8px] border border-[#dce4ec] px-2.5 text-[13px]" />
-                </div>
-              </div>
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="text-[12px] font-medium text-[#526077]">起租日</label>
-                  <input type="date" required value={form.contractStart} onChange={(e) => setForm({ ...form, contractStart: e.target.value })} className="mt-1 h-[38px] w-full rounded-[8px] border border-[#dce4ec] px-2.5 text-[13px]" />
-                </div>
-                <div>
-                  <label className="text-[12px] font-medium text-[#526077]">到期日</label>
-                  <input type="date" required value={form.contractEnd} onChange={(e) => setForm({ ...form, contractEnd: e.target.value })} className="mt-1 h-[38px] w-full rounded-[8px] border border-[#dce4ec] px-2.5 text-[13px]" />
-                </div>
-              </div>
-              <div className="grid grid-cols-3 gap-2.5">
-                <div>
-                  <label className="text-[12px] font-medium text-[#526077]">月租 (元)</label>
-                  <input required value={form.rentPrice} onChange={(e) => setForm({ ...form, rentPrice: e.target.value })} className="mt-1 h-[36px] w-full rounded-[8px] border border-[#dce4ec] px-2.5 font-mono text-[13px]" />
-                </div>
-                <div>
-                  <label className="text-[12px] font-medium text-[#526077]">押金 (元)</label>
-                  <input required value={form.depositMoney} onChange={(e) => setForm({ ...form, depositMoney: e.target.value })} className="mt-1 h-[36px] w-full rounded-[8px] border border-[#dce4ec] px-2.5 font-mono text-[13px]" />
-                </div>
-                <div>
-                  <label className="text-[12px] font-medium text-[#526077]">付款周期</label>
-                  <MwSelect
-                    size="md"
-                    value={form.paymentMethodCode}
-                    onChange={(e) => setForm({ ...form, paymentMethodCode: e.target.value })}
-                    className="mt-1 w-full"
-                  >
-                    <option value="monthly">按月付</option>
-                    <option value="quarterly">按季付</option>
-                    <option value="half_yearly">半年付</option>
-                    <option value="yearly">年付</option>
-                  </MwSelect>
-                </div>
-              </div>
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="text-[12px] font-medium text-[#526077]">首期免租期天数</label>
-                  <input type="number" min={0} value={form.freeRentDays} onChange={(e) => setForm({ ...form, freeRentDays: Number(e.target.value) })} className="mt-1 h-[36px] w-full rounded-[8px] border border-[#dce4ec] px-2.5 font-mono text-[13px]" />
-                </div>
-                <div>
-                  <label className="text-[12px] font-medium text-[#526077]">代金券抵扣金额 (元)</label>
-                  <input value={form.couponAmount} onChange={(e) => setForm({ ...form, couponAmount: e.target.value })} className="mt-1 h-[36px] w-full rounded-[8px] border border-[#dce4ec] px-2.5 font-mono text-[13px]" />
-                </div>
-              </div>
-              <div className="flex flex-wrap gap-4 text-[12px] text-[#4f5368]">
-                <label className="inline-flex items-center gap-1.5">
-                  <input type="checkbox" checked={form.applyEarnestDeduction} onChange={(e) => setForm({ ...form, applyEarnestDeduction: e.target.checked })} />
-                  自动冲抵房源已收定金
-                </label>
-                <label className="inline-flex items-center gap-1.5">
-                  <input type="checkbox" checked={form.generateAllStageBills} onChange={(e) => setForm({ ...form, generateAllStageBills: e.target.checked })} />
-                  签约即生成全租期账单
-                </label>
-              </div>
-              <div className="rounded-[12px] border border-[#dce4ec] bg-[#f8fbff] p-3">
-                <div className="mb-2 flex items-center justify-between text-[12px] font-medium text-[#4f5368]">
-                  <span>合同其他一次性杂费 ({form.otherFees.length} 项)</span>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setForm({
-                        ...form,
-                        otherFees: [
-                          ...form.otherFees,
-                          { feeSubjectId: feeSubjects?.[0]?.id || '', amount: '100.00', remark: '一次性杂费' },
-                        ],
-                      })
-                    }
-                    className="text-[#245ce5] hover:underline"
-                  >
-                    + 添加杂费
-                  </button>
-                </div>
-                {form.otherFees.map((fee, idx) => (
-                  <div key={idx} className="mb-1.5 flex items-center gap-1.5">
-                    <MwSelect
-                      size="xs"
-                      value={fee.feeSubjectId}
-                      onChange={(e) => {
-                        const next = [...form.otherFees];
-                        next[idx] = { ...fee, feeSubjectId: e.target.value };
-                        setForm({ ...form, otherFees: next });
-                      }}
-                      className="flex-1"
-                    >
-                      {feeSubjects?.map((s) => (
-                        <option key={s.id} value={s.id}>
-                          {s.subjectName}
-                        </option>
-                      ))}
-                    </MwSelect>
-                    <input
-                      value={fee.amount}
-                      onChange={(e) => {
-                        const next = [...form.otherFees];
-                        next[idx] = { ...fee, amount: e.target.value };
-                        setForm({ ...form, otherFees: next });
-                      }}
-                      className="h-[32px] w-24 rounded border border-[#dce4ec] bg-white px-2 font-mono text-[12px]"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setForm({ ...form, otherFees: form.otherFees.filter((_, i) => i !== idx) })}
-                      className="text-[#a43e42]"
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
+                  </div>
+                  <div className="flex justify-end gap-2 pt-2">
+                    <button type="button" onClick={() => setCreateOpen(false)} className="mw-btn-secondary px-3.5 py-2 text-[13px]">
+                      取消
+                    </button>
+                    <button type="submit" disabled={previewLoading} className="mw-btn-primary px-4 py-2 text-[13px] font-medium disabled:opacity-50">
+                      {previewLoading ? '计算账单排期中...' : '下一步：核对账单'}
                     </button>
                   </div>
-                ))}
-              </div>
-              <div className="flex justify-end gap-2 pt-2">
-                <button type="button" onClick={() => setCreateOpen(false)} className="mw-btn-secondary px-3.5 py-2 text-[13px]">
-                  取消
-                </button>
-                <button type="submit" className="mw-btn-primary px-4 py-2 text-[13px] font-medium">
-                  提交并生成分期账单
-                </button>
-              </div>
-            </form>
+                </form>
+              ) : (
+                billPreview && (
+                  <ContractBillPreviewStep
+                    preview={billPreview}
+                    submitting={submittingContract}
+                    error={modalError}
+                    onBack={() => {
+                      setModalError(null);
+                      setCreateStep(1);
+                    }}
+                    onCancel={() => setCreateOpen(false)}
+                    onConfirmSubmit={handleCreate}
+                  />
+                )
+              )}
+            </div>
           </div>
         )}
 
@@ -1434,6 +1608,7 @@ function ContractsContent() {
               className="w-full max-w-md space-y-3.5 rounded-[20px] bg-white p-6 shadow-2xl"
             >
               <h3 className="text-[16px] font-semibold text-[#191b2e]">纸质合同归档签约 — {paperSignTarget.contractNo}</h3>
+              {modalError && <div className="rounded-[10px] border border-[#f3c9cb] bg-[#fff6f5] px-3 py-2 text-[12px] text-[#a43e42]">{modalError}</div>}
               <div>
                 <label className="text-[12px] font-medium text-[#526077]">纸质扫描件附件 URL（多个以逗号分隔）</label>
                 <textarea
@@ -1459,6 +1634,7 @@ function ContractsContent() {
               <h3 className="text-[16px] font-semibold text-[#191b2e]">
                 {checkoutStep === 1 ? '步骤 1/2：退房清算试算' : '步骤 2/2：核对退款银行账户'} — {checkoutTarget.contractNo}
               </h3>
+              {modalError && <div className="rounded-[10px] border border-[#f3c9cb] bg-[#fff6f5] px-3 py-2 text-[12px] text-[#a43e42]">{modalError}</div>}
               {checkoutStep === 1 ? (
                 <>
                   {preview?.latestWechatCheckout && (
@@ -1659,6 +1835,7 @@ function ContractsContent() {
           <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#191b2e]/35 p-4">
             <form onSubmit={(e) => void handleConfirmExchange(e)} className="w-full max-w-md space-y-3.5 rounded-[20px] bg-white p-6 shadow-2xl">
               <h3 className="text-[16px] font-semibold text-[#191b2e]">契约换房 — {exchangeTarget.contractNo}</h3>
+              {modalError && <div className="rounded-[10px] border border-[#f3c9cb] bg-[#fff6f5] px-3 py-2 text-[12px] text-[#a43e42]">{modalError}</div>}
               <div>
                 <label className="text-[12px] font-medium text-[#526077]">换房模式</label>
                 <div className="mt-1 grid grid-cols-2 gap-2 text-[12px]">

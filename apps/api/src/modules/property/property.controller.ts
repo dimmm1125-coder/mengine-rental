@@ -229,6 +229,13 @@ export class PropertyController {
     return this.propertyService.upsertDeliveryAssets(tenant, roomId, body.items);
   }
 
+  @Post('rooms/:roomId/soft-delete')
+  @HttpCode(HttpStatus.OK)
+  @RequirePermission(AUTH_CODES.LEASE_HOUSING_WRITE)
+  softDeleteRoom(@CurrentTenant() tenant: TenantContext, @Param('roomId', ParseUUIDPipe) roomId: string) {
+    return this.propertyService.softDeleteRoom(tenant, roomId);
+  }
+
   @Post('housings/:housingId/soft-delete')
   @HttpCode(HttpStatus.OK)
   @RequirePermission(AUTH_CODES.LEASE_HOUSING_WRITE)
@@ -247,6 +254,33 @@ export class PropertyController {
   @RequirePermission(AUTH_CODES.LEASE_HOUSING_WRITE)
   restoreHousing(@CurrentTenant() tenant: TenantContext, @Param('housingId', ParseUUIDPipe) housingId: string) {
     return this.propertyService.restoreHousingFromRecycleBin(tenant, housingId);
+  }
+
+  @Delete('recycle-bin/housings/:housingId')
+  @HttpCode(HttpStatus.NO_CONTENT)
+  @RequirePermission(AUTH_CODES.LEASE_HOUSING_WRITE)
+  async purgeHousing(@CurrentTenant() tenant: TenantContext, @Param('housingId', ParseUUIDPipe) housingId: string) {
+    await this.propertyService.purgeHousingFromRecycleBin(tenant, housingId);
+  }
+
+  @Get('recycle-bin/rooms')
+  @RequirePermission(AUTH_CODES.LEASE_HOUSING_VIEW)
+  listRecycleBinRooms(@CurrentTenant() tenant: TenantContext) {
+    return this.propertyService.listRecycleBinRooms(tenant.companyId);
+  }
+
+  @Post('recycle-bin/rooms/:roomId/restore')
+  @HttpCode(HttpStatus.OK)
+  @RequirePermission(AUTH_CODES.LEASE_HOUSING_WRITE)
+  restoreRoom(@CurrentTenant() tenant: TenantContext, @Param('roomId', ParseUUIDPipe) roomId: string) {
+    return this.propertyService.restoreRoomFromRecycleBin(tenant, roomId);
+  }
+
+  @Delete('recycle-bin/rooms/:roomId')
+  @HttpCode(HttpStatus.NO_CONTENT)
+  @RequirePermission(AUTH_CODES.LEASE_HOUSING_WRITE)
+  async purgeRoom(@CurrentTenant() tenant: TenantContext, @Param('roomId', ParseUUIDPipe) roomId: string) {
+    await this.propertyService.purgeRoomFromRecycleBin(tenant, roomId);
   }
 
   @Get('rules/effective')

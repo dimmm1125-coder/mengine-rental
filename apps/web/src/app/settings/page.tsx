@@ -7,6 +7,7 @@ import { Building2, Edit3, MessageSquare, Plus, RotateCcw, Save, Send, ShieldAle
 import { AUTH_CODES, type VisibleRangePolicyDto } from '@mengine/contracts';
 import { AppShell } from '@/components/app-shell';
 import { useAuth } from '@/components/auth-provider';
+import { MwConfirmDialog } from '@/components/mw-confirm-dialog';
 import { MwSelect } from '@/components/mw-select';
 import { apiRequest } from '@/lib/api';
 import {
@@ -178,6 +179,7 @@ function SettingsContent() {
   const [caForm, setCaForm] = useState({ legalSubjectId: '', providerCode: 'HUIQIANYUE' as 'HUIQIANYUE' | 'BESTSIGN' | 'INTERNAL_SEAL', externalAccountId: '' });
 
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [resignTarget, setResignTarget] = useState<MemberRow | null>(null);
   const [successorId, setSuccessorId] = useState('');
   const [onboardOpen, setOnboardOpen] = useState(false);
@@ -218,7 +220,20 @@ function SettingsContent() {
   });
 
   // Rule inheritance state
-  const [ruleDomain, setRuleDomain] = useState<'RENTAL_DEFAULT' | 'AUDIT_GATE' | 'FINANCE_POLICY'>('RENTAL_DEFAULT');
+  const urlDomainParam = searchParams.get('domain');
+  const normalizedUrlDomain: 'RENTAL_DEFAULT' | 'AUDIT_GATE' | 'FINANCE_POLICY' =
+    urlDomainParam === 'AUDIT_GATE' || urlDomainParam === 'FINANCE_POLICY' ? urlDomainParam : 'RENTAL_DEFAULT';
+  const [ruleDomain, setRuleDomain] = useState<'RENTAL_DEFAULT' | 'AUDIT_GATE' | 'FINANCE_POLICY'>(normalizedUrlDomain);
+  useEffect(() => {
+    if (urlDomainParam === 'RENTAL_DEFAULT' || urlDomainParam === 'AUDIT_GATE' || urlDomainParam === 'FINANCE_POLICY') {
+      setRuleDomain(urlDomainParam);
+    }
+  }, [urlDomainParam]);
+
+  const [recycleSubTab, setRecycleSubTab] = useState<'housings' | 'rooms'>('housings');
+  const [purgeTarget, setPurgeTarget] = useState<{ kind: 'housing' | 'room'; id: string; label: string } | null>(null);
+  const [purging, setPurging] = useState(false);
+  const [purgeError, setPurgeError] = useState<string | null>(null);
   const [ruleScopeType, setRuleScopeType] = useState<'COMPANY' | 'STORE'>('COMPANY');
   const [ruleAdvanceDays, setRuleAdvanceDays] = useState('15');
   const [ruleBurnDays, setRuleBurnDays] = useState('30');
@@ -345,6 +360,29 @@ function SettingsContent() {
       ).data,
   });
 
+  const { data: recycleRooms } = useQuery({
+    queryKey: ['recycle-rooms', profile?.companyId],
+    enabled: Boolean(profile && tab === 'recycle'),
+    queryFn: async () =>
+      (
+        await apiRequest<
+          Array<{
+            id: string;
+            housingId: string;
+            houseCode: string;
+            roomNumber: string;
+            businessType: string;
+            storeName: string;
+            communityName: string;
+            doorNumber: string;
+            pricingAmount: string;
+            housingDeleted: boolean;
+            deletedAt: string | null;
+          }>
+        >('/api/v1/recycle-bin/rooms')
+      ).data,
+  });
+
   const { data: positions } = useQuery({
     queryKey: ['rbac-positions', profile?.companyId],
     enabled: Boolean(profile && (tab === 'rbac' || tab === 'stores' || onboardOpen) && hasPermission(AUTH_CODES.SYSTEM_RBAC_MANAGE)),
@@ -414,6 +452,14 @@ function SettingsContent() {
     for (const [k, v] of Object.entries(primary)) {
       if (typeof v === 'boolean') nextMap[k] = v;
     }
+    if (ruleDomain === 'FINANCE_POLICY') {
+      if (primary.noUpdateMoney !== undefined && nextMap.forbidModifyReceivable === undefined) {
+        nextMap.forbidModifyReceivable = Boolean(primary.noUpdateMoney);
+      }
+      if (primary.directDeleteFinance !== undefined && nextMap.forbidDirectDeleteFlow === undefined) {
+        nextMap.forbidDirectDeleteFlow = !Boolean(primary.directDeleteFinance);
+      }
+    }
     setRuleToggleMap(nextMap);
   }, [effectiveRules, ruleDomain]);
 
@@ -465,12 +511,57 @@ function SettingsContent() {
 
   const handleRestoreHousing = async (housingId: string) => {
     setStatusMsg(null);
-    await apiRequest(`/api/v1/recycle-bin/housings/${housingId}/restore`, { method: 'POST' });
-    setStatusMsg('房源及下属房间已从回收站恢复并重新启用');
-    await Promise.all([
-      queryClient.invalidateQueries({ queryKey: ['recycle-housings'] }),
-      queryClient.invalidateQueries({ queryKey: ['rooms'] }),
-    ]);
+    setErrorMsg(null);
+    try {
+      await apiRequest(`/api/v1/recycle-bin/housings/${housingId}/restore`, { method: 'POST' });
+      setStatusMsg('房源及下属房间已从回收站恢复并重新启用');
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['recycle-housings'] }),
+        queryClient.invalidateQueries({ queryKey: ['recycle-rooms'] }),
+        queryClient.invalidateQueries({ queryKey: ['rooms'] }),
+      ]);
+    } catch (err) {
+      setErrorMsg((err as Error).message);
+    }
+  };
+
+  const handleRestoreRoom = async (roomId: string) => {
+    setStatusMsg(null);
+    setErrorMsg(null);
+    try {
+      await apiRequest(`/api/v1/recycle-bin/rooms/${roomId}/restore`, { method: 'POST' });
+      setStatusMsg('房间已从回收站恢复并重新占用 1 间房源配额');
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['recycle-rooms'] }),
+        queryClient.invalidateQueries({ queryKey: ['rooms'] }),
+      ]);
+    } catch (err) {
+      setErrorMsg((err as Error).message);
+    }
+  };
+
+  const handleConfirmPurge = async () => {
+    if (!purgeTarget) return;
+    setPurging(true);
+    setPurgeError(null);
+    try {
+      const endpoint =
+        purgeTarget.kind === 'housing'
+          ? `/api/v1/recycle-bin/housings/${purgeTarget.id}`
+          : `/api/v1/recycle-bin/rooms/${purgeTarget.id}`;
+      await apiRequest(endpoint, { method: 'DELETE' });
+      setStatusMsg(`已从回收站彻底删除：${purgeTarget.label}`);
+      setPurgeTarget(null);
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['recycle-housings'] }),
+        queryClient.invalidateQueries({ queryKey: ['recycle-rooms'] }),
+        queryClient.invalidateQueries({ queryKey: ['rooms'] }),
+      ]);
+    } catch (err) {
+      setPurgeError((err as Error).message);
+    } finally {
+      setPurging(false);
+    }
   };
 
   const handleAddCaChannel = async (e: React.FormEvent) => {
@@ -531,7 +622,11 @@ function SettingsContent() {
               ruleDomain: 'FINANCE_POLICY',
               businessType: null,
               ruleKey: 'finance_controls',
-              rulePayload: ruleToggleMap,
+              rulePayload: {
+                ...ruleToggleMap,
+                noUpdateMoney: Boolean(ruleToggleMap.forbidModifyReceivable),
+                directDeleteFinance: !Boolean(ruleToggleMap.forbidDirectDeleteFlow),
+              },
             }
           : {
               ruleDomain: 'AUDIT_GATE',
@@ -859,6 +954,11 @@ function SettingsContent() {
           )}
         </div>
 
+        {errorMsg && (
+          <div className="rounded-[10px] border border-[#f3c9cb] bg-[#fff6f5] px-4 py-2 text-[12px] font-medium text-[#a43e42]">
+            {errorMsg}
+          </div>
+        )}
         {statusMsg && (
           <div className="rounded-[10px] border border-[#bfe5d2] bg-[#edf8f2] px-4 py-2 text-[12px] font-medium text-[#216c54]">
             {statusMsg}
@@ -1458,43 +1558,151 @@ function SettingsContent() {
           </div>
         )}
 
-        {/* TAB 9: RECYCLE BIN HOUSINGS */}
+        {/* TAB 9: RECYCLE BIN HOUSINGS & ROOMS */}
         {tab === 'recycle' && (
-          <div className="mw-card overflow-x-auto">
-            <table className="w-full text-left text-[12px]">
-              <thead className="border-b border-[#dce4ec] bg-[#f8fbff] font-semibold text-[#596b7d]">
-                <tr>
-                  <th className="px-3 py-2.5">房源编号</th>
-                  <th className="px-3 py-2.5">门店 / 小区门牌</th>
-                  <th className="px-3 py-2.5">间数 / 底价</th>
-                  <th className="px-3 py-2.5">移入时间</th>
-                  <th className="px-3 py-2.5">操作</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-[#f3f6fa]">
-                {(!recycleHousings || recycleHousings.length === 0) && (
-                  <tr>
-                    <td colSpan={5} className="px-4 py-8 text-center text-[#8b8fa3]">
-                      回收站暂无已移除房源（可在房态看板点击空置房源“移入回收站”测试一键恢复）
-                    </td>
-                  </tr>
-                )}
-                {recycleHousings?.map((h) => (
-                  <tr key={h.id} className="hover:bg-[#f8fbff]">
-                    <td className="whitespace-nowrap px-3 py-2.5 font-mono font-semibold text-[#191b2e]">{h.houseCode}</td>
-                    <td className="px-3 py-2.5 text-[#4f5368]">{h.storeName} · {h.communityName} {h.doorNumber}</td>
-                    <td className="whitespace-nowrap px-3 py-2.5 font-mono">{h.roomCount} 间 · ¥{h.ownerFloorPrice || '0.00'}</td>
-                    <td className="whitespace-nowrap px-3 py-2.5 text-[#8b8fa3]">{h.deletedAt ? new Date(h.deletedAt).toLocaleString('zh-CN') : '—'}</td>
-                    <td className="whitespace-nowrap px-3 py-2.5">
-                      <button type="button" onClick={() => void handleRestoreHousing(h.id)} className="mw-btn-primary inline-flex items-center gap-1 px-2.5 py-1 text-[11px]">
-                        <RotateCcw className="h-3 w-3" />
-                        一键恢复房源
-                      </button>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+          <div className="space-y-3">
+            <div className="flex items-center justify-between">
+              <div className="flex gap-1 rounded-[10px] border border-[#dce4ec] bg-[#f2f5fb] p-0.5 text-[12px] font-medium">
+                <button
+                  type="button"
+                  onClick={() => setRecycleSubTab('housings')}
+                  className={`rounded-[8px] px-3 py-1.5 transition ${
+                    recycleSubTab === 'housings' ? 'bg-white font-semibold text-[#245ce5] shadow-xs' : 'text-[#526077]'
+                  }`}
+                >
+                  已删房源 ({recycleHousings?.length ?? 0})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setRecycleSubTab('rooms')}
+                  className={`rounded-[8px] px-3 py-1.5 transition ${
+                    recycleSubTab === 'rooms' ? 'bg-white font-semibold text-[#245ce5] shadow-xs' : 'text-[#526077]'
+                  }`}
+                >
+                  已删房间 ({recycleRooms?.length ?? 0})
+                </button>
+              </div>
+              <span className="text-[11.5px] text-[#647189]">
+                存在历史合同/账单/工单关联的记录受审计保护，仅支持「一键恢复」不可彻底删除
+              </span>
+            </div>
+
+            {recycleSubTab === 'housings' && (
+              <div className="mw-card overflow-x-auto">
+                <table className="w-full text-left text-[12px]">
+                  <thead className="border-b border-[#dce4ec] bg-[#f8fbff] font-semibold text-[#596b7d]">
+                    <tr>
+                      <th className="px-3 py-2.5">房源编号</th>
+                      <th className="px-3 py-2.5">门店 / 小区门牌</th>
+                      <th className="px-3 py-2.5">间数 / 底价</th>
+                      <th className="px-3 py-2.5">移入时间</th>
+                      <th className="px-3 py-2.5">操作</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#f3f6fa]">
+                    {(!recycleHousings || recycleHousings.length === 0) && (
+                      <tr>
+                        <td colSpan={5} className="px-4 py-8 text-center text-[#8b8fa3]">
+                          回收站暂无已移除整套房源
+                        </td>
+                      </tr>
+                    )}
+                    {recycleHousings?.map((h) => (
+                      <tr key={h.id} className="hover:bg-[#f8fbff]">
+                        <td className="whitespace-nowrap px-3 py-2.5 font-mono font-semibold text-[#191b2e]">{h.houseCode}</td>
+                        <td className="px-3 py-2.5 text-[#4f5368]">{h.storeName} · {h.communityName} {h.doorNumber}</td>
+                        <td className="whitespace-nowrap px-3 py-2.5 font-mono">{h.roomCount} 间 · ¥{h.ownerFloorPrice || '0.00'}</td>
+                        <td className="whitespace-nowrap px-3 py-2.5 text-[#8b8fa3]">{h.deletedAt ? new Date(h.deletedAt).toLocaleString('zh-CN') : '—'}</td>
+                        <td className="whitespace-nowrap px-3 py-2.5">
+                          <div className="flex flex-nowrap gap-1.5">
+                            <button type="button" onClick={() => void handleRestoreHousing(h.id)} className="mw-btn-primary inline-flex items-center gap-1 px-2.5 py-1 text-[11px]">
+                              <RotateCcw className="h-3 w-3" />
+                              一键恢复
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setPurgeError(null);
+                                setPurgeTarget({
+                                  kind: 'housing',
+                                  id: h.id,
+                                  label: `${h.houseCode} (${h.communityName} ${h.doorNumber})`,
+                                });
+                              }}
+                              className="inline-flex items-center gap-1 rounded border border-[#f3c9cb] bg-[#fff6f5] px-2.5 py-1 text-[11px] text-[#a43e42] hover:bg-[#feeceb]"
+                            >
+                              <Trash2 className="h-3 w-3" />
+                              彻底删除
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+
+            {recycleSubTab === 'rooms' && (
+              <div className="mw-card overflow-x-auto">
+                <table className="w-full text-left text-[12px]">
+                  <thead className="border-b border-[#dce4ec] bg-[#f8fbff] font-semibold text-[#596b7d]">
+                    <tr>
+                      <th className="px-3 py-2.5">房源编号 / 室号</th>
+                      <th className="px-3 py-2.5">门店 / 小区门牌</th>
+                      <th className="px-3 py-2.5">挂牌月租</th>
+                      <th className="px-3 py-2.5">移入时间</th>
+                      <th className="px-3 py-2.5">操作</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#f3f6fa]">
+                    {(!recycleRooms || recycleRooms.length === 0) && (
+                      <tr>
+                        <td colSpan={5} className="px-4 py-8 text-center text-[#8b8fa3]">
+                          回收站暂无已移除单间
+                        </td>
+                      </tr>
+                    )}
+                    {recycleRooms?.map((r) => (
+                      <tr key={r.id} className="hover:bg-[#f8fbff]">
+                        <td className="whitespace-nowrap px-3 py-2.5 font-mono font-semibold text-[#191b2e]">
+                          {r.houseCode} · {r.roomNumber}
+                        </td>
+                        <td className="px-3 py-2.5 text-[#4f5368]">
+                          {r.storeName} · {r.communityName} {r.doorNumber}
+                          {r.housingDeleted && <span className="ml-1.5 rounded bg-[#fff6f5] px-1.5 py-0.5 text-[10px] text-[#a43e42]">所属整套亦在回收站</span>}
+                        </td>
+                        <td className="whitespace-nowrap px-3 py-2.5 font-mono">¥{r.pricingAmount}</td>
+                        <td className="whitespace-nowrap px-3 py-2.5 text-[#8b8fa3]">{r.deletedAt ? new Date(r.deletedAt).toLocaleString('zh-CN') : '—'}</td>
+                        <td className="whitespace-nowrap px-3 py-2.5">
+                          <div className="flex flex-nowrap gap-1.5">
+                            <button type="button" onClick={() => void handleRestoreRoom(r.id)} className="mw-btn-primary inline-flex items-center gap-1 px-2.5 py-1 text-[11px]">
+                              <RotateCcw className="h-3 w-3" />
+                              一键恢复
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setPurgeError(null);
+                                setPurgeTarget({
+                                  kind: 'room',
+                                  id: r.id,
+                                  label: `${r.houseCode} · ${r.roomNumber}`,
+                                });
+                              }}
+                              className="inline-flex items-center gap-1 rounded border border-[#f3c9cb] bg-[#fff6f5] px-2.5 py-1 text-[11px] text-[#a43e42] hover:bg-[#feeceb]"
+                            >
+                              <Trash2 className="h-3 w-3" />
+                              彻底删除
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
           </div>
         )}
 
@@ -1883,6 +2091,17 @@ function SettingsContent() {
             </form>
           </div>
         )}
+
+        <MwConfirmDialog
+          open={Boolean(purgeTarget)}
+          title="彻底删除确认（不可恢复）"
+          description={`确认从回收站永久删除「${purgeTarget?.label || ''}」吗？此操作将物理清除该记录且无法恢复。`}
+          confirmText="确认彻底删除"
+          loading={purging}
+          error={purgeError}
+          onConfirm={handleConfirmPurge}
+          onCancel={() => setPurgeTarget(null)}
+        />
       </div>
     </AppShell>
   );

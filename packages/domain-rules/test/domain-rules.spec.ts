@@ -229,4 +229,30 @@ describe('@mengine/domain-rules', () => {
     expect(leasedActions).toContain('add_arrears');
     expect(leasedActions).toContain('edit_room');
   });
+
+  it('applies annualEscalationPct accurately across multi-year lease stages', () => {
+    const flatStages = generateContractRentStages({
+      contractStart: '2026-01-01',
+      contractEnd: '2027-12-31',
+      rentPrice: '2000.00',
+      paymentMethodCode: 'yearly',
+      annualEscalationPct: 0,
+    });
+    expect(flatStages).toHaveLength(2);
+    expect(flatStages[0].stageAmount).toBe('24000.00');
+    expect(flatStages[1].stageAmount).toBe('24000.00');
+
+    const escalated = generateContractRentStages({
+      contractStart: '2026-01-01',
+      contractEnd: '2027-12-31',
+      rentPrice: '2000.00',
+      paymentMethodCode: 'quarterly',
+      annualEscalationPct: 5,
+    });
+    expect(escalated).toHaveLength(8);
+    expect(escalated[0].stageAmount).toBe('6000.00');
+    expect(escalated[3].stageAmount).toBe('6000.00');
+    expect(escalated[4].stageAmount).toBe('6300.00');
+    expect(escalated[7].stageAmount).toBe('6300.00');
+  });
 });

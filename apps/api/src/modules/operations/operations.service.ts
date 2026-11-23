@@ -27,6 +27,7 @@ export class OperationsService {
   async getWorkOrderSummary(companyId: string) {
     return this.prisma.withTenant(companyId, async (tx) => {
       const orders = await tx.repairWorkOrder.findMany({
+        where: { deletedAt: null },
         select: { source: true, kind: true, orderStatus: true, creditPostStatus: true, collectCost: true, partsCost: true },
       });
       let collectTotal = '0.00';
@@ -60,6 +61,7 @@ export class OperationsService {
   ) {
     return this.prisma.withTenant(companyId, async (tx) => {
       const where: Prisma.RepairWorkOrderWhereInput = {
+        deletedAt: null,
         ...(filters.source ? { source: filters.source as Prisma.EnumWorkOrderSourceFilter } : {}),
         ...(filters.kind ? { kind: filters.kind as Prisma.EnumWorkOrderKindFilter } : {}),
         ...(filters.orderStatus ? { orderStatus: filters.orderStatus as Prisma.EnumWorkOrderStatusFilter } : {}),
@@ -213,6 +215,117 @@ export class OperationsService {
       });
 
       return { id: created.id, orderNo: created.orderNo, orderStatus: created.orderStatus };
+    });
+  }
+
+  async updateWorkOrder(
+    tenant: TenantContext,
+    orderId: string,
+    input: {
+      roomId?: string;
+      kind?: 'REPAIR' | 'CLEANING' | 'PATROL';
+      source?: 'PC' | 'APP' | 'WECHAT_TENANT' | 'SYSTEM_AUTO';
+      categoryCode?: string | null;
+      description?: string;
+      expectedVisitAt?: string | null;
+      directEnterRepair?: boolean;
+      responsibility?: 'COMPANY' | 'TENANT' | 'LANDLORD' | 'THIRD_PARTY';
+      collectCost?: string;
+      partsCost?: string;
+      version: number;
+    },
+  ) {
+    return this.prisma.withTenant(tenant.companyId, async (tx) => {
+      const existing = await tx.repairWorkOrder.findFirst({ where: { id: orderId, deletedAt: null } });
+      if (!existing) {
+        throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, 'Work order not found');
+      }
+      if (existing.version !== input.version) {
+        throw new DomainHttpException(HttpStatus.CONFLICT, ERROR_CODES.VERSION_CONFLICT, 'Work order version mismatch');
+      }
+      if (existing.creditPostStatus === 'POSTED') {
+        throw new DomainHttpException(HttpStatus.CONFLICT, ERROR_CODES.CONFLICT, '已入账的工单不可修改内容与费用');
+      }
+      if (existing.orderStatus === 'CLOSED_ARCHIVED' || existing.orderStatus === 'CANCELLED') {
+        throw new DomainHttpException(HttpStatus.CONFLICT, ERROR_CODES.STATE_TRANSITION_INVALID, '已归档或已取消工单不可修改');
+      }
+
+      let nextStoreId: string | undefined;
+      if (input.roomId && input.roomId !== existing.roomId) {
+        const room = await tx.room.findFirst({ where: { id: input.roomId, deletedAt: null } });
+        if (!room) {
+          throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, 'Target room not found');
+        }
+        nextStoreId = room.storeId;
+      }
+
+      const updated = await tx.repairWorkOrder.update({
+        where: { id: orderId },
+        data: {
+          ...(input.roomId !== undefined ? { roomId: input.roomId, storeId: nextStoreId } : {}),
+          ...(input.kind !== undefined ? { kind: input.kind } : {}),
+          ...(input.source !== undefined ? { source: input.source } : {}),
+          ...(input.categoryCode !== undefined ? { categoryCode: input.categoryCode } : {}),
+          ...(input.description !== undefined ? { description: input.description } : {}),
+          ...(input.expectedVisitAt !== undefined
+            ? { expectedVisitAt: input.expectedVisitAt ? new Date(input.expectedVisitAt) : null }
+            : {}),
+          ...(input.directEnterRepair !== undefined ? { directEnterRepair: input.directEnterRepair } : {}),
+          ...(input.responsibility !== undefined ? { responsibility: input.responsibility } : {}),
+          ...(input.collectCost !== undefined ? { collectCost: input.collectCost } : {}),
+          ...(input.partsCost !== undefined ? { partsCost: input.partsCost } : {}),
+          version: { increment: 1 },
+        },
+      });
+
+      return {
+        id: updated.id,
+        orderNo: updated.orderNo,
+        kind: updated.kind,
+        responsibility: updated.responsibility,
+        collectCost: toMoneyStr(updated.collectCost),
+        partsCost: toMoneyStr(updated.partsCost),
+        version: updated.version,
+      };
+    });
+  }
+
+  async deleteWorkOrder(tenant: TenantContext, orderId: string): Promise<void> {
+    await this.prisma.withTenant(tenant.companyId, async (tx) => {
+      const existing = await tx.repairWorkOrder.findFirst({ where: { id: orderId, deletedAt: null } });
+      if (!existing) {
+        throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, 'Work order not found');
+      }
+      if (existing.creditPostStatus === 'POSTED') {
+        throw new DomainHttpException(
+          HttpStatus.CONFLICT,
+          ERROR_CODES.CONFLICT,
+          '已财务入账的工单不可删除，请先在财务端红冲或核销对应账单',
+        );
+      }
+
+      await tx.repairWorkOrder.update({
+        where: { id: orderId },
+        data: {
+          deletedAt: new Date(),
+          orderStatus: 'CANCELLED',
+          version: { increment: 1 },
+        },
+      });
+
+      await tx.approvalInstance.updateMany({
+        where: { bizEntityType: 'RepairWorkOrder', bizEntityId: orderId, auditStatus: { in: ['PENDING', 'IN_REVIEW'] } },
+        data: { auditStatus: 'CANCELLED', decidedAt: new Date(), version: { increment: 1 } },
+      });
+
+      await appendAuditLog(tx, {
+        companyId: tenant.companyId,
+        entityType: 'RepairWorkOrder',
+        entityId: orderId,
+        actionCode: 'WORK_ORDER_DELETED',
+        actorMemberId: tenant.memberId,
+        requestId: tenant.requestId,
+      });
     });
   }
 

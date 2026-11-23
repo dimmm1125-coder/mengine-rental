@@ -12,6 +12,25 @@ import { TenantPrismaService } from '../../common/tenant-prisma.service';
 export class CrmService {
   constructor(private readonly prisma: TenantPrismaService) {}
 
+  private prependFollowUpLog(
+    existingLogs: unknown,
+    note: string | undefined,
+    actorName: string,
+  ): Record<string, unknown>[] | undefined {
+    const trimmed = note?.trim();
+    if (!trimmed) return undefined;
+    const prev = Array.isArray(existingLogs) ? (existingLogs as Record<string, unknown>[]) : [];
+    return [
+      {
+        id: randomUUID(),
+        content: trimmed,
+        actorName: actorName || '系统用户',
+        createdAt: new Date().toISOString(),
+      },
+      ...prev,
+    ];
+  }
+
   async listReserveHousings(
     companyId: string,
     filters: { plateType?: string; auditStatus?: string; businessType?: string; storeId?: string },
@@ -53,6 +72,7 @@ export class CrmService {
           renovationState: r.renovationState,
           expectedPrice: r.expectedPrice ? toMoneyStr(r.expectedPrice) : null,
           followUpAt: r.followUpAt?.toISOString() ?? null,
+          followUpLogs: Array.isArray(r.followUpLogs) ? r.followUpLogs : [],
           createdAt: r.createdAt.toISOString(),
         })),
         total,
@@ -114,39 +134,75 @@ export class CrmService {
   }
 
   async updateReserveHousing(
-    companyId: string,
+    tenant: TenantContext,
     id: string,
     input: {
-      plateType?: 'PRIVATE' | 'PUBLIC';
+      businessType?: 'CENTRALIZED' | 'WHOLE' | 'JOINT';
+      propertyAddress?: string;
       ownerSurname?: string | null;
+      ownerPhone?: string | null;
+      sourceChannelCode?: string | null;
       renovationState?: string | null;
       expectedPrice?: string | null;
+      plateType?: 'PRIVATE' | 'PUBLIC';
       followUpNow?: boolean;
+      followUpNote?: string;
     },
   ) {
-    return this.prisma.withTenant(companyId, async (tx) => {
+    return this.prisma.withTenant(tenant.companyId, async (tx) => {
       const existing = await tx.reserveHousing.findFirst({ where: { id, deletedAt: null } });
       if (!existing) {
         throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, 'Reserve housing not found');
       }
+      const nextLogs = this.prependFollowUpLog(existing.followUpLogs, input.followUpNote, tenant.displayName);
+
       const updated = await tx.reserveHousing.update({
         where: { id },
         data: {
+          ...(input.businessType !== undefined ? { businessType: input.businessType } : {}),
+          ...(input.propertyAddress !== undefined ? { propertyAddress: input.propertyAddress } : {}),
           ...(input.plateType !== undefined ? { plateType: input.plateType } : {}),
           ...(input.ownerSurname !== undefined ? { ownerSurname: input.ownerSurname } : {}),
+          ...(input.ownerPhone !== undefined
+            ? input.ownerPhone
+              ? { ownerPhoneEncrypted: encryptPii(input.ownerPhone), ownerPhoneMasked: maskPhone(input.ownerPhone) }
+              : { ownerPhoneEncrypted: null, ownerPhoneMasked: null }
+            : {}),
+          ...(input.sourceChannelCode !== undefined ? { sourceChannelCode: input.sourceChannelCode } : {}),
           ...(input.renovationState !== undefined ? { renovationState: input.renovationState } : {}),
           ...(input.expectedPrice !== undefined ? { expectedPrice: input.expectedPrice } : {}),
-          ...(input.followUpNow ? { followUpAt: new Date() } : {}),
+          ...(nextLogs ? { followUpLogs: nextLogs as Prisma.InputJsonValue, followUpAt: new Date() } : {}),
+          ...(!nextLogs && input.followUpNow ? { followUpAt: new Date() } : {}),
         },
       });
       return {
         id: updated.id,
+        businessType: updated.businessType,
+        propertyAddress: updated.propertyAddress,
         plateType: updated.plateType,
         auditStatus: updated.auditStatus,
         renovationState: updated.renovationState,
         expectedPrice: updated.expectedPrice ? toMoneyStr(updated.expectedPrice) : null,
         followUpAt: updated.followUpAt?.toISOString() ?? null,
+        followUpLogs: Array.isArray(updated.followUpLogs) ? updated.followUpLogs : [],
       };
+    });
+  }
+
+  async deleteReserveHousing(companyId: string, id: string): Promise<void> {
+    await this.prisma.withTenant(companyId, async (tx) => {
+      const existing = await tx.reserveHousing.findFirst({ where: { id, deletedAt: null } });
+      if (!existing) {
+        throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, 'Reserve housing not found');
+      }
+      await tx.reserveHousing.update({
+        where: { id },
+        data: { deletedAt: new Date() },
+      });
+      await tx.approvalInstance.updateMany({
+        where: { bizEntityType: 'ReserveHousing', bizEntityId: id, auditStatus: { in: ['PENDING', 'IN_REVIEW'] } },
+        data: { auditStatus: 'CANCELLED', decidedAt: new Date(), version: { increment: 1 } },
+      });
     });
   }
 
@@ -326,6 +382,7 @@ export class CrmService {
           clientState: c.clientState,
           publicOrPrivate: c.publicOrPrivate,
           followUpAt: c.followUpAt?.toISOString() ?? null,
+          followUpLogs: Array.isArray(c.followUpLogs) ? c.followUpLogs : [],
           createdAt: c.createdAt.toISOString(),
         })),
         total,
@@ -393,36 +450,77 @@ export class CrmService {
   }
 
   async updateReserveCustomer(
-    companyId: string,
+    tenant: TenantContext,
     id: string,
     input: {
+      clientSurname?: string;
+      salutation?: string | null;
+      phone?: string;
+      seekRentAddress?: string | null;
+      businessType?: 'CENTRALIZED' | 'WHOLE' | 'JOINT' | null;
+      minMoney?: string | null;
+      maxMoney?: string | null;
+      urgencyLevel?: string | null;
       clientState?: 'FOLLOWING' | 'BOOKED' | 'SIGNED' | 'LOST';
       publicOrPrivate?: 1 | 2;
-      urgencyLevel?: string | null;
       followUpNow?: boolean;
+      followUpNote?: string;
     },
   ) {
-    return this.prisma.withTenant(companyId, async (tx) => {
+    return this.prisma.withTenant(tenant.companyId, async (tx) => {
       const existing = await tx.reserveCustomer.findFirst({ where: { id, deletedAt: null } });
       if (!existing) {
         throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, 'Reserve customer not found');
       }
+      const nextLogs = this.prependFollowUpLog(existing.followUpLogs, input.followUpNote, tenant.displayName);
+
       const updated = await tx.reserveCustomer.update({
         where: { id },
         data: {
+          ...(input.clientSurname !== undefined ? { clientSurname: input.clientSurname } : {}),
+          ...(input.salutation !== undefined ? { salutation: input.salutation } : {}),
+          ...(input.phone !== undefined
+            ? {
+                phoneEncrypted: encryptPii(input.phone),
+                phoneHash: hmacBlindIndex(input.phone),
+                phoneMasked: maskPhone(input.phone),
+              }
+            : {}),
+          ...(input.seekRentAddress !== undefined ? { seekRentAddress: input.seekRentAddress } : {}),
+          ...(input.businessType !== undefined ? { businessType: input.businessType } : {}),
+          ...(input.minMoney !== undefined ? { minMoney: input.minMoney } : {}),
+          ...(input.maxMoney !== undefined ? { maxMoney: input.maxMoney } : {}),
           ...(input.clientState !== undefined ? { clientState: input.clientState } : {}),
           ...(input.publicOrPrivate !== undefined ? { publicOrPrivate: input.publicOrPrivate } : {}),
           ...(input.urgencyLevel !== undefined ? { urgencyLevel: input.urgencyLevel } : {}),
-          ...(input.followUpNow ? { followUpAt: new Date() } : {}),
+          ...(nextLogs ? { followUpLogs: nextLogs as Prisma.InputJsonValue, followUpAt: new Date() } : {}),
+          ...(!nextLogs && input.followUpNow ? { followUpAt: new Date() } : {}),
         },
       });
       return {
         id: updated.id,
+        clientSurname: updated.clientSurname,
+        salutation: updated.salutation,
+        phoneMasked: updated.phoneMasked,
         clientState: updated.clientState,
         publicOrPrivate: updated.publicOrPrivate,
         urgencyLevel: updated.urgencyLevel,
         followUpAt: updated.followUpAt?.toISOString() ?? null,
+        followUpLogs: Array.isArray(updated.followUpLogs) ? updated.followUpLogs : [],
       };
+    });
+  }
+
+  async deleteReserveCustomer(companyId: string, id: string): Promise<void> {
+    await this.prisma.withTenant(companyId, async (tx) => {
+      const existing = await tx.reserveCustomer.findFirst({ where: { id, deletedAt: null } });
+      if (!existing) {
+        throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, 'Reserve customer not found');
+      }
+      await tx.reserveCustomer.update({
+        where: { id },
+        data: { deletedAt: new Date() },
+      });
     });
   }
 }

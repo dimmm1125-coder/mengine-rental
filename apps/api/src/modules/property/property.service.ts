@@ -1383,4 +1383,242 @@ export class PropertyService {
       return { id: housingId, restoredRoomCount: roomCnt };
     });
   }
+
+  async softDeleteRoom(tenant: TenantContext, roomId: string) {
+    return this.prisma.withTenant(tenant.companyId, async (tx) => {
+      const room = await tx.room.findFirst({ where: { id: roomId, deletedAt: null } });
+      if (!room) {
+        throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, 'Room not found');
+      }
+      if (room.leaseState === 'LEASED' || room.leaseState === 'RESERVED') {
+        throw new DomainHttpException(
+          HttpStatus.CONFLICT,
+          ERROR_CODES.CONFLICT,
+          `房间 ${room.roomNumber} 仍处于在租或已定状态，无法删除`,
+        );
+      }
+      const activeContractCount = await tx.contractTreaty.count({
+        where: { roomId, deletedAt: null, contractStatus: { in: ['ACTIVE', 'CHECKING_OUT'] } },
+      });
+      if (activeContractCount > 0) {
+        throw new DomainHttpException(
+          HttpStatus.CONFLICT,
+          ERROR_CODES.CONFLICT,
+          `房间 ${room.roomNumber} 仍存在关联履约中合同，无法删除`,
+        );
+      }
+
+      const now = new Date();
+      await tx.room.update({
+        where: { id: roomId },
+        data: { deletedAt: now, version: { increment: 1 } },
+      });
+
+      const ledger = await tx.tenantQuotaLedger.findUnique({
+        where: { companyId_quotaType: { companyId: tenant.companyId, quotaType: 'ROOM_COUNT' } },
+      });
+      if (ledger) {
+        const nextUsed = Math.max(0, ledger.usedAmount - 1);
+        const updatedLedger = await tx.tenantQuotaLedger.update({
+          where: { id: ledger.id },
+          data: { usedAmount: nextUsed, version: { increment: 1 } },
+        });
+        await tx.tenantQuotaTransaction.create({
+          data: {
+            companyId: tenant.companyId,
+            ledgerId: ledger.id,
+            quotaType: 'ROOM_COUNT',
+            delta: 1,
+            balanceAfter: updatedLedger.totalPurchased - updatedLedger.usedAmount - updatedLedger.reservedAmount,
+            bizRefType: 'Room',
+            bizRefId: roomId,
+            operatorMemberId: tenant.memberId,
+            remark: `房间 ${room.roomNumber} 移入回收站释放 1 间配额`,
+          },
+        });
+      }
+
+      await appendAuditLog(tx, {
+        companyId: tenant.companyId,
+        entityType: 'Room',
+        entityId: roomId,
+        actionCode: 'ROOM_SOFT_DELETED',
+        actorMemberId: tenant.memberId,
+        requestId: tenant.requestId,
+      });
+
+      return { id: roomId, roomNumber: room.roomNumber, deletedAt: now.toISOString() };
+    });
+  }
+
+  async listRecycleBinRooms(companyId: string) {
+    return this.prisma.withTenant(companyId, async (tx) => {
+      const deleted = await tx.room.findMany({
+        where: { deletedAt: { not: null } },
+        include: {
+          store: { select: { storeName: true } },
+          housing: {
+            select: {
+              doorNumber: true,
+              deletedAt: true,
+              community: { select: { communityName: true } },
+            },
+          },
+        },
+        orderBy: { deletedAt: 'desc' },
+      });
+      return deleted.map((r) => ({
+        id: r.id,
+        housingId: r.housingId,
+        houseCode: r.houseCode,
+        roomNumber: r.roomNumber,
+        businessType: r.businessType,
+        storeName: r.store.storeName,
+        communityName: r.housing.community.communityName,
+        doorNumber: r.housing.doorNumber,
+        pricingAmount: toMoneyStr(r.pricingAmount),
+        housingDeleted: Boolean(r.housing.deletedAt),
+        deletedAt: r.deletedAt?.toISOString() ?? null,
+      }));
+    });
+  }
+
+  async restoreRoomFromRecycleBin(tenant: TenantContext, roomId: string) {
+    return this.prisma.withTenant(tenant.companyId, async (tx) => {
+      const room = await tx.room.findFirst({
+        where: { id: roomId, deletedAt: { not: null } },
+        include: { housing: { select: { deletedAt: true } } },
+      });
+      if (!room) {
+        throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, 'Deleted room not found');
+      }
+      if (room.housing.deletedAt) {
+        throw new DomainHttpException(
+          HttpStatus.CONFLICT,
+          ERROR_CODES.CONFLICT,
+          '所属整套房源也在回收站中，请先恢复整套房源',
+        );
+      }
+
+      const ledger = await tx.tenantQuotaLedger.findUnique({
+        where: { companyId_quotaType: { companyId: tenant.companyId, quotaType: 'ROOM_COUNT' } },
+      });
+      if (ledger && ledger.usedAmount + ledger.reservedAmount + 1 > ledger.totalPurchased) {
+        throw new DomainHttpException(HttpStatus.CONFLICT, ERROR_CODES.QUOTA_EXCEEDED, 'ROOM_COUNT quota exceeded on restore');
+      }
+
+      await tx.room.update({ where: { id: roomId }, data: { deletedAt: null, version: { increment: 1 } } });
+
+      if (ledger) {
+        const updatedLedger = await tx.tenantQuotaLedger.update({
+          where: { id: ledger.id },
+          data: { usedAmount: { increment: 1 }, version: { increment: 1 } },
+        });
+        await tx.tenantQuotaTransaction.create({
+          data: {
+            companyId: tenant.companyId,
+            ledgerId: ledger.id,
+            quotaType: 'ROOM_COUNT',
+            delta: -1,
+            balanceAfter: updatedLedger.totalPurchased - updatedLedger.usedAmount - updatedLedger.reservedAmount,
+            bizRefType: 'Room',
+            bizRefId: roomId,
+            operatorMemberId: tenant.memberId,
+            remark: `回收站恢复房间 ${room.roomNumber} 占用 1 间配额`,
+          },
+        });
+      }
+
+      await appendAuditLog(tx, {
+        companyId: tenant.companyId,
+        entityType: 'Room',
+        entityId: roomId,
+        actionCode: 'ROOM_RESTORED',
+        actorMemberId: tenant.memberId,
+        requestId: tenant.requestId,
+      });
+
+      return { id: roomId, roomNumber: room.roomNumber };
+    });
+  }
+
+  private async ensureNoLinkedRecordsInTx(
+    tx: Prisma.TransactionClient,
+    params: { housingId?: string; roomIds: string[]; label: string },
+  ): Promise<void> {
+    const roomFilter = params.roomIds.length > 0 ? { roomId: { in: params.roomIds } } : null;
+    const housingOrRoomWhere = (housingId?: string) =>
+      housingId
+        ? { OR: [{ housingId }, ...(roomFilter ? [roomFilter] : [])] }
+        : roomFilter ?? { roomId: '__none__' };
+
+    const [contracts, bills, workOrders, devices, viewings, complains, checkoutReqs] = await Promise.all([
+      tx.contractTreaty.count({ where: housingOrRoomWhere(params.housingId) }),
+      tx.financeBill.count({ where: housingOrRoomWhere(params.housingId) }),
+      roomFilter ? tx.repairWorkOrder.count({ where: roomFilter }) : Promise.resolve(0),
+      tx.smartDevice.count({ where: housingOrRoomWhere(params.housingId) }),
+      roomFilter ? tx.viewingAppointment.count({ where: roomFilter }) : Promise.resolve(0),
+      roomFilter ? tx.weChatComplain.count({ where: roomFilter }) : Promise.resolve(0),
+      roomFilter ? tx.checkoutSubleaseRequest.count({ where: roomFilter }) : Promise.resolve(0),
+    ]);
+
+    if (contracts + bills + workOrders + devices + viewings + complains + checkoutReqs > 0) {
+      throw new DomainHttpException(
+        HttpStatus.CONFLICT,
+        ERROR_CODES.CONFLICT,
+        `${params.label}存在历史合同、账单、工单、智能设备或服务关联记录，为保障账务审计完整性不允许彻底删除`,
+      );
+    }
+  }
+
+  async purgeRoomFromRecycleBin(tenant: TenantContext, roomId: string): Promise<void> {
+    await this.prisma.withTenant(tenant.companyId, async (tx) => {
+      const room = await tx.room.findFirst({ where: { id: roomId, deletedAt: { not: null } } });
+      if (!room) {
+        throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, 'Deleted room not found');
+      }
+      await this.ensureNoLinkedRecordsInTx(tx, { roomIds: [roomId], label: '该房间' });
+
+      await tx.roomDeliveryAsset.deleteMany({ where: { roomId } });
+      await tx.room.delete({ where: { id: roomId } });
+
+      await appendAuditLog(tx, {
+        companyId: tenant.companyId,
+        entityType: 'Room',
+        entityId: roomId,
+        actionCode: 'ROOM_PURGED',
+        actorMemberId: tenant.memberId,
+        requestId: tenant.requestId,
+      });
+    });
+  }
+
+  async purgeHousingFromRecycleBin(tenant: TenantContext, housingId: string): Promise<void> {
+    await this.prisma.withTenant(tenant.companyId, async (tx) => {
+      const housing = await tx.housing.findFirst({
+        where: { id: housingId, deletedAt: { not: null } },
+        include: { rooms: { select: { id: true } } },
+      });
+      if (!housing) {
+        throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, 'Deleted housing not found');
+      }
+      const roomIds = housing.rooms.map((r) => r.id);
+      await this.ensureNoLinkedRecordsInTx(tx, { housingId, roomIds, label: '该房源及其下属房间' });
+
+      if (roomIds.length > 0) {
+        await tx.roomDeliveryAsset.deleteMany({ where: { roomId: { in: roomIds } } });
+        await tx.room.deleteMany({ where: { housingId } });
+      }
+      await tx.housing.delete({ where: { id: housingId } });
+
+      await appendAuditLog(tx, {
+        companyId: tenant.companyId,
+        entityType: 'Housing',
+        entityId: housingId,
+        actionCode: 'HOUSING_PURGED',
+        actorMemberId: tenant.memberId,
+        requestId: tenant.requestId,
+      });
+    });
+  }
 }

@@ -1,8 +1,46 @@
 import { z } from 'zod';
 
 export const uuidSchema = z.string().uuid();
-export const decimalMoneySchema = z.string().regex(/^-?\d+(\.\d{2})$/, 'Must be fixed 2-decimal string (e.g. "1500.00")');
-export const decimalRateSchema = z.string().regex(/^-?\d+(\.\d{1,4})$/, 'Must be up-to-4-decimal string');
+const DECIMAL_MONEY_ERROR = '金额格式不正确，请输入有效数字（最多保留两位小数，如 1888 或 1888.00）';
+const DECIMAL_RATE_ERROR = '数值格式不正确，请输入有效数字（最多保留四位小数，如 1 或 1.2500）';
+
+export const decimalMoneySchema = z.preprocess(
+  (val) => {
+    if (typeof val === 'number' && Number.isFinite(val)) return String(val);
+    if (typeof val === 'string') return val.trim();
+    return val;
+  },
+  z
+    .string({ invalid_type_error: DECIMAL_MONEY_ERROR })
+    .regex(/^-?\d+(\.\d{1,2})?$/, DECIMAL_MONEY_ERROR)
+    .transform((v) => {
+      const neg = v.startsWith('-');
+      const unsigned = neg ? v.slice(1) : v;
+      const [intPart, fracPart = ''] = unsigned.split('.');
+      const normalizedInt = String(BigInt(intPart));
+      const normalizedFrac = fracPart.padEnd(2, '0');
+      return `${neg && (normalizedInt !== '0' || normalizedFrac !== '00') ? '-' : ''}${normalizedInt}.${normalizedFrac}`;
+    }),
+);
+
+export const decimalRateSchema = z.preprocess(
+  (val) => {
+    if (typeof val === 'number' && Number.isFinite(val)) return String(val);
+    if (typeof val === 'string') return val.trim();
+    return val;
+  },
+  z
+    .string({ invalid_type_error: DECIMAL_RATE_ERROR })
+    .regex(/^-?\d+(\.\d{1,4})?$/, DECIMAL_RATE_ERROR)
+    .transform((v) => {
+      const neg = v.startsWith('-');
+      const unsigned = neg ? v.slice(1) : v;
+      const [intPart, fracPart = ''] = unsigned.split('.');
+      const normalizedInt = String(BigInt(intPart));
+      const normalizedFrac = fracPart.padEnd(4, '0');
+      return `${neg && (normalizedInt !== '0' || normalizedFrac !== '0000') ? '-' : ''}${normalizedInt}.${normalizedFrac}`;
+    }),
+);
 export const dateStringSchema = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Must be YYYY-MM-DD');
 
 export const BusinessTypeSchema = z.enum(['CENTRALIZED', 'WHOLE', 'JOINT']);
@@ -194,6 +232,18 @@ export const ContractRentStageInputSchema = z.object({
   freeRentDays: z.number().int().min(0).default(0),
   stageAmount: decimalMoneySchema,
 });
+export const ContractCohabitantInputSchema = z.object({
+  name: z.string().min(1).max(80),
+  phone: z.string().max(32).optional(),
+  idNumber: z.string().max(64).optional(),
+});
+export const ContractMeterReadingsSchema = z.object({
+  coldWater: z.string().max(32).optional(),
+  hotWater: z.string().max(32).optional(),
+  electricity: z.string().max(32).optional(),
+  gas: z.string().max(32).optional(),
+  remark: z.string().max(255).optional(),
+});
 export const CreateContractRequestSchema = z.object({
   rentType: RentTypeSchema,
   businessType: BusinessTypeSchema,
@@ -211,7 +261,35 @@ export const CreateContractRequestSchema = z.object({
   depositMoney: decimalMoneySchema,
   paymentMethodCode: z.string().default('monthly'),
   freeRentDays: z.number().int().min(0).default(0),
+  annualEscalationPct: z.number().min(0).max(50).default(0),
+  cohabitants: z.array(ContractCohabitantInputSchema).default([]),
+  meterReadings: ContractMeterReadingsSchema.optional(),
+  remark: z.string().max(500).optional(),
   rentStages: z.array(ContractRentStageInputSchema).optional(),
+  otherFees: z
+    .array(
+      z.object({
+        feeSubjectId: uuidSchema,
+        amount: decimalMoneySchema,
+        remark: z.string().max(200).optional(),
+      }),
+    )
+    .default([]),
+  applyEarnestDeduction: z.boolean().default(true),
+  couponAmount: decimalMoneySchema.default('0.00'),
+  generateAllStageBills: z.boolean().default(true),
+});
+export const PreviewContractBillsRequestSchema = z.object({
+  rentType: RentTypeSchema,
+  housingId: uuidSchema,
+  roomId: uuidSchema.nullable().optional(),
+  contractStart: dateStringSchema,
+  contractEnd: dateStringSchema,
+  rentPrice: decimalMoneySchema,
+  depositMoney: decimalMoneySchema,
+  paymentMethodCode: z.string().default('monthly'),
+  freeRentDays: z.number().int().min(0).default(0),
+  annualEscalationPct: z.number().min(0).max(50).default(0),
   otherFees: z
     .array(
       z.object({
@@ -484,11 +562,16 @@ export const CreateReserveHousingRequestSchema = z.object({
   expectedPrice: decimalMoneySchema.nullable().optional(),
 });
 export const UpdateReserveHousingRequestSchema = z.object({
-  plateType: z.enum(['PRIVATE', 'PUBLIC']).optional(),
+  businessType: BusinessTypeSchema.optional(),
+  propertyAddress: z.string().min(2).max(255).optional(),
   ownerSurname: z.string().max(64).nullable().optional(),
+  ownerPhone: z.string().max(32).nullable().optional(),
+  sourceChannelCode: z.string().max(64).nullable().optional(),
   renovationState: z.string().max(64).nullable().optional(),
   expectedPrice: decimalMoneySchema.nullable().optional(),
+  plateType: z.enum(['PRIVATE', 'PUBLIC']).optional(),
   followUpNow: z.boolean().optional(),
+  followUpNote: z.string().max(1000).optional(),
 });
 export const ConvertReserveHousingRequestSchema = z.object({
   communityId: uuidSchema,
@@ -516,10 +599,18 @@ export const CreateReserveCustomerRequestSchema = z.object({
   publicOrPrivate: z.union([z.literal(1), z.literal(2)]).default(1),
 });
 export const UpdateReserveCustomerRequestSchema = z.object({
+  clientSurname: z.string().min(1).max(64).optional(),
+  salutation: z.string().max(24).nullable().optional(),
+  phone: z.string().min(6).max(32).optional(),
+  seekRentAddress: z.string().max(255).nullable().optional(),
+  businessType: BusinessTypeSchema.nullable().optional(),
+  minMoney: decimalMoneySchema.nullable().optional(),
+  maxMoney: decimalMoneySchema.nullable().optional(),
+  urgencyLevel: z.string().max(32).nullable().optional(),
   clientState: z.enum(['FOLLOWING', 'BOOKED', 'SIGNED', 'LOST']).optional(),
   publicOrPrivate: z.union([z.literal(1), z.literal(2)]).optional(),
-  urgencyLevel: z.string().max(32).nullable().optional(),
   followUpNow: z.boolean().optional(),
+  followUpNote: z.string().max(1000).optional(),
 });
 
 // IoT Smart Devices, Lock Passwords & Utility Rules
@@ -592,6 +683,19 @@ export const CreateWorkOrderRequestSchema = z.object({
   responsibility: WorkOrderResponsibilitySchema.default('COMPANY'),
   collectCost: decimalMoneySchema.default('0.00'),
   partsCost: decimalMoneySchema.default('0.00'),
+});
+export const UpdateWorkOrderRequestSchema = z.object({
+  roomId: uuidSchema.optional(),
+  kind: WorkOrderKindSchema.optional(),
+  source: WorkOrderSourceSchema.optional(),
+  categoryCode: z.string().max(64).nullable().optional(),
+  description: z.string().min(2).max(2000).optional(),
+  expectedVisitAt: z.string().datetime().nullable().optional(),
+  directEnterRepair: z.boolean().optional(),
+  responsibility: WorkOrderResponsibilitySchema.optional(),
+  collectCost: decimalMoneySchema.optional(),
+  partsCost: decimalMoneySchema.optional(),
+  version: z.number().int().min(1),
 });
 export const TransitionWorkOrderRequestSchema = z.object({
   nextStatus: WorkOrderStatusSchema,

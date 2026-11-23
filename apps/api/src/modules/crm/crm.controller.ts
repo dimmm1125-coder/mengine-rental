@@ -1,4 +1,4 @@
-import { Body, Controller, Get, HttpCode, HttpStatus, Param, ParseUUIDPipe, Patch, Post, Query } from '@nestjs/common';
+import { Body, Controller, Delete, Get, HttpCode, HttpStatus, Param, ParseUUIDPipe, Patch, Post, Query } from '@nestjs/common';
 import {
   AUTH_CODES,
   ConvertReserveHousingRequestSchema,
@@ -56,7 +56,14 @@ export class CrmController {
     @Body(new ZodValidationPipe(UpdateReserveHousingRequestSchema))
     body: ReturnType<typeof UpdateReserveHousingRequestSchema.parse>,
   ) {
-    return this.crmService.updateReserveHousing(tenant.companyId, id, body);
+    return this.crmService.updateReserveHousing(tenant, id, body);
+  }
+
+  @Delete('reserve-housings/:id')
+  @HttpCode(HttpStatus.NO_CONTENT)
+  @RequirePermission(AUTH_CODES.LEASE_HOUSING_WRITE)
+  async deleteReserveHousing(@CurrentTenant() tenant: TenantContext, @Param('id', ParseUUIDPipe) id: string) {
+    await this.crmService.deleteReserveHousing(tenant.companyId, id);
   }
 
   @Post('reserve-housings/:id/submit-approval')
@@ -118,6 +125,13 @@ export class CrmController {
     @Body(new ZodValidationPipe(UpdateReserveCustomerRequestSchema))
     body: ReturnType<typeof UpdateReserveCustomerRequestSchema.parse>,
   ) {
-    return this.crmService.updateReserveCustomer(tenant.companyId, id, body);
+    return this.crmService.updateReserveCustomer(tenant, id, body);
+  }
+
+  @Delete('reserve-customers/:id')
+  @HttpCode(HttpStatus.NO_CONTENT)
+  @RequirePermission(AUTH_CODES.LEASE_HOUSING_VIEW)
+  async deleteReserveCustomer(@CurrentTenant() tenant: TenantContext, @Param('id', ParseUUIDPipe) id: string) {
+    await this.crmService.deleteReserveCustomer(tenant.companyId, id);
   }
 }
