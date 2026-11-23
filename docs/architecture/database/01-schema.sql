@@ -1435,6 +1435,62 @@ CREATE TABLE "iot_meter_records" (
     CONSTRAINT "iot_meter_records_pkey" PRIMARY KEY ("id")
 );
 
+-- CreateTable
+CREATE TABLE "room_media_assets" (
+    "id" UUID NOT NULL DEFAULT gen_random_uuid(),
+    "company_id" UUID NOT NULL,
+    "housing_id" UUID NOT NULL,
+    "room_id" UUID NOT NULL,
+    "media_category" VARCHAR(16) NOT NULL,
+    "space_tag" VARCHAR(32) NOT NULL DEFAULT '卧室',
+    "file_token" VARCHAR(64) NOT NULL,
+    "file_name" VARCHAR(200) NOT NULL,
+    "mime_type" VARCHAR(100) NOT NULL,
+    "file_size_bytes" INTEGER NOT NULL DEFAULT 0,
+    "storage_path" VARCHAR(500) NOT NULL,
+    "is_cover" BOOLEAN NOT NULL DEFAULT false,
+    "sort_order" INTEGER NOT NULL DEFAULT 0,
+    "uploader_member_id" UUID,
+    "uploader_name" VARCHAR(80),
+    "created_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updated_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+    CONSTRAINT "room_media_assets_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "room_follow_up_records" (
+    "id" UUID NOT NULL DEFAULT gen_random_uuid(),
+    "company_id" UUID NOT NULL,
+    "room_id" UUID NOT NULL,
+    "follow_type" VARCHAR(32) NOT NULL DEFAULT 'GENERAL',
+    "content" TEXT NOT NULL,
+    "author_member_id" UUID,
+    "author_name" VARCHAR(80) NOT NULL,
+    "created_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+    CONSTRAINT "room_follow_up_records_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "room_memo_reminders" (
+    "id" UUID NOT NULL DEFAULT gen_random_uuid(),
+    "company_id" UUID NOT NULL,
+    "room_id" UUID NOT NULL,
+    "title" VARCHAR(160) NOT NULL,
+    "content" TEXT,
+    "remind_at" TIMESTAMPTZ(6) NOT NULL,
+    "priority" VARCHAR(16) NOT NULL DEFAULT 'NORMAL',
+    "is_completed" BOOLEAN NOT NULL DEFAULT false,
+    "completed_at" TIMESTAMPTZ(6),
+    "creator_member_id" UUID,
+    "creator_name" VARCHAR(80) NOT NULL,
+    "created_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updated_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+    CONSTRAINT "room_memo_reminders_pkey" PRIMARY KEY ("id")
+);
+
 -- CreateIndex
 CREATE UNIQUE INDEX "companies_company_code_key" ON "companies"("company_code");
 
@@ -1746,6 +1802,18 @@ CREATE INDEX "iot_meter_records_company_id_device_id_created_at_idx" ON "iot_met
 
 -- CreateIndex
 CREATE INDEX "iot_meter_records_company_id_room_id_created_at_idx" ON "iot_meter_records"("company_id", "room_id", "created_at");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "room_media_assets_file_token_key" ON "room_media_assets"("file_token");
+
+-- CreateIndex
+CREATE INDEX "room_media_assets_company_id_room_id_media_category_sort_or_idx" ON "room_media_assets"("company_id", "room_id", "media_category", "sort_order");
+
+-- CreateIndex
+CREATE INDEX "room_follow_up_records_company_id_room_id_created_at_idx" ON "room_follow_up_records"("company_id", "room_id", "created_at");
+
+-- CreateIndex
+CREATE INDEX "room_memo_reminders_company_id_room_id_is_completed_remind__idx" ON "room_memo_reminders"("company_id", "room_id", "is_completed", "remind_at");
 
 -- AddForeignKey
 ALTER TABLE "company_feature_flags" ADD CONSTRAINT "company_feature_flags_company_id_fkey" FOREIGN KEY ("company_id") REFERENCES "companies"("id") ON DELETE CASCADE ON UPDATE CASCADE;
@@ -2223,4 +2291,25 @@ ALTER TABLE "iot_meter_records" ADD CONSTRAINT "iot_meter_records_room_id_fkey" 
 
 -- AddForeignKey
 ALTER TABLE "iot_meter_records" ADD CONSTRAINT "iot_meter_records_operator_member_id_fkey" FOREIGN KEY ("operator_member_id") REFERENCES "company_members"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "room_media_assets" ADD CONSTRAINT "room_media_assets_company_id_fkey" FOREIGN KEY ("company_id") REFERENCES "companies"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "room_media_assets" ADD CONSTRAINT "room_media_assets_housing_id_fkey" FOREIGN KEY ("housing_id") REFERENCES "housings"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "room_media_assets" ADD CONSTRAINT "room_media_assets_room_id_fkey" FOREIGN KEY ("room_id") REFERENCES "rooms"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "room_follow_up_records" ADD CONSTRAINT "room_follow_up_records_company_id_fkey" FOREIGN KEY ("company_id") REFERENCES "companies"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "room_follow_up_records" ADD CONSTRAINT "room_follow_up_records_room_id_fkey" FOREIGN KEY ("room_id") REFERENCES "rooms"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "room_memo_reminders" ADD CONSTRAINT "room_memo_reminders_company_id_fkey" FOREIGN KEY ("company_id") REFERENCES "companies"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "room_memo_reminders" ADD CONSTRAINT "room_memo_reminders_room_id_fkey" FOREIGN KEY ("room_id") REFERENCES "rooms"("id") ON DELETE CASCADE ON UPDATE CASCADE;
 

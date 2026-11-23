@@ -29,6 +29,9 @@ describe('PostgreSQL 16+ FORCE ROW LEVEL SECURITY Isolation Proof (mengine_app N
     const feedbacks = await runtimePrisma.wechatLandlordFeedback.findMany();
     const listings = await runtimePrisma.wechatHouseListing.findMany();
     const meterRecords = await runtimePrisma.iotMeterRecord.findMany();
+    const mediaAssets = await runtimePrisma.roomMediaAsset.findMany();
+    const followUps = await runtimePrisma.roomFollowUpRecord.findMany();
+    const memos = await runtimePrisma.roomMemoReminder.findMany();
     expect(rooms).toEqual([]);
     expect(contracts).toEqual([]);
     expect(bills).toEqual([]);
@@ -36,6 +39,9 @@ describe('PostgreSQL 16+ FORCE ROW LEVEL SECURITY Isolation Proof (mengine_app N
     expect(feedbacks).toEqual([]);
     expect(listings).toEqual([]);
     expect(meterRecords).toEqual([]);
+    expect(mediaAssets).toEqual([]);
+    expect(followUps).toEqual([]);
+    expect(memos).toEqual([]);
   });
 
   it('isolates Demo Alpha from Demo Beta strictly inside transaction-local RLS context', async () => {
@@ -45,26 +51,43 @@ describe('PostgreSQL 16+ FORCE ROW LEVEL SECURITY Isolation Proof (mengine_app N
     expect(alphaRooms.length).toBeGreaterThanOrEqual(8);
     expect(alphaRooms.every((r) => r.companyId === DEMO_IDS.companyAlpha)).toBe(true);
 
-    // Phase 2 new tables strictly isolated across Alpha vs Beta
+    // Phase 2 & Room 360 new tables strictly isolated across Alpha vs Beta
     const [alphaExt, betaExt] = await Promise.all([
       runInTenantTx(runtimePrisma, DEMO_IDS.companyAlpha, async (tx) => ({
         attendance: await tx.hrAttendanceRecord.count(),
         feedbacks: await tx.wechatLandlordFeedback.count(),
         listings: await tx.wechatHouseListing.count(),
         meterRecords: await tx.iotMeterRecord.count(),
+        mediaAssets: await tx.roomMediaAsset.count(),
+        followUps: await tx.roomFollowUpRecord.count(),
+        memos: await tx.roomMemoReminder.count(),
       })),
       runInTenantTx(runtimePrisma, DEMO_IDS.companyBeta, async (tx) => ({
         attendance: await tx.hrAttendanceRecord.count(),
         feedbacks: await tx.wechatLandlordFeedback.count(),
         listings: await tx.wechatHouseListing.count(),
         meterRecords: await tx.iotMeterRecord.count(),
+        mediaAssets: await tx.roomMediaAsset.count(),
+        followUps: await tx.roomFollowUpRecord.count(),
+        memos: await tx.roomMemoReminder.count(),
       })),
     ]);
     expect(alphaExt.attendance).toBeGreaterThanOrEqual(1);
     expect(alphaExt.feedbacks).toBeGreaterThanOrEqual(1);
     expect(alphaExt.listings).toBeGreaterThanOrEqual(1);
     expect(alphaExt.meterRecords).toBeGreaterThanOrEqual(1);
-    expect(betaExt).toEqual({ attendance: 0, feedbacks: 0, listings: 0, meterRecords: 0 });
+    expect(alphaExt.mediaAssets).toBeGreaterThanOrEqual(1);
+    expect(alphaExt.followUps).toBeGreaterThanOrEqual(1);
+    expect(alphaExt.memos).toBeGreaterThanOrEqual(1);
+    expect(betaExt).toEqual({
+      attendance: 0,
+      feedbacks: 0,
+      listings: 0,
+      meterRecords: 0,
+      mediaAssets: 0,
+      followUps: 0,
+      memos: 0,
+    });
 
     // Querying Demo Beta's room UUID inside Demo Alpha's transaction MUST return null
     const crossRead = await runInTenantTx(runtimePrisma, DEMO_IDS.companyAlpha, async (tx) => {

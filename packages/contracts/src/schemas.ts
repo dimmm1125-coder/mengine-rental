@@ -202,6 +202,14 @@ export const CreateRoomRequestSchema = z.object({
 export const UpdateRoomRequestSchema = z.object({
   pricingAmount: decimalMoneySchema.optional(),
   lowPriceAmount: decimalMoneySchema.nullable().optional(),
+  insideAreaSqm: decimalMoneySchema.nullable().optional(),
+  orientation: z.string().max(32).nullable().optional(),
+  floorNumber: z.number().int().min(-5).max(200).nullable().optional(),
+  roomTypeName: z.string().max(64).nullable().optional(),
+  hasPrivateBath: z.boolean().optional(),
+  hasBalcony: z.boolean().optional(),
+  hasAirConditioner: z.boolean().optional(),
+  houseTags: z.array(z.string().max(32)).max(20).optional(),
   version: z.number().int().min(1),
 });
 export const UpdateOperationalFlagsRequestSchema = z.object({
@@ -986,4 +994,45 @@ export const BatchRoomPricingRequestSchema = z.object({
   roomIds: z.array(uuidSchema).min(1).max(100),
   mode: z.enum(['FIXED', 'DELTA_AMOUNT', 'DELTA_PCT']),
   value: decimalMoneySchema,
+});
+
+// Room 360 Detail Archive: Media Assets (Photo/Video/Doc), Follow-ups & Memo Reminders
+export const RoomMediaCategorySchema = z.enum(['PHOTO', 'VIDEO', 'DOC']);
+
+export const UploadRoomMediaRequestSchema = z.object({
+  mediaCategory: RoomMediaCategorySchema,
+  spaceTag: z.string().min(1).max(32).default('卧室'),
+  fileName: z.string().min(1).max(200),
+  mimeType: z.string().min(3).max(100),
+  dataBase64: z.string().min(4),
+});
+
+export const UpdateRoomMediaRequestSchema = z.object({
+  spaceTag: z.string().min(1).max(32).optional(),
+  isCover: z.boolean().optional(),
+});
+
+export const ReorderRoomMediaRequestSchema = z.object({
+  mediaCategory: RoomMediaCategorySchema,
+  orderedIds: z.array(uuidSchema).min(1).max(60),
+});
+
+export const CreateRoomFollowUpRequestSchema = z.object({
+  followType: z.enum(['GENERAL', 'PRICE_ADJUST', 'VIEWING', 'MAINTENANCE', 'TENANT_COMM']).default('GENERAL'),
+  content: z.string().min(2).max(2000),
+});
+
+export const CreateRoomMemoRequestSchema = z.object({
+  title: z.string().min(1).max(160),
+  content: z.string().max(2000).nullable().optional(),
+  remindAt: z.string().datetime(),
+  priority: z.enum(['LOW', 'NORMAL', 'HIGH']).default('NORMAL'),
+});
+
+export const UpdateRoomMemoRequestSchema = z.object({
+  title: z.string().min(1).max(160).optional(),
+  content: z.string().max(2000).nullable().optional(),
+  remindAt: z.string().datetime().optional(),
+  priority: z.enum(['LOW', 'NORMAL', 'HIGH']).optional(),
+  isCompleted: z.boolean().optional(),
 });

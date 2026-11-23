@@ -110,7 +110,8 @@ DECLARE
     'iot_vendor_accounts', 'smart_devices', 'lock_password_auths',
     'utility_rule_configs', 'repair_work_orders', 'wechat_complains',
     'checkout_sublease_requests', 'hr_payroll_batches',
-    'hr_attendance_records', 'wechat_landlord_feedbacks', 'wechat_house_listings'
+    'hr_attendance_records', 'wechat_landlord_feedbacks', 'wechat_house_listings',
+    'room_media_assets', 'room_memo_reminders'
   ];
 BEGIN
   FOREACH t IN ARRAY mutable_tables LOOP
@@ -192,7 +193,10 @@ DECLARE
     'hr_attendance_records',
     'wechat_landlord_feedbacks',
     'wechat_house_listings',
-    'iot_meter_records'
+    'iot_meter_records',
+    'room_media_assets',
+    'room_follow_up_records',
+    'room_memo_reminders'
   ];
 BEGIN
   FOREACH t IN ARRAY tenant_tables LOOP

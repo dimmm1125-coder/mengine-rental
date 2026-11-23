@@ -33,7 +33,7 @@ describe('mengine-rental Core 5-Domain NestJS Fastify E2E (Live PostgreSQL 16 FO
   beforeAll(async () => {
     app = await NestFactory.create<NestFastifyApplication>(
       AppModule,
-      new FastifyAdapter({ logger: false }),
+      new FastifyAdapter({ logger: false, bodyLimit: 20 * 1024 * 1024, maxParamLength: 2048 }),
       { logger: false },
     );
     await app.init();
@@ -1499,5 +1499,171 @@ describe('mengine-rental Core 5-Domain NestJS Fastify E2E (Live PostgreSQL 16 FO
         (l) => l.actionCode === 'ROOM_BATCH_PRICING',
       ),
     ).toBe(true);
+  });
+
+  it('supports Room 360° profile, media upload/reorder/QR binary serving, follow-ups, memos and room info updates', async () => {
+    const roomsListRes = await req('GET', '/api/v1/rooms?pageSize=20', { token: adminAlphaToken });
+    expect(roomsListRes.status).toBe(200);
+    const roomsList = roomsListRes.json.data as Array<{ id: string }>;
+    expect(roomsList.length).toBeGreaterThanOrEqual(1);
+
+    // Find a room (preferably one with seeded media photos)
+    let targetRoomId = roomsList[0].id;
+    let initialProfile: Record<string, unknown> | null = null;
+    for (const candidate of roomsList.slice(0, 6)) {
+      const pRes = await req('GET', `/api/v1/rooms/${candidate.id}/profile`, { token: adminAlphaToken });
+      expect(pRes.status).toBe(200);
+      if (!initialProfile) initialProfile = pRes.json.data;
+      if ((pRes.json.data.media?.photos?.length ?? 0) >= 1) {
+        targetRoomId = candidate.id;
+        initialProfile = pRes.json.data;
+        break;
+      }
+    }
+    expect(initialProfile).toBeTruthy();
+    const profileObj = initialProfile as {
+      room: { version: number; pricingAmount: string };
+      media: { photos: Array<{ id: string; url: string }> };
+      landlordInfo: { houseCode: string };
+      hardwareFlags: Record<string, boolean>;
+    };
+    expect(profileObj.landlordInfo.houseCode).toBeTruthy();
+    expect(typeof profileObj.hardwareFlags.hasLock).toBe('boolean');
+
+    // If seeded demo SVG exists, verify public SVG fetch works
+    if (profileObj.media.photos.length > 0) {
+      const demoMediaRes = await app.inject({ method: 'GET', url: profileObj.media.photos[0].url });
+      expect(demoMediaRes.statusCode).toBe(200);
+      expect(demoMediaRes.rawPayload.length).toBeGreaterThan(100);
+    }
+
+    // 1. Update extended room info & pricing
+    const updateInfoRes = await req('PATCH', `/api/v1/rooms/${targetRoomId}`, {
+      token: adminAlphaToken,
+      body: {
+        insideAreaSqm: '26.80',
+        orientation: '朝南',
+        floorNumber: 12,
+        roomTypeName: '飘窗独立主卧',
+        hasBalcony: true,
+        houseTags: ['近地铁', '民水民电'],
+        lowPriceAmount: '2500.00',
+        version: profileObj.room.version,
+      },
+    });
+    expect(updateInfoRes.status).toBe(200);
+
+    const verifyInfoRes = await req('GET', `/api/v1/rooms/${targetRoomId}/profile`, { token: adminAlphaToken });
+    expect(verifyInfoRes.status).toBe(200);
+    expect(verifyInfoRes.json.data.room.insideAreaSqm).toBe('26.80');
+    expect(verifyInfoRes.json.data.room.orientation).toBe('朝南');
+    expect(verifyInfoRes.json.data.room.floorNumber).toBe(12);
+    expect(verifyInfoRes.json.data.room.roomTypeName).toBe('飘窗独立主卧');
+    expect(verifyInfoRes.json.data.room.hasBalcony).toBe(true);
+    expect(verifyInfoRes.json.data.room.houseTags).toEqual(['近地铁', '民水民电']);
+
+    // 2. Upload PNG media + public binary fetch + PATCH spaceTag/isCover + reorder + DELETE
+    const pngBase64 =
+      'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+    const uploadRes1 = await req('POST', `/api/v1/rooms/${targetRoomId}/media`, {
+      token: adminAlphaToken,
+      body: {
+        mediaCategory: 'PHOTO',
+        spaceTag: '卧室',
+        fileName: 'e2e-test-1.png',
+        mimeType: 'image/png',
+        dataBase64: pngBase64,
+      },
+    });
+    expect(uploadRes1.status).toBe(201);
+    const media1 = uploadRes1.json.data as { id: string; url: string };
+    expect(media1.url).toMatch(/^\/api\/v1\/media\/files\//);
+
+    const rawBinaryRes = await app.inject({ method: 'GET', url: media1.url });
+    expect(rawBinaryRes.statusCode).toBe(200);
+    expect(String(rawBinaryRes.headers['content-type'])).toContain('image/png');
+    expect(rawBinaryRes.rawPayload.length).toBeGreaterThan(0);
+
+    const patchMediaRes = await req('PATCH', `/api/v1/rooms/${targetRoomId}/media/${media1.id}`, {
+      token: adminAlphaToken,
+      body: { spaceTag: '客厅', isCover: true },
+    });
+    expect(patchMediaRes.status).toBe(200);
+    expect(patchMediaRes.json.data.spaceTag).toBe('客厅');
+    expect(patchMediaRes.json.data.isCover).toBe(true);
+
+    const afterUploadProfile = await req('GET', `/api/v1/rooms/${targetRoomId}/profile`, { token: adminAlphaToken });
+    const photoIds = (afterUploadProfile.json.data.media.photos as Array<{ id: string }>).map((p) => p.id);
+    expect(photoIds).toContain(media1.id);
+
+    const reorderRes = await req('PATCH', `/api/v1/rooms/${targetRoomId}/media/reorder`, {
+      token: adminAlphaToken,
+      body: { mediaCategory: 'PHOTO', orderedIds: [...photoIds].reverse() },
+    });
+    expect(reorderRes.status).toBe(200);
+
+    // 3. QR upload session + public upload + cleanup
+    const qrTokenRes = await req('POST', `/api/v1/rooms/${targetRoomId}/media/qr-token`, {
+      token: adminAlphaToken,
+    });
+    expect(qrTokenRes.status).toBe(200);
+    const qrToken = qrTokenRes.json.data.token as string;
+    expect(qrTokenRes.json.data.uploadPath).toContain('/mobile-upload?token=');
+
+    const qrSessionRes = await req('GET', `/api/v1/media/qr-session/${encodeURIComponent(qrToken)}`);
+    expect(qrSessionRes.status).toBe(200);
+    expect(qrSessionRes.json.data.roomId).toBe(targetRoomId);
+
+    const qrUploadRes = await req('POST', `/api/v1/media/qr-upload/${encodeURIComponent(qrToken)}`, {
+      body: {
+        mediaCategory: 'PHOTO',
+        spaceTag: '阳台',
+        fileName: 'qr-mobile.png',
+        mimeType: 'image/png',
+        dataBase64: pngBase64,
+      },
+    });
+    expect(qrUploadRes.status).toBe(201);
+    const qrUploadedId = qrUploadRes.json.data.id as string;
+
+    expect((await req('DELETE', `/api/v1/rooms/${targetRoomId}/media/${media1.id}`, { token: adminAlphaToken })).status).toBe(204);
+    expect((await req('DELETE', `/api/v1/rooms/${targetRoomId}/media/${qrUploadedId}`, { token: adminAlphaToken })).status).toBe(204);
+
+    // 4. Follow-up & Memo CRUD
+    const createFollowRes = await req('POST', `/api/v1/rooms/${targetRoomId}/follow-ups`, {
+      token: adminAlphaToken,
+      body: { followType: 'TENANT_COMM', content: 'E2E 自动化跟进记录测试' },
+    });
+    expect(createFollowRes.status).toBe(201);
+    const followId = createFollowRes.json.data.id as string;
+
+    const createMemoRes = await req('POST', `/api/v1/rooms/${targetRoomId}/memos`, {
+      token: adminAlphaToken,
+      body: {
+        title: 'E2E 交割核查提醒',
+        content: '检查门锁与电表余额',
+        remindAt: new Date(Date.now() + 3600_000).toISOString(),
+        priority: 'HIGH',
+      },
+    });
+    expect(createMemoRes.status).toBe(201);
+    const memoId = createMemoRes.json.data.id as string;
+
+    const patchMemoRes = await req('PATCH', `/api/v1/rooms/${targetRoomId}/memos/${memoId}`, {
+      token: adminAlphaToken,
+      body: { isCompleted: true },
+    });
+    expect(patchMemoRes.status).toBe(200);
+    expect(patchMemoRes.json.data.isCompleted).toBe(true);
+
+    const delFollowRes = await req('DELETE', `/api/v1/rooms/${targetRoomId}/follow-ups/${followId}`, {
+      token: adminAlphaToken,
+    });
+    expect(delFollowRes.status).toBe(204);
+
+    const delMemoRes = await req('DELETE', `/api/v1/rooms/${targetRoomId}/memos/${memoId}`, {
+      token: adminAlphaToken,
+    });
+    expect(delMemoRes.status).toBe(204);
   });
 });

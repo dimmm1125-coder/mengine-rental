@@ -322,7 +322,35 @@ export const ROOM_AUDIT_ACTION_LABELS: Record<string, string> = {
   ROOM_PRICE_UPDATED: '单间调价',
   ROOM_BATCH_PRICING: '批量调价',
   ROOM_FLAGS_UPDATED: '房态打标/洁净/锁房变更',
+  ROOM_INFO_UPDATED: '房间基础信息修改',
+  ROOM_MEDIA_UPLOADED: '上传房源媒体',
+  ROOM_MEDIA_DELETED: '删除房源媒体',
 };
+
+export const ROOM_FOLLOW_TYPE_LABELS: Record<string, string> = {
+  GENERAL: '日常跟进',
+  TENANT_COMM: '租客沟通',
+  VIEWING: '带看回访',
+  PRICE_ADJUST: '调价/推广',
+  MAINTENANCE: '维修排查',
+};
+
+export const ROOM_MEMO_PRIORITY_LABELS: Record<string, string> = {
+  LOW: '低',
+  NORMAL: '普通',
+  HIGH: '紧急/高优',
+};
+
+export const ROOM_MEDIA_SPACE_TAGS: Array<{ value: string; label: string }> = [
+  { value: '卧室', label: '卧室' },
+  { value: '客厅', label: '客厅' },
+  { value: '厨房', label: '厨房' },
+  { value: '卫生间', label: '卫生间' },
+  { value: '阳台', label: '阳台' },
+  { value: '公共区', label: '公共区' },
+  { value: '门头', label: '门头' },
+  { value: '其他', label: '其他' },
+];
 
 export const RENT_TYPE_LABELS: Record<string, string> = {
   TENANT_RECEIVABLE: '租客合同 (出房)',

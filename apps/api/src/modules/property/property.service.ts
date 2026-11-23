@@ -21,10 +21,14 @@ import { DomainHttpException } from '../../common/http-envelope';
 import { appendAuditLog, appendOutboxEvent } from '../../common/outbox.service';
 import type { TenantContext } from '../../common/tenant.context';
 import { TenantPrismaService } from '../../common/tenant-prisma.service';
+import { RoomMediaService } from './room-media.service';
 
 @Injectable()
 export class PropertyService {
-  constructor(private readonly prisma: TenantPrismaService) {}
+  constructor(
+    private readonly prisma: TenantPrismaService,
+    private readonly roomMediaService: RoomMediaService,
+  ) {}
 
   async listCommunities(companyId: string, filters: { cityId?: string; keyword?: string }) {
     return this.prisma.withTenant(companyId, async (tx) => {
@@ -727,18 +731,48 @@ export class PropertyService {
   async updateRoom(
     tenant: TenantContext,
     roomId: string,
-    input: { pricingAmount?: string; lowPriceAmount?: string | null; version: number },
+    input: {
+      pricingAmount?: string;
+      lowPriceAmount?: string | null;
+      insideAreaSqm?: string | null;
+      orientation?: string | null;
+      floorNumber?: number | null;
+      roomTypeName?: string | null;
+      hasPrivateBath?: boolean;
+      hasBalcony?: boolean;
+      hasAirConditioner?: boolean;
+      houseTags?: string[];
+      version: number;
+    },
   ) {
     return this.prisma.withTenant(tenant.companyId, async (tx) => {
       const prev = await tx.room.findFirst({
         where: { id: roomId, deletedAt: null },
-        select: { pricingAmount: true, lowPriceAmount: true },
+        select: {
+          pricingAmount: true,
+          lowPriceAmount: true,
+          insideAreaSqm: true,
+          orientation: true,
+          floorNumber: true,
+          roomTypeName: true,
+          hasPrivateBath: true,
+          hasBalcony: true,
+          hasAirConditioner: true,
+        },
       });
       const res = await tx.room.updateMany({
         where: { id: roomId, deletedAt: null, version: input.version },
         data: {
           ...(input.pricingAmount !== undefined ? { pricingAmount: input.pricingAmount } : {}),
           ...(input.lowPriceAmount !== undefined ? { lowPriceAmount: input.lowPriceAmount } : {}),
+          ...(input.insideAreaSqm !== undefined ? { insideAreaSqm: input.insideAreaSqm } : {}),
+          ...(input.orientation !== undefined ? { orientation: input.orientation } : {}),
+          ...(input.floorNumber !== undefined ? { floorNumber: input.floorNumber } : {}),
+          ...(input.roomTypeName !== undefined ? { roomTypeName: input.roomTypeName } : {}),
+          ...(input.hasPrivateBath !== undefined ? { hasPrivateBath: input.hasPrivateBath } : {}),
+          ...(input.hasBalcony !== undefined ? { hasBalcony: input.hasBalcony } : {}),
+          ...(input.hasAirConditioner !== undefined ? { hasAirConditioner: input.hasAirConditioner } : {}),
+          ...(input.houseTags !== undefined ? { houseTags: input.houseTags as Prisma.InputJsonValue } : {}),
           version: { increment: 1 },
         },
       });
@@ -746,18 +780,31 @@ export class PropertyService {
         throw new DomainHttpException(HttpStatus.CONFLICT, ERROR_CODES.VERSION_CONFLICT, 'Room version mismatch or missing');
       }
       const updated = await tx.room.findUniqueOrThrow({ where: { id: roomId } });
+      const priceChanged =
+        input.pricingAmount !== undefined || input.lowPriceAmount !== undefined;
       await appendAuditLog(tx, {
         companyId: tenant.companyId,
         entityType: 'Room',
         entityId: roomId,
-        actionCode: 'ROOM_PRICE_UPDATED',
+        actionCode: priceChanged ? 'ROOM_PRICE_UPDATED' : 'ROOM_INFO_UPDATED',
         actorMemberId: tenant.memberId,
         beforeState: prev
-          ? { pricingAmount: toMoneyStr(prev.pricingAmount), lowPriceAmount: prev.lowPriceAmount ? toMoneyStr(prev.lowPriceAmount) : null }
+          ? {
+              pricingAmount: toMoneyStr(prev.pricingAmount),
+              lowPriceAmount: prev.lowPriceAmount ? toMoneyStr(prev.lowPriceAmount) : null,
+              orientation: prev.orientation,
+              floorNumber: prev.floorNumber,
+              roomTypeName: prev.roomTypeName,
+              insideAreaSqm: prev.insideAreaSqm ? toMoneyStr(prev.insideAreaSqm) : null,
+            }
           : undefined,
         afterState: {
           pricingAmount: toMoneyStr(updated.pricingAmount),
           lowPriceAmount: updated.lowPriceAmount ? toMoneyStr(updated.lowPriceAmount) : null,
+          orientation: updated.orientation,
+          floorNumber: updated.floorNumber,
+          roomTypeName: updated.roomTypeName,
+          insideAreaSqm: updated.insideAreaSqm ? toMoneyStr(updated.insideAreaSqm) : null,
         },
         deltaAmount: prev && input.pricingAmount !== undefined ? subMoney(updated.pricingAmount, prev.pricingAmount) : undefined,
       });
@@ -1759,6 +1806,9 @@ export class PropertyService {
       await this.ensureNoLinkedRecordsInTx(tx, { roomIds: [roomId], label: '该房间' });
 
       await tx.roomDeliveryAsset.deleteMany({ where: { roomId } });
+      await tx.roomMediaAsset.deleteMany({ where: { roomId } });
+      await tx.roomFollowUpRecord.deleteMany({ where: { roomId } });
+      await tx.roomMemoReminder.deleteMany({ where: { roomId } });
       await tx.room.delete({ where: { id: roomId } });
 
       await appendAuditLog(tx, {
@@ -1784,8 +1834,11 @@ export class PropertyService {
       const roomIds = housing.rooms.map((r) => r.id);
       await this.ensureNoLinkedRecordsInTx(tx, { housingId, roomIds, label: '该房源及其下属房间' });
 
+      await tx.roomMediaAsset.deleteMany({ where: { housingId } });
       if (roomIds.length > 0) {
         await tx.roomDeliveryAsset.deleteMany({ where: { roomId: { in: roomIds } } });
+        await tx.roomFollowUpRecord.deleteMany({ where: { roomId: { in: roomIds } } });
+        await tx.roomMemoReminder.deleteMany({ where: { roomId: { in: roomIds } } });
         await tx.room.deleteMany({ where: { housingId } });
       }
       await tx.housing.delete({ where: { id: housingId } });
@@ -1798,6 +1851,570 @@ export class PropertyService {
         actorMemberId: tenant.memberId,
         requestId: tenant.requestId,
       });
+    });
+  }
+
+  // ============================================================================
+  // Room 360 Panoramic Detail Profile, Follow-Ups & Memo Reminders
+  // ============================================================================
+
+  async getRoomProfile(tenant: TenantContext, roomId: string) {
+    return this.prisma.withTenant(tenant.companyId, async (tx) => {
+      const scopeWhere = buildRoomDataScopeWhere(tenant) as Prisma.RoomWhereInput;
+      const room = await tx.room.findFirst({
+        where: { AND: [scopeWhere, { id: roomId }] },
+        include: {
+          housing: { include: { community: true } },
+          store: { select: { id: true, storeName: true } },
+          salesman: { select: { id: true, displayName: true } },
+          butler: { select: { id: true, displayName: true } },
+        },
+      });
+      if (!room) {
+        throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, 'Room not found or outside data scope');
+      }
+
+      const [
+        mediaRows,
+        devices,
+        bills,
+        flows,
+        contracts,
+        checkoutReqs,
+        followUps,
+        memos,
+        workOrders,
+        couponApprovals,
+        auditLogs,
+        viewings,
+        meterRecords,
+        deliveryAssets,
+      ] = await Promise.all([
+        tx.roomMediaAsset.findMany({
+          where: { roomId: room.id },
+          orderBy: [{ sortOrder: 'asc' }, { createdAt: 'asc' }],
+        }),
+        tx.smartDevice.findMany({
+          where: { roomId: room.id },
+          include: { brand: { select: { brandName: true } } },
+          orderBy: { deviceType: 'asc' },
+        }),
+        tx.financeBill.findMany({
+          where: { roomId: room.id, deletedAt: null },
+          include: { items: { select: { id: true, billItemCode: true, level2Code: true, amount: true, remark: true } } },
+          orderBy: [{ tradeDate: 'desc' }, { createdAt: 'desc' }],
+          take: 100,
+        }),
+        tx.financeFlowRecord.findMany({
+          where: { allocations: { some: { bill: { roomId: room.id } } } },
+          include: {
+            allocations: {
+              include: { bill: { select: { billCode: true, counterpartyName: true, billTerm: true } } },
+            },
+          },
+          orderBy: { transactionAt: 'desc' },
+          take: 80,
+        }),
+        tx.contractTreaty.findMany({
+          where: {
+            deletedAt: null,
+            OR: [{ roomId: room.id }, { housingId: room.housingId, rentType: 'LANDLORD_PAYABLE' }],
+          },
+          orderBy: { createdAt: 'desc' },
+          take: 80,
+        }),
+        tx.checkoutSubleaseRequest.findMany({
+          where: { roomId: room.id },
+          include: { contract: { select: { contractNo: true, counterpartyNameSnapshot: true } } },
+          orderBy: { createdAt: 'desc' },
+          take: 50,
+        }),
+        tx.roomFollowUpRecord.findMany({
+          where: { roomId: room.id },
+          orderBy: { createdAt: 'desc' },
+          take: 80,
+        }),
+        tx.roomMemoReminder.findMany({
+          where: { roomId: room.id },
+          orderBy: [{ isCompleted: 'asc' }, { remindAt: 'asc' }],
+          take: 80,
+        }),
+        tx.repairWorkOrder.findMany({
+          where: { roomId: room.id, deletedAt: null },
+          include: { assignee: { select: { displayName: true } } },
+          orderBy: { createdAt: 'desc' },
+          take: 50,
+        }),
+        tx.approvalInstance.findMany({
+          where: { bizScene: 'COUPON_GRANT' },
+          orderBy: { updatedAt: 'desc' },
+          take: 100,
+        }),
+        tx.financialAuditLog.findMany({
+          where: { entityType: 'Room', entityId: room.id },
+          orderBy: { createdAt: 'desc' },
+          take: 50,
+        }),
+        tx.viewingAppointment.findMany({
+          where: { roomId: room.id },
+          orderBy: { lookingTime: 'desc' },
+          take: 50,
+        }),
+        tx.iotMeterRecord.findMany({
+          where: { roomId: room.id },
+          include: { device: { select: { deviceSerialNo: true, deviceName: true, deviceType: true } } },
+          orderBy: { createdAt: 'desc' },
+          take: 50,
+        }),
+        tx.roomDeliveryAsset.findMany({
+          where: { roomId: room.id },
+          orderBy: { itemCode: 'asc' },
+        }),
+      ]);
+
+      const projectedRoom = projectRoomWithFieldMasking(room, tenant);
+      const formattedMedia = mediaRows.map((m) => this.roomMediaService.formatMediaRow(m));
+
+      const formatBillRow = (b: (typeof bills)[number]) => ({
+        id: b.id,
+        billCode: b.billCode,
+        sourceType: b.sourceType,
+        tradeDirection: b.tradeDirection,
+        counterpartyType: b.counterpartyType,
+        counterpartyName: b.counterpartyName,
+        billTerm: b.billTerm,
+        tradeDate: b.tradeDate.toISOString().slice(0, 10),
+        receivableAmount: toMoneyStr(b.receivableAmount),
+        realAmount: toMoneyStr(b.realAmount),
+        debtAmount: toMoneyStr(b.debtAmount),
+        billStatus: b.billStatus,
+        isOverdue: b.isOverdue,
+        overdueDays: b.overdueDays,
+        itemSummary: b.items.map((i) => i.remark || i.level2Code).join(' / '),
+      });
+
+      const formattedBills = bills.map(formatBillRow);
+      const tenantBills = formattedBills.filter(
+        (b) => b.tradeDirection === 'RECEIVABLE' && b.sourceType !== 'OTHER_INCOME_EXPEND',
+      );
+      const otherPlans = formattedBills.filter(
+        (b) => b.sourceType === 'OTHER_INCOME_EXPEND' || b.sourceType === 'MANUAL_ENTRY',
+      );
+      const arrearsBills = formattedBills.filter((b) => b.billStatus !== 'CANCELLED' && Number(b.debtAmount) > 0);
+      const depositBills = formattedBills.filter((b) => b.sourceType === 'DEPOSIT_EARNEST');
+
+      const tenantContractsAll = contracts.filter((c) => c.roomId === room.id || c.rentType === 'TENANT_RECEIVABLE');
+      const landlordContracts = contracts.filter((c) => c.rentType === 'LANDLORD_PAYABLE');
+      const activeOrLatestLandlord =
+        landlordContracts.find((c) => c.contractStatus === 'ACTIVE') ?? landlordContracts[0] ?? null;
+
+      const formatContractRow = (c: (typeof contracts)[number]) => ({
+        id: c.id,
+        contractNo: c.contractNo,
+        rentType: c.rentType,
+        contractType: c.contractType,
+        contractNature: c.contractNature,
+        signStatus: c.signStatus,
+        contractStatus: c.contractStatus,
+        counterpartyName: c.counterpartyNameSnapshot,
+        counterpartyPhoneMasked: c.counterpartyPhoneMasked,
+        contractStart: c.contractStart.toISOString().slice(0, 10),
+        contractEnd: c.contractEnd.toISOString().slice(0, 10),
+        rentPrice: toMoneyStr(c.rentPrice),
+        depositMoney: toMoneyStr(c.depositMoney),
+        checkoutAt: c.checkoutAt ? c.checkoutAt.toISOString().slice(0, 10) : null,
+        checkoutTypeCode: c.checkoutTypeCode,
+        isRenewed: c.isRenewed,
+      });
+
+      const checkoutExchangeRecords = [
+        ...tenantContractsAll
+          .filter(
+            (c) =>
+              c.checkoutAt !== null ||
+              c.contractNature === 'ROOM_EXCHANGE' ||
+              c.contractStatus === 'CHECKING_OUT' ||
+              c.contractStatus === 'SETTLED_CLOSED',
+          )
+          .map((c) => ({
+            id: c.id,
+            kind: c.contractNature === 'ROOM_EXCHANGE' ? '换房合同' : '退房结算',
+            contractNo: c.contractNo,
+            tenantName: c.counterpartyNameSnapshot,
+            eventDate: c.checkoutAt?.toISOString().slice(0, 10) ?? c.contractEnd.toISOString().slice(0, 10),
+            status: c.contractStatus,
+            remark: c.checkoutTypeCode || '合同办结/换房',
+          })),
+        ...checkoutReqs
+          .filter((r) => r.requestType === 'CHECKOUT')
+          .map((r) => ({
+            id: r.id,
+            kind: '微信自助退房申请',
+            contractNo: r.contract.contractNo,
+            tenantName: r.contract.counterpartyNameSnapshot,
+            eventDate: r.expectedDate.toISOString().slice(0, 10),
+            status: r.status,
+            remark: r.reason || '租客提交自助退房',
+          })),
+      ];
+
+      const subleaseRecords = [
+        ...tenantContractsAll
+          .filter((c) => c.contractNature === 'SUBLEASE')
+          .map((c) => ({
+            id: c.id,
+            kind: '转租新签合同',
+            contractNo: c.contractNo,
+            tenantName: c.counterpartyNameSnapshot,
+            eventDate: c.contractStart.toISOString().slice(0, 10),
+            status: c.contractStatus,
+            remark: `月租 ¥${toMoneyStr(c.rentPrice)}`,
+          })),
+        ...checkoutReqs
+          .filter((r) => r.requestType === 'SUBLEASE')
+          .map((r) => ({
+            id: r.id,
+            kind: '微信转租申请',
+            contractNo: r.contract.contractNo,
+            tenantName: r.contract.counterpartyNameSnapshot,
+            eventDate: r.expectedDate.toISOString().slice(0, 10),
+            status: r.status,
+            remark: r.reason || '租客发起转租换签',
+          })),
+      ];
+
+      const renewalRecords = tenantContractsAll
+        .filter((c) => c.contractNature === 'RENEWAL' || c.isRenewed || c.renewedFromContractId !== null)
+        .map(formatContractRow);
+
+      const roomCoupons = couponApprovals
+        .filter((a) => {
+          const snap = (a.payloadSnapshot ?? {}) as Record<string, unknown>;
+          return a.bizEntityId === room.id || snap.roomId === room.id;
+        })
+        .map((a) => {
+          const snap = (a.payloadSnapshot ?? {}) as Record<string, unknown>;
+          return {
+            id: a.id,
+            approvalNo: a.approvalNo,
+            auditStatus: a.auditStatus,
+            couponName: String(snap.couponName || '代金券'),
+            couponType: String(snap.couponType || 'CASH'),
+            amount: String(snap.amount || '0.00'),
+            reason: String(snap.reason || ''),
+            createdAt: a.updatedAt.toISOString().slice(0, 10),
+          };
+        });
+
+      const activeEarnest = depositBills.filter((b) => b.billStatus !== 'CANCELLED');
+
+      return {
+        room: {
+          ...projectedRoom,
+          storeName: room.store.storeName,
+          communityId: room.housing.communityId,
+          communityName: room.housing.community.communityName,
+          address: room.housing.community.address,
+          doorNumber: room.housing.doorNumber,
+          building: room.housing.building,
+          unitName: room.housing.unitName,
+          huxing: room.housing.huxing,
+          insideAreaSqm: room.insideAreaSqm ? toMoneyStr(room.insideAreaSqm) : null,
+          orientation: room.orientation,
+          floorNumber: room.floorNumber,
+          roomTypeName: room.roomTypeName,
+          hasPrivateBath: room.hasPrivateBath,
+          hasBalcony: room.hasBalcony,
+          hasAirConditioner: room.hasAirConditioner,
+          houseTags: Array.isArray(room.houseTags) ? (room.houseTags as string[]) : [],
+          salesmanName: room.salesman?.displayName ?? null,
+          butlerName: room.butler?.displayName ?? null,
+        },
+        landlordInfo: {
+          housingId: room.housing.id,
+          houseCode: room.housing.houseCode,
+          communityName: room.housing.community.communityName,
+          doorNumber: room.housing.doorNumber,
+          huxing: room.housing.huxing,
+          totalAreaSqm: room.housing.totalAreaSqm ? toMoneyStr(room.housing.totalAreaSqm) : null,
+          ownerFloorPrice: projectedRoom.ownerFloorPrice,
+          landlordContract: activeOrLatestLandlord
+            ? {
+                id: activeOrLatestLandlord.id,
+                contractNo: activeOrLatestLandlord.contractNo,
+                counterpartyName: activeOrLatestLandlord.counterpartyNameSnapshot,
+                counterpartyPhoneMasked: activeOrLatestLandlord.counterpartyPhoneMasked,
+                contractStart: activeOrLatestLandlord.contractStart.toISOString().slice(0, 10),
+                contractEnd: activeOrLatestLandlord.contractEnd.toISOString().slice(0, 10),
+                rentPrice: toMoneyStr(activeOrLatestLandlord.rentPrice),
+                depositMoney: toMoneyStr(activeOrLatestLandlord.depositMoney),
+                contractStatus: activeOrLatestLandlord.contractStatus,
+              }
+            : null,
+        },
+        media: {
+          photos: formattedMedia.filter((m) => m.mediaCategory === 'PHOTO'),
+          videos: formattedMedia.filter((m) => m.mediaCategory === 'VIDEO'),
+          docs: formattedMedia.filter((m) => m.mediaCategory === 'DOC'),
+        },
+        smartDevices: devices.map((d) => ({
+          id: d.id,
+          deviceType: d.deviceType,
+          deviceSerialNo: d.deviceSerialNo,
+          deviceName: d.deviceName,
+          brandName: d.brand.brandName,
+          onlineState: d.onlineState,
+          relayState: d.relayState,
+          batteryPct: d.batteryPct,
+          payModel: d.payModel,
+          unitPrice: d.unitPrice ? toRateStr(d.unitPrice) : null,
+          surplusQuantity: d.surplusQuantity ? toRateStr(d.surplusQuantity) : null,
+          abnormalCode: d.abnormalCode,
+        })),
+        hardwareFlags: {
+          hasLock: devices.some((d) => d.deviceType === 'SMART_LOCK'),
+          hasElectricity: devices.some((d) => d.deviceType === 'ELECTRICITY_METER'),
+          hasColdWater: devices.some((d) => d.deviceType === 'COLD_WATER_METER'),
+          hasHotWater: devices.some((d) => d.deviceType === 'HOT_WATER_METER'),
+          hasActiveDeposit: activeEarnest.length > 0,
+        },
+        tenantBills,
+        otherPlans,
+        financeFlows: flows.map((f) => ({
+          id: f.id,
+          serialNumber: f.serialNumber,
+          tradeDirection: f.tradeDirection,
+          paymentMethodCode: f.paymentMethodCode,
+          natureCode: f.natureCode,
+          tradeAmount: toMoneyStr(f.tradeAmount),
+          auditStatus: f.auditStatus,
+          finalAuditStatus: f.finalAuditStatus,
+          isReversed: f.isReversed,
+          transactionAt: f.transactionAt.toISOString(),
+          billCodes: Array.from(new Set(f.allocations.map((a) => a.bill.billCode))),
+          counterpartyName: f.allocations[0]?.bill.counterpartyName ?? '-',
+        })),
+        arrearsBills,
+        depositBills,
+        contracts: tenantContractsAll.map(formatContractRow),
+        checkoutExchangeRecords,
+        subleaseRecords,
+        renewalRecords,
+        followUps: followUps.map((f) => ({
+          id: f.id,
+          followType: f.followType,
+          content: f.content,
+          authorName: f.authorName,
+          createdAt: f.createdAt.toISOString(),
+        })),
+        memos: memos.map((m) => ({
+          id: m.id,
+          title: m.title,
+          content: m.content,
+          remindAt: m.remindAt.toISOString(),
+          priority: m.priority,
+          isCompleted: m.isCompleted,
+          completedAt: m.completedAt ? m.completedAt.toISOString() : null,
+          creatorName: m.creatorName,
+          createdAt: m.createdAt.toISOString(),
+        })),
+        repairOrders: workOrders
+          .filter((w) => w.kind === 'REPAIR')
+          .map((w) => ({
+            id: w.id,
+            orderNo: w.orderNo,
+            source: w.source,
+            description: w.description,
+            orderStatus: w.orderStatus,
+            collectCost: toMoneyStr(w.collectCost),
+            partsCost: toMoneyStr(w.partsCost),
+            assigneeName: w.assignee?.displayName ?? null,
+            createdAt: w.createdAt.toISOString().slice(0, 10),
+          })),
+        cleaningOrders: workOrders
+          .filter((w) => w.kind === 'CLEANING' || w.kind === 'PATROL')
+          .map((w) => ({
+            id: w.id,
+            orderNo: w.orderNo,
+            kind: w.kind,
+            source: w.source,
+            description: w.description,
+            orderStatus: w.orderStatus,
+            collectCost: toMoneyStr(w.collectCost),
+            assigneeName: w.assignee?.displayName ?? null,
+            createdAt: w.createdAt.toISOString().slice(0, 10),
+          })),
+        coupons: roomCoupons,
+        auditLogs: auditLogs.map((a) => ({
+          id: a.id,
+          actionCode: a.actionCode,
+          beforeState: a.beforeState,
+          afterState: a.afterState,
+          deltaAmount: a.deltaAmount ? toMoneyStr(a.deltaAmount) : null,
+          createdAt: a.createdAt.toISOString(),
+        })),
+        viewings: viewings.map((v) => ({
+          id: v.id,
+          visitorName: v.visitorName,
+          visitorPhoneMasked: v.visitorPhoneMasked,
+          lookingTime: v.lookingTime.toISOString(),
+          timeSlot: v.timeSlot,
+          allowDirectEnter: v.allowDirectEnter,
+          channelSource: v.channelSource,
+          resultCode: v.resultCode,
+          resultRemark: v.resultRemark,
+        })),
+        meterRecords: meterRecords.map((m) => ({
+          id: m.id,
+          deviceId: m.deviceId,
+          deviceSerialNo: m.device.deviceSerialNo,
+          deviceName: m.device.deviceName,
+          deviceType: m.device.deviceType,
+          eventType: m.eventType,
+          quantityDelta: m.quantityDelta ? toRateStr(m.quantityDelta) : null,
+          readingAfter: m.readingAfter ? toRateStr(m.readingAfter) : null,
+          amountYuan: m.amountYuan ? toMoneyStr(m.amountYuan) : null,
+          operatorName: m.operatorName,
+          remark: m.remark,
+          createdAt: m.createdAt.toISOString(),
+        })),
+        deliveryAssets: deliveryAssets.map((a) => ({
+          id: a.id,
+          itemCode: a.itemCode,
+          itemName: a.itemName,
+          quantity: a.quantity,
+          unitValue: a.unitValue ? toMoneyStr(a.unitValue) : null,
+          condition: a.condition,
+          isVerified: a.isVerified,
+          remark: a.remark,
+        })),
+      };
+    });
+  }
+
+  async createRoomFollowUp(
+    tenant: TenantContext,
+    roomId: string,
+    input: { followType: string; content: string },
+  ) {
+    return this.prisma.withTenant(tenant.companyId, async (tx) => {
+      const room = await tx.room.findFirst({ where: { id: roomId, deletedAt: null }, select: { id: true } });
+      if (!room) {
+        throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, 'Room not found');
+      }
+      const created = await tx.roomFollowUpRecord.create({
+        data: {
+          companyId: tenant.companyId,
+          roomId,
+          followType: input.followType,
+          content: input.content.trim(),
+          authorMemberId: tenant.memberId,
+          authorName: tenant.displayName,
+        },
+      });
+      return {
+        id: created.id,
+        followType: created.followType,
+        content: created.content,
+        authorName: created.authorName,
+        createdAt: created.createdAt.toISOString(),
+      };
+    });
+  }
+
+  async deleteRoomFollowUp(tenant: TenantContext, roomId: string, followUpId: string): Promise<void> {
+    await this.prisma.withTenant(tenant.companyId, async (tx) => {
+      const existing = await tx.roomFollowUpRecord.findFirst({ where: { id: followUpId, roomId } });
+      if (!existing) {
+        throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, '跟进记录不存在');
+      }
+      await tx.roomFollowUpRecord.delete({ where: { id: existing.id } });
+    });
+  }
+
+  async createRoomMemo(
+    tenant: TenantContext,
+    roomId: string,
+    input: { title: string; content?: string | null; remindAt: string; priority: string },
+  ) {
+    return this.prisma.withTenant(tenant.companyId, async (tx) => {
+      const room = await tx.room.findFirst({ where: { id: roomId, deletedAt: null }, select: { id: true } });
+      if (!room) {
+        throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, 'Room not found');
+      }
+      const created = await tx.roomMemoReminder.create({
+        data: {
+          companyId: tenant.companyId,
+          roomId,
+          title: input.title.trim(),
+          content: input.content?.trim() || null,
+          remindAt: new Date(input.remindAt),
+          priority: input.priority,
+          creatorMemberId: tenant.memberId,
+          creatorName: tenant.displayName,
+        },
+      });
+      return {
+        id: created.id,
+        title: created.title,
+        content: created.content,
+        remindAt: created.remindAt.toISOString(),
+        priority: created.priority,
+        isCompleted: created.isCompleted,
+        completedAt: null,
+        creatorName: created.creatorName,
+        createdAt: created.createdAt.toISOString(),
+      };
+    });
+  }
+
+  async updateRoomMemo(
+    tenant: TenantContext,
+    roomId: string,
+    memoId: string,
+    input: { title?: string; content?: string | null; remindAt?: string; priority?: string; isCompleted?: boolean },
+  ) {
+    return this.prisma.withTenant(tenant.companyId, async (tx) => {
+      const existing = await tx.roomMemoReminder.findFirst({ where: { id: memoId, roomId } });
+      if (!existing) {
+        throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, '备忘提醒不存在');
+      }
+      const updated = await tx.roomMemoReminder.update({
+        where: { id: existing.id },
+        data: {
+          ...(input.title !== undefined ? { title: input.title.trim() } : {}),
+          ...(input.content !== undefined ? { content: input.content } : {}),
+          ...(input.remindAt !== undefined ? { remindAt: new Date(input.remindAt) } : {}),
+          ...(input.priority !== undefined ? { priority: input.priority } : {}),
+          ...(input.isCompleted !== undefined
+            ? {
+                isCompleted: input.isCompleted,
+                completedAt: input.isCompleted ? new Date() : null,
+              }
+            : {}),
+        },
+      });
+      return {
+        id: updated.id,
+        title: updated.title,
+        content: updated.content,
+        remindAt: updated.remindAt.toISOString(),
+        priority: updated.priority,
+        isCompleted: updated.isCompleted,
+        completedAt: updated.completedAt ? updated.completedAt.toISOString() : null,
+        creatorName: updated.creatorName,
+        createdAt: updated.createdAt.toISOString(),
+      };
+    });
+  }
+
+  async deleteRoomMemo(tenant: TenantContext, roomId: string, memoId: string): Promise<void> {
+    await this.prisma.withTenant(tenant.companyId, async (tx) => {
+      const existing = await tx.roomMemoReminder.findFirst({ where: { id: memoId, roomId } });
+      if (!existing) {
+        throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, '备忘提醒不存在');
+      }
+      await tx.roomMemoReminder.delete({ where: { id: existing.id } });
     });
   }
 }

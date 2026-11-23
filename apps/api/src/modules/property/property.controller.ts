@@ -11,32 +11,44 @@ import {
   Post,
   Put,
   Query,
+  Res,
 } from '@nestjs/common';
+import type { FastifyReply } from 'fastify';
 import {
   AUTH_CODES,
   BatchRoomPricingRequestSchema,
   ConfigScopeTypeSchema,
   CreateCommunityRequestSchema,
   CreateHousingRequestSchema,
+  CreateRoomFollowUpRequestSchema,
+  CreateRoomMemoRequestSchema,
   CreateRoomRequestSchema,
   GrantCouponRequestSchema,
   RefundDepositRequestSchema,
   RegisterDepositRequestSchema,
+  ReorderRoomMediaRequestSchema,
   UpdateHousingRequestSchema,
   UpdateOperationalFlagsRequestSchema,
+  UpdateRoomMediaRequestSchema,
+  UpdateRoomMemoRequestSchema,
   UpdateRoomRequestSchema,
+  UploadRoomMediaRequestSchema,
   UpsertDeliveryAssetsRequestSchema,
   UpsertRuleRequestSchema,
   UpsertViewPreferenceRequestSchema,
 } from '@mengine/contracts';
 import { paginated } from '../../common/http-envelope';
-import { CurrentTenant, RequirePermission, type TenantContext } from '../../common/tenant.context';
+import { CurrentTenant, Public, RequirePermission, type TenantContext } from '../../common/tenant.context';
 import { ZodValidationPipe } from '../../common/zod-validation.pipe';
 import { PropertyService } from './property.service';
+import { RoomMediaService } from './room-media.service';
 
 @Controller('api/v1')
 export class PropertyController {
-  constructor(private readonly propertyService: PropertyService) {}
+  constructor(
+    private readonly propertyService: PropertyService,
+    private readonly roomMediaService: RoomMediaService,
+  ) {}
 
   @Get('properties/communities')
   @RequirePermission(AUTH_CODES.LEASE_HOUSING_VIEW)
@@ -163,6 +175,151 @@ export class PropertyController {
   @RequirePermission(AUTH_CODES.LEASE_HOUSING_VIEW)
   getRoomDetail(@CurrentTenant() tenant: TenantContext, @Param('roomId', ParseUUIDPipe) roomId: string) {
     return this.propertyService.getRoomDetail(tenant, roomId);
+  }
+
+  @Get('rooms/:roomId/profile')
+  @RequirePermission(AUTH_CODES.LEASE_HOUSING_VIEW)
+  getRoomProfile(@CurrentTenant() tenant: TenantContext, @Param('roomId', ParseUUIDPipe) roomId: string) {
+    return this.propertyService.getRoomProfile(tenant, roomId);
+  }
+
+  @Post('rooms/:roomId/media')
+  @RequirePermission(AUTH_CODES.LEASE_HOUSING_WRITE)
+  uploadRoomMedia(
+    @CurrentTenant() tenant: TenantContext,
+    @Param('roomId', ParseUUIDPipe) roomId: string,
+    @Body(new ZodValidationPipe(UploadRoomMediaRequestSchema))
+    body: ReturnType<typeof UploadRoomMediaRequestSchema.parse>,
+  ) {
+    return this.roomMediaService.uploadRoomMedia(tenant, roomId, body);
+  }
+
+  @Patch('rooms/:roomId/media/reorder')
+  @RequirePermission(AUTH_CODES.LEASE_HOUSING_WRITE)
+  reorderRoomMedia(
+    @CurrentTenant() tenant: TenantContext,
+    @Param('roomId', ParseUUIDPipe) roomId: string,
+    @Body(new ZodValidationPipe(ReorderRoomMediaRequestSchema))
+    body: ReturnType<typeof ReorderRoomMediaRequestSchema.parse>,
+  ) {
+    return this.roomMediaService.reorderRoomMedia(tenant, roomId, body);
+  }
+
+  @Post('rooms/:roomId/media/qr-token')
+  @HttpCode(HttpStatus.OK)
+  @RequirePermission(AUTH_CODES.LEASE_HOUSING_WRITE)
+  createRoomQrUploadToken(@CurrentTenant() tenant: TenantContext, @Param('roomId', ParseUUIDPipe) roomId: string) {
+    return this.roomMediaService.createQrUploadToken(tenant, roomId);
+  }
+
+  @Patch('rooms/:roomId/media/:mediaId')
+  @RequirePermission(AUTH_CODES.LEASE_HOUSING_WRITE)
+  updateRoomMedia(
+    @CurrentTenant() tenant: TenantContext,
+    @Param('roomId', ParseUUIDPipe) roomId: string,
+    @Param('mediaId', ParseUUIDPipe) mediaId: string,
+    @Body(new ZodValidationPipe(UpdateRoomMediaRequestSchema))
+    body: ReturnType<typeof UpdateRoomMediaRequestSchema.parse>,
+  ) {
+    return this.roomMediaService.updateRoomMedia(tenant, roomId, mediaId, body);
+  }
+
+  @Delete('rooms/:roomId/media/:mediaId')
+  @HttpCode(HttpStatus.NO_CONTENT)
+  @RequirePermission(AUTH_CODES.LEASE_HOUSING_WRITE)
+  async deleteRoomMedia(
+    @CurrentTenant() tenant: TenantContext,
+    @Param('roomId', ParseUUIDPipe) roomId: string,
+    @Param('mediaId', ParseUUIDPipe) mediaId: string,
+  ) {
+    await this.roomMediaService.deleteRoomMedia(tenant, roomId, mediaId);
+  }
+
+  @Public()
+  @Get('media/files/:companyId/:fileToken')
+  async servePublicMediaFile(
+    @Param('companyId') companyId: string,
+    @Param('fileToken') fileToken: string,
+    @Res() reply: FastifyReply,
+  ) {
+    const file = await this.roomMediaService.readPublicMediaFile(companyId, fileToken);
+    reply
+      .header('Content-Type', file.mimeType)
+      .header('Cache-Control', 'public, max-age=300')
+      .header('Content-Disposition', `inline; filename="${encodeURIComponent(file.fileName)}"`)
+      .send(file.buffer);
+  }
+
+  @Public()
+  @Get('media/qr-session/:token')
+  getQrUploadSession(@Param('token') token: string) {
+    return this.roomMediaService.getQrUploadSession(token);
+  }
+
+  @Public()
+  @Post('media/qr-upload/:token')
+  uploadViaQrToken(
+    @Param('token') token: string,
+    @Body(new ZodValidationPipe(UploadRoomMediaRequestSchema))
+    body: ReturnType<typeof UploadRoomMediaRequestSchema.parse>,
+  ) {
+    return this.roomMediaService.uploadViaQrToken(token, body);
+  }
+
+  @Post('rooms/:roomId/follow-ups')
+  @RequirePermission(AUTH_CODES.LEASE_HOUSING_VIEW)
+  createRoomFollowUp(
+    @CurrentTenant() tenant: TenantContext,
+    @Param('roomId', ParseUUIDPipe) roomId: string,
+    @Body(new ZodValidationPipe(CreateRoomFollowUpRequestSchema))
+    body: ReturnType<typeof CreateRoomFollowUpRequestSchema.parse>,
+  ) {
+    return this.propertyService.createRoomFollowUp(tenant, roomId, body);
+  }
+
+  @Delete('rooms/:roomId/follow-ups/:followUpId')
+  @HttpCode(HttpStatus.NO_CONTENT)
+  @RequirePermission(AUTH_CODES.LEASE_HOUSING_VIEW)
+  async deleteRoomFollowUp(
+    @CurrentTenant() tenant: TenantContext,
+    @Param('roomId', ParseUUIDPipe) roomId: string,
+    @Param('followUpId', ParseUUIDPipe) followUpId: string,
+  ) {
+    await this.propertyService.deleteRoomFollowUp(tenant, roomId, followUpId);
+  }
+
+  @Post('rooms/:roomId/memos')
+  @RequirePermission(AUTH_CODES.LEASE_HOUSING_VIEW)
+  createRoomMemo(
+    @CurrentTenant() tenant: TenantContext,
+    @Param('roomId', ParseUUIDPipe) roomId: string,
+    @Body(new ZodValidationPipe(CreateRoomMemoRequestSchema))
+    body: ReturnType<typeof CreateRoomMemoRequestSchema.parse>,
+  ) {
+    return this.propertyService.createRoomMemo(tenant, roomId, body);
+  }
+
+  @Patch('rooms/:roomId/memos/:memoId')
+  @RequirePermission(AUTH_CODES.LEASE_HOUSING_VIEW)
+  updateRoomMemo(
+    @CurrentTenant() tenant: TenantContext,
+    @Param('roomId', ParseUUIDPipe) roomId: string,
+    @Param('memoId', ParseUUIDPipe) memoId: string,
+    @Body(new ZodValidationPipe(UpdateRoomMemoRequestSchema))
+    body: ReturnType<typeof UpdateRoomMemoRequestSchema.parse>,
+  ) {
+    return this.propertyService.updateRoomMemo(tenant, roomId, memoId, body);
+  }
+
+  @Delete('rooms/:roomId/memos/:memoId')
+  @HttpCode(HttpStatus.NO_CONTENT)
+  @RequirePermission(AUTH_CODES.LEASE_HOUSING_VIEW)
+  async deleteRoomMemo(
+    @CurrentTenant() tenant: TenantContext,
+    @Param('roomId', ParseUUIDPipe) roomId: string,
+    @Param('memoId', ParseUUIDPipe) memoId: string,
+  ) {
+    await this.propertyService.deleteRoomMemo(tenant, roomId, memoId);
   }
 
   @Patch('rooms/:roomId')

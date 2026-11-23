@@ -387,6 +387,9 @@ model Company {
   wechatLandlordFeedbacks  WechatLandlordFeedback[]
   wechatHouseListings      WechatHouseListing[]
   iotMeterRecords          IotMeterRecord[]
+  roomMediaAssets          RoomMediaAsset[]
+  roomFollowUpRecords      RoomFollowUpRecord[]
+  roomMemoReminders        RoomMemoReminder[]
   financialAuditLogs       FinancialAuditLog[]
   auditTodoAlerts          AuditTodoAlert[]
   domainOutboxEvents       DomainOutboxEvent[]
@@ -922,6 +925,7 @@ model Housing {
   financeBills      FinanceBill[]
   smartDevices      SmartDevice[]
   landlordFeedbacks WechatLandlordFeedback[]
+  mediaAssets       RoomMediaAsset[]
 
   @@index([companyId, storeId, businessType])
   @@index([companyId, houseCode])
@@ -985,6 +989,9 @@ model Room {
   checkoutSubleaseRequests CheckoutSubleaseRequest[]
   wechatHouseListing       WechatHouseListing?
   meterRecords             IotMeterRecord[]
+  mediaAssets              RoomMediaAsset[]
+  followUpRecords          RoomFollowUpRecord[]
+  memoReminders            RoomMemoReminder[]
 
   @@index([companyId, storeId, businessType, leaseState])
   @@index([companyId, housingId])
@@ -2111,4 +2118,74 @@ model IotMeterRecord {
   @@index([companyId, deviceId, createdAt])
   @@index([companyId, roomId, createdAt])
   @@map("iot_meter_records")
+}
+
+// ============================================================================
+// DOMAIN 11: ROOM 360 MEDIA ARCHIVE, FOLLOW-UP & MEMO REMINDERS
+// ============================================================================
+
+model RoomMediaAsset {
+  id               String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  companyId        String   @map("company_id") @db.Uuid
+  housingId        String   @map("housing_id") @db.Uuid
+  roomId           String   @map("room_id") @db.Uuid
+  mediaCategory    String   @map("media_category") @db.VarChar(16)
+  spaceTag         String   @default("卧室") @map("space_tag") @db.VarChar(32)
+  fileToken        String   @unique @map("file_token") @db.VarChar(64)
+  fileName         String   @map("file_name") @db.VarChar(200)
+  mimeType         String   @map("mime_type") @db.VarChar(100)
+  fileSizeBytes    Int      @default(0) @map("file_size_bytes")
+  storagePath      String   @map("storage_path") @db.VarChar(500)
+  isCover          Boolean  @default(false) @map("is_cover")
+  sortOrder        Int      @default(0) @map("sort_order")
+  uploaderMemberId String?  @map("uploader_member_id") @db.Uuid
+  uploaderName     String?  @map("uploader_name") @db.VarChar(80)
+  createdAt        DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt        DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  company Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  housing Housing @relation(fields: [housingId], references: [id])
+  room    Room    @relation(fields: [roomId], references: [id], onDelete: Cascade)
+
+  @@index([companyId, roomId, mediaCategory, sortOrder])
+  @@map("room_media_assets")
+}
+
+model RoomFollowUpRecord {
+  id             String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  companyId      String   @map("company_id") @db.Uuid
+  roomId         String   @map("room_id") @db.Uuid
+  followType     String   @default("GENERAL") @map("follow_type") @db.VarChar(32)
+  content        String   @db.Text
+  authorMemberId String?  @map("author_member_id") @db.Uuid
+  authorName     String   @map("author_name") @db.VarChar(80)
+  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  company Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  room    Room    @relation(fields: [roomId], references: [id], onDelete: Cascade)
+
+  @@index([companyId, roomId, createdAt])
+  @@map("room_follow_up_records")
+}
+
+model RoomMemoReminder {
+  id              String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  companyId       String    @map("company_id") @db.Uuid
+  roomId          String    @map("room_id") @db.Uuid
+  title           String    @db.VarChar(160)
+  content         String?   @db.Text
+  remindAt        DateTime  @map("remind_at") @db.Timestamptz(6)
+  priority        String    @default("NORMAL") @db.VarChar(16)
+  isCompleted     Boolean   @default(false) @map("is_completed")
+  completedAt     DateTime? @map("completed_at") @db.Timestamptz(6)
+  creatorMemberId String?   @map("creator_member_id") @db.Uuid
+  creatorName     String    @map("creator_name") @db.VarChar(80)
+  createdAt       DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt       DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  company Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  room    Room    @relation(fields: [roomId], references: [id], onDelete: Cascade)
+
+  @@index([companyId, roomId, isCompleted, remindAt])
+  @@map("room_memo_reminders")
 }

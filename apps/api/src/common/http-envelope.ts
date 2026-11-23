@@ -53,7 +53,7 @@ export class ResponseEnvelopeInterceptor implements NestInterceptor {
 
     return next.handle().pipe(
       map((payload: unknown) => {
-        if (res.statusCode === HttpStatus.NO_CONTENT || payload === undefined) {
+        if (res.sent || res.statusCode === HttpStatus.NO_CONTENT || payload === undefined || Buffer.isBuffer(payload)) {
           return payload;
         }
         if (

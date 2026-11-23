@@ -48,6 +48,7 @@ import {
 } from '@/components/contract-bill-preview-panel';
 import { MwConfirmDialog } from '@/components/mw-confirm-dialog';
 import { MwSelect } from '@/components/mw-select';
+import { RoomDetailModal } from '@/components/room-detail-modal';
 import { apiRequest } from '@/lib/api';
 import { exportToCsv } from '@/lib/csv-export';
 import { normalizeMoneyInput } from '@/lib/format';
@@ -213,7 +214,6 @@ function PropertyContent() {
 
   // QFT Property View States
   const [subView, setSubView] = useState<'rooms' | 'landlords'>('rooms');
-  const [drawerTab, setDrawerTab] = useState<'overview' | 'actions' | 'iot' | 'items' | 'logs'>('overview');
   const [collapsedHousingIds, setCollapsedHousingIds] = useState<string[]>([]);
   const [viewMenuOpen, setViewMenuOpen] = useState(false);
   const [batchMenuOpen, setBatchMenuOpen] = useState(false);
@@ -621,6 +621,7 @@ function PropertyContent() {
     await queryClient.invalidateQueries({ queryKey: ['rooms'] });
     await queryClient.invalidateQueries({ queryKey: ['room-stats'] });
     await queryClient.invalidateQueries({ queryKey: ['room-detail'] });
+    await queryClient.invalidateQueries({ queryKey: ['room-profile'] });
     await queryClient.invalidateQueries({ queryKey: ['room-active-contract'] });
     await queryClient.invalidateQueries({ queryKey: ['approvals'] });
   };
@@ -1136,6 +1137,7 @@ function PropertyContent() {
         commandType === 'UNLOCK' ? '已下发门锁一次性远程开锁指令' : commandType === 'POWER_OFF' ? '已远程断电拉闸' : '已远程通电合闸',
       );
       await queryClient.invalidateQueries({ queryKey: ['room-detail'] });
+      await queryClient.invalidateQueries({ queryKey: ['room-profile'] });
     } catch (err) {
       setActionError((err as Error).message);
     }
@@ -1195,10 +1197,6 @@ function PropertyContent() {
       // ignore
     }
   }, [savedViewsStorageKey]);
-
-  useEffect(() => {
-    setDrawerTab('overview');
-  }, [selectedRoom?.id]);
 
   useEffect(() => {
     const closeAll = () => {
@@ -2606,451 +2604,21 @@ function PropertyContent() {
           </div>
         )}
 
-        {/* RIGHT-SIDE QFT TABBED ROOM OPERATION DRAWER */}
+        {/* QFT 360° ROOM DETAIL CENTERED MODAL */}
         {selectedRoom && (
-          <div className="fixed inset-0 z-40 flex justify-end bg-[#191b2e]/20 backdrop-blur-[1px]">
-            <div className="flex h-full w-full max-w-md flex-col border-l border-[#dce4ec] bg-white shadow-2xl">
-              <div className="flex items-start justify-between gap-2 border-b border-[#dce4ec] px-5 py-4">
-                <div className="min-w-0">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <h3 className="text-[16px] font-semibold text-[#191b2e]">
-                      {selectedRoom.communityName} · {selectedRoom.doorNumber} · {selectedRoom.roomNumber}
-                    </h3>
-                    <span className={ROOM_LEASE_BADGES[selectedRoom.leaseState].className}>
-                      {ROOM_LEASE_BADGES[selectedRoom.leaseState].label}
-                    </span>
-                  </div>
-                  <div className="mt-0.5 text-[12px] text-[#8b8fa3]">
-                    {selectedRoom.storeName} · {selectedRoom.houseCode} · {BUSINESS_TYPE_LABELS[selectedRoom.businessType]}
-                  </div>
-                </div>
-                <div className="flex shrink-0 items-center gap-1.5">
-                  {selectedRoom.availableActions.includes('register_tenant') && (
-                    <button
-                      type="button"
-                      onClick={() => runRoomAction(selectedRoom, 'register_tenant')}
-                      className="mw-btn-primary px-2.5 py-1.5 text-[11.5px] font-medium"
-                    >
-                      登记租客
-                    </button>
-                  )}
-                  {selectedRoom.availableActions.includes('checkout') && (
-                    <button
-                      type="button"
-                      onClick={() => runRoomAction(selectedRoom, 'checkout')}
-                      className="rounded-lg border border-[#f3c9cb] bg-[#fff6f5] px-2.5 py-1.5 text-[11.5px] font-medium text-[#a43e42] hover:bg-[#feeceb]"
-                    >
-                      办理退房
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => setSelectedRoom(null)}
-                    className="rounded-lg p-1.5 text-[#8b8fa3] hover:bg-[#f3f6fa]"
-                  >
-                    <X className="h-4 w-4" />
-                  </button>
-                </div>
-              </div>
-
-              {/* 5 QFT Drawer Tabs */}
-              <div className="flex overflow-x-auto border-b border-[#dce4ec] bg-[#f8fbff] px-5 pt-2 text-[12px] font-medium">
-                {[
-                  { id: 'overview' as const, label: '房间概况' },
-                  { id: 'actions' as const, label: '业务办理' },
-                  { id: 'iot' as const, label: `智能硬件 (${roomDetail?.smartDevices?.length ?? 0})` },
-                  { id: 'items' as const, label: '交割与状态' },
-                  { id: 'logs' as const, label: '水电与日志' },
-                ].map((t) => (
-                  <button
-                    key={t.id}
-                    type="button"
-                    onClick={() => setDrawerTab(t.id)}
-                    className={`border-b-2 px-3 pb-2.5 pt-1 transition ${
-                      drawerTab === t.id
-                        ? 'border-[#245ce5] font-semibold text-[#185bb1]'
-                        : 'border-transparent text-[#647189] hover:text-[#191b2e]'
-                    }`}
-                  >
-                    {t.label}
-                  </button>
-                ))}
-              </div>
-
-              <div className="flex-1 space-y-5 overflow-y-auto p-5 text-[13px]">
-                {/* TAB 1: OVERVIEW */}
-                {drawerTab === 'overview' && (
-                  <>
-                    <div className="grid grid-cols-2 gap-3 rounded-[12px] border border-[#dce4ec] bg-[#f8fbff] p-4">
-                      <div>
-                        <div className="text-[11px] text-[#8b8fa3]">对外挂牌价</div>
-                        <div className="mt-0.5 font-mono text-[16px] font-semibold text-[#191b2e]">
-                          ¥{selectedRoom.pricingAmount}/月
-                        </div>
-                      </div>
-                      <div>
-                        <div className="text-[11px] text-[#8b8fa3]">收房底价</div>
-                        <div className="mt-0.5 font-mono text-[15px] font-medium text-[#4f5368]">
-                          {selectedRoom.ownerFloorPrice !== null ? `¥${selectedRoom.ownerFloorPrice}/月` : '无权查看'}
-                        </div>
-                      </div>
-                      <div>
-                        <div className="text-[11px] text-[#8b8fa3]">在租人</div>
-                        <div className="mt-0.5 text-[#191b2e]">
-                          {selectedRoom.activeTenantNameMasked
-                            ? `${selectedRoom.activeTenantNameMasked} (${selectedRoom.activeTenantPhoneMasked || ''})`
-                            : '—'}
-                        </div>
-                      </div>
-                      <div>
-                        <div className="text-[11px] text-[#8b8fa3]">空置天数</div>
-                        <div className="mt-0.5 tabular-nums text-[#191b2e]">{selectedRoom.vacantDays} 天</div>
-                      </div>
-                    </div>
-
-                    {matchedContract && (selectedRoom.leaseState === 'LEASED' || selectedRoom.leaseState === 'EXPIRED') && (
-                      <div className="rounded-[12px] border border-[#bfd6ff] bg-[#f4f8ff] p-3.5 text-[12px]">
-                        <div className="flex items-center justify-between font-semibold text-[#185bb1]">
-                          <span>当前关联履约合同：{matchedContract.contractNo}</span>
-                          <Link href="/contracts?tab=tenant" className="text-[11px] underline">
-                            合同详情
-                          </Link>
-                        </div>
-                        <div className="mt-1.5 text-[#4f5368] tabular-nums">
-                          到期日 {matchedContract.contractEnd} · 月租 ¥{matchedContract.rentPrice} · 押金 ¥{matchedContract.depositMoney}
-                        </div>
-                      </div>
-                    )}
-
-                    {roomDetail?.earnestSummary && roomDetail.earnestSummary.billCount > 0 && (
-                      <div className="rounded-[12px] border border-[#f3d9a8] bg-[#fef7ec]/80 p-3.5 text-[12px] text-[#9a5b10]">
-                        <div className="font-semibold">当前房源有效定金档案 ({roomDetail.earnestSummary.billCount} 笔)</div>
-                        <div className="mt-1 flex justify-between">
-                          <span>意向客：{roomDetail.earnestSummary.latestCounterpartyName || '待核对'}</span>
-                          <span className="font-mono font-semibold">
-                            应收 ¥{roomDetail.earnestSummary.totalAmount} · 已实收 ¥{roomDetail.earnestSummary.settledAmount}
-                          </span>
-                        </div>
-                      </div>
-                    )}
-
-                    <div>
-                      <div className="mb-2 flex items-center justify-between">
-                        <span className="text-[12px] font-semibold text-[#4f5368]">常用快捷办理</span>
-                        <button
-                          type="button"
-                          onClick={() => setDrawerTab('actions')}
-                          className="text-[11px] font-medium text-[#245ce5] hover:underline"
-                        >
-                          查看全部 ({selectedRoom.availableActions.length}) →
-                        </button>
-                      </div>
-                      <div className="grid grid-cols-2 gap-2">
-                        {selectedRoom.availableActions.slice(0, 6).map((act) => {
-                          const meta = ROOM_ACTION_META[act];
-                          if (!meta) return null;
-                          return (
-                            <button
-                              key={act}
-                              type="button"
-                              onClick={() => runRoomAction(selectedRoom, act)}
-                              className={`inline-flex items-center justify-center gap-1.5 rounded-[8px] py-2 text-[12px] font-medium ${
-                                meta.tone === 'primary'
-                                  ? 'mw-btn-primary'
-                                  : meta.tone === 'danger'
-                                    ? 'border border-[#f3c9cb] bg-[#fff6f5] text-[#a43e42] hover:bg-[#feeceb]'
-                                    : meta.tone === 'amber'
-                                      ? 'border border-[#f3d9a8] bg-[#fef7ec] text-[#9a5b10] hover:bg-[#fdf0d8]'
-                                      : 'mw-btn-secondary'
-                              }`}
-                            >
-                              {meta.label}
-                            </button>
-                          );
-                        })}
-                      </div>
-                    </div>
-
-                    <div className="flex items-center justify-between rounded-[11px] border border-[#dce4ec] bg-[#f8fbff] px-3.5 py-2.5 text-[12px]">
-                      <span className="text-[#4f5368]">
-                        已绑智能硬件：<strong>{roomDetail?.smartDevices?.length ?? 0}</strong> 台
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => setDrawerTab('iot')}
-                        className="font-medium text-[#245ce5] hover:underline"
-                      >
-                        开门 / 控电 →
-                      </button>
-                    </div>
-                  </>
-                )}
-
-                {/* TAB 2: STATE-DRIVEN BUSINESS ACTIONS */}
-                {drawerTab === 'actions' && (
-                  <div className="space-y-4">
-                    <div className="text-[12px] font-semibold text-[#4f5368]">全部可用业务办理</div>
-                    <div className="grid grid-cols-2 gap-2">
-                      {selectedRoom.availableActions.map((act) => {
-                        const meta = ROOM_ACTION_META[act];
-                        if (!meta) return null;
-                        const iconMap: Record<string, React.ReactNode> = {
-                          register_tenant: <FilePlus2 className="h-3.5 w-3.5" />,
-                          register_deposit: <BookmarkCheck className="h-3.5 w-3.5" />,
-                          refund_deposit: <RotateCcw className="h-3.5 w-3.5" />,
-                          tenant_bill: <Receipt className="h-3.5 w-3.5 text-[#245ce5]" />,
-                          checkout: <LogOut className="h-3.5 w-3.5" />,
-                          renew: <RefreshCw className="h-3.5 w-3.5 text-[#245ce5]" />,
-                          extend: <CalendarPlus className="h-3.5 w-3.5 text-[#245ce5]" />,
-                          exchange: <ArrowLeftRight className="h-3.5 w-3.5 text-[#245ce5]" />,
-                          transfer: <ArrowLeftRight className="h-3.5 w-3.5 text-[#9a5b10]" />,
-                          cash_coupon: <Gift className="h-3.5 w-3.5 text-[#9a5b10]" />,
-                          add_arrears: <Receipt className="h-3.5 w-3.5 text-[#a43e42]" />,
-                          edit_room: <Edit3 className="h-3.5 w-3.5 text-[#526077]" />,
-                          delivery_assets: <PackageCheck className="h-3.5 w-3.5 text-[#216c54]" />,
-                          repair: <Wrench className="h-3.5 w-3.5 text-[#245ce5]" />,
-                          clean: <Sparkles className="h-3.5 w-3.5 text-[#216c54]" />,
-                          quick_bill: <Receipt className="h-3.5 w-3.5 text-[#245ce5]" />,
-                        };
-                        return (
-                          <button
-                            key={act}
-                            type="button"
-                            onClick={() => runRoomAction(selectedRoom, act)}
-                            className={`inline-flex items-center justify-center gap-1.5 rounded-[8px] py-2 text-[12px] font-medium ${
-                              meta.tone === 'primary'
-                                ? 'mw-btn-primary'
-                                : meta.tone === 'danger'
-                                  ? 'border border-[#f3c9cb] bg-[#fff6f5] text-[#a43e42] hover:bg-[#feeceb]'
-                                  : meta.tone === 'amber'
-                                    ? 'border border-[#f3d9a8] bg-[#fef7ec] text-[#9a5b10] hover:bg-[#fdf0d8]'
-                                    : 'mw-btn-secondary'
-                            }`}
-                          >
-                            {iconMap[act]}
-                            {meta.label}
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
-                )}
-
-                {/* TAB 3: BOUND SMART IOT DEVICES */}
-                {drawerTab === 'iot' && (
-                  <div>
-                    <div className="mb-2.5 text-[12px] font-semibold text-[#4f5368]">
-                      绑定智能门锁与水电表 ({roomDetail?.smartDevices?.length ?? 0} 台)
-                    </div>
-                    {!roomDetail?.smartDevices || roomDetail.smartDevices.length === 0 ? (
-                      <div className="rounded-[10px] border border-dashed border-[#dce4ec] p-5 text-center text-[12px] text-[#8b8fa3]">
-                        当前房间暂未绑定智能门锁/电表，可在“智能硬件”中绑表
-                      </div>
-                    ) : (
-                      <div className="space-y-2.5">
-                        {roomDetail.smartDevices.map((d) => (
-                          <div
-                            key={d.id}
-                            className="flex items-center justify-between rounded-[10px] border border-[#dce4ec] bg-[#f8fbff] px-3 py-2.5 text-[12px]"
-                          >
-                            <div>
-                              <div className="font-mono font-semibold text-[#191b2e]">
-                                {IOT_DEVICE_TYPE_LABELS[d.deviceType] || d.deviceType} · {d.deviceSerialNo}
-                              </div>
-                              <div className="flex items-center gap-1 text-[11px] text-[#647189]">
-                                <span>{d.brandName}</span>
-                                <span>·</span>
-                                <span className="inline-flex items-center gap-1">
-                                  {d.onlineState === 'ONLINE' && <span className="mw-live-dot h-1.5 w-1.5 rounded-full bg-[#216c54]" />}
-                                  {ONLINE_STATE_LABELS[d.onlineState] || d.onlineState}
-                                </span>
-                                {d.relayState ? ` · 继电器 ${d.relayState}` : ''}
-                                {d.batteryPct !== null ? ` · 电量 ${d.batteryPct}%` : ''}
-                              </div>
-                            </div>
-                            <div className="flex gap-1">
-                              {d.deviceType === 'SMART_LOCK' ? (
-                                <button
-                                  type="button"
-                                  onClick={() => void handleRemoteDeviceCmd(d.id, 'UNLOCK')}
-                                  className="mw-btn-secondary inline-flex items-center gap-1 px-2 py-1 text-[11px]"
-                                >
-                                  <KeyRound className="h-3 w-3 text-[#245ce5]" />
-                                  远程开锁
-                                </button>
-                              ) : (
-                                <>
-                                  <button
-                                    type="button"
-                                    onClick={() => void handleRemoteDeviceCmd(d.id, 'POWER_ON')}
-                                    className="mw-btn-secondary inline-flex items-center gap-1 px-2 py-1 text-[11px]"
-                                  >
-                                    <Zap className="h-3 w-3 text-[#216c54]" />
-                                    通电
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => void handleRemoteDeviceCmd(d.id, 'POWER_OFF')}
-                                    className="inline-flex items-center gap-1 rounded border border-[#f3c9cb] bg-[#fff6f5] px-2 py-1 text-[11px] text-[#a43e42]"
-                                  >
-                                    断电
-                                  </button>
-                                </>
-                              )}
-                            </div>
-                          </div>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                )}
-
-                {/* TAB 4: DELIVERY ASSETS & ORTHOGONAL ROOM FLAGS */}
-                {drawerTab === 'items' && (
-                  <div className="space-y-5">
-                    <div>
-                      <div className="mb-2 text-[12px] font-semibold text-[#4f5368]">房态标记</div>
-                      <div className="flex flex-wrap gap-2">
-                        <button
-                          type="button"
-                          onClick={() => void toggleFlag(selectedRoom, 'isDirty')}
-                          className={`rounded-lg border px-3 py-1.5 text-[12px] font-medium ${
-                            selectedRoom.isDirty ? 'border-[#f3d9a8] bg-[#fef7ec] text-[#9a5b10]' : 'border-[#dce4ec] bg-white text-[#526077]'
-                          }`}
-                        >
-                          {selectedRoom.isDirty ? '✓ 当前为脏房 (点击恢复洁净)' : '设为脏房'}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => void toggleFlag(selectedRoom, 'isConfiguring')}
-                          className={`rounded-lg border px-3 py-1.5 text-[12px] font-medium ${
-                            selectedRoom.isConfiguring ? 'border-[#bfd6ff] bg-[#e4eeff] text-[#185bb1]' : 'border-[#dce4ec] bg-white text-[#526077]'
-                          }`}
-                        >
-                          {selectedRoom.isConfiguring ? '✓ 当前配置中 (点击完成)' : '设为配置中'}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => void toggleFlag(selectedRoom, 'isFrozen')}
-                          className={`rounded-lg border px-3 py-1.5 text-[12px] font-medium ${
-                            selectedRoom.isFrozen ? 'border-[#f3c9cb] bg-[#fff6f5] text-[#a43e42]' : 'border-[#dce4ec] bg-white text-[#526077]'
-                          }`}
-                        >
-                          {selectedRoom.isFrozen ? '✓ 已冻结锁定 (点击解冻)' : '冻结房源'}
-                        </button>
-                      </div>
-                    </div>
-
-                    <div className="rounded-[12px] border border-[#dce4ec] bg-[#f8fbff] p-4">
-                      <div className="text-[12px] font-semibold text-[#191b2e]">房间配置与物品交割单</div>
-                      <p className="mt-1 text-[11.5px] text-[#647189]">管理当前房间配套家具家电数量、成色与交割核验状态</p>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setModalError(null);
-                          setDeliveryModalRoom(selectedRoom);
-                        }}
-                        className="mw-btn-primary mt-3 inline-flex items-center gap-1.5 px-3 py-1.5 text-[12px] font-medium"
-                      >
-                        <PackageCheck className="h-3.5 w-3.5" />
-                        打开交割物品清单
-                      </button>
-                    </div>
-
-                    {hasPermission(AUTH_CODES.LEASE_HOUSING_WRITE) &&
-                      (selectedRoom.leaseState === 'VACANT' || selectedRoom.leaseState === 'EXPIRED') && (
-                        <div className="rounded-[12px] border border-[#f3c9cb] bg-[#fff6f5] p-4">
-                          <div className="text-[12px] font-semibold text-[#a43e42]">删除房间 / 移入回收站</div>
-                          <p className="mt-1 text-[11.5px] text-[#7a3f42]">
-                            支持单间下架并释放配额；如后续需重新出租，可在「设置 → 房源回收站 → 已删房间」一键恢复。
-                          </p>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setModalError(null);
-                              setDeleteRoomTarget(selectedRoom);
-                            }}
-                            className="mt-3 inline-flex items-center gap-1.5 rounded-[8px] border border-[#e7b4b7] bg-white px-3 py-1.5 text-[12px] font-medium text-[#a43e42] hover:bg-[#fff1f0]"
-                          >
-                            <Trash2 className="h-3.5 w-3.5" />
-                            删除房间（移入回收站）
-                          </button>
-                        </div>
-                      )}
-                  </div>
-                )}
-
-                {/* TAB 5: METER RECORDS & AUDIT LOGS */}
-                {drawerTab === 'logs' && (
-                  <div className="space-y-4">
-                    <div>
-                      <div className="mb-2 flex items-center justify-between text-[12px] font-semibold text-[#4f5368]">
-                        <span>智能表计充值/抄表日志 ({roomDetail?.recentMeterRecords?.length ?? 0})</span>
-                        <Link href="/iot" className="text-[11px] font-medium text-[#245ce5] hover:underline">
-                          前往智能硬件 →
-                        </Link>
-                      </div>
-                      <div className="space-y-2">
-                        {(roomDetail?.recentMeterRecords || []).map((rec) => (
-                          <div key={rec.id} className="rounded-[10px] border border-[#dce4ec] bg-[#f8fbff] p-2.5 text-[12px]">
-                            <div className="flex items-center justify-between font-medium text-[#191b2e]">
-                              <span>
-                                {rec.deviceSerialNo} · {IOT_METER_EVENT_LABELS[rec.eventType] || rec.eventType}
-                              </span>
-                              {rec.amountYuan && <span className="font-mono text-[#245ce5]">¥{rec.amountYuan}</span>}
-                            </div>
-                            <div className="mt-0.5 flex justify-between font-mono text-[11px] text-[#647189]">
-                              <span>变动 {rec.quantityDelta ?? '-'} / 余 {rec.readingAfter ?? '-'}</span>
-                              <span>{rec.createdAt.slice(0, 16).replace('T', ' ')}</span>
-                            </div>
-                            {rec.remark && <div className="mt-1 text-[11px] text-[#4f5368]">{rec.remark}</div>}
-                          </div>
-                        ))}
-                        {(!roomDetail?.recentMeterRecords || roomDetail.recentMeterRecords.length === 0) && (
-                          <div className="rounded-[10px] border border-dashed border-[#dce4ec] py-5 text-center text-[12px] text-[#8b8fa3]">
-                            暂无房间水电表计流水
-                          </div>
-                        )}
-                      </div>
-                    </div>
-
-                    <div>
-                      <div className="mb-2 text-[12px] font-semibold text-[#4f5368]">
-                        房源调价与状态变更审计 ({roomDetail?.recentAuditLogs?.length ?? 0})
-                      </div>
-                      <div className="space-y-2">
-                        {(roomDetail?.recentAuditLogs || []).map((log) => (
-                          <div key={log.id} className="rounded-[10px] border border-[#dce4ec] bg-white p-2.5 text-[12px]">
-                            <div className="flex items-center justify-between">
-                              <span className="font-medium text-[#191b2e]">
-                                {ROOM_AUDIT_ACTION_LABELS[log.actionCode] || log.actionCode}
-                              </span>
-                              {log.deltaAmount && (
-                                <span className={`font-mono text-[11.5px] font-semibold ${Number(log.deltaAmount) >= 0 ? 'text-[#216c54]' : 'text-[#a43e42]'}`}>
-                                  {Number(log.deltaAmount) >= 0 ? '+' : ''}¥{log.deltaAmount}
-                                </span>
-                              )}
-                            </div>
-                            <div className="mt-1 font-mono text-[11px] text-[#647189]">
-                              {log.beforeState?.pricingAmount !== undefined && log.afterState?.pricingAmount !== undefined
-                                ? `定价：¥${String(log.beforeState.pricingAmount)} → ¥${String(log.afterState.pricingAmount)}`
-                                : JSON.stringify(log.afterState || {})}
-                            </div>
-                            <div className="mt-0.5 font-mono text-[10.5px] text-[#8b8fa3]">{log.createdAt.slice(0, 19).replace('T', ' ')}</div>
-                          </div>
-                        ))}
-                        {(!roomDetail?.recentAuditLogs || roomDetail.recentAuditLogs.length === 0) && (
-                          <div className="rounded-[10px] border border-dashed border-[#dce4ec] py-5 text-center text-[12px] text-[#8b8fa3]">
-                            暂无房态及调价审计日志
-                          </div>
-                        )}
-                      </div>
-                    </div>
-                  </div>
-                )}
-              </div>
-            </div>
-          </div>
+          <RoomDetailModal
+            room={selectedRoom}
+            companyId={profile?.companyId || ''}
+            canWrite={hasPermission(AUTH_CODES.LEASE_HOUSING_WRITE)}
+            canStateChange={hasPermission(AUTH_CODES.LEASE_ROOM_STATE_CHANGE)}
+            onClose={() => setSelectedRoom(null)}
+            onRunRoomAction={(action) => void runRoomAction(selectedRoom, action)}
+            onToggleFlag={(field) => toggleFlag(selectedRoom, field)}
+            onOpenDelivery={() => setDeliveryModalRoom(selectedRoom)}
+            onRequestDeleteRoom={() => setDeleteRoomTarget(selectedRoom)}
+            onRemoteDeviceCmd={handleRemoteDeviceCmd}
+            onProfileChanged={refreshRooms}
+          />
         )}
 
         {/* Batch Pricing Modal */}
