@@ -9,6 +9,12 @@ import { AppShell } from '@/components/app-shell';
 import { useAuth } from '@/components/auth-provider';
 import { MwConfirmDialog } from '@/components/mw-confirm-dialog';
 import { MwSelect } from '@/components/mw-select';
+import {
+  OrgArchitectureTree,
+  type OrgTreeNode,
+  type SelectedOrgNode,
+  type StoreMetaMap,
+} from '@/components/org-architecture-tree';
 import { apiRequest } from '@/lib/api';
 import {
   DATA_RANGE_LABELS,
@@ -17,13 +23,6 @@ import {
   RULE_DOMAIN_LABELS,
   SCOPE_TIER_LABELS,
 } from '@/lib/labels';
-
-interface OrgNode {
-  nodeType: string;
-  id: string;
-  label: string;
-  children: OrgNode[];
-}
 
 interface MemberRow {
   id: string;
@@ -182,6 +181,10 @@ function SettingsContent() {
 
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [selectedOrgNode, setSelectedOrgNode] = useState<SelectedOrgNode>(null);
+  useEffect(() => {
+    setSelectedOrgNode(null);
+  }, [profile?.companyId]);
   const [resignTarget, setResignTarget] = useState<MemberRow | null>(null);
   const [successorId, setSuccessorId] = useState('');
   const [onboardOpen, setOnboardOpen] = useState(false);
@@ -257,7 +260,7 @@ function SettingsContent() {
   const { data: orgTree } = useQuery({
     queryKey: ['org-tree', profile?.companyId],
     enabled: Boolean(profile && tab === 'stores'),
-    queryFn: async () => (await apiRequest<OrgNode[]>('/api/v1/org/tree')).data,
+    queryFn: async () => (await apiRequest<OrgTreeNode[]>('/api/v1/org/tree')).data,
   });
 
   const { data: members } = useQuery({
@@ -283,6 +286,40 @@ function SettingsContent() {
         }[]>('/api/v1/org/stores')
       ).data,
   });
+
+  const storeMetaById = useMemo<StoreMetaMap>(() => {
+    const map: StoreMetaMap = {};
+    for (const s of stores ?? []) {
+      map[s.id] = {
+        isHeadquarters: s.isHeadquarters,
+        totalRooms: s.totalRooms,
+        vacantRooms: s.vacantRooms,
+      };
+    }
+    return map;
+  }, [stores]);
+
+  const filteredMembers = useMemo(() => {
+    const list = members ?? [];
+    if (!selectedOrgNode) return list;
+    if (selectedOrgNode.nodeType === 'CITY') {
+      const cityNode = (orgTree ?? []).find((n) => n.nodeType === 'CITY' && n.id === selectedOrgNode.id);
+      const storeIds = new Set(
+        (cityNode?.children ?? []).filter((c) => c.nodeType === 'STORE').map((c) => c.id),
+      );
+      return list.filter((m) => storeIds.has(m.storeId));
+    }
+    if (selectedOrgNode.nodeType === 'STORE') {
+      return list.filter((m) => m.storeId === selectedOrgNode.id);
+    }
+    if (selectedOrgNode.nodeType === 'GROUP') {
+      return list.filter((m) => m.groupId === selectedOrgNode.id);
+    }
+    if (selectedOrgNode.nodeType === 'MEMBER') {
+      return list.filter((m) => m.id === selectedOrgNode.id);
+    }
+    return list;
+  }, [members, orgTree, selectedOrgNode]);
 
   const { data: caChannels } = useQuery({
     queryKey: ['ca-channels', profile?.companyId],
@@ -924,24 +961,6 @@ function SettingsContent() {
     }
   };
 
-  const nodeTypeLabels: Record<string, string> = {
-    CITY: '城市',
-    STORE: '门店',
-    GROUP: '分组',
-    MEMBER: '员工',
-  };
-
-  const renderTree = (nodes: OrgNode[], depth = 0) =>
-    nodes.map((n) => (
-      <div key={n.id} style={{ paddingLeft: `${depth * 18}px` }} className="py-1 text-[13px]">
-        <span className="mr-2 rounded bg-[#e4eeff] px-1.5 py-0.5 text-[10px] font-semibold text-[#185bb1]">
-          {nodeTypeLabels[n.nodeType] || n.nodeType}
-        </span>
-        <span className="text-[#191b2e]">{n.label}</span>
-        {n.children?.length > 0 && <div>{renderTree(n.children, depth + 1)}</div>}
-      </div>
-    ));
-
   return (
     <AppShell>
       <div className="space-y-3">
@@ -1045,58 +1064,108 @@ function SettingsContent() {
               ))}
             </div>
             <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-            <div className="mw-card p-5">
-              <h3 className="mb-3 text-[15px] font-semibold text-[#191b2e]">混合递归组织树 (城市 → 门店 → 分组 → 在职员工)</h3>
-              {orgTree ? renderTree(orgTree) : <div className="text-[12px] text-[#8b8fa3]">加载组织树...</div>}
-            </div>
-            <div className="mw-card p-5">
-              <h3 className="mb-3 text-[15px] font-semibold text-[#191b2e]">企业员工与离职资产一键交接</h3>
-              <div className="space-y-2.5">
-                {members?.map((m) => (
-                  <div key={m.id} className="flex flex-wrap items-center justify-between gap-2 rounded-[10px] border border-[#dce4ec] bg-[#f8fbff] p-3 text-[12px]">
-                    <div>
-                      <div className="font-semibold text-[#191b2e]">
-                        {m.displayName} ({m.userNumber})
-                      </div>
-                      <div className="text-[#647189]">
-                        {m.storeName}
-                        {m.groupName ? ` · ${m.groupName}` : ''} · {m.positionName} ·{' '}
-                        {m.employmentStatus === 'ACTIVE' ? '在职' : m.employmentStatus === 'RESIGNED' ? '已离职' : m.employmentStatus}
-                      </div>
-                    </div>
-                    <div className="flex gap-1.5">
+              <OrgArchitectureTree
+                nodes={orgTree}
+                selectedNode={selectedOrgNode}
+                onSelect={setSelectedOrgNode}
+                storeMetaById={storeMetaById}
+                loading={!orgTree}
+              />
+              <div className="mw-card p-5">
+                <div className="mb-3 flex flex-wrap items-center justify-between gap-2 border-b border-[#eef2f7] pb-3">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h3 className="text-[15px] font-semibold text-[#191b2e]">企业员工与离职资产一键交接</h3>
+                    <span className="rounded-full border border-[#e3eaf3] bg-[#f4f7fb] px-2 py-0.5 text-[11px] font-medium text-[#526077] tabular-nums">
+                      {filteredMembers.length} 人
+                    </span>
+                  </div>
+                  {selectedOrgNode && (
+                    <div className="flex items-center gap-2">
+                      <span className="max-w-[200px] truncate rounded-full border border-[#bfd3ff] bg-[#eef4ff] px-2.5 py-0.5 text-[11px] font-medium text-[#185bb1]">
+                        筛选：{selectedOrgNode.label}
+                      </span>
                       <button
                         type="button"
-                        onClick={() => {
-                          setMemberAssignForm({
-                            storeId: m.storeId,
-                            groupId: m.groupId || '',
-                            positionId: m.positionId,
-                            employmentStatus: (m.employmentStatus as typeof memberAssignForm.employmentStatus) || 'ACTIVE',
-                          });
-                          setMemberAssignTarget(m);
-                        }}
-                        className="mw-btn-secondary inline-flex items-center gap-1 whitespace-nowrap px-2.5 py-1 text-[11px]"
+                        onClick={() => setSelectedOrgNode(null)}
+                        className="text-[11.5px] font-medium text-[#245ce5] hover:underline"
                       >
-                        <UserCog className="h-3 w-3 text-[#245ce5]" />
-                        调岗调店
+                        查看全部
                       </button>
-                      {m.employmentStatus === 'ACTIVE' && m.id !== profile?.memberId && (
-                        <button
-                          type="button"
-                          onClick={() => setResignTarget(m)}
-                          className="inline-flex items-center gap-1 whitespace-nowrap rounded-[8px] border border-[#f3c9cb] bg-[#fff6f5] px-2.5 py-1 text-[11px] text-[#a43e42]"
-                        >
-                          <UserMinus className="h-3 w-3" />
-                          离职交接
-                        </button>
-                      )}
                     </div>
+                  )}
+                </div>
+
+                {filteredMembers.length === 0 ? (
+                  <div className="rounded-[12px] border border-dashed border-[#dce4ec] bg-[#fafcff] py-10 text-center text-[12px] text-[#8b8fa3]">
+                    <p>{selectedOrgNode ? '当前组织节点下暂无员工' : '暂无员工记录'}</p>
+                    {selectedOrgNode && (
+                      <button
+                        type="button"
+                        onClick={() => setSelectedOrgNode(null)}
+                        className="mt-2 font-medium text-[#245ce5] hover:underline"
+                      >
+                        查看全部员工
+                      </button>
+                    )}
                   </div>
-                ))}
+                ) : (
+                  <div className="space-y-2.5">
+                    {filteredMembers.map((m) => (
+                      <div key={m.id} className="flex flex-wrap items-center justify-between gap-2 rounded-[10px] border border-[#dce4ec] bg-[#f8fbff] p-3 text-[12px]">
+                        <div>
+                          <div className="flex items-center gap-2 font-semibold text-[#191b2e]">
+                            <span>
+                              {m.displayName} ({m.userNumber})
+                            </span>
+                            <span
+                              className={`rounded-full border px-1.5 py-0.5 text-[10px] font-medium ${
+                                m.employmentStatus === 'ACTIVE'
+                                  ? 'border-[#bfe5d2] bg-[#edf8f2] text-[#216c54]'
+                                  : 'border-[#e2e8f0] bg-[#f1f5f9] text-[#647189]'
+                              }`}
+                            >
+                              {m.employmentStatus === 'ACTIVE' ? '在职' : m.employmentStatus === 'RESIGNED' ? '已离职' : m.employmentStatus}
+                            </span>
+                          </div>
+                          <div className="mt-0.5 text-[#647189]">
+                            {m.storeName}
+                            {m.groupName ? ` · ${m.groupName}` : ''} · {m.positionName}
+                          </div>
+                        </div>
+                        <div className="flex gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setMemberAssignForm({
+                                storeId: m.storeId,
+                                groupId: m.groupId || '',
+                                positionId: m.positionId,
+                                employmentStatus: (m.employmentStatus as typeof memberAssignForm.employmentStatus) || 'ACTIVE',
+                              });
+                              setMemberAssignTarget(m);
+                            }}
+                            className="mw-btn-secondary inline-flex items-center gap-1 whitespace-nowrap px-2.5 py-1 text-[11px]"
+                          >
+                            <UserCog className="h-3 w-3 text-[#245ce5]" />
+                            调岗调店
+                          </button>
+                          {m.employmentStatus === 'ACTIVE' && m.id !== profile?.memberId && (
+                            <button
+                              type="button"
+                              onClick={() => setResignTarget(m)}
+                              className="inline-flex items-center gap-1 whitespace-nowrap rounded-[8px] border border-[#f3c9cb] bg-[#fff6f5] px-2.5 py-1 text-[11px] text-[#a43e42]"
+                            >
+                              <UserMinus className="h-3 w-3" />
+                              离职交接
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
             </div>
-          </div>
           </div>
         )}
 
