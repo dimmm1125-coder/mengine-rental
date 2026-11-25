@@ -39,6 +39,17 @@ import {
   URGENCY_LABELS,
 } from '@/lib/labels';
 
+const SOURCE_CHANNEL_LABELS: Record<string, string> = {
+  mini_program: '微信小程序',
+  miniapp: '微信小程序',
+  '58': '58同城',
+  intermediary: '中介合作',
+  friend_referral: '老客转介绍',
+  online: '线上推广',
+  walk_in: '上门咨询',
+  other: '其他渠道',
+};
+
 interface FollowUpLogEntry {
   id: string;
   content: string;
@@ -1940,7 +1951,11 @@ function CrmContent() {
             </div>
             <div>
               <span className="text-[#647189]">来源渠道：</span>
-              <span className="text-[#191b2e]">{detailHousing.sourceChannelCode || '线下开发'}</span>
+              <span className="text-[#191b2e]">
+                {detailHousing.sourceChannelCode
+                  ? SOURCE_CHANNEL_LABELS[detailHousing.sourceChannelCode] || detailHousing.sourceChannelCode
+                  : '线下开发'}
+              </span>
             </div>
             <div>
               <span className="text-[#647189]">最近跟进时间：</span>

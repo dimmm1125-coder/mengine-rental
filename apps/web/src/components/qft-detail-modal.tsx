@@ -146,7 +146,7 @@ export function QftDetailModal({
         <div className="flex min-h-0 flex-1 overflow-hidden">
           <div className="min-w-0 flex-1 overflow-y-auto p-5">{children}</div>
           {rightRail && (
-            <aside className="hidden w-[272px] shrink-0 overflow-y-auto border-l border-[#edf1f7] bg-[#fafbfd] p-4 lg:block">
+            <aside className="hidden w-[248px] shrink-0 overflow-y-auto border-l border-[#edf1f7] bg-[#fafbfd] p-4 md:block">
               {rightRail}
             </aside>
           )}

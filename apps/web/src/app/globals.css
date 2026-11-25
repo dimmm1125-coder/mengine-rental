@@ -147,6 +147,11 @@ body {
 .mw-qft-table tbody tr:hover td.mw-qft-sticky-right {
   background: #f5f9ff;
 }
+.mw-qft-table td.mw-qft-sticky-right button,
+.mw-qft-table td.mw-qft-sticky-right a {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
 
 .mw-qft-btn-view {
   display: inline-flex;

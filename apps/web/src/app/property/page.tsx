@@ -198,6 +198,7 @@ const QFT_JOINT_COLUMNS = [
   { key: 'storeName', label: '店面', visible: true },
   { key: 'doorNumber', label: '门牌号', visible: true },
   { key: 'roomNumber', label: '房间号', visible: true },
+  { key: 'publicImages', label: '公区图片', visible: true },
   { key: 'hasPrivateBath', label: '卫生间', visible: true },
   { key: 'hasBalcony', label: '阳台', visible: true },
   { key: 'roomTypeName', label: '房型', visible: true },
@@ -1786,6 +1787,7 @@ function PropertyContent() {
     storeName: 120,
     doorNumber: 92,
     roomNumber: 76,
+    publicImages: 88,
     propertyAddress: 150,
     huxing: 96,
     totalAreaSqm: 88,
@@ -3114,10 +3116,26 @@ function PropertyContent() {
                           return (
                             <button
                               type="button"
-                              onClick={() => setSelectedRoom(r)}
+                              onClick={() => {
+                                setSelectedRoomInitialTab('info');
+                                setSelectedRoom(r);
+                              }}
                               className="font-medium text-[#245ce5] hover:underline"
                             >
                               {r.roomNumber}
+                            </button>
+                          );
+                        case 'publicImages':
+                          return (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setSelectedRoomInitialTab('info');
+                                setSelectedRoom(r);
+                              }}
+                              className="inline-flex items-center gap-1 rounded-[4px] border border-[#bfd6ff] bg-[#eef4ff] px-2 py-0.5 text-[11px] font-medium text-[#185bb1] hover:bg-[#dfeaff]"
+                            >
+                              查看公区图
                             </button>
                           );
                         case 'propertyAddress':
