@@ -2808,7 +2808,9 @@ function FinanceContent() {
                             <td className="whitespace-nowrap px-3 py-2 font-mono text-[#647189]">{p.batchNo || '—'}</td>
                             <td className="whitespace-nowrap px-3 py-2 text-[#4f5368]">{p.storeName || '—'}</td>
                             <td className="whitespace-nowrap px-3 py-2 font-medium text-[#191b2e]">{p.payeeName}</td>
-                            <td className="whitespace-nowrap px-3 py-2 text-[#4f5368]">{p.publicTag || '对私'}</td>
+                            <td className="whitespace-nowrap px-3 py-2 text-[#4f5368]">
+                              {p.publicTag === 'CORPORATE_PUBLIC' ? '对公' : p.publicTag === 'PRIVATE_PERSON' ? '对私' : p.publicTag || '对私'}
+                            </td>
                             <td className="whitespace-nowrap px-3 py-2 text-[#4f5368]">{p.bankName || '—'}</td>
                             <td className="whitespace-nowrap px-3 py-2 font-mono text-[#647189]">{p.bankAccountMasked}</td>
                             <td className="whitespace-nowrap px-3 py-2 font-mono text-[#647189]">{p.merchantNo || '—'}</td>

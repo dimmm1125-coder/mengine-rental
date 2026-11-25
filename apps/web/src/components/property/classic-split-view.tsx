@@ -14,8 +14,14 @@ import {
 
 const WORK_ORDER_STATUS_LABELS: Record<string, string> = {
   PENDING: '待派单',
+  PRE_AUDIT_PENDING: '待客服审核',
+  SUBMITTED: '待派单',
   ASSIGNED: '已派单',
-  IN_PROGRESS: '处理中',
+  DISPATCHED: '已派工待接单',
+  IN_PROGRESS: '上门维修中',
+  COMPLETED_WAIT_CONFIRM: '待交差验收',
+  POSTED_TO_FINANCE: '已财务入账',
+  CLOSED_ARCHIVED: '已回访归档',
   COMPLETED: '已完成',
   CANCELLED: '已取消',
 };
