@@ -2,17 +2,25 @@
 
 import React, { useEffect, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { Building2, FileText, KeyRound } from 'lucide-react';
+import { FileText } from 'lucide-react';
 import { apiRequest } from '@/lib/api';
-import { BUSINESS_TYPE_LABELS, ROOM_LEASE_BADGES } from '@/lib/labels';
+import { ROOM_LEASE_BADGES } from '@/lib/labels';
 
 export interface ClassicRoomSummary {
   id: string;
   housingId: string;
   storeId: string;
   storeName?: string;
+  areaName?: string | null;
   communityName?: string;
+  propertyAddress?: string;
   doorNumber?: string;
+  huxing?: string | null;
+  totalAreaSqm?: string | null;
+  entrustMode?: string;
+  landlordName?: string | null;
+  landlordContractStart?: string | null;
+  landlordContractEnd?: string | null;
   businessType: 'CENTRALIZED' | 'WHOLE' | 'JOINT';
   houseCode: string;
   roomNumber: string;
@@ -24,16 +32,18 @@ export interface ClassicRoomSummary {
   ownerFloorPrice: string | null;
   activeTenantNameMasked: string | null;
   activeTenantPhoneMasked: string | null;
+  activeContractStart?: string | null;
+  activeContractEnd?: string | null;
+  activeLeasePrice?: string | null;
+  activeContractDeposit?: string | null;
   vacantDays: number;
   wegArrearsDays?: number;
   insideAreaSqm?: string | null;
   orientation?: string | null;
   floorNumber?: number | null;
   roomTypeName?: string | null;
-  hasSmartLock?: boolean;
-  hasSmartElec?: boolean;
-  hasSmartWater?: boolean;
-  activeContractEnd?: string | null;
+  salesmanName?: string | null;
+  butlerName?: string | null;
 }
 
 export interface ClassicHousingGroup {
@@ -54,6 +64,13 @@ interface ClassicBundleData {
     storeName: string;
     businessType: string;
     huxing: string | null;
+    totalAreaSqm: string | null;
+    entrustMode: string;
+    landlordName: string;
+    landlordContractStart: string | null;
+    landlordContractEnd: string | null;
+    salesmanName: string | null;
+    butlerName: string | null;
     ownerFloorPrice: string | null;
   };
   rooms: ClassicRoomSummary[];
@@ -96,6 +113,16 @@ interface ClassicBundleData {
     billStatus: string;
     summary: string;
   }>;
+  otherPlans: Array<{
+    id: string;
+    billCode: string;
+    counterpartyName: string;
+    tradeDate: string;
+    receivableAmount: string;
+    debtAmount: string;
+    billStatus: string;
+    summary: string;
+  }>;
   arrearsBills: Array<{
     id: string;
     billCode: string;
@@ -112,6 +139,16 @@ interface ClassicBundleData {
     tradeAmount: string;
     finalAuditStatus: string;
     transactionAt: string;
+  }>;
+  renewalRecords: Array<{
+    id: string;
+    roomNumber: string;
+    contractNo: string;
+    counterpartyName: string;
+    contractStart: string;
+    contractEnd: string;
+    rentPrice: string;
+    contractStatus: string;
   }>;
   deliveryAssets: Array<{
     id: string;
@@ -131,6 +168,14 @@ interface ClassicBundleData {
     collectCost: string;
   }>;
   cleanings: Array<{
+    id: string;
+    orderNo: string;
+    roomNumber: string;
+    description: string;
+    orderStatus: string;
+    collectCost: string;
+  }>;
+  renovationRecords: Array<{
     id: string;
     orderNo: string;
     roomNumber: string;
@@ -173,47 +218,49 @@ interface ClassicBundleData {
 }
 
 type ClassicTabKey =
-  | 'rooms'
-  | 'tenantContracts'
-  | 'landlordContracts'
-  | 'tenantBills'
   | 'landlordBills'
-  | 'arrearsBills'
+  | 'otherPlans'
   | 'flows'
+  | 'arrearsBills'
+  | 'renewalRecords'
+  | 'followUps'
+  | 'memos'
   | 'deliveryAssets'
   | 'repairs'
   | 'cleanings'
-  | 'patrols'
-  | 'followUps'
-  | 'memos'
-  | 'auditLogs';
+  | 'renovationRecords'
+  | 'auditLogs'
+  | 'landlordContracts'
+  | 'patrols';
 
-const CLASSIC_TABS: Array<{ key: ClassicTabKey; label: string }> = [
-  { key: 'rooms', label: '房间明细' },
-  { key: 'tenantContracts', label: '租客合同' },
-  { key: 'landlordContracts', label: '业主合同' },
-  { key: 'tenantBills', label: '租客账单' },
-  { key: 'landlordBills', label: '业主账单' },
-  { key: 'arrearsBills', label: '欠费待缴' },
-  { key: 'flows', label: '收支流水' },
-  { key: 'deliveryAssets', label: '房屋交割' },
+const CLASSIC_14_TABS: Array<{ key: ClassicTabKey; label: string }> = [
+  { key: 'landlordBills', label: '房东账单' },
+  { key: 'otherPlans', label: '其他收支计划' },
+  { key: 'flows', label: '财务记录' },
+  { key: 'arrearsBills', label: '欠款记录' },
+  { key: 'renewalRecords', label: '续约记录' },
+  { key: 'followUps', label: '跟进记录' },
+  { key: 'memos', label: '备忘提醒' },
+  { key: 'deliveryAssets', label: '物品增减' },
   { key: 'repairs', label: '维修记录' },
   { key: 'cleanings', label: '保洁记录' },
-  { key: 'patrols', label: '巡房记录' },
-  { key: 'followUps', label: '房源跟进' },
-  { key: 'memos', label: '备忘提醒' },
-  { key: 'auditLogs', label: '操作日志' },
+  { key: 'renovationRecords', label: '装修记录' },
+  { key: 'auditLogs', label: '修改记录' },
+  { key: 'landlordContracts', label: '电子合同' },
+  { key: 'patrols', label: '巡房管理' },
 ];
 
 export function ClassicSplitView({
   groupedHousings,
   onSelectRoomById,
+  onOpenRoomAction,
 }: {
   groupedHousings: ClassicHousingGroup[];
   onSelectRoomById: (roomId: string) => void;
+  onOpenRoomAction?: (roomId: string, action: string) => void;
 }) {
   const [selectedHousingId, setSelectedHousingId] = useState<string>(groupedHousings[0]?.housingId ?? '');
-  const [activeTab, setActiveTab] = useState<ClassicTabKey>('rooms');
+  const [activeTab, setActiveTab] = useState<ClassicTabKey>('landlordBills');
 
   useEffect(() => {
     if (groupedHousings.length === 0) {
@@ -228,7 +275,8 @@ export function ClassicSplitView({
   const { data: bundle, isLoading } = useQuery({
     queryKey: ['housing-classic-bundle', selectedHousingId],
     enabled: Boolean(selectedHousingId),
-    queryFn: async () => (await apiRequest<ClassicBundleData>(`/api/v1/housings/${selectedHousingId}/classic-bundle`)).data,
+    queryFn: async () =>
+      (await apiRequest<ClassicBundleData>(`/api/v1/housings/${selectedHousingId}/classic-bundle`)).data,
   });
 
   if (groupedHousings.length === 0) {
@@ -241,66 +289,85 @@ export function ClassicSplitView({
 
   const getTabCount = (k: ClassicTabKey): number => {
     if (!bundle) return 0;
-    return (bundle[k] as unknown[])?.length ?? 0;
+    return ((bundle[k] as unknown[]) ?? []).length;
   };
+
+  const totalSubRoomRent = (bundle?.rooms ?? []).reduce(
+    (s, r) => s + Number(r.activeLeasePrice || r.pricingAmount || 0),
+    0,
+  );
+  const totalSubRoomDeposit = (bundle?.rooms ?? []).reduce(
+    (s, r) => s + Number(r.activeContractDeposit || 0),
+    0,
+  );
 
   return (
     <div className="flex flex-col divide-y divide-[#dce4ec]">
-      {/* TOP PANE: Master Housing Table */}
-      <div className="max-h-[260px] overflow-auto">
+      {/* PANE 1 (TOP): 套房/房东 12 列主表 */}
+      <div className="max-h-[210px] overflow-auto bg-white">
         <table className="w-full text-left text-[12px]">
           <thead className="sticky top-0 z-10 border-b border-[#e2e8f0] bg-[#f8fafc] font-semibold text-[#475569]">
             <tr>
-              <th className="whitespace-nowrap px-3 py-2">房源编号 / 小区门牌</th>
-              <th className="whitespace-nowrap px-3 py-2">门店 / 业态</th>
-              <th className="whitespace-nowrap px-3 py-2">房间状态矩阵</th>
-              <th className="whitespace-nowrap px-3 py-2">挂牌月租合计</th>
-              <th className="whitespace-nowrap px-3 py-2">收房底价</th>
+              <th className="whitespace-nowrap px-2.5 py-2">房源编号</th>
+              <th className="whitespace-nowrap px-2.5 py-2">店面</th>
+              <th className="whitespace-nowrap px-2.5 py-2">委托模式</th>
+              <th className="whitespace-nowrap px-2.5 py-2">门牌号</th>
+              <th className="whitespace-nowrap px-2.5 py-2">房东姓名</th>
+              <th className="whitespace-nowrap px-2.5 py-2">户型</th>
+              <th className="whitespace-nowrap px-2.5 py-2">建筑面积</th>
+              <th className="whitespace-nowrap px-2.5 py-2">租赁期限</th>
+              <th className="whitespace-nowrap px-2.5 py-2">业务人员</th>
+              <th className="whitespace-nowrap px-2.5 py-2">管家</th>
+              <th className="whitespace-nowrap px-2.5 py-2">房间分配</th>
+              <th className="whitespace-nowrap px-2.5 py-2 text-right">其他操作</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-[#f1f5f9]">
             {groupedHousings.map((hg) => {
+              const first = hg.rooms[0];
               const selected = hg.housingId === selectedHousingId;
-              const totalRent = hg.rooms.reduce((s, r) => s + Number(r.pricingAmount || 0), 0);
-              const floor = hg.rooms.find((r) => r.ownerFloorPrice !== null)?.ownerFloorPrice ?? null;
+              const leasedCnt = hg.rooms.filter((r) => r.leaseState === 'LEASED').length;
               return (
                 <tr
                   key={hg.housingId}
                   onClick={() => setSelectedHousingId(hg.housingId)}
-                  className={`cursor-pointer transition ${
-                    selected ? 'bg-[#e8f0fe]' : 'hover:bg-[#f8fbff]'
-                  }`}
+                  className={`cursor-pointer transition ${selected ? 'bg-[#e8f0fe]' : 'hover:bg-[#f8fbff]'}`}
                 >
-                  <td className="px-3 py-2">
-                    <div className="flex items-center gap-1.5 font-semibold text-[#191b2e]">
-                      <Building2 className="h-3.5 w-3.5 text-[#245ce5]" />
-                      {hg.title}
-                    </div>
-                    <div className="text-[11px] text-[#647189]">{hg.subtitle}</div>
+                  <td className="whitespace-nowrap px-2.5 py-2 font-mono text-[#245ce5]">{first?.houseCode || '-'}</td>
+                  <td className="whitespace-nowrap px-2.5 py-2 text-[#191b2e]">{first?.storeName || '-'}</td>
+                  <td className="whitespace-nowrap px-2.5 py-2 text-[#4f5368]">{first?.entrustMode || '包租'}</td>
+                  <td className="whitespace-nowrap px-2.5 py-2 font-medium text-[#191b2e]">
+                    {first?.communityName} {first?.doorNumber}
                   </td>
-                  <td className="whitespace-nowrap px-3 py-2 text-[#4f5368]">
-                    {BUSINESS_TYPE_LABELS[hg.businessType] || hg.businessType} · 共 {hg.rooms.length} 间
+                  <td className="whitespace-nowrap px-2.5 py-2 text-[#4f5368]">{first?.landlordName || '业主产权方'}</td>
+                  <td className="whitespace-nowrap px-2.5 py-2 text-[#4f5368]">{first?.huxing || '-'}</td>
+                  <td className="whitespace-nowrap px-2.5 py-2 font-mono text-[#4f5368]">
+                    {first?.totalAreaSqm ? `${first.totalAreaSqm}㎡` : '-'}
                   </td>
-                  <td className="px-3 py-2">
-                    <div className="flex flex-wrap gap-1">
-                      {hg.rooms.map((r) => {
-                        const badge = ROOM_LEASE_BADGES[r.leaseState];
-                        return (
-                          <span
-                            key={r.id}
-                            className={`rounded px-1.5 py-0.5 text-[10.5px] font-medium ${badge.className}`}
-                          >
-                            {r.roomNumber} · {badge.label}
-                          </span>
-                        );
-                      })}
-                    </div>
+                  <td className="whitespace-nowrap px-2.5 py-2 font-mono text-[11.5px] text-[#526077]">
+                    {first?.landlordContractStart && first?.landlordContractEnd
+                      ? `${first.landlordContractStart} ~ ${first.landlordContractEnd}`
+                      : '待补签托管合同'}
                   </td>
-                  <td className="whitespace-nowrap px-3 py-2 font-mono font-semibold text-[#191b2e] tabular-nums">
-                    ¥{totalRent.toFixed(2)}
+                  <td className="whitespace-nowrap px-2.5 py-2 text-[#4f5368]">{first?.salesmanName || '-'}</td>
+                  <td className="whitespace-nowrap px-2.5 py-2 text-[#4f5368]">{first?.butlerName || '-'}</td>
+                  <td className="whitespace-nowrap px-2.5 py-2">
+                    <span className="rounded bg-[#eef4ff] px-1.5 py-0.5 text-[11px] text-[#185bb1] tabular-nums">
+                      共{hg.rooms.length}间（已租{leasedCnt}）
+                    </span>
                   </td>
-                  <td className="whitespace-nowrap px-3 py-2 font-mono text-[#526077] tabular-nums">
-                    {floor !== null ? `¥${floor}` : '***'}
+                  <td className="whitespace-nowrap px-2.5 py-2 text-right">
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setSelectedHousingId(hg.housingId);
+                        if (first) onSelectRoomById(first.id);
+                      }}
+                      className="text-[11.5px] font-medium text-[#245ce5] hover:underline"
+                    >
+                      查看明细
+                    </button>
                   </td>
                 </tr>
               );
@@ -309,27 +376,89 @@ export function ClassicSplitView({
         </table>
       </div>
 
-      {/* BOTTOM PANE: 14-Tab Detail Panel */}
+      {/* PANE 2 (MIDDLE): 选中套房下的子房间列表 */}
       <div className="bg-[#fbfcfe]">
-        <div className="flex items-center justify-between gap-2 border-b border-[#e2e8f0] bg-[#f4f7fc] px-3 py-2">
-          <div className="flex items-center gap-2 text-[12px] font-semibold text-[#191b2e]">
-            <span>经典分屏联查：</span>
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#edf1f7] bg-[#f4f7fc] px-3 py-1.5 text-[11.5px]">
+          <div className="flex items-center gap-2 font-medium text-[#191b2e]">
+            <span>子房间明细：</span>
             <span className="text-[#245ce5]">
-              {bundle ? `${bundle.housing.communityName} ${bundle.housing.doorNumber} (${bundle.housing.houseCode})` : '加载中...'}
+              {bundle ? `${bundle.housing.communityName} ${bundle.housing.doorNumber}（${bundle.housing.houseCode}）` : '加载中...'}
             </span>
-            {bundle?.housing.huxing && (
-              <span className="rounded bg-white px-2 py-0.5 text-[11px] font-normal text-[#526077] border border-[#dce4ec]">
-                {bundle.housing.huxing}
-              </span>
-            )}
           </div>
-          <span className="text-[11px] text-[#647189]">
-            点击下方任意页签可跨合同 / 财务 / 交割 / 工单 / 巡房实时下钻
-          </span>
+          <div className="flex items-center gap-3 font-mono text-[#4f5368] tabular-nums">
+            <span>【总租客租金：¥{totalSubRoomRent.toFixed(2)}元</span>
+            <span>|</span>
+            <span>总租客押金：¥{totalSubRoomDeposit.toFixed(2)}元】</span>
+          </div>
         </div>
+        <div className="max-h-[165px] overflow-auto bg-white">
+          <table className="w-full text-left text-[12px]">
+            <thead className="sticky top-0 z-10 border-b border-[#e2e8f0] bg-[#f8fafc] font-semibold text-[#475569]">
+              <tr>
+                <th className="whitespace-nowrap px-2.5 py-1.5">房间号</th>
+                <th className="whitespace-nowrap px-2.5 py-1.5">主状态</th>
+                <th className="whitespace-nowrap px-2.5 py-1.5">房型 / 面积</th>
+                <th className="whitespace-nowrap px-2.5 py-1.5">租客姓名</th>
+                <th className="whitespace-nowrap px-2.5 py-1.5">挂牌定价</th>
+                <th className="whitespace-nowrap px-2.5 py-1.5">收房底价</th>
+                <th className="whitespace-nowrap px-2.5 py-1.5">空置期</th>
+                <th className="whitespace-nowrap px-2.5 py-1.5 text-right">操作</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-[#f1f5f9]">
+              {(bundle?.rooms ?? []).map((r) => {
+                const badge = ROOM_LEASE_BADGES[r.leaseState];
+                return (
+                  <tr key={r.id} className="hover:bg-[#f8fbff]">
+                    <td className="whitespace-nowrap px-2.5 py-1.5 font-semibold text-[#191b2e]">{r.roomNumber}</td>
+                    <td className="whitespace-nowrap px-2.5 py-1.5">
+                      <span className={badge.className}>{badge.label}</span>
+                    </td>
+                    <td className="whitespace-nowrap px-2.5 py-1.5 text-[#4f5368]">
+                      {r.roomTypeName || '-'} / {r.insideAreaSqm ? `${r.insideAreaSqm}㎡` : '-'}
+                    </td>
+                    <td className="whitespace-nowrap px-2.5 py-1.5 text-[#191b2e]">
+                      {r.activeTenantNameMasked ? `${r.activeTenantNameMasked} (${r.activeTenantPhoneMasked || ''})` : '—'}
+                    </td>
+                    <td className="whitespace-nowrap px-2.5 py-1.5 font-mono text-[#191b2e]">¥{r.pricingAmount}</td>
+                    <td className="whitespace-nowrap px-2.5 py-1.5 font-mono text-[#647189]">
+                      {r.ownerFloorPrice !== null ? `¥${r.ownerFloorPrice}` : '***'}
+                    </td>
+                    <td className="whitespace-nowrap px-2.5 py-1.5 tabular-nums text-[#526077]">
+                      {r.leaseState === 'VACANT' ? `空 ${r.vacantDays} 天` : '—'}
+                    </td>
+                    <td className="whitespace-nowrap px-2.5 py-1.5 text-right">
+                      <div className="inline-flex items-center gap-1.5">
+                        {r.leaseState === 'VACANT' && onOpenRoomAction && (
+                          <button
+                            type="button"
+                            onClick={() => onOpenRoomAction(r.id, 'register_tenant')}
+                            className="text-[11.5px] font-medium text-[#216c54] hover:underline"
+                          >
+                            登记
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => onSelectRoomById(r.id)}
+                          className="text-[11.5px] font-medium text-[#245ce5] hover:underline"
+                        >
+                          查看
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      </div>
 
-        <div className="flex flex-wrap gap-1 border-b border-[#e2e8f0] bg-white px-3 py-1.5">
-          {CLASSIC_TABS.map((t) => {
+      {/* PANE 3 (BOTTOM): 房东维度 14 个关联子页签 */}
+      <div className="bg-white">
+        <div className="flex flex-wrap items-center gap-1 border-b border-[#e2e8f0] bg-[#f8fafc] px-3 py-1.5">
+          {CLASSIC_14_TABS.map((t) => {
             const count = getTabCount(t.key);
             const active = activeTab === t.key;
             return (
@@ -337,129 +466,36 @@ export function ClassicSplitView({
                 key={t.key}
                 type="button"
                 onClick={() => setActiveTab(t.key)}
-                className={`inline-flex items-center gap-1 rounded-[7px] px-2.5 py-1 text-[11.5px] font-medium transition ${
+                className={`inline-flex items-center gap-1 border-b-2 px-2 py-1 text-[11.5px] font-medium transition ${
                   active
-                    ? 'bg-[#245ce5] text-white shadow-xs'
-                    : 'text-[#526077] hover:bg-[#f2f5fb] hover:text-[#191b2e]'
+                    ? 'border-[#245ce5] bg-white text-[#245ce5]'
+                    : 'border-transparent text-[#526077] hover:text-[#191b2e]'
                 }`}
               >
                 <span>{t.label}</span>
-                <span
-                  className={`rounded-full px-1.5 text-[10px] tabular-nums ${
-                    active ? 'bg-white/20 text-white' : 'bg-[#eef2f8] text-[#526077]'
-                  }`}
-                >
-                  {count}
-                </span>
+                {count > 0 && (
+                  <span
+                    className={`rounded-full px-1.5 text-[10px] tabular-nums ${
+                      active ? 'bg-[#e4eeff] text-[#185bb1]' : 'bg-[#eef2f8] text-[#526077]'
+                    }`}
+                  >
+                    {count}
+                  </span>
+                )}
               </button>
             );
           })}
         </div>
 
-        <div className="max-h-[320px] min-h-[200px] overflow-auto bg-white p-3 text-[12px]">
+        <div className="max-h-[210px] min-h-[140px] overflow-auto bg-white p-2.5 text-[12px]">
           {isLoading || !bundle ? (
-            <div className="py-10 text-center text-[#8b8fa3]">正在同步套房 14 维业务联查数据...</div>
+            <div className="py-8 text-center text-[#8b8fa3]">正在同步房东 14 维业务联查数据...</div>
           ) : (
             <>
-              {activeTab === 'rooms' && (
-                <table className="w-full text-left text-[12px]">
-                  <thead className="border-b border-[#e2e8f0] bg-[#f8fafc] text-[#475569]">
-                    <tr>
-                      <th className="px-2.5 py-2">房号</th>
-                      <th className="px-2.5 py-2">出租态</th>
-                      <th className="px-2.5 py-2">挂牌月租</th>
-                      <th className="px-2.5 py-2">收房底价</th>
-                      <th className="px-2.5 py-2">空置天数</th>
-                      <th className="px-2.5 py-2">智能设备 / 标记</th>
-                      <th className="px-2.5 py-2 text-right">操作</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-[#f1f5f9]">
-                    {bundle.rooms.map((r) => {
-                      const badge = ROOM_LEASE_BADGES[r.leaseState];
-                      return (
-                        <tr key={r.id} className="hover:bg-[#f8fbff]">
-                          <td className="px-2.5 py-2 font-semibold text-[#191b2e]">{r.roomNumber}</td>
-                          <td className="px-2.5 py-2">
-                            <span className={badge.className}>{badge.label}</span>
-                          </td>
-                          <td className="px-2.5 py-2 font-mono">¥{r.pricingAmount}</td>
-                          <td className="px-2.5 py-2 font-mono text-[#647189]">
-                            {r.ownerFloorPrice !== null ? `¥${r.ownerFloorPrice}` : '***'}
-                          </td>
-                          <td className="px-2.5 py-2 tabular-nums">{r.vacantDays} 天</td>
-                          <td className="px-2.5 py-2">
-                            <div className="flex flex-wrap gap-1 text-[10.5px]">
-                              {r.isDirty && <span className="rounded bg-[#fef7ec] px-1.5 py-0.5 text-[#9a5b10]">脏房</span>}
-                              {r.isFrozen && <span className="rounded bg-[#fff6f5] px-1.5 py-0.5 text-[#a43e42]">冻结</span>}
-                              {r.hasSmartLock && <span className="inline-flex items-center gap-0.5 rounded bg-[#e4eeff] px-1.5 py-0.5 text-[#185bb1]"><KeyRound className="h-2.5 w-2.5" />门锁</span>}
-                            </div>
-                          </td>
-                          <td className="px-2.5 py-2 text-right">
-                            <button
-                              type="button"
-                              onClick={() => onSelectRoomById(r.id)}
-                              className="mw-btn-secondary px-2 py-0.5 text-[11px] font-medium text-[#245ce5]"
-                            >
-                              房间360°详情
-                            </button>
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              )}
-
-              {activeTab === 'tenantContracts' && (
-                <SimpleListTable
-                  emptyText="暂无关联租客合同"
-                  headers={['合同编号', '房间', '租客', '租期', '月租', '状态']}
-                  rows={bundle.tenantContracts.map((c) => [
-                    c.contractNo,
-                    c.roomNumber,
-                    c.counterpartyName,
-                    `${c.contractStart} ~ ${c.contractEnd}`,
-                    `¥${c.rentPrice}`,
-                    c.contractStatus,
-                  ])}
-                />
-              )}
-
-              {activeTab === 'landlordContracts' && (
-                <SimpleListTable
-                  emptyText="暂无业主收房合同"
-                  headers={['合同编号', '业主', '委托周期', '收房月租', '状态']}
-                  rows={bundle.landlordContracts.map((c) => [
-                    c.contractNo,
-                    c.counterpartyName,
-                    `${c.contractStart} ~ ${c.contractEnd}`,
-                    `¥${c.rentPrice}`,
-                    c.contractStatus,
-                  ])}
-                />
-              )}
-
-              {activeTab === 'tenantBills' && (
-                <SimpleListTable
-                  emptyText="暂无租客应收账单"
-                  headers={['账单号', '租客', '应收日', '应收金额', '待收欠款', '状态', '摘要']}
-                  rows={bundle.tenantBills.map((b) => [
-                    b.billCode,
-                    b.counterpartyName,
-                    b.tradeDate,
-                    `¥${b.receivableAmount}`,
-                    `¥${b.debtAmount}`,
-                    b.billStatus,
-                    b.summary,
-                  ])}
-                />
-              )}
-
               {activeTab === 'landlordBills' && (
                 <SimpleListTable
-                  emptyText="暂无业主应付账单"
-                  headers={['账单号', '业主', '应付日', '应付金额', '待付余额', '状态', '摘要']}
+                  emptyText="暂无房东账单记录"
+                  headers={['账单编号', '收付款人', '应付日', '应付金额', '待付余额', '状态', '账单摘要']}
                   rows={bundle.landlordBills.map((b) => [
                     b.billCode,
                     b.counterpartyName,
@@ -471,11 +507,38 @@ export function ClassicSplitView({
                   ])}
                 />
               )}
-
+              {activeTab === 'otherPlans' && (
+                <SimpleListTable
+                  emptyText="暂无其他收支计划"
+                  headers={['计划编号', '对方姓名', '预计日期', '计划金额', '未核销额', '状态', '科目摘要']}
+                  rows={(bundle.otherPlans || []).map((b) => [
+                    b.billCode,
+                    b.counterpartyName,
+                    b.tradeDate,
+                    `¥${b.receivableAmount}`,
+                    `¥${b.debtAmount}`,
+                    b.billStatus,
+                    b.summary,
+                  ])}
+                />
+              )}
+              {activeTab === 'flows' && (
+                <SimpleListTable
+                  emptyText="暂无财务实收付流水"
+                  headers={['流水号', '收付渠道', '交易金额', '财务复核', '交易时间']}
+                  rows={bundle.flows.map((f) => [
+                    f.serialNumber,
+                    f.paymentMethodCode,
+                    `¥${f.tradeAmount}`,
+                    f.finalAuditStatus,
+                    f.transactionAt,
+                  ])}
+                />
+              )}
               {activeTab === 'arrearsBills' && (
                 <SimpleListTable
-                  emptyText="当前套房无欠费逾期账单"
-                  headers={['账单号', '对方姓名', '应收日', '欠费金额', '逾期天数', '状态']}
+                  emptyText="当前套房无欠款记录"
+                  headers={['账单编号', '欠款人', '应收日', '欠费金额', '逾期天数', '状态']}
                   rows={bundle.arrearsBills.map((b) => [
                     b.billCode,
                     b.counterpartyName,
@@ -486,80 +549,31 @@ export function ClassicSplitView({
                   ])}
                 />
               )}
-
-              {activeTab === 'flows' && (
+              {activeTab === 'renewalRecords' && (
                 <SimpleListTable
-                  emptyText="暂无收支流水"
-                  headers={['流水号', '支付方式', '交易金额', '财务复核', '交易时间']}
-                  rows={bundle.flows.map((f) => [
-                    f.serialNumber,
-                    f.paymentMethodCode,
-                    `¥${f.tradeAmount}`,
-                    f.finalAuditStatus,
-                    f.transactionAt,
+                  emptyText="暂无续约合同记录"
+                  headers={['合同编号', '房间', '承租人', '续约租期', '月租', '合同状态']}
+                  rows={(bundle.renewalRecords || []).map((c) => [
+                    c.contractNo,
+                    c.roomNumber,
+                    c.counterpartyName,
+                    `${c.contractStart} ~ ${c.contractEnd}`,
+                    `¥${c.rentPrice}`,
+                    c.contractStatus,
                   ])}
                 />
               )}
-
-              {activeTab === 'deliveryAssets' && (
-                <SimpleListTable
-                  emptyText="暂无房屋物品交割清单"
-                  headers={['房间', '物品名称', '数量', '单价估值', '成色状况', '核验']}
-                  rows={bundle.deliveryAssets.map((d) => [
-                    d.roomNumber,
-                    d.itemName,
-                    String(d.quantity),
-                    d.unitValue === '-' ? '-' : `¥${d.unitValue}`,
-                    d.condition,
-                    d.isVerified ? '已确认' : '待核对',
-                  ])}
-                />
-              )}
-
-              {activeTab === 'repairs' && (
-                <SimpleListTable
-                  emptyText="暂无维修工单记录"
-                  headers={['工单号', '房间', '故障描述', '状态', '收费金额']}
-                  rows={bundle.repairs.map((w) => [w.orderNo, w.roomNumber, w.description, w.orderStatus, `¥${w.collectCost}`])}
-                />
-              )}
-
-              {activeTab === 'cleanings' && (
-                <SimpleListTable
-                  emptyText="暂无保洁工单记录"
-                  headers={['工单号', '房间', '保洁需求', '状态', '收费金额']}
-                  rows={bundle.cleanings.map((w) => [w.orderNo, w.roomNumber, w.description, w.orderStatus, `¥${w.collectCost}`])}
-                />
-              )}
-
-              {activeTab === 'patrols' && (
-                <SimpleListTable
-                  emptyText="暂无巡房任务记录"
-                  headers={['巡房单号', '房间地址', '巡房人', '计划日期', '评分', '状态', '隐患汇总']}
-                  rows={bundle.patrols.map((p) => [
-                    p.taskNo,
-                    p.roomAddress,
-                    p.inspectorName,
-                    p.scheduledDate,
-                    `${p.score}分`,
-                    p.status,
-                    p.issueSummary || '正常',
-                  ])}
-                />
-              )}
-
               {activeTab === 'followUps' && (
                 <SimpleListTable
                   emptyText="暂无房源跟进记录"
-                  headers={['房间', '类型', '跟进内容', '记录人', '时间']}
+                  headers={['房间', '跟进类型', '跟进内容', '跟进人', '跟进时间']}
                   rows={bundle.followUps.map((f) => [f.roomNumber, f.followType, f.content, f.authorName, f.createdAt])}
                 />
               )}
-
               {activeTab === 'memos' && (
                 <SimpleListTable
                   emptyText="暂无备忘提醒"
-                  headers={['房间', '提醒标题', '提醒时间', '优先级', '完成态']}
+                  headers={['房间', '提醒标题', '提醒时间', '优先级', '完成状态']}
                   rows={bundle.memos.map((m) => [
                     m.roomNumber,
                     m.title,
@@ -569,15 +583,83 @@ export function ClassicSplitView({
                   ])}
                 />
               )}
-
+              {activeTab === 'deliveryAssets' && (
+                <SimpleListTable
+                  emptyText="暂无物品增减 / 房屋交割记录"
+                  headers={['房间', '物品名称', '数量', '单价估值', '成色状况', '核验状态']}
+                  rows={bundle.deliveryAssets.map((d) => [
+                    d.roomNumber,
+                    d.itemName,
+                    String(d.quantity),
+                    d.unitValue === '-' ? '-' : `¥${d.unitValue}`,
+                    d.condition,
+                    d.isVerified ? '已核对' : '待确认',
+                  ])}
+                />
+              )}
+              {activeTab === 'repairs' && (
+                <SimpleListTable
+                  emptyText="暂无维修工单记录"
+                  headers={['工单号', '房间', '故障描述', '状态', '收费金额']}
+                  rows={bundle.repairs.map((w) => [w.orderNo, w.roomNumber, w.description, w.orderStatus, `¥${w.collectCost}`])}
+                />
+              )}
+              {activeTab === 'cleanings' && (
+                <SimpleListTable
+                  emptyText="暂无保洁工单记录"
+                  headers={['工单号', '房间', '保洁需求', '状态', '收费金额']}
+                  rows={bundle.cleanings.map((w) => [w.orderNo, w.roomNumber, w.description, w.orderStatus, `¥${w.collectCost}`])}
+                />
+              )}
+              {activeTab === 'renovationRecords' && (
+                <SimpleListTable
+                  emptyText="暂无装修工程记录"
+                  headers={['单号', '房间', '装修说明', '状态', '费用金额']}
+                  rows={(bundle.renovationRecords || []).map((w) => [
+                    w.orderNo,
+                    w.roomNumber,
+                    w.description,
+                    w.orderStatus,
+                    `¥${w.collectCost}`,
+                  ])}
+                />
+              )}
               {activeTab === 'auditLogs' && (
                 <SimpleListTable
-                  emptyText="暂无关键操作审计日志"
-                  headers={['动作编码', '变动金额', '操作时间']}
+                  emptyText="暂无修改记录"
+                  headers={['操作动作码', '变动金额', '操作时间']}
                   rows={bundle.auditLogs.map((l) => [
                     l.actionCode,
                     l.deltaAmount ? `¥${l.deltaAmount}` : '-',
                     l.createdAt,
+                  ])}
+                />
+              )}
+              {activeTab === 'landlordContracts' && (
+                <SimpleListTable
+                  emptyText="暂无房东电子合同"
+                  headers={['合同编号', '业主姓名', '托管周期', '收房月租', '合同状态']}
+                  rows={bundle.landlordContracts.map((c) => [
+                    c.contractNo,
+                    c.counterpartyName,
+                    `${c.contractStart} ~ ${c.contractEnd}`,
+                    `¥${c.rentPrice}`,
+                    c.contractStatus,
+                  ])}
+                />
+              )}
+              {activeTab === 'patrols' && (
+                <SimpleListTable
+                  emptyText="暂无巡房管理记录"
+                  headers={['巡房单号', '房间地址', '巡房人', '计划日期', '评分', '巡检状态', '隐患汇总']}
+                  rows={bundle.patrols.map((p) => [
+                    p.taskNo,
+                    p.roomAddress,
+                    p.inspectorName,
+                    p.scheduledDate,
+                    `${p.score}分`,
+                    p.status,
+                    p.issueSummary || '正常',
                   ])}
                 />
               )}
@@ -600,8 +682,8 @@ function SimpleListTable({
 }) {
   if (rows.length === 0) {
     return (
-      <div className="flex flex-col items-center justify-center gap-1 py-10 text-[12px] text-[#8b8fa3]">
-        <FileText className="h-5 w-5 opacity-40" />
+      <div className="flex flex-col items-center justify-center gap-1 py-8 text-[12px] text-[#8b8fa3]">
+        <FileText className="h-4 w-4 opacity-40" />
         <span>{emptyText}</span>
       </div>
     );
@@ -611,7 +693,7 @@ function SimpleListTable({
       <thead className="border-b border-[#e2e8f0] bg-[#f8fafc] text-[#475569]">
         <tr>
           {headers.map((h) => (
-            <th key={h} className="whitespace-nowrap px-2.5 py-2">
+            <th key={h} className="whitespace-nowrap px-2.5 py-1.5">
               {h}
             </th>
           ))}
@@ -621,7 +703,7 @@ function SimpleListTable({
         {rows.map((row, idx) => (
           <tr key={idx} className="hover:bg-[#f8fbff]">
             {row.map((cell, ci) => (
-              <td key={ci} className="px-2.5 py-2 text-[#191b2e]">
+              <td key={ci} className="whitespace-nowrap px-2.5 py-1.5 text-[#191b2e]">
                 {cell}
               </td>
             ))}

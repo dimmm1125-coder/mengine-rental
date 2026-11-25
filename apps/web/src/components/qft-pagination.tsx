@@ -1,0 +1,135 @@
+'use client';
+
+import React, { useState } from 'react';
+import { ChevronLeft, ChevronRight } from 'lucide-react';
+import { MwSelect } from '@/components/mw-select';
+
+export function QftPagination({
+  page,
+  pageSize,
+  total,
+  onPageChange,
+  onPageSizeChange,
+  leftSummary,
+}: {
+  page: number;
+  pageSize: number;
+  total: number;
+  onPageChange: (nextPage: number) => void;
+  onPageSizeChange: (nextSize: number) => void;
+  leftSummary?: React.ReactNode;
+}) {
+  const totalPages = Math.max(1, Math.ceil(total / Math.max(1, pageSize)));
+  const safePage = Math.min(Math.max(1, page), totalPages);
+  const [jumpInput, setJumpInput] = useState('');
+
+  const pageNumbers: Array<number | 'ellipsis'> = [];
+  if (totalPages <= 7) {
+    for (let i = 1; i <= totalPages; i += 1) pageNumbers.push(i);
+  } else {
+    pageNumbers.push(1);
+    if (safePage > 3) pageNumbers.push('ellipsis');
+    const start = Math.max(2, safePage - 1);
+    const end = Math.min(totalPages - 1, safePage + 1);
+    for (let i = start; i <= end; i += 1) pageNumbers.push(i);
+    if (safePage < totalPages - 2) pageNumbers.push('ellipsis');
+    pageNumbers.push(totalPages);
+  }
+
+  const handleJump = (e: React.FormEvent) => {
+    e.preventDefault();
+    const num = Number(jumpInput.trim());
+    if (Number.isFinite(num) && num >= 1) {
+      onPageChange(Math.min(totalPages, Math.floor(num)));
+      setJumpInput('');
+    }
+  };
+
+  return (
+    <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[#e8eef5] bg-white px-4 py-2 text-[12px] text-[#4f5368]">
+      <div className="min-w-0 flex-1">{leftSummary}</div>
+
+      <div className="flex flex-wrap items-center gap-2 tabular-nums">
+        <span className="text-[#647189]">
+          第 <strong className="font-semibold text-[#191b2e]">{safePage}</strong> 页/共{' '}
+          <strong className="font-semibold text-[#191b2e]">{total}</strong> 条
+        </span>
+
+        <MwSelect
+          aria-label="每页显示条数"
+          size="xs"
+          value={String(pageSize)}
+          onChange={(e) => {
+            onPageSizeChange(Number(e.target.value));
+            onPageChange(1);
+          }}
+          className="w-[88px]"
+        >
+          <option value="10">10条/页</option>
+          <option value="20">20条/页</option>
+          <option value="50">50条/页</option>
+          <option value="100">100条/页</option>
+        </MwSelect>
+
+        <div className="flex items-center gap-1">
+          <button
+            type="button"
+            disabled={safePage <= 1}
+            onClick={() => onPageChange(safePage - 1)}
+            aria-label="上一页"
+            className="flex h-7 w-7 items-center justify-center rounded-[6px] border border-[#dce4ec] bg-white text-[#526077] hover:bg-[#f2f5fb] disabled:opacity-40"
+          >
+            <ChevronLeft className="h-3.5 w-3.5" />
+          </button>
+          {pageNumbers.map((item, idx) =>
+            item === 'ellipsis' ? (
+              <span key={`e-${idx}`} className="px-1 text-[#8b8fa3]">
+                ...
+              </span>
+            ) : (
+              <button
+                key={item}
+                type="button"
+                onClick={() => onPageChange(item)}
+                className={`h-7 min-w-[28px] rounded-[6px] border px-1.5 text-[12px] font-medium transition ${
+                  item === safePage
+                    ? 'border-[#245ce5] bg-[#245ce5] text-white'
+                    : 'border-[#dce4ec] bg-white text-[#4f5368] hover:bg-[#f2f5fb]'
+                }`}
+              >
+                {item}
+              </button>
+            ),
+          )}
+          <button
+            type="button"
+            disabled={safePage >= totalPages}
+            onClick={() => onPageChange(safePage + 1)}
+            aria-label="下一页"
+            className="flex h-7 w-7 items-center justify-center rounded-[6px] border border-[#dce4ec] bg-white text-[#526077] hover:bg-[#f2f5fb] disabled:opacity-40"
+          >
+            <ChevronRight className="h-3.5 w-3.5" />
+          </button>
+        </div>
+
+        <form onSubmit={handleJump} className="flex items-center gap-1">
+          <span className="text-[#647189]">前往</span>
+          <input
+            type="text"
+            value={jumpInput}
+            onChange={(e) => setJumpInput(e.target.value)}
+            placeholder={String(safePage)}
+            className="h-7 w-11 rounded-[6px] border border-[#dce4ec] px-1.5 text-center font-mono text-[12px] focus:border-[#245ce5] focus:outline-none"
+          />
+          <span className="text-[#647189]">页</span>
+          <button
+            type="submit"
+            className="mw-btn-secondary h-7 px-2 text-[11.5px]"
+          >
+            确认
+          </button>
+        </form>
+      </div>
+    </div>
+  );
+}

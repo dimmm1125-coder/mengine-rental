@@ -31,12 +31,11 @@ export function resolveTabForRoute(pathname: string, sp: URLSearchParams): Works
   }
   if (pathname.startsWith('/property')) {
     const mode = sp.get('mode');
-    if (mode === 'JOINT') return { key: '/property?mode=JOINT', title: '合租管理', href: '/property?mode=JOINT' };
     if (mode === 'WHOLE') return { key: '/property?mode=WHOLE', title: '整租管理', href: '/property?mode=WHOLE' };
     if (mode === 'CENTRALIZED') {
       return { key: '/property?mode=CENTRALIZED', title: '集中管理', href: '/property?mode=CENTRALIZED' };
     }
-    return { key: '/property', title: '全部房态', href: '/property' };
+    return { key: '/property?mode=JOINT', title: '合租管理', href: '/property?mode=JOINT' };
   }
   if (pathname.startsWith('/crm')) {
     const tab = sp.get('tab');
@@ -126,7 +125,7 @@ export function resolveTabForRoute(pathname: string, sp: URLSearchParams): Works
     const tab = sp.get('tab');
     const map: Record<string, string> = {
       repair: '微信报修',
-      complain: '微信投诉',
+      complain: '投诉建议',
       viewing: '预约看房',
       checkout: '退房转租',
       announcements: '微信公告',
@@ -264,14 +263,16 @@ export function WorkspaceTabsProvider({ children }: { children: React.ReactNode 
   const router = useRouter();
   const [tabs, setTabs] = useState<WorkspaceTab[]>([HOME_TAB]);
   const [activeKey, setActiveKey] = useState<string>(HOME_TAB.key);
-  const [sidebarCollapsed, setSidebarCollapsedState] = useState<boolean>(false);
+  const [sidebarCollapsed, setSidebarCollapsedState] = useState<boolean>(true);
 
   const storageKey = `mw_qft_tabs_${profile?.companyId || 'default'}`;
 
   useEffect(() => {
     try {
       const savedCollapsed = window.localStorage.getItem(SIDEBAR_STORAGE_KEY);
-      if (savedCollapsed === '1') {
+      if (savedCollapsed === '0') {
+        setSidebarCollapsedState(false);
+      } else {
         setSidebarCollapsedState(true);
       }
     } catch {

@@ -147,6 +147,11 @@ export class PropertyController {
     @Query('hasSmartLock') hasSmartLock?: string,
     @Query('hasSmartMeter') hasSmartMeter?: string,
     @Query('burnHouseOnly') burnHouseOnly?: string,
+    @Query('searchField') searchField?: string,
+    @Query('searchValue') searchValue?: string,
+    @Query('staffRole') staffRole?: string,
+    @Query('staffMemberId') staffMemberId?: string,
+    @Query('decorationState') decorationState?: string,
   ) {
     const buffer = await this.propertyService.exportRoomsXlsx(tenant, {
       businessType,
@@ -171,6 +176,11 @@ export class PropertyController {
       hasSmartLock,
       hasSmartMeter,
       burnHouseOnly,
+      searchField,
+      searchValue,
+      staffRole,
+      staffMemberId,
+      decorationState,
     });
     sendExcelReply(reply, `房源房间台账_${new Date().toISOString().slice(0, 10)}.xlsx`, buffer);
   }
@@ -218,6 +228,11 @@ export class PropertyController {
     @Query('burnHouseOnly') burnHouseOnly?: string,
     @Query('onlyConfiguring') onlyConfiguring?: string,
     @Query('onlyExpired') onlyExpired?: string,
+    @Query('searchField') searchField?: string,
+    @Query('searchValue') searchValue?: string,
+    @Query('staffRole') staffRole?: string,
+    @Query('staffMemberId') staffMemberId?: string,
+    @Query('decorationState') decorationState?: string,
     @Query('page') pageStr?: string,
     @Query('pageSize') pageSizeStr?: string,
   ) {
@@ -255,6 +270,11 @@ export class PropertyController {
         burnHouseOnly,
         onlyConfiguring,
         onlyExpired,
+        searchField,
+        searchValue,
+        staffRole,
+        staffMemberId,
+        decorationState,
       },
       page,
       pageSize,

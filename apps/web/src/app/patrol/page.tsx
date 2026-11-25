@@ -1,13 +1,14 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import Link from 'next/link';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { CheckCircle2, ClipboardCheck, Download, Plus, Search, ShieldAlert, Trash2, Wrench } from 'lucide-react';
+import { CheckCircle2, ClipboardCheck, Download, Plus, RotateCcw, Search, ShieldAlert, Trash2, Wrench } from 'lucide-react';
 import { AUTH_CODES } from '@mengine/contracts';
 import { AppShell } from '@/components/app-shell';
 import { useAuth } from '@/components/auth-provider';
 import { MwSelect } from '@/components/mw-select';
+import { QftPagination } from '@/components/qft-pagination';
 import { apiDownloadFile, apiRequest } from '@/lib/api';
 
 interface PatrolRuleRow {
@@ -20,6 +21,7 @@ interface PatrolRuleRow {
   checklistItems: Array<{ itemName: string; required?: boolean }>;
   assigneeName: string;
   isActive: boolean;
+  createdAt?: string;
 }
 
 interface PatrolTaskRow {
@@ -28,6 +30,7 @@ interface PatrolTaskRow {
   ruleId: string | null;
   roomId: string | null;
   roomAddress: string;
+  storeId?: string | null;
   storeName: string | null;
   inspectorName: string;
   scheduledDate: string;
@@ -55,16 +58,23 @@ interface PatrolOverviewData {
 }
 
 const CYCLE_LABELS: Record<string, string> = {
-  WEEKLY: '每周巡检',
-  BIWEEKLY: '双周巡检',
-  MONTHLY: '月度巡检',
-  QUARTERLY: '季度巡检',
+  WEEKLY: '每周计划',
+  BIWEEKLY: '双周计划',
+  MONTHLY: '月度计划',
+  QUARTERLY: '季度计划',
+};
+
+const BIZ_LABELS: Record<string, string> = {
+  ALL: '全部业态',
+  JOINT: '合租',
+  WHOLE: '整租',
+  CENTRALIZED: '集中式',
 };
 
 const TASK_STATUS_BADGES: Record<string, { label: string; cls: string }> = {
-  PENDING: { label: '待巡检', cls: 'rounded-full bg-[#fef7ec] px-2 py-0.5 text-[11px] font-medium text-[#9a5b10]' },
+  PENDING: { label: '待巡房', cls: 'rounded-full bg-[#fef7ec] px-2 py-0.5 text-[11px] font-medium text-[#9a5b10]' },
   ISSUE_FOUND: { label: '发现隐患', cls: 'rounded-full bg-[#fff1f0] px-2 py-0.5 text-[11px] font-medium text-[#a43e42]' },
-  COMPLETED: { label: '巡检合格', cls: 'rounded-full bg-[#edf8f2] px-2 py-0.5 text-[11px] font-medium text-[#216c54]' },
+  COMPLETED: { label: '已巡房(合格)', cls: 'rounded-full bg-[#edf8f2] px-2 py-0.5 text-[11px] font-medium text-[#216c54]' },
 };
 
 export default function PatrolPage() {
@@ -72,7 +82,13 @@ export default function PatrolPage() {
   const queryClient = useQueryClient();
   const [tab, setTab] = useState<'tasks' | 'rules'>('tasks');
   const [statusFilter, setStatusFilter] = useState('');
+  const [storeFilter, setStoreFilter] = useState('');
+  const [resultFilter, setResultFilter] = useState('');
+  const [cycleFilter, setCycleFilter] = useState('');
+  const [bizFilter, setBizFilter] = useState('');
   const [keyword, setKeyword] = useState('');
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(20);
   const [notice, setNotice] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
@@ -118,6 +134,41 @@ export default function PatrolPage() {
     await queryClient.invalidateQueries({ queryKey: ['work-orders'] });
   };
 
+  const ruleMap = useMemo(() => {
+    const m = new Map<string, PatrolRuleRow>();
+    for (const r of data?.rules ?? []) m.set(r.id, r);
+    return m;
+  }, [data?.rules]);
+
+  const filteredTasks = useMemo(() => {
+    return (data?.tasks ?? []).filter((t) => {
+      if (storeFilter && t.storeId !== storeFilter) return false;
+      if (resultFilter === 'PASS' && t.status !== 'COMPLETED') return false;
+      if (resultFilter === 'ISSUE' && t.status !== 'ISSUE_FOUND') return false;
+      return true;
+    });
+  }, [data?.tasks, storeFilter, resultFilter]);
+
+  const filteredRules = useMemo(() => {
+    const q = keyword.trim().toLowerCase();
+    return (data?.rules ?? []).filter((r) => {
+      if (cycleFilter && r.cycleType !== cycleFilter) return false;
+      if (bizFilter && r.businessType !== bizFilter) return false;
+      if (q && !`${r.ruleName} ${r.assigneeName} ${r.storeName || ''}`.toLowerCase().includes(q)) return false;
+      return true;
+    });
+  }, [data?.rules, cycleFilter, bizFilter, keyword]);
+
+  const pagedTasks = useMemo(() => {
+    const start = (page - 1) * pageSize;
+    return filteredTasks.slice(start, start + pageSize);
+  }, [filteredTasks, page, pageSize]);
+
+  const pagedRules = useMemo(() => {
+    const start = (page - 1) * pageSize;
+    return filteredRules.slice(start, start + pageSize);
+  }, [filteredRules, page, pageSize]);
+
   const handleCreateRule = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg(null);
@@ -141,7 +192,7 @@ export default function PatrolPage() {
       });
       setNewRuleOpen(false);
       setRuleForm({ ...ruleForm, ruleName: '' });
-      setNotice('已新增巡房周期计划');
+      setNotice('已新增巡房计划');
       await refresh();
     } catch (err) {
       setErrorMsg((err as Error).message);
@@ -155,7 +206,7 @@ export default function PatrolPage() {
         method: 'POST',
         body: { scheduledDate: new Date().toISOString().slice(0, 10), limit: 3 },
       });
-      setNotice(`已依据计划【${rule.ruleName}】生成 ${res.data.createdCount} 条巡房任务`);
+      setNotice(`已依据巡房计划【${rule.ruleName}】派发 ${res.data.createdCount} 条巡房任务`);
       setTab('tasks');
       await refresh();
     } catch (err) {
@@ -224,7 +275,7 @@ export default function PatrolPage() {
         method: 'POST',
         body: {},
       });
-      setNotice(`已一键转出工程维修工单 ${res.data.orderNo}，可在【维修保洁】页面闭环处理`);
+      setNotice(`已一键转出工程维修工单 ${res.data.orderNo}，可在【维修保洁】页面处理`);
       await refresh();
     } catch (err) {
       setErrorMsg((err as Error).message);
@@ -257,255 +308,434 @@ export default function PatrolPage() {
 
   return (
     <AppShell>
-      <div className="space-y-3">
-        {/* KPI Strip */}
-        <div className="grid grid-cols-2 gap-3 sm:grid-cols-5">
-          {[
-            { label: '启用巡检计划', val: data?.summary.activeRulesCount ?? 0, cls: 'text-[#245ce5]' },
-            { label: '巡房任务总数', val: data?.summary.totalTasks ?? 0, cls: 'text-[#191b2e]' },
-            { label: '待巡检任务', val: data?.summary.pendingCount ?? 0, cls: 'text-[#9a5b10]' },
-            { label: '发现隐患待转单', val: data?.summary.issueFoundCount ?? 0, cls: 'text-[#a43e42]' },
-            { label: '已转维修工单', val: data?.summary.convertedRepairCount ?? 0, cls: 'text-[#216c54]' },
-          ].map((k) => (
-            <div key={k.label} className="mw-card px-4 py-3">
-              <div className="text-[11.5px] text-[#647189]">{k.label}</div>
-              <div className={`mt-1 font-mono text-[20px] font-semibold tabular-nums ${k.cls}`}>{k.val}</div>
-            </div>
-          ))}
+      <div className="mw-saas-sheet">
+        <h1 className="sr-only">巡房管理</h1>
+
+        {/* QFT Header Tabs + Action Toolbar */}
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#edf1f7] bg-white px-4">
+          <div className="flex items-center gap-6">
+            <button
+              type="button"
+              onClick={() => {
+                setTab('tasks');
+                setPage(1);
+              }}
+              className={`relative border-b-2 py-3 text-[13.5px] font-medium transition ${
+                tab === 'tasks' ? 'border-[#245ce5] text-[#245ce5]' : 'border-transparent text-[#526077] hover:text-[#191b2e]'
+              }`}
+            >
+              巡房任务
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setTab('rules');
+                setPage(1);
+              }}
+              className={`relative border-b-2 py-3 text-[13.5px] font-medium transition ${
+                tab === 'rules' ? 'border-[#245ce5] text-[#245ce5]' : 'border-transparent text-[#526077] hover:text-[#191b2e]'
+              }`}
+            >
+              巡房计划
+            </button>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 py-2">
+            {canWrite && (
+              <button
+                type="button"
+                onClick={() => setNewRuleOpen(true)}
+                className="mw-btn-primary inline-flex h-[32px] items-center gap-1 px-3 text-[12px] font-medium"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                创建计划
+              </button>
+            )}
+            {canWrite && (
+              <button
+                type="button"
+                onClick={() => setNewTaskOpen(true)}
+                className="mw-btn-secondary inline-flex h-[32px] items-center gap-1 px-2.5 text-[12px]"
+              >
+                新建任务
+              </button>
+            )}
+            <Link
+              href="/work-orders?kind=REPAIR"
+              className="mw-btn-secondary inline-flex h-[32px] items-center gap-1 px-2.5 text-[12px]"
+            >
+              维修工单
+            </Link>
+            <button
+              type="button"
+              onClick={() => void apiDownloadFile(`/api/v1/patrol/tasks/export?${params.toString()}`, '巡房任务台账.xlsx')}
+              className="mw-btn-secondary inline-flex h-[32px] items-center gap-1 px-2.5 text-[12px]"
+            >
+              <Download className="h-3.5 w-3.5 text-[#245ce5]" />
+              导出
+            </button>
+          </div>
         </div>
 
-        <div className="mw-saas-sheet">
-          <div className="mw-saas-sheet-toolbar">
-            <div className="flex rounded-[9px] border border-[#dce4ec] bg-[#f2f5fb] p-0.5 text-[12px] font-medium">
-              <button
-                type="button"
-                onClick={() => setTab('tasks')}
-                className={`rounded-[7px] px-3.5 py-1.5 transition ${tab === 'tasks' ? 'bg-white font-semibold text-[#245ce5] shadow-xs' : 'text-[#526077]'}`}
-              >
-                巡房任务 ({data?.summary.totalTasks ?? 0})
-              </button>
-              <button
-                type="button"
-                onClick={() => setTab('rules')}
-                className={`rounded-[7px] px-3.5 py-1.5 transition ${tab === 'rules' ? 'bg-white font-semibold text-[#245ce5] shadow-xs' : 'text-[#526077]'}`}
-              >
-                巡房计划与规则 ({data?.rules.length ?? 0})
-              </button>
+        {/* Status Pills & Form Filter Strip */}
+        {tab === 'tasks' ? (
+          <div className="space-y-2 border-b border-[#edf1f7] bg-[#f9fbfd] px-4 py-2.5">
+            <div className="flex flex-wrap items-center gap-2 text-[12px]">
+              {[
+                { k: '', l: `全部 ${data?.summary.totalTasks ?? 0}` },
+                { k: 'PENDING', l: `待巡房 ${data?.summary.pendingCount ?? 0}` },
+                { k: 'COMPLETED', l: `已巡房 ${data?.summary.completedCount ?? 0}` },
+                { k: 'ISSUE_FOUND', l: `异常隐患 ${data?.summary.issueFoundCount ?? 0}` },
+              ].map((s) => (
+                <button
+                  key={s.k}
+                  type="button"
+                  onClick={() => {
+                    setStatusFilter(s.k);
+                    setPage(1);
+                  }}
+                  className={`rounded-full border px-3 py-1 transition ${
+                    statusFilter === s.k
+                      ? 'border-[#245ce5]/45 bg-[#e4eeff] font-semibold text-[#185bb1]'
+                      : 'border-[#dce4ec] bg-white text-[#526077]'
+                  }`}
+                >
+                  {s.l}
+                </button>
+              ))}
             </div>
-
-            <div className="flex flex-wrap items-center gap-2">
-              <div className="relative w-52">
-                <Search className="pointer-events-none absolute left-2.5 top-2.5 h-3.5 w-3.5 text-[#8b8fa3]" />
+            <div className="flex flex-wrap items-center gap-2 text-[12px]">
+              <MwSelect
+                aria-label="店面筛选"
+                size="sm"
+                value={storeFilter}
+                onChange={(e) => {
+                  setStoreFilter(e.target.value);
+                  setPage(1);
+                }}
+                className="w-36"
+              >
+                <option value="">店面：全部</option>
+                {(data?.stores ?? []).map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.storeName}
+                  </option>
+                ))}
+              </MwSelect>
+              <MwSelect
+                aria-label="巡房结果"
+                size="sm"
+                value={resultFilter}
+                onChange={(e) => {
+                  setResultFilter(e.target.value);
+                  setPage(1);
+                }}
+                className="w-36"
+              >
+                <option value="">巡房结果：全部</option>
+                <option value="PASS">合格通过</option>
+                <option value="ISSUE">存在隐患</option>
+              </MwSelect>
+              <div className="relative w-56">
+                <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-[#8b8fa3]" />
                 <input
                   type="text"
                   value={keyword}
-                  onChange={(e) => setKeyword(e.target.value)}
-                  placeholder="搜巡房单号 / 房间 / 巡检人"
-                  className="h-[34px] w-full rounded-[9px] border border-[#dce4ec] bg-white pl-8 pr-3 text-[12px]"
+                  onChange={(e) => {
+                    setKeyword(e.target.value);
+                    setPage(1);
+                  }}
+                  placeholder="搜房源编号 / 物业地址 / 巡房人"
+                  className="h-[30px] w-full rounded-[6px] border border-[#dce4ec] bg-white pl-8 pr-3 text-[12px]"
                 />
               </div>
               <button
                 type="button"
-                onClick={() => void apiDownloadFile(`/api/v1/patrol/tasks/export?${params.toString()}`, '巡房任务台账.xlsx')}
-                className="mw-btn-secondary inline-flex h-[34px] items-center gap-1.5 px-3 text-[12px]"
+                onClick={() => {
+                  setStatusFilter('');
+                  setStoreFilter('');
+                  setResultFilter('');
+                  setKeyword('');
+                  setPage(1);
+                }}
+                className="mw-btn-secondary inline-flex h-[30px] items-center gap-1 px-2.5 text-[12px]"
               >
-                <Download className="h-3.5 w-3.5 text-[#245ce5]" />
-                导出 Excel
+                <RotateCcw className="h-3 w-3" /> 重置
               </button>
-              {canWrite && tab === 'tasks' && (
-                <button
-                  type="button"
-                  onClick={() => setNewTaskOpen(true)}
-                  className="mw-btn-primary inline-flex h-[34px] items-center gap-1.5 px-3 text-[12px] font-medium"
-                >
-                  <Plus className="h-3.5 w-3.5" />
-                  新建巡房任务
-                </button>
-              )}
-              {canWrite && tab === 'rules' && (
-                <button
-                  type="button"
-                  onClick={() => setNewRuleOpen(true)}
-                  className="mw-btn-primary inline-flex h-[34px] items-center gap-1.5 px-3 text-[12px] font-medium"
-                >
-                  <Plus className="h-3.5 w-3.5" />
-                  新建巡房计划
-                </button>
-              )}
             </div>
           </div>
-
-          {tab === 'tasks' && (
-            <div className="mw-saas-sheet-filters">
-              <div className="flex flex-wrap gap-1.5 text-[11.5px]">
-                {[
-                  { k: '', l: '全部状态' },
-                  { k: 'PENDING', l: '待巡检' },
-                  { k: 'ISSUE_FOUND', l: '发现隐患' },
-                  { k: 'COMPLETED', l: '巡检合格' },
-                ].map((s) => (
-                  <button
-                    key={s.k}
-                    type="button"
-                    onClick={() => setStatusFilter(s.k)}
-                    className={`rounded-full border px-3 py-1 transition ${
-                      statusFilter === s.k ? 'border-[#245ce5]/45 bg-[#e4eeff] font-semibold text-[#185bb1]' : 'border-[#dce4ec] bg-white text-[#526077]'
-                    }`}
-                  >
-                    {s.l}
-                  </button>
-                ))}
-              </div>
-              <Link href="/work-orders?kind=REPAIR" className="text-[11.5px] font-medium text-[#245ce5] hover:underline">
-                前往维修工单处理中心 →
-              </Link>
+        ) : (
+          <div className="flex flex-wrap items-center gap-2 border-b border-[#edf1f7] bg-[#f9fbfd] px-4 py-2.5 text-[12px]">
+            <MwSelect
+              aria-label="计划周期"
+              size="sm"
+              value={cycleFilter}
+              onChange={(e) => {
+                setCycleFilter(e.target.value);
+                setPage(1);
+              }}
+              className="w-36"
+            >
+              <option value="">计划类型：全部</option>
+              <option value="WEEKLY">每周计划</option>
+              <option value="BIWEEKLY">双周计划</option>
+              <option value="MONTHLY">月度计划</option>
+              <option value="QUARTERLY">季度计划</option>
+            </MwSelect>
+            <MwSelect
+              aria-label="业务类型"
+              size="sm"
+              value={bizFilter}
+              onChange={(e) => {
+                setBizFilter(e.target.value);
+                setPage(1);
+              }}
+              className="w-36"
+            >
+              <option value="">业务类型：全部</option>
+              <option value="JOINT">合租</option>
+              <option value="WHOLE">整租</option>
+              <option value="CENTRALIZED">集中式</option>
+            </MwSelect>
+            <div className="relative w-52">
+              <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-[#8b8fa3]" />
+              <input
+                type="text"
+                value={keyword}
+                onChange={(e) => setKeyword(e.target.value)}
+                placeholder="搜计划名称 / 巡房人"
+                className="h-[30px] w-full rounded-[6px] border border-[#dce4ec] bg-white pl-8 pr-3 text-[12px]"
+              />
             </div>
-          )}
+            <button
+              type="button"
+              onClick={() => {
+                setCycleFilter('');
+                setBizFilter('');
+                setKeyword('');
+                setPage(1);
+              }}
+              className="mw-btn-secondary inline-flex h-[30px] items-center gap-1 px-2.5 text-[12px]"
+            >
+              <RotateCcw className="h-3 w-3" /> 重置
+            </button>
+          </div>
+        )}
 
-          {errorMsg && <div className="mx-4 mt-3 rounded-[10px] border border-[#f3c9cb] bg-[#fff6f5] px-4 py-2 text-[12px] text-[#a43e42]">{errorMsg}</div>}
-          {notice && <div className="mx-4 mt-3 rounded-[10px] border border-[#bfe5d2] bg-[#edf8f2] px-4 py-2 text-[12px] text-[#216c54]">{notice}</div>}
+        {errorMsg && <div className="mx-4 mt-2.5 rounded-[8px] border border-[#f3c9cb] bg-[#fff6f5] px-4 py-2 text-[12px] text-[#a43e42]">{errorMsg}</div>}
+        {notice && <div className="mx-4 mt-2.5 rounded-[8px] border border-[#bfe5d2] bg-[#edf8f2] px-4 py-2 text-[12px] text-[#216c54]">{notice}</div>}
 
-          {tab === 'tasks' ? (
+        {tab === 'tasks' ? (
+          <>
             <div className="mw-saas-sheet-body">
               <table className="w-full text-left text-[12px]">
                 <thead className="border-b border-[#e2e8f0] bg-[#f8fafc] font-semibold text-[#475569]">
                   <tr>
-                    <th className="px-4 py-2.5">任务单号 / 计划日期</th>
-                    <th className="px-4 py-2.5">房间地址 / 门店</th>
-                    <th className="px-4 py-2.5">巡检人</th>
-                    <th className="px-4 py-2.5">状态与评分</th>
-                    <th className="px-4 py-2.5">隐患记录 / 闭环工单</th>
-                    <th className="px-4 py-2.5 text-right">操作</th>
+                    <th className="whitespace-nowrap px-3 py-2.5">巡房状态</th>
+                    <th className="whitespace-nowrap px-3 py-2.5">房源编号</th>
+                    <th className="whitespace-nowrap px-3 py-2.5">店面</th>
+                    <th className="whitespace-nowrap px-3 py-2.5">物业地址</th>
+                    <th className="whitespace-nowrap px-3 py-2.5">门牌号</th>
+                    <th className="whitespace-nowrap px-3 py-2.5">巡房计划</th>
+                    <th className="whitespace-nowrap px-3 py-2.5">巡房人</th>
+                    <th className="whitespace-nowrap px-3 py-2.5">实际巡房时间</th>
+                    <th className="whitespace-nowrap px-3 py-2.5">巡房结果</th>
+                    <th className="whitespace-nowrap px-3 py-2.5">维修状态</th>
+                    <th className="whitespace-nowrap px-3 py-2.5">保洁状态</th>
+                    <th className="whitespace-nowrap px-3 py-2.5 text-right">操作</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#f1f5f9]">
-                  {(data?.tasks ?? []).map((t) => {
-                    const badge = TASK_STATUS_BADGES[t.status] || TASK_STATUS_BADGES.PENDING;
-                    return (
-                      <tr key={t.id} className="hover:bg-[#f8fbff]">
-                        <td className="whitespace-nowrap px-4 py-3">
-                          <div className="font-mono font-semibold text-[#245ce5]">{t.taskNo}</div>
-                          <div className="text-[11px] text-[#8b8fa3]">{t.scheduledDate}</div>
-                        </td>
-                        <td className="px-4 py-3">
-                          <div className="font-medium text-[#191b2e]">{t.roomAddress}</div>
-                          <div className="text-[11px] text-[#647189]">{t.storeName || '全公司'}</div>
-                        </td>
-                        <td className="whitespace-nowrap px-4 py-3 text-[#4f5368]">{t.inspectorName}</td>
-                        <td className="whitespace-nowrap px-4 py-3">
-                          <div className="flex items-center gap-2">
+                  {pagedTasks.length === 0 ? (
+                    <tr>
+                      <td colSpan={12} className="px-4 py-12 text-center text-[#8b8fa3]">
+                        暂无巡房任务数据
+                      </td>
+                    </tr>
+                  ) : (
+                    pagedTasks.map((t) => {
+                      const badge = TASK_STATUS_BADGES[t.status] || TASK_STATUS_BADGES.PENDING;
+                      const rule = t.ruleId ? ruleMap.get(t.ruleId) : undefined;
+                      const parts = t.roomAddress.split(' ');
+                      return (
+                        <tr key={t.id} className="hover:bg-[#f8fbff]">
+                          <td className="whitespace-nowrap px-3 py-2.5">
                             <span className={badge.cls}>{badge.label}</span>
-                            <span className="font-mono text-[11.5px] font-semibold text-[#191b2e]">{t.score}分</span>
-                          </div>
-                        </td>
-                        <td className="px-4 py-3 text-[#4f5368]">
-                          <div>{t.issueSummary || t.remark || '未记录隐患'}</div>
-                          {t.convertedWorkOrderId && (
-                            <span className="mt-0.5 inline-flex items-center gap-1 rounded bg-[#edf8f2] px-1.5 py-0.5 text-[10.5px] text-[#216c54]">
-                              <CheckCircle2 className="h-3 w-3" /> 已转维修单闭环
-                            </span>
-                          )}
-                        </td>
-                        <td className="whitespace-nowrap px-4 py-3 text-right">
-                          <div className="inline-flex items-center gap-1.5">
-                            {t.status === 'PENDING' && canWrite && (
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setCompleteForm({ status: 'COMPLETED', score: 96, issueSummary: '', remark: '' });
-                                  setCompleteTarget(t);
-                                }}
-                                className="mw-btn-primary inline-flex items-center gap-1 px-2.5 py-1 text-[11px]"
-                              >
-                                <ClipboardCheck className="h-3 w-3" /> 巡检打分
-                              </button>
+                          </td>
+                          <td className="whitespace-nowrap px-3 py-2.5 font-mono text-[#245ce5]">{t.taskNo}</td>
+                          <td className="whitespace-nowrap px-3 py-2.5 text-[#4f5368]">{t.storeName || '全部门店'}</td>
+                          <td className="whitespace-nowrap px-3 py-2.5 font-medium text-[#191b2e]">{parts[0] || t.roomAddress}</td>
+                          <td className="whitespace-nowrap px-3 py-2.5 text-[#4f5368]">{parts.slice(1).join(' ') || '-'}</td>
+                          <td className="whitespace-nowrap px-3 py-2.5 text-[#526077]">
+                            {rule?.ruleName || '临时单次巡检'}
+                          </td>
+                          <td className="whitespace-nowrap px-3 py-2.5 text-[#4f5368]">{t.inspectorName}</td>
+                          <td className="whitespace-nowrap px-3 py-2.5 font-mono text-[#647189]">
+                            {t.completedAt ? t.completedAt.slice(0, 10) : t.scheduledDate}
+                          </td>
+                          <td className="max-w-[200px] truncate px-3 py-2.5 text-[#4f5368]" title={t.issueSummary || t.remark || ''}>
+                            <span className="font-mono font-semibold text-[#191b2e]">{t.score}分</span>
+                            {t.issueSummary ? ` · ${t.issueSummary}` : ' · 正常'}
+                          </td>
+                          <td className="whitespace-nowrap px-3 py-2.5">
+                            {t.convertedWorkOrderId ? (
+                              <span className="inline-flex items-center gap-1 rounded bg-[#edf8f2] px-1.5 py-0.5 text-[11px] text-[#216c54]">
+                                <CheckCircle2 className="h-3 w-3" /> 已转维修
+                              </span>
+                            ) : t.status === 'ISSUE_FOUND' ? (
+                              <span className="text-[11px] text-[#a43e42]">待转报修</span>
+                            ) : (
+                              <span className="text-[#8b8fa3]">无需维修</span>
                             )}
-                            {t.status === 'ISSUE_FOUND' && !t.convertedWorkOrderId && hasPermission(AUTH_CODES.WORKORDER_REPAIR_MANAGE) && (
+                          </td>
+                          <td className="whitespace-nowrap px-3 py-2.5 text-[#8b8fa3]">—</td>
+                          <td className="whitespace-nowrap px-3 py-2.5 text-right">
+                            <div className="inline-flex items-center gap-1.5">
+                              {t.status === 'PENDING' && canWrite && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setCompleteForm({ status: 'COMPLETED', score: 96, issueSummary: '', remark: '' });
+                                    setCompleteTarget(t);
+                                  }}
+                                  className="text-[11.5px] font-medium text-[#245ce5] hover:underline"
+                                >
+                                  巡检打分
+                                </button>
+                              )}
+                              {t.status === 'ISSUE_FOUND' && !t.convertedWorkOrderId && hasPermission(AUTH_CODES.WORKORDER_REPAIR_MANAGE) && (
+                                <button
+                                  type="button"
+                                  onClick={() => void handleConvertRepair(t)}
+                                  className="inline-flex items-center gap-1 text-[11.5px] font-medium text-[#a43e42] hover:underline"
+                                >
+                                  <Wrench className="h-3 w-3" /> 一键转报修
+                                </button>
+                              )}
+                              {canWrite && (
+                                <button
+                                  type="button"
+                                  onClick={() => void handleDeleteTask(t)}
+                                  aria-label={`删除 ${t.taskNo}`}
+                                  className="text-[#8b8fa3] hover:text-[#a43e42]"
+                                >
+                                  <Trash2 className="h-3.5 w-3.5" />
+                                </button>
+                              )}
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })
+                  )}
+                </tbody>
+              </table>
+            </div>
+            <QftPagination
+              page={page}
+              pageSize={pageSize}
+              total={filteredTasks.length}
+              onPageChange={setPage}
+              onPageSizeChange={setPageSize}
+              leftSummary={
+                <span>
+                  共 {filteredTasks.length} 条任务（已转维修 {data?.summary.convertedRepairCount ?? 0} 条）
+                </span>
+              }
+            />
+          </>
+        ) : (
+          <>
+            <div className="mw-saas-sheet-body">
+              <table className="w-full text-left text-[12px]">
+                <thead className="border-b border-[#e2e8f0] bg-[#f8fafc] font-semibold text-[#475569]">
+                  <tr>
+                    <th className="whitespace-nowrap px-3 py-2.5">计划类型</th>
+                    <th className="whitespace-nowrap px-3 py-2.5">巡房类型</th>
+                    <th className="whitespace-nowrap px-3 py-2.5">房源数量</th>
+                    <th className="whitespace-nowrap px-3 py-2.5">计划巡房日期</th>
+                    <th className="whitespace-nowrap px-3 py-2.5">巡房事项</th>
+                    <th className="whitespace-nowrap px-3 py-2.5">计划巡房人</th>
+                    <th className="whitespace-nowrap px-3 py-2.5">任务逾期提醒</th>
+                    <th className="whitespace-nowrap px-3 py-2.5">结果异常提醒</th>
+                    <th className="whitespace-nowrap px-3 py-2.5">创建人</th>
+                    <th className="whitespace-nowrap px-3 py-2.5">创建时间</th>
+                    <th className="whitespace-nowrap px-3 py-2.5 text-right">操作</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#f1f5f9]">
+                  {pagedRules.length === 0 ? (
+                    <tr>
+                      <td colSpan={11} className="px-4 py-12 text-center text-[#8b8fa3]">
+                        暂无巡房计划
+                      </td>
+                    </tr>
+                  ) : (
+                    pagedRules.map((r) => (
+                      <tr key={r.id} className="hover:bg-[#f8fbff]">
+                        <td className="whitespace-nowrap px-3 py-2.5 font-medium text-[#191b2e]">
+                          {CYCLE_LABELS[r.cycleType] || r.cycleType}
+                        </td>
+                        <td className="whitespace-nowrap px-3 py-2.5 text-[#4f5368]">
+                          {r.ruleName}（{BIZ_LABELS[r.businessType] || r.businessType}）
+                        </td>
+                        <td className="whitespace-nowrap px-3 py-2.5 font-mono text-[#185bb1]">
+                          {data?.candidateRooms.length ?? 0} 间候选
+                        </td>
+                        <td className="whitespace-nowrap px-3 py-2.5 font-mono text-[#526077]">按周期自动滚动</td>
+                        <td className="max-w-[220px] truncate px-3 py-2.5 text-[#526077]">
+                          {r.checklistItems.map((c) => c.itemName).join('、') || '常规巡检'}
+                        </td>
+                        <td className="whitespace-nowrap px-3 py-2.5">{r.assigneeName}</td>
+                        <td className="whitespace-nowrap px-3 py-2.5 text-[#216c54]">已开启</td>
+                        <td className="whitespace-nowrap px-3 py-2.5 text-[#216c54]">异常转报修</td>
+                        <td className="whitespace-nowrap px-3 py-2.5 text-[#647189]">{r.storeName || '公司管理员'}</td>
+                        <td className="whitespace-nowrap px-3 py-2.5 font-mono text-[#647189]">
+                          {r.createdAt ? r.createdAt.slice(0, 10) : '-'}
+                        </td>
+                        <td className="whitespace-nowrap px-3 py-2.5 text-right">
+                          <div className="inline-flex items-center gap-2">
+                            {canWrite && (
                               <button
                                 type="button"
-                                onClick={() => void handleConvertRepair(t)}
-                                className="inline-flex items-center gap-1 rounded-[7px] border border-[#f3c9cb] bg-[#fff6f5] px-2.5 py-1 text-[11px] font-medium text-[#a43e42] hover:bg-[#ffe8e6]"
+                                onClick={() => void handleGenerateFromRule(r)}
+                                className="inline-flex items-center gap-1 text-[11.5px] font-medium text-[#245ce5] hover:underline"
                               >
-                                <Wrench className="h-3 w-3" /> 一键转报修
+                                <ClipboardCheck className="h-3 w-3" /> 派发任务
                               </button>
                             )}
                             {canWrite && (
                               <button
                                 type="button"
-                                onClick={() => void handleDeleteTask(t)}
-                                className="mw-btn-secondary inline-flex items-center gap-1 px-2 py-1 text-[11px] text-[#a43e42]"
+                                onClick={() => void handleDeleteRule(r)}
+                                className="text-[11.5px] text-[#a43e42] hover:underline"
                               >
-                                <Trash2 className="h-3 w-3" />
+                                删除
                               </button>
                             )}
                           </div>
                         </td>
                       </tr>
-                    );
-                  })}
+                    ))
+                  )}
                 </tbody>
               </table>
             </div>
-          ) : (
-            <div className="mw-saas-sheet-body">
-              <table className="w-full text-left text-[12px]">
-                <thead className="border-b border-[#e2e8f0] bg-[#f8fafc] font-semibold text-[#475569]">
-                  <tr>
-                    <th className="px-4 py-2.5">巡房计划名称</th>
-                    <th className="px-4 py-2.5">门店 / 业态</th>
-                    <th className="px-4 py-2.5">巡检周期</th>
-                    <th className="px-4 py-2.5">标准检查项</th>
-                    <th className="px-4 py-2.5">默认负责人</th>
-                    <th className="px-4 py-2.5 text-right">操作</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-[#f1f5f9]">
-                  {(data?.rules ?? []).map((r) => (
-                    <tr key={r.id} className="hover:bg-[#f8fbff]">
-                      <td className="px-4 py-3 font-semibold text-[#191b2e]">{r.ruleName}</td>
-                      <td className="px-4 py-3 text-[#4f5368]">
-                        {r.storeName || '全部门店'} · {r.businessType}
-                      </td>
-                      <td className="px-4 py-3">{CYCLE_LABELS[r.cycleType] || r.cycleType}</td>
-                      <td className="px-4 py-3 text-[11.5px] text-[#526077]">
-                        {r.checklistItems.map((c) => c.itemName).join('、') || '通用安全巡检'}
-                      </td>
-                      <td className="px-4 py-3">{r.assigneeName}</td>
-                      <td className="whitespace-nowrap px-4 py-3 text-right">
-                        <div className="inline-flex items-center gap-1.5">
-                          {canWrite && (
-                            <button
-                              type="button"
-                              onClick={() => void handleGenerateFromRule(r)}
-                              className="mw-btn-primary px-2.5 py-1 text-[11px]"
-                            >
-                              立即派发巡检任务
-                            </button>
-                          )}
-                          {canWrite && (
-                            <button
-                              type="button"
-                              onClick={() => void handleDeleteRule(r)}
-                              className="mw-btn-secondary px-2 py-1 text-[11px] text-[#a43e42]"
-                            >
-                              删除
-                            </button>
-                          )}
-                        </div>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
-        </div>
+            <QftPagination
+              page={page}
+              pageSize={pageSize}
+              total={filteredRules.length}
+              onPageChange={setPage}
+              onPageSizeChange={setPageSize}
+            />
+          </>
+        )}
 
         {/* Modals */}
         {newRuleOpen && (
           <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#191b2e]/35 p-4">
-            <form onSubmit={(e) => void handleCreateRule(e)} className="w-full max-w-md space-y-3 rounded-[20px] bg-white p-6 shadow-2xl text-[12.5px]">
-              <h3 className="text-[15.5px] font-semibold text-[#191b2e]">新建巡房周期规则</h3>
+            <form onSubmit={(e) => void handleCreateRule(e)} className="w-full max-w-md space-y-3 rounded-[16px] bg-white p-6 shadow-2xl text-[12.5px]">
+              <h3 className="text-[15.5px] font-semibold text-[#191b2e]">创建巡房计划</h3>
               <input
                 required
                 placeholder="计划名称（如 张江合租月度安全巡房）"
@@ -539,21 +769,21 @@ export default function PatrolPage() {
               </div>
               <input
                 required
-                placeholder="默认巡检负责人"
+                placeholder="计划巡房人"
                 value={ruleForm.assigneeName}
                 onChange={(e) => setRuleForm({ ...ruleForm, assigneeName: e.target.value })}
                 className="h-[36px] w-full rounded-[8px] border border-[#dce4ec] px-3"
               />
               <textarea
                 rows={3}
-                placeholder="巡检检查项，每行一项"
+                placeholder="巡房检查事项，每行一项"
                 value={ruleForm.checklistText}
                 onChange={(e) => setRuleForm({ ...ruleForm, checklistText: e.target.value })}
                 className="w-full rounded-[8px] border border-[#dce4ec] p-2.5"
               />
               <div className="flex justify-end gap-2 pt-1">
                 <button type="button" onClick={() => setNewRuleOpen(false)} className="mw-btn-secondary px-3.5 py-2">取消</button>
-                <button type="submit" className="mw-btn-primary px-4 py-2">保存规则</button>
+                <button type="submit" className="mw-btn-primary px-4 py-2">保存计划</button>
               </div>
             </form>
           </div>
@@ -561,7 +791,7 @@ export default function PatrolPage() {
 
         {newTaskOpen && (
           <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#191b2e]/35 p-4">
-            <form onSubmit={(e) => void handleCreateTask(e)} className="w-full max-w-md space-y-3 rounded-[20px] bg-white p-6 shadow-2xl text-[12.5px]">
+            <form onSubmit={(e) => void handleCreateTask(e)} className="w-full max-w-md space-y-3 rounded-[16px] bg-white p-6 shadow-2xl text-[12.5px]">
               <h3 className="text-[15.5px] font-semibold text-[#191b2e]">新建临时巡房任务</h3>
               <MwSelect
                 size="sm"
@@ -578,7 +808,7 @@ export default function PatrolPage() {
               <div className="grid grid-cols-2 gap-2">
                 <input
                   required
-                  placeholder="巡检人"
+                  placeholder="巡房人"
                   value={taskForm.inspectorName}
                   onChange={(e) => setTaskForm({ ...taskForm, inspectorName: e.target.value })}
                   className="h-[36px] rounded-[8px] border border-[#dce4ec] px-2.5"
@@ -607,7 +837,7 @@ export default function PatrolPage() {
 
         {completeTarget && (
           <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#191b2e]/35 p-4">
-            <form onSubmit={(e) => void handleCompleteTask(e)} className="w-full max-w-md space-y-3 rounded-[20px] bg-white p-6 shadow-2xl text-[12.5px]">
+            <form onSubmit={(e) => void handleCompleteTask(e)} className="w-full max-w-md space-y-3 rounded-[16px] bg-white p-6 shadow-2xl text-[12.5px]">
               <div className="flex items-center gap-2">
                 <ShieldAlert className="h-4 w-4 text-[#245ce5]" />
                 <h3 className="text-[15.5px] font-semibold text-[#191b2e]">录入巡检结果 — {completeTarget.taskNo}</h3>

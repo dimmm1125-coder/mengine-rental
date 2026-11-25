@@ -322,6 +322,11 @@ export class PropertyService {
       burnHouseOnly?: string;
       onlyConfiguring?: string;
       onlyExpired?: string;
+      searchField?: string;
+      searchValue?: string;
+      staffRole?: string;
+      staffMemberId?: string;
+      decorationState?: string;
     },
   ): Prisma.RoomWhereInput {
     const scopeWhere = buildRoomDataScopeWhere(tenant) as Prisma.RoomWhereInput;
@@ -400,6 +405,41 @@ export class PropertyService {
     }
     if (filters.salesmanMemberId) andFilters.push({ salesmanMemberId: filters.salesmanMemberId });
     if (filters.butlerMemberId) andFilters.push({ butlerMemberId: filters.butlerMemberId });
+    if (filters.staffMemberId?.trim()) {
+      if (filters.staffRole === 'butler') {
+        andFilters.push({ butlerMemberId: filters.staffMemberId.trim() });
+      } else {
+        andFilters.push({ salesmanMemberId: filters.staffMemberId.trim() });
+      }
+    }
+    if (filters.decorationState?.trim()) {
+      andFilters.push({ housing: { decorationStateCode: filters.decorationState.trim() } });
+    }
+    if (filters.searchValue?.trim()) {
+      const sv = filters.searchValue.trim();
+      switch (filters.searchField) {
+        case 'roomNumber':
+          andFilters.push({ roomNumber: { contains: sv, mode: 'insensitive' } });
+          break;
+        case 'houseCode':
+          andFilters.push({ houseCode: { contains: sv, mode: 'insensitive' } });
+          break;
+        case 'propertyAddress':
+          andFilters.push({ housing: { community: { communityName: { contains: sv, mode: 'insensitive' } } } });
+          break;
+        case 'doorNumber':
+        default:
+          andFilters.push({
+            OR: [
+              { housing: { doorNumber: { contains: sv, mode: 'insensitive' } } },
+              { housing: { community: { communityName: { contains: sv, mode: 'insensitive' } } } },
+              { roomNumber: { contains: sv, mode: 'insensitive' } },
+              { houseCode: { contains: sv, mode: 'insensitive' } },
+            ],
+          });
+          break;
+      }
+    }
     if (filters.houseTag?.trim()) {
       andFilters.push({ houseTags: { array_contains: [filters.houseTag.trim()] } });
     }
@@ -454,6 +494,11 @@ export class PropertyService {
       burnHouseOnly?: string;
       onlyConfiguring?: string;
       onlyExpired?: string;
+      searchField?: string;
+      searchValue?: string;
+      staffRole?: string;
+      staffMemberId?: string;
+      decorationState?: string;
     },
     page = 1,
     pageSize = 20,
@@ -468,7 +513,12 @@ export class PropertyService {
               select: {
                 doorNumber: true,
                 building: true,
-                community: { select: { communityName: true, address: true } },
+                huxing: true,
+                totalAreaSqm: true,
+                decorationStateCode: true,
+                takeoverAuditStatus: true,
+                filingStatusCode: true,
+                community: { select: { communityName: true, address: true, areaName: true } },
               },
             },
             store: { select: { storeName: true } },
@@ -484,24 +534,80 @@ export class PropertyService {
       ]);
 
       const activeContractIds = rooms.map((r) => r.activeContractId).filter((id): id is string => Boolean(id));
-      const contracts =
+      const housingIds = Array.from(new Set(rooms.map((r) => r.housingId)));
+      const roomIds = rooms.map((r) => r.id);
+
+      const [contracts, landlordContracts, depositBills, verifyRecords] = await Promise.all([
         activeContractIds.length > 0
-          ? await tx.contractTreaty.findMany({
+          ? tx.contractTreaty.findMany({
               where: { id: { in: activeContractIds } },
               select: {
                 id: true,
                 counterpartyNameSnapshot: true,
                 counterpartyPhoneMasked: true,
+                contractStart: true,
                 contractEnd: true,
+                rentPrice: true,
                 depositMoney: true,
+                paymentMethodCode: true,
+                freeRentDays: true,
+                contractNature: true,
+                afterAuditStatus: true,
               },
             })
-          : [];
+          : Promise.resolve([]),
+        housingIds.length > 0
+          ? tx.contractTreaty.findMany({
+              where: { housingId: { in: housingIds }, rentType: 'LANDLORD_PAYABLE', deletedAt: null },
+              select: {
+                housingId: true,
+                contractType: true,
+                counterpartyNameSnapshot: true,
+                contractStart: true,
+                contractEnd: true,
+              },
+              orderBy: [{ createdAt: 'desc' }],
+            })
+          : Promise.resolve([]),
+        roomIds.length > 0
+          ? tx.financeBill.findMany({
+              where: {
+                roomId: { in: roomIds },
+                sourceType: 'DEPOSIT_EARNEST',
+                billStatus: { not: 'CANCELLED' },
+                deletedAt: null,
+              },
+              select: { roomId: true, receivableAmount: true },
+              orderBy: [{ createdAt: 'desc' }],
+            })
+          : Promise.resolve([]),
+        roomIds.length > 0
+          ? tx.propertyVerifyRecord.findMany({
+              where: { roomId: { in: roomIds } },
+              select: { roomId: true, verifyStatus: true },
+              orderBy: [{ createdAt: 'desc' }],
+            })
+          : Promise.resolve([]),
+      ]);
+
       const contractMap = new Map(contracts.map((c) => [c.id, c]));
+      const landlordMap = new Map<string, (typeof landlordContracts)[number]>();
+      for (const lc of landlordContracts) {
+        if (lc.housingId && !landlordMap.has(lc.housingId)) landlordMap.set(lc.housingId, lc);
+      }
+      const depositMap = new Map<string, string>();
+      for (const db of depositBills) {
+        if (db.roomId && !depositMap.has(db.roomId)) depositMap.set(db.roomId, toMoneyStr(db.receivableAmount));
+      }
+      const verifyMap = new Map<string, string>();
+      for (const vr of verifyRecords) {
+        if (vr.roomId && !verifyMap.has(vr.roomId)) verifyMap.set(vr.roomId, vr.verifyStatus);
+      }
 
       return {
         items: rooms.map((r) => {
           const ac = r.activeContractId ? contractMap.get(r.activeContractId) : undefined;
+          const lc = landlordMap.get(r.housingId);
           const proj = projectRoomWithFieldMasking(
             {
               ...r,
@@ -513,8 +619,17 @@ export class PropertyService {
           return {
             ...proj,
             storeName: r.store.storeName,
+            areaName: r.housing.community.areaName ?? null,
             communityName: r.housing.community.communityName,
+            propertyAddress: r.housing.community.communityName,
             doorNumber: r.housing.doorNumber,
+            huxing: r.housing.huxing ?? null,
+            totalAreaSqm: r.housing.totalAreaSqm ? toMoneyStr(r.housing.totalAreaSqm) : null,
+            decorationStateCode: r.housing.decorationStateCode ?? null,
+            entrustMode: lc?.contractType === 'ENTRUST_MANAGED' ? '轻托管' : '包租',
+            landlordName: lc?.counterpartyNameSnapshot ?? null,
+            landlordContractStart: lc ? lc.contractStart.toISOString().slice(0, 10) : null,
+            landlordContractEnd: lc ? lc.contractEnd.toISOString().slice(0, 10) : null,
             insideAreaSqm: r.insideAreaSqm ? toMoneyStr(r.insideAreaSqm) : null,
             orientation: r.orientation,
             floorNumber: r.floorNumber,
@@ -530,9 +645,22 @@ export class PropertyService {
             hasSmartLock: r.smartDevices.some((d) => d.deviceType === 'SMART_LOCK'),
             hasSmartElec: r.smartDevices.some((d) => d.deviceType === 'ELECTRICITY_METER'),
             hasSmartWater: r.smartDevices.some((d) => d.deviceType === 'COLD_WATER_METER' || d.deviceType === 'HOT_WATER_METER'),
+            activeContractStart: ac?.contractStart ? ac.contractStart.toISOString().slice(0, 10) : null,
             activeContractEnd: ac?.contractEnd ? ac.contractEnd.toISOString().slice(0, 10) : null,
+            activeLeasePrice:
+              proj._fieldPermissions.viewLeasePrice && ac?.rentPrice ? toMoneyStr(ac.rentPrice) : null,
             activeContractDeposit:
               proj._fieldPermissions.viewTenantsDepositMoney && ac?.depositMoney ? toMoneyStr(ac.depositMoney) : null,
+            activePaymentMethod: ac?.paymentMethodCode ?? null,
+            activeContractNature: ac ? (ac.contractNature === 'RENEWAL' ? '续签' : '新签') : null,
+            activeGiveDays: ac?.freeRentDays ?? 0,
+            totalRentDays:
+              ac?.contractStart && ac?.contractEnd
+                ? Math.max(0, Math.round((ac.contractEnd.getTime() - ac.contractStart.getTime()) / 86_400_000))
+                : 0,
+            earnestAmount: depositMap.get(r.id) ?? null,
+            auditStatus: ac?.afterAuditStatus ?? r.housing.takeoverAuditStatus,
+            verifyStatus: verifyMap.get(r.id) ?? r.housing.filingStatusCode ?? 'UNVERIFIED',
           };
         }),
         total,
@@ -2543,6 +2671,8 @@ export class PropertyService {
         include: {
           community: true,
           store: { select: { storeName: true } },
+          salesman: { select: { displayName: true } },
+          butler: { select: { displayName: true } },
           rooms: { where: { deletedAt: null }, orderBy: [{ roomNumber: 'asc' }] },
         },
       });
@@ -2627,6 +2757,7 @@ export class PropertyService {
 
       const canSeeFloor = tenant.isSuperManager || tenant.fieldMaskingConfig.viewHouseJoePrice === true;
       const roomLabelMap = new Map(housing.rooms.map((r) => [r.id, r.roomNumber]));
+      const landlordMain = contracts.find((c) => c.rentType === 'LANDLORD_PAYABLE') ?? null;
 
       return {
         housing: {
@@ -2638,6 +2769,13 @@ export class PropertyService {
           storeName: housing.store.storeName,
           businessType: housing.businessType,
           huxing: housing.huxing,
+          totalAreaSqm: housing.totalAreaSqm ? toMoneyStr(housing.totalAreaSqm) : null,
+          entrustMode: landlordMain?.contractType === 'ENTRUST_MANAGED' ? '轻托管' : '包租',
+          landlordName: landlordMain?.counterpartyNameSnapshot ?? '房东产权方',
+          landlordContractStart: landlordMain ? landlordMain.contractStart.toISOString().slice(0, 10) : null,
+          landlordContractEnd: landlordMain ? landlordMain.contractEnd.toISOString().slice(0, 10) : null,
+          salesmanName: housing.salesman?.displayName ?? null,
+          butlerName: housing.butler?.displayName ?? null,
           ownerFloorPrice: canSeeFloor && housing.ownerFloorPrice ? toMoneyStr(housing.ownerFloorPrice) : null,
         },
         rooms: housing.rooms.map((r) => projectRoomWithFieldMasking(r, tenant)),
@@ -2651,6 +2789,40 @@ export class PropertyService {
             contractEnd: c.contractEnd.toISOString().slice(0, 10),
             rentPrice: toMoneyStr(c.rentPrice),
             contractStatus: c.contractStatus,
+          })),
+        otherPlans: bills
+          .filter((b) => b.sourceType !== 'CONTRACT_CYCLE')
+          .map((b) => ({
+            id: b.id,
+            billCode: b.billCode,
+            counterpartyName: b.counterpartyName,
+            tradeDate: b.tradeDate.toISOString().slice(0, 10),
+            receivableAmount: toMoneyStr(b.receivableAmount),
+            debtAmount: toMoneyStr(b.debtAmount),
+            billStatus: b.billStatus,
+            summary: b.items[0]?.remark || b.billTerm || b.sourceType,
+          })),
+        renewalRecords: contracts
+          .filter((c) => c.contractNature === 'RENEWAL')
+          .map((c) => ({
+            id: c.id,
+            roomNumber: c.roomId ? roomLabelMap.get(c.roomId) || '-' : '整套',
+            contractNo: c.contractNo,
+            counterpartyName: c.counterpartyNameSnapshot,
+            contractStart: c.contractStart.toISOString().slice(0, 10),
+            contractEnd: c.contractEnd.toISOString().slice(0, 10),
+            rentPrice: toMoneyStr(c.rentPrice),
+            contractStatus: c.contractStatus,
+          })),
+        renovationRecords: workOrders
+          .filter((w) => w.kind === 'PATROL' || w.categoryCode === 'DECORATION')
+          .map((w) => ({
+            id: w.id,
+            orderNo: w.orderNo,
+            roomNumber: roomLabelMap.get(w.roomId) || '-',
+            description: w.description,
+            orderStatus: w.orderStatus,
+            collectCost: toMoneyStr(w.collectCost),
           })),
         tenantContracts: contracts
           .filter((c) => c.rentType === 'TENANT_RECEIVABLE')

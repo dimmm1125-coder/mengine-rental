@@ -15,7 +15,6 @@ import {
   FileText,
   HelpCircle,
   Home,
-  LayoutDashboard,
   LogOut,
   MapPin,
   Megaphone,
@@ -162,16 +161,6 @@ function AppShellInner({ children }: { children: React.ReactNode }) {
 
   const rawModules: PrimaryModule[] = [
     {
-      key: 'dashboard',
-      label: '工作台',
-      shortLabel: '工作',
-      icon: LayoutDashboard,
-      defaultHref: '/dashboard',
-      show: true,
-      matchPath: (p) => p === '/dashboard',
-      subItems: [{ label: '工作台总览', href: '/dashboard', match: (p) => p === '/dashboard' }],
-    },
-    {
       key: 'lease',
       label: '租赁管理',
       shortLabel: '租赁',
@@ -188,24 +177,19 @@ function AppShellInner({ children }: { children: React.ReactNode }) {
         p.startsWith('/hotel-orders'),
       subItems: [
         {
-          label: '合租管理',
-          href: '/property?mode=JOINT',
-          match: (p, sp) => p.startsWith('/property') && sp.get('mode') === 'JOINT',
-        },
-        {
           label: '整租管理',
           href: '/property?mode=WHOLE',
           match: (p, sp) => p.startsWith('/property') && sp.get('mode') === 'WHOLE',
         },
         {
+          label: '合租管理',
+          href: '/property?mode=JOINT',
+          match: (p, sp) => p.startsWith('/property') && (!sp.get('mode') || sp.get('mode') === 'JOINT'),
+        },
+        {
           label: '集中管理',
           href: '/property?mode=CENTRALIZED',
           match: (p, sp) => p.startsWith('/property') && sp.get('mode') === 'CENTRALIZED',
-        },
-        {
-          label: '全部房态',
-          href: '/property',
-          match: (p, sp) => p.startsWith('/property') && !sp.get('mode'),
         },
         {
           label: '储备房源',
@@ -218,6 +202,11 @@ function AppShellInner({ children }: { children: React.ReactNode }) {
           match: (p, sp) => p.startsWith('/crm') && sp.get('tab') === 'customers',
         },
         {
+          label: '巡房管理',
+          href: '/patrol',
+          match: (p) => p.startsWith('/patrol'),
+        },
+        {
           label: '维修保洁',
           href: '/work-orders',
           match: (p) => p.startsWith('/work-orders'),
@@ -226,11 +215,6 @@ function AppShellInner({ children }: { children: React.ReactNode }) {
           label: '智能硬件',
           href: '/iot',
           match: (p) => p.startsWith('/iot'),
-        },
-        {
-          label: '巡房管理',
-          href: '/patrol',
-          match: (p) => p.startsWith('/patrol'),
         },
         {
           label: '批量核验',
@@ -256,12 +240,8 @@ function AppShellInner({ children }: { children: React.ReactNode }) {
         {
           label: '流水账',
           href: '/finance?tab=bills',
-          match: (p, sp) => p.startsWith('/finance') && (!sp.get('tab') || sp.get('tab') === 'bills'),
-        },
-        {
-          label: '实收付流水',
-          href: '/finance?tab=flows',
-          match: (p, sp) => p.startsWith('/finance') && sp.get('tab') === 'flows',
+          match: (p, sp) =>
+            p.startsWith('/finance') && (!sp.get('tab') || sp.get('tab') === 'bills' || sp.get('tab') === 'flows'),
         },
         {
           label: '欠款统计',
@@ -277,11 +257,6 @@ function AppShellInner({ children }: { children: React.ReactNode }) {
           label: '代付管理',
           href: '/finance?tab=payouts',
           match: (p, sp) => p.startsWith('/finance') && sp.get('tab') === 'payouts',
-        },
-        {
-          label: '开票管理',
-          href: '/finance?tab=wallets',
-          match: (p, sp) => p.startsWith('/finance') && sp.get('tab') === 'wallets',
         },
       ],
     },
@@ -309,11 +284,6 @@ function AppShellInner({ children }: { children: React.ReactNode }) {
           href: '/approvals?tab=applications',
           match: (p, sp) => p.startsWith('/approvals') && sp.get('tab') === 'applications',
         },
-        {
-          label: '我的待办',
-          href: '/approvals?tab=todos',
-          match: (p, sp) => p.startsWith('/approvals') && sp.get('tab') === 'todos',
-        },
       ],
     },
     {
@@ -335,22 +305,12 @@ function AppShellInner({ children }: { children: React.ReactNode }) {
           href: '/contracts?tab=landlord',
           match: (p, sp) => p.startsWith('/contracts') && sp.get('tab') === 'landlord',
         },
-        {
-          label: '企业合同',
-          href: '/contracts?tab=enterprise',
-          match: (p, sp) => p.startsWith('/contracts') && sp.get('tab') === 'enterprise',
-        },
-        {
-          label: '电子合同模板',
-          href: '/contracts?tab=templates',
-          match: (p, sp) => p.startsWith('/contracts') && sp.get('tab') === 'templates',
-        },
       ],
     },
     {
       key: 'hr',
       label: '人事行政',
-      shortLabel: '人事',
+      shortLabel: '行政',
       icon: Users,
       defaultHref: '/hr?tab=staff',
       show: hasPermission(AUTH_CODES.SYSTEM_ORG_MANAGE) || hasPermission(AUTH_CODES.MODULE_HR),
@@ -403,7 +363,7 @@ function AppShellInner({ children }: { children: React.ReactNode }) {
           match: (p, sp) => p.startsWith('/wechat') && (!sp.get('tab') || sp.get('tab') === 'repair'),
         },
         {
-          label: '微信投诉',
+          label: '投诉建议',
           href: '/wechat?tab=complain',
           match: (p, sp) => p.startsWith('/wechat') && sp.get('tab') === 'complain',
         },
@@ -442,11 +402,6 @@ function AppShellInner({ children }: { children: React.ReactNode }) {
           href: '/wechat?tab=reviews',
           match: (p, sp) => p.startsWith('/wechat') && sp.get('tab') === 'reviews',
         },
-        {
-          label: '微信发房',
-          href: '/wechat?tab=listings',
-          match: (p, sp) => p.startsWith('/wechat') && sp.get('tab') === 'listings',
-        },
       ],
     },
     {
@@ -474,7 +429,7 @@ function AppShellInner({ children }: { children: React.ReactNode }) {
           match: (p, sp) => p.startsWith('/marketing') && sp.get('tab') === 'chufangtong',
         },
         {
-          label: '58 租客',
+          label: '58租客',
           href: '/marketing?tab=tenant58',
           match: (p, sp) => p.startsWith('/marketing') && sp.get('tab') === 'tenant58',
         },
@@ -504,22 +459,12 @@ function AppShellInner({ children }: { children: React.ReactNode }) {
           href: '/business?tab=online_store',
           match: (p, sp) => p.startsWith('/business') && (!sp.get('tab') || sp.get('tab') === 'online_store'),
         },
-        {
-          label: '充值缴费',
-          href: '/business?tab=recharge',
-          match: (p, sp) => p.startsWith('/business') && sp.get('tab') === 'recharge',
-        },
-        {
-          label: '应用市场',
-          href: '/business?tab=app_market',
-          match: (p, sp) => p.startsWith('/business') && sp.get('tab') === 'app_market',
-        },
       ],
     },
     {
       key: 'reports',
       label: '统计报表',
-      shortLabel: '报表',
+      shortLabel: '统计',
       icon: BarChart3,
       defaultHref: '/reports?tab=operation',
       show: hasPermission(AUTH_CODES.FINANCE_BILL_VIEW) || hasPermission(AUTH_CODES.MODULE_STATISTICS),
@@ -605,22 +550,12 @@ function AppShellInner({ children }: { children: React.ReactNode }) {
           href: '/settings?tab=blacklist',
           match: (p, sp) => p.startsWith('/settings') && sp.get('tab') === 'blacklist',
         },
-        {
-          label: '业态默认规则',
-          href: '/settings?tab=rules',
-          match: (p, sp) => p.startsWith('/settings') && sp.get('tab') === 'rules',
-        },
-        {
-          label: '账号配额',
-          href: '/settings?tab=quotas',
-          match: (p, sp) => p.startsWith('/settings') && sp.get('tab') === 'quotas',
-        },
       ],
     },
   ];
 
   const modules = rawModules.filter((m) => m.show);
-  const activeModule = modules.find((m) => m.matchPath(pathname)) || modules[0];
+  const activeModule = modules.find((m) => m.matchPath(pathname));
 
   useEffect(() => {
     if (activeModule?.key) {
@@ -676,7 +611,7 @@ function AppShellInner({ children }: { children: React.ReactNode }) {
   return (
     <div className="mw-workspace-bg flex min-h-screen flex-col text-[#191b2e]">
       {/* Top Full-Width QFT AppHeader */}
-      <header className="mw-glass-header sticky top-0 z-30 flex h-[52px] shrink-0 items-center">
+      <header className="mw-glass-header sticky top-0 z-30 flex h-[48px] shrink-0 items-center">
         {/* Left Logo Slot aligned with Sidebar Width */}
         <Link
           href="/dashboard"
@@ -959,9 +894,9 @@ function AppShellInner({ children }: { children: React.ReactNode }) {
       </header>
 
       {/* Body Row: Single Collapsible Left Accordion Sidebar + Fluid Main Canvas */}
-      <div className="flex min-h-[calc(100vh-52px)] flex-1">
+      <div className="flex min-h-[calc(100vh-48px)] flex-1">
         <aside
-          className={`sticky top-[52px] flex h-[calc(100vh-52px)] shrink-0 flex-col justify-between border-r border-[#dce4ec]/80 bg-white/75 backdrop-blur-xl transition-[width] duration-200 ${
+          className={`sticky top-[48px] flex h-[calc(100vh-48px)] shrink-0 flex-col justify-between border-r border-[#dce4ec]/80 bg-white/85 backdrop-blur-xl transition-[width] duration-200 ${
             sidebarCollapsed ? 'w-[64px]' : 'w-[188px]'
           }`}
         >
@@ -1063,8 +998,17 @@ function AppShellInner({ children }: { children: React.ReactNode }) {
         </aside>
 
         {/* Right Main Content Area */}
-        <main key={pathname} className="mw-page-enter min-w-0 flex-1 px-4 py-3.5">
-          {children}
+        <main key={pathname} className="mw-page-enter flex min-w-0 flex-1 flex-col p-2.5">
+          <div className="flex-1">{children}</div>
+          <footer className="mt-2 flex flex-wrap items-center justify-end gap-4 px-1 text-[11px] text-[#8b8fa3]">
+            <span>服务热线：400-880-2026</span>
+            <button type="button" onClick={() => setHelpModalOpen(true)} className="hover:text-[#245ce5]">
+              使用帮助
+            </button>
+            <Link href="/settings?tab=rules" className="hover:text-[#245ce5]">
+              业态规则设置
+            </Link>
+          </footer>
         </main>
       </div>
 
