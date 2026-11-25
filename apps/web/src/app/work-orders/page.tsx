@@ -1,13 +1,26 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { CheckCircle2, ClipboardCheck, Edit3, Plus, Receipt, ShieldCheck, Trash2, Wrench } from 'lucide-react';
+import {
+  CheckCircle2,
+  ChevronDown,
+  ClipboardCheck,
+  Edit3,
+  Plus,
+  Receipt,
+  RotateCcw,
+  Search,
+  ShieldCheck,
+  Trash2,
+  Wrench,
+} from 'lucide-react';
 import { AUTH_CODES } from '@mengine/contracts';
 import { AppShell } from '@/components/app-shell';
 import { useAuth } from '@/components/auth-provider';
 import { MwConfirmDialog } from '@/components/mw-confirm-dialog';
 import { MwSelect } from '@/components/mw-select';
+import { QftPagination } from '@/components/qft-pagination';
 import { apiRequest } from '@/lib/api';
 import { normalizeMoneyInput } from '@/lib/format';
 import {
@@ -21,8 +34,10 @@ import {
 interface WorkOrderRow {
   id: string;
   orderNo: string;
+  storeId?: string;
   storeName: string;
   roomId: string;
+  houseCode?: string | null;
   roomLabel: string;
   kind: string;
   source: string;
@@ -60,7 +75,28 @@ export default function WorkOrdersPage() {
 
   const [sourceFilter, setSourceFilter] = useState('');
   const [kindFilter, setKindFilter] = useState('');
+  const [storeFilter, setStoreFilter] = useState('');
+  const [statusFilter, setStatusFilter] = useState('');
+  const [creditPostFilter, setCreditPostFilter] = useState('');
+  const [keyword, setKeyword] = useState('');
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(20);
+  const [orderActionMenu, setOrderActionMenu] = useState<{ order: WorkOrderRow; x: number; y: number } | null>(null);
   const [selectedOrderIds, setSelectedOrderIds] = useState<string[]>([]);
+
+  useEffect(() => {
+    if (!orderActionMenu) return;
+    const close = () => setOrderActionMenu(null);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') close();
+    };
+    window.addEventListener('click', close);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('click', close);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [orderActionMenu]);
   const [batchDeleteOpen, setBatchDeleteOpen] = useState(false);
   const [createOpen, setCreateOpen] = useState(false);
   const [editTarget, setEditTarget] = useState<WorkOrderRow | null>(null);
@@ -102,15 +138,49 @@ export default function WorkOrdersPage() {
     partsCost: '0.00',
   });
 
-  const params = new URLSearchParams({ pageSize: '50' });
+  const params = new URLSearchParams({ pageSize: '100' });
   if (sourceFilter) params.set('source', sourceFilter);
   if (kindFilter) params.set('kind', kindFilter);
+  if (storeFilter) params.set('storeId', storeFilter);
+  if (statusFilter) params.set('orderStatus', statusFilter);
+  if (creditPostFilter) params.set('creditPostStatus', creditPostFilter);
+
+  const { data: stores } = useQuery({
+    queryKey: ['wo-stores', profile?.companyId],
+    enabled: Boolean(profile),
+    queryFn: async () => (await apiRequest<Array<{ id: string; storeName: string }>>('/api/v1/org/stores')).data,
+  });
 
   const { data: orders } = useQuery({
-    queryKey: ['work-orders', profile?.companyId, sourceFilter, kindFilter],
+    queryKey: ['work-orders', profile?.companyId, sourceFilter, kindFilter, storeFilter, statusFilter, creditPostFilter],
     enabled: Boolean(profile),
     queryFn: async () => (await apiRequest<WorkOrderRow[]>(`/api/v1/work-orders?${params.toString()}`)).data,
   });
+
+  const filteredOrders = useMemo(() => {
+    const list = orders || [];
+    const q = keyword.trim().toLowerCase();
+    if (!q) return list;
+    return list.filter((o) =>
+      [o.orderNo, o.houseCode, o.roomLabel, o.description, o.assigneeName, o.storeName]
+        .filter(Boolean)
+        .some((v) => String(v).toLowerCase().includes(q)),
+    );
+  }, [orders, keyword]);
+
+  const pagedOrders = useMemo(() => {
+    const start = (page - 1) * pageSize;
+    return filteredOrders.slice(start, start + pageSize);
+  }, [filteredOrders, page, pageSize]);
+
+  const resetFilters = () => {
+    setSourceFilter('');
+    setStoreFilter('');
+    setStatusFilter('');
+    setCreditPostFilter('');
+    setKeyword('');
+    setPage(1);
+  };
 
   const { data: summary } = useQuery({
     queryKey: ['work-orders-summary', profile?.companyId],
@@ -316,246 +386,451 @@ export default function WorkOrdersPage() {
       <div className="space-y-3">
         <h1 className="sr-only">维修保洁工单</h1>
 
-        {/* QFT VToolbar: Left WorkOrder Kind Tabs | Right Summary Badges + Create CTA */}
-        <div className="mw-qft-toolbar mw-page-header">
-          <div className="flex flex-wrap gap-1 rounded-[10px] border border-[#dce4ec] bg-[#f2f5fb] p-0.5 text-[12px] font-medium">
-            {[
-              { k: '', l: `全部工单 (${summary?.total ?? 0})` },
-              { k: 'REPAIR', l: '维修工单' },
-              { k: 'CLEANING', l: '保洁工单' },
-              { k: 'PATROL', l: '巡房转单' },
-            ].map((s) => (
-              <button
-                key={s.k}
-                type="button"
-                onClick={() => setKindFilter(s.k)}
-                className={`whitespace-nowrap rounded-[8px] px-3 py-1.5 transition ${
-                  kindFilter === s.k ? 'bg-white font-semibold text-[#245ce5] shadow-xs' : 'text-[#526077] hover:text-[#191b2e]'
-                }`}
-              >
-                {s.l}
-              </button>
-            ))}
+        <div className="mw-saas-sheet flex flex-col">
+          {/* QFT Underline Sub-Tabs & Right Search + Create CTA */}
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#e5eaf2] bg-white px-4">
+            <div className="flex items-center gap-6">
+              {[
+                { k: '', l: `全部工单 (${summary?.total ?? 0})` },
+                { k: 'REPAIR', l: '维修' },
+                { k: 'CLEANING', l: '保洁' },
+                { k: 'PATROL', l: '巡房转单' },
+              ].map((s) => (
+                <button
+                  key={s.k || 'ALL'}
+                  type="button"
+                  onClick={() => {
+                    setKindFilter(s.k);
+                    setPage(1);
+                  }}
+                  className={`relative whitespace-nowrap py-2.5 text-[13.5px] transition ${
+                    kindFilter === s.k
+                      ? 'font-semibold text-[#245ce5] after:absolute after:inset-x-0 after:bottom-0 after:h-[2px] after:bg-[#245ce5]'
+                      : 'text-[#526077] hover:text-[#191b2e]'
+                  }`}
+                >
+                  {s.l}
+                </button>
+              ))}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 py-1.5">
+              <div className="relative flex items-center">
+                <Search className="pointer-events-none absolute left-2.5 h-3.5 w-3.5 text-[#8b8fa3]" />
+                <input
+                  value={keyword}
+                  onChange={(e) => {
+                    setKeyword(e.target.value);
+                    setPage(1);
+                  }}
+                  placeholder="综合查询：工单号 / 房号 / 物业地址 / 描述"
+                  className="h-[32px] w-64 rounded-[6px] border border-[#dce4ec] bg-white pl-8 pr-2.5 text-[12px] focus:border-[#245ce5] focus:outline-none"
+                />
+              </div>
+              {hasPermission(AUTH_CODES.WORKORDER_REPAIR_MANAGE) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setModalError(null);
+                    setCreateOpen(true);
+                  }}
+                  className="mw-btn-primary inline-flex h-[32px] items-center gap-1.5 px-3 text-[12px] font-medium"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  新建工单
+                </button>
+              )}
+            </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2 text-[12px]">
-            <span className="rounded-full bg-[#fef7ec] px-2.5 py-1 font-medium text-[#9a5b10] tabular-nums">
-              待入账 {summary?.unpostedCount ?? 0} 单
-            </span>
-            <span className="hidden rounded-full bg-white px-2.5 py-1 font-mono text-[#216c54] tabular-nums sm:inline">
-              收 ¥{summary?.collectTotal ?? '0.00'} / 料 ¥{summary?.partsTotal ?? '0.00'}
-            </span>
-            {hasPermission(AUTH_CODES.WORKORDER_REPAIR_MANAGE) && (
+          {/* QFT Compact Filter Strip */}
+          <div className="flex flex-wrap items-center gap-2 border-b border-[#e5eaf2] bg-[#fafbfd] px-4 py-2 text-[12px]">
+            <div className="flex items-center gap-1">
+              <span className="text-[#647189]">店面：</span>
+              <MwSelect
+                aria-label="工单店面筛选"
+                size="xs"
+                value={storeFilter}
+                onChange={(e) => {
+                  setStoreFilter(e.target.value);
+                  setPage(1);
+                }}
+                className="min-w-[116px]"
+              >
+                <option value="">全部店面</option>
+                {(stores || []).map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.storeName}
+                  </option>
+                ))}
+              </MwSelect>
+            </div>
+
+            <div className="flex items-center gap-1">
+              <span className="text-[#647189]">来源渠道：</span>
+              <MwSelect
+                aria-label="来源渠道筛选"
+                size="xs"
+                value={sourceFilter}
+                onChange={(e) => {
+                  setSourceFilter(e.target.value);
+                  setPage(1);
+                }}
+                className="min-w-[104px]"
+              >
+                <option value="">全部渠道</option>
+                <option value="WECHAT_TENANT">微信报修</option>
+                <option value="PC">PC后台</option>
+                <option value="APP">管家App</option>
+                <option value="SYSTEM_AUTO">系统自动</option>
+              </MwSelect>
+            </div>
+
+            <div className="flex items-center gap-1">
+              <span className="text-[#647189]">工单状态：</span>
+              <MwSelect
+                aria-label="工单状态筛选"
+                size="xs"
+                value={statusFilter}
+                onChange={(e) => {
+                  setStatusFilter(e.target.value);
+                  setPage(1);
+                }}
+                className="min-w-[112px]"
+              >
+                <option value="">全部状态</option>
+                <option value="PRE_AUDIT_PENDING">待客服审核</option>
+                <option value="SUBMITTED">待派单</option>
+                <option value="DISPATCHED">已派工待接单</option>
+                <option value="IN_PROGRESS">上门维修中</option>
+                <option value="COMPLETED_WAIT_CONFIRM">待交差验收</option>
+                <option value="POSTED_TO_FINANCE">已财务入账</option>
+                <option value="CLOSED_ARCHIVED">已回访归档</option>
+              </MwSelect>
+            </div>
+
+            <div className="flex items-center gap-1">
+              <span className="text-[#647189]">审核入账：</span>
+              <MwSelect
+                aria-label="入账状态筛选"
+                size="xs"
+                value={creditPostFilter}
+                onChange={(e) => {
+                  setCreditPostFilter(e.target.value);
+                  setPage(1);
+                }}
+                className="min-w-[104px]"
+              >
+                <option value="">全部</option>
+                <option value="UNPOSTED">未入账</option>
+                <option value="PENDING_POST">待财务入账</option>
+                <option value="POSTED">已生成账单</option>
+              </MwSelect>
+            </div>
+
+            <button
+              type="button"
+              onClick={resetFilters}
+              className="mw-btn-secondary inline-flex h-[28px] items-center gap-1 px-2.5 text-[12px]"
+            >
+              <RotateCcw className="h-3 w-3" />
+              重置
+            </button>
+          </div>
+
+          {errorMsg && (
+            <div className="mx-4 mt-2.5 rounded-[10px] border border-[#f3c9cb] bg-[#fff6f5] px-4 py-2 text-[12px] text-[#a43e42]">
+              {errorMsg}
+            </div>
+          )}
+          {statusNotice && (
+            <div className="mx-4 mt-2.5 rounded-[10px] border border-[#bfe5d2] bg-[#edf8f2] px-4 py-2 text-[12px] text-[#216c54]">
+              {statusNotice}
+            </div>
+          )}
+
+          {/* Dense QFT WorkOrder Table */}
+          <div className="mw-saas-sheet-body max-h-[calc(100vh-300px)] overflow-auto">
+            <table className="w-full text-left text-[12px]">
+              <thead className="sticky top-0 z-10 border-b border-[#e2e8f0] bg-[#f8fafc] font-semibold text-[#475569]">
+                <tr>
+                  <th className="w-9 px-3 py-2.5">
+                    <input
+                      type="checkbox"
+                      aria-label="全选当前页工单"
+                      checked={pagedOrders.length > 0 && pagedOrders.every((o) => selectedOrderIds.includes(o.id))}
+                      onChange={(e) =>
+                        setSelectedOrderIds(e.target.checked ? pagedOrders.map((o) => o.id) : [])
+                      }
+                    />
+                  </th>
+                  <th className="whitespace-nowrap px-3 py-2.5">工单编号</th>
+                  <th className="whitespace-nowrap px-3 py-2.5">房源编号</th>
+                  <th className="whitespace-nowrap px-3 py-2.5">店面</th>
+                  <th className="whitespace-nowrap px-3 py-2.5">工单类型</th>
+                  <th className="whitespace-nowrap px-3 py-2.5">来源渠道</th>
+                  <th className="whitespace-nowrap px-3 py-2.5">物业地址 / 房号</th>
+                  <th className="whitespace-nowrap px-3 py-2.5">报修 / 保洁描述</th>
+                  <th className="whitespace-nowrap px-3 py-2.5">责任归属</th>
+                  <th className="whitespace-nowrap px-3 py-2.5">允许直进</th>
+                  <th className="whitespace-nowrap px-3 py-2.5">派单人</th>
+                  <th className="whitespace-nowrap px-3 py-2.5">维修 / 保洁员</th>
+                  <th className="whitespace-nowrap px-3 py-2.5">收租客费</th>
+                  <th className="whitespace-nowrap px-3 py-2.5">配件花费</th>
+                  <th className="whitespace-nowrap px-3 py-2.5">工单状态</th>
+                  <th className="whitespace-nowrap px-3 py-2.5">审核入账</th>
+                  <th className="whitespace-nowrap px-3 py-2.5">登记时间</th>
+                  <th className="sticky right-0 whitespace-nowrap bg-[#f8fafc] px-3 py-2.5 shadow-[-6px_0_10px_-6px_rgba(15,23,42,0.08)]">
+                    操作
+                  </th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#f1f5f9]">
+                {pagedOrders.length === 0 ? (
+                  <tr>
+                    <td colSpan={18} className="px-4 py-12 text-center text-[#8b8fa3]">
+                      暂无匹配的维修/保洁工单记录
+                    </td>
+                  </tr>
+                ) : (
+                  pagedOrders.map((wo) => {
+                    const stBadge = WORK_ORDER_STATUS_BADGES[wo.orderStatus] || WORK_ORDER_STATUS_BADGES.SUBMITTED;
+                    const postBadge = CREDIT_POST_LABELS[wo.creditPostStatus] || CREDIT_POST_LABELS.UNPOSTED;
+                    return (
+                      <tr key={wo.id} className="hover:bg-[#f8fbff]">
+                        <td className="px-3 py-2">
+                          <input
+                            type="checkbox"
+                            aria-label={`选择工单 ${wo.orderNo}`}
+                            checked={selectedOrderIds.includes(wo.id)}
+                            onChange={(e) =>
+                              setSelectedOrderIds((prev) =>
+                                e.target.checked ? [...prev, wo.id] : prev.filter((id) => id !== wo.id),
+                              )
+                            }
+                          />
+                        </td>
+                        <td className="whitespace-nowrap px-3 py-2 font-mono font-semibold text-[#245ce5]">{wo.orderNo}</td>
+                        <td className="whitespace-nowrap px-3 py-2 font-mono text-[#4f5368]">{wo.houseCode || '—'}</td>
+                        <td className="whitespace-nowrap px-3 py-2 text-[#4f5368]">{wo.storeName}</td>
+                        <td className="whitespace-nowrap px-3 py-2 text-[#191b2e]">
+                          {WORK_ORDER_KIND_LABELS[wo.kind] || wo.kind}
+                        </td>
+                        <td className="whitespace-nowrap px-3 py-2 text-[#4f5368]">
+                          {WORK_ORDER_SOURCE_LABELS[wo.source] || wo.source}
+                        </td>
+                        <td className="max-w-[180px] truncate px-3 py-2 font-medium text-[#191b2e]" title={wo.roomLabel}>
+                          {wo.roomLabel}
+                        </td>
+                        <td className="max-w-[200px] truncate px-3 py-2 text-[#647189]" title={wo.description}>
+                          {wo.description}
+                        </td>
+                        <td className="whitespace-nowrap px-3 py-2 text-[#4f5368]">
+                          {WORK_ORDER_RESPONSIBILITY_LABELS[wo.responsibility] || wo.responsibility}
+                        </td>
+                        <td className="whitespace-nowrap px-3 py-2">
+                          {wo.directEnterRepair ? (
+                            <span className="rounded bg-[#edf8f2] px-1.5 py-0.5 text-[10.5px] text-[#216c54]">是</span>
+                          ) : (
+                            <span className="text-[#8b8fa3]">否</span>
+                          )}
+                        </td>
+                        <td className="whitespace-nowrap px-3 py-2 text-[#4f5368]">{wo.dispatcherName || '—'}</td>
+                        <td className="whitespace-nowrap px-3 py-2 text-[#191b2e]">{wo.assigneeName || '待指派'}</td>
+                        <td className="whitespace-nowrap px-3 py-2 font-mono text-[#191b2e] tabular-nums">¥{wo.collectCost}</td>
+                        <td className="whitespace-nowrap px-3 py-2 font-mono text-[#647189] tabular-nums">¥{wo.partsCost}</td>
+                        <td className="whitespace-nowrap px-3 py-2">
+                          <span className={stBadge.className}>{stBadge.label}</span>
+                        </td>
+                        <td className="whitespace-nowrap px-3 py-2">
+                          <span className={postBadge.className}>{postBadge.label}</span>
+                        </td>
+                        <td className="whitespace-nowrap px-3 py-2 font-mono text-[#647189]">
+                          {wo.createdAt.slice(0, 16).replace('T', ' ')}
+                        </td>
+                        <td className="sticky right-0 whitespace-nowrap bg-white px-3 py-2 shadow-[-6px_0_10px_-6px_rgba(15,23,42,0.06)]">
+                          <div className="flex items-center gap-1">
+                            {wo.orderStatus === 'PRE_AUDIT_PENDING' && (
+                              <button
+                                type="button"
+                                onClick={() => void handleTransition(wo, 'SUBMITTED')}
+                                className="mw-btn-primary inline-flex items-center gap-0.5 px-2 py-1 text-[11px]"
+                              >
+                                <ShieldCheck className="h-3 w-3" /> 审核
+                              </button>
+                            )}
+                            {wo.orderStatus === 'SUBMITTED' && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setModalError(null);
+                                  setAssigneeId('');
+                                  setDispatchTarget(wo);
+                                }}
+                                className="mw-btn-primary inline-flex items-center gap-0.5 px-2 py-1 text-[11px]"
+                              >
+                                <Wrench className="h-3 w-3" /> 派单
+                              </button>
+                            )}
+                            {(wo.orderStatus === 'DISPATCHED' || wo.orderStatus === 'IN_PROGRESS') && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setModalError(null);
+                                  setCompleteForm({
+                                    responsibility: wo.responsibility as typeof completeForm.responsibility,
+                                    collectCost: wo.collectCost,
+                                    partsCost: wo.partsCost,
+                                    tenantCommentRating: '5',
+                                    tenantCommentText: '',
+                                  });
+                                  setCompleteTarget(wo);
+                                }}
+                                className="mw-btn-secondary inline-flex items-center gap-0.5 px-2 py-1 text-[11px]"
+                              >
+                                <ClipboardCheck className="h-3 w-3" /> 交差
+                              </button>
+                            )}
+                            {wo.creditPostStatus === 'UNPOSTED' &&
+                              (Number(wo.collectCost) > 0 || Number(wo.partsCost) > 0) && (
+                                <button
+                                  type="button"
+                                  onClick={() => void handlePostToFinance(wo)}
+                                  className="mw-btn-primary inline-flex items-center gap-0.5 px-2 py-1 text-[11px]"
+                                >
+                                  <Receipt className="h-3 w-3" /> 入账
+                                </button>
+                              )}
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                const rect = e.currentTarget.getBoundingClientRect();
+                                setOrderActionMenu({
+                                  order: wo,
+                                  x: Math.min(rect.right - 132, window.innerWidth - 144),
+                                  y: Math.min(rect.bottom + 6, window.innerHeight - 150),
+                                });
+                              }}
+                              className="mw-btn-secondary inline-flex items-center gap-0.5 px-2 py-1 text-[11px]"
+                            >
+                              更多
+                              <ChevronDown className="h-3 w-3" />
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })
+                )}
+              </tbody>
+            </table>
+          </div>
+
+          <QftPagination
+            page={page}
+            pageSize={pageSize}
+            total={filteredOrders.length}
+            onPageChange={setPage}
+            onPageSizeChange={(n) => {
+              setPageSize(n);
+              setPage(1);
+            }}
+            leftSummary={
+              <div className="flex flex-wrap items-center gap-3 text-[12px] text-[#526077] tabular-nums">
+                {selectedOrderIds.length > 0 && hasPermission(AUTH_CODES.WORKORDER_REPAIR_MANAGE) && (
+                  <button
+                    type="button"
+                    onClick={() => setBatchDeleteOpen(true)}
+                    className="inline-flex items-center gap-1 rounded-[6px] border border-[#f3c9cb] bg-[#fff6f5] px-2.5 py-0.5 text-[11.5px] font-medium text-[#a43e42] hover:bg-[#ffe8e6]"
+                  >
+                    <Trash2 className="h-3 w-3" /> 批量删除 ({selectedOrderIds.length})
+                  </button>
+                )}
+                <span>
+                  微信报修：<strong className="text-[#191b2e]">{summary?.bySource.WECHAT_TENANT ?? 0}</strong> 条
+                </span>
+                <span>
+                  后台/App：<strong className="text-[#191b2e]">{(summary?.bySource.PC ?? 0) + (summary?.bySource.APP ?? 0)}</strong> 条
+                </span>
+                <span>
+                  待入账：<strong className="text-[#9a5b10]">{summary?.unpostedCount ?? 0}</strong> 单
+                </span>
+                <span className="font-mono">
+                  收租客费：<strong className="text-[#216c54]">¥{summary?.collectTotal ?? '0.00'}</strong> · 配件花费：
+                  <strong className="text-[#191b2e]">¥{summary?.partsTotal ?? '0.00'}</strong>
+                </span>
+              </div>
+            }
+          />
+        </div>
+
+        {/* Fixed WorkOrder Row More Actions Popover */}
+        {orderActionMenu && (
+          <div
+            style={{ top: orderActionMenu.y, left: orderActionMenu.x }}
+            onClick={(e) => e.stopPropagation()}
+            className="fixed z-50 w-32 rounded-[10px] border border-[#dce4ec] bg-white p-1.5 text-[12px] shadow-xl"
+          >
+            {(orderActionMenu.order.orderStatus === 'COMPLETED_WAIT_CONFIRM' ||
+              orderActionMenu.order.orderStatus === 'POSTED_TO_FINANCE') && (
               <button
                 type="button"
                 onClick={() => {
-                  setModalError(null);
-                  setCreateOpen(true);
+                  const target = orderActionMenu.order;
+                  setOrderActionMenu(null);
+                  void handleTransition(target, 'CLOSED_ARCHIVED');
                 }}
-                className="mw-btn-primary inline-flex h-[34px] items-center gap-1.5 px-3 text-[12px] font-medium"
+                className="flex w-full items-center gap-2 rounded-[6px] px-2.5 py-1.5 text-left text-[#191b2e] hover:bg-[#f2f5fb]"
               >
-                <Plus className="h-3.5 w-3.5" />
-                新建工单
+                <CheckCircle2 className="h-3.5 w-3.5 text-[#216c54]" />
+                回访归档
+              </button>
+            )}
+            {orderActionMenu.order.creditPostStatus !== 'POSTED' &&
+              orderActionMenu.order.orderStatus !== 'CLOSED_ARCHIVED' &&
+              orderActionMenu.order.orderStatus !== 'CANCELLED' && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const wo = orderActionMenu.order;
+                    setOrderActionMenu(null);
+                    setModalError(null);
+                    setEditForm({
+                      roomId: wo.roomId,
+                      kind: wo.kind as typeof editForm.kind,
+                      source: (wo.source === 'SYSTEM_AUTO' ? 'PC' : wo.source) as typeof editForm.source,
+                      description: wo.description,
+                      directEnterRepair: wo.directEnterRepair,
+                      responsibility: wo.responsibility as typeof editForm.responsibility,
+                      collectCost: wo.collectCost,
+                      partsCost: wo.partsCost,
+                    });
+                    setEditTarget(wo);
+                  }}
+                  className="flex w-full items-center gap-2 rounded-[6px] px-2.5 py-1.5 text-left text-[#191b2e] hover:bg-[#f2f5fb]"
+                >
+                  <Edit3 className="h-3.5 w-3.5 text-[#245ce5]" />
+                  修改工单
+                </button>
+              )}
+            {orderActionMenu.order.creditPostStatus !== 'POSTED' && (
+              <button
+                type="button"
+                onClick={() => {
+                  const wo = orderActionMenu.order;
+                  setOrderActionMenu(null);
+                  setModalError(null);
+                  setDeleteTarget(wo);
+                }}
+                className="flex w-full items-center gap-2 rounded-[6px] px-2.5 py-1.5 text-left text-[#a43e42] hover:bg-[#fff6f5]"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+                删除工单
               </button>
             )}
           </div>
-        </div>
-
-        {/* Source Channel Filter Strip */}
-        <div className="mw-qft-statusbar">
-          <div className="flex flex-wrap gap-1.5 text-[11.5px]">
-            {[
-              { k: '', l: '全部渠道' },
-              { k: 'WECHAT_TENANT', l: `微信报修 (${summary?.bySource.WECHAT_TENANT ?? 0})` },
-              { k: 'PC', l: 'PC后台' },
-              { k: 'APP', l: '管家App' },
-            ].map((s) => (
-              <button
-                key={s.k}
-                type="button"
-                onClick={() => setSourceFilter(s.k)}
-                className={`rounded-full border px-3 py-1 transition ${
-                  sourceFilter === s.k
-                    ? 'border-[#245ce5]/45 bg-[#e4eeff] font-semibold text-[#185bb1]'
-                    : 'border-white/90 bg-white/85 text-[#526077] hover:border-[#c7d3e3] hover:bg-white'
-                }`}
-              >
-                {s.l}
-              </button>
-            ))}
-          </div>
-          <div className="flex items-center gap-3 text-[11.5px] text-[#8b8fa3] tabular-nums">
-            {selectedOrderIds.length > 0 && hasPermission(AUTH_CODES.WORKORDER_REPAIR_MANAGE) && (
-              <button
-                type="button"
-                onClick={() => setBatchDeleteOpen(true)}
-                className="inline-flex items-center gap-1 rounded-[7px] border border-[#f3c9cb] bg-[#fff6f5] px-2.5 py-1 text-[11.5px] font-medium text-[#a43e42] hover:bg-[#ffe8e6]"
-              >
-                <Trash2 className="h-3 w-3" /> 批量删除 ({selectedOrderIds.length})
-              </button>
-            )}
-            <span>共 {orders?.length ?? 0} 条记录</span>
-          </div>
-        </div>
-
-        {errorMsg && <div className="rounded-[10px] border border-[#f3c9cb] bg-[#fff6f5] px-4 py-2 text-[12px] text-[#a43e42]">{errorMsg}</div>}
-        {statusNotice && <div className="rounded-[10px] border border-[#bfe5d2] bg-[#edf8f2] px-4 py-2 text-[12px] text-[#216c54]">{statusNotice}</div>}
-
-        <div className="mw-card overflow-x-auto">
-          <table className="w-full text-left text-[12px]">
-            <thead className="border-b border-[#dce4ec] bg-[#f8fbff] font-semibold text-[#596b7d]">
-              <tr>
-                <th className="w-9 px-2.5 py-2.5">
-                  <input
-                    type="checkbox"
-                    aria-label="全选工单"
-                    checked={Boolean(orders && orders.length > 0 && orders.every((o) => selectedOrderIds.includes(o.id)))}
-                    onChange={(e) => setSelectedOrderIds(e.target.checked && orders ? orders.map((o) => o.id) : [])}
-                  />
-                </th>
-                <th className="whitespace-nowrap px-2.5 py-2.5">工单号 / 类型来源</th>
-                <th className="whitespace-nowrap px-2.5 py-2.5">房源与故障描述</th>
-                <th className="whitespace-nowrap px-2.5 py-2.5">责任归属 / 费用</th>
-                <th className="whitespace-nowrap px-2.5 py-2.5">工单状态 / 入账</th>
-                <th className="whitespace-nowrap px-2.5 py-2.5">流转操作</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-[#f3f6fa]">
-              {orders?.map((wo) => {
-                const stBadge = WORK_ORDER_STATUS_BADGES[wo.orderStatus] || WORK_ORDER_STATUS_BADGES.SUBMITTED;
-                const postBadge = CREDIT_POST_LABELS[wo.creditPostStatus] || CREDIT_POST_LABELS.UNPOSTED;
-                return (
-                  <tr key={wo.id} className="hover:bg-[#f8fbff]">
-                    <td className="px-2.5 py-2.5">
-                      <input
-                        type="checkbox"
-                        aria-label={`选择工单 ${wo.orderNo}`}
-                        checked={selectedOrderIds.includes(wo.id)}
-                        onChange={(e) =>
-                          setSelectedOrderIds((prev) =>
-                            e.target.checked ? [...prev, wo.id] : prev.filter((id) => id !== wo.id),
-                          )
-                        }
-                      />
-                    </td>
-                    <td className="whitespace-nowrap px-2.5 py-2.5">
-                      <div className="font-mono font-semibold text-[#245ce5]">{wo.orderNo}</div>
-                      <div className="text-[11px] text-[#647189]">
-                        {WORK_ORDER_KIND_LABELS[wo.kind] || wo.kind} · {WORK_ORDER_SOURCE_LABELS[wo.source] || wo.source}
-                      </div>
-                    </td>
-                    <td className="px-2.5 py-2.5">
-                      <div className="font-medium text-[#191b2e]">
-                        {wo.roomLabel}
-                        {wo.directEnterRepair && (
-                          <span className="ml-1.5 rounded bg-[#edf8f2] px-1.5 py-0.5 text-[10px] text-[#216c54]">可直进门</span>
-                        )}
-                      </div>
-                      <div className="max-w-[260px] truncate text-[11px] text-[#647189]" title={wo.description}>
-                        {wo.description}
-                      </div>
-                    </td>
-                    <td className="whitespace-nowrap px-2.5 py-2.5">
-                      <div className="text-[#191b2e]">{WORK_ORDER_RESPONSIBILITY_LABELS[wo.responsibility] || wo.responsibility}</div>
-                      <div className="font-mono text-[11px] text-[#647189]">收 ¥{wo.collectCost} · 材 ¥{wo.partsCost}</div>
-                    </td>
-                    <td className="whitespace-nowrap px-2.5 py-2.5">
-                      <div className="flex flex-col gap-1">
-                        <span className={stBadge.className}>{stBadge.label}</span>
-                        <span className={postBadge.className}>{postBadge.label}</span>
-                      </div>
-                    </td>
-                    <td className="whitespace-nowrap px-2.5 py-2.5">
-                      <div className="flex flex-nowrap gap-1">
-                        {wo.orderStatus === 'PRE_AUDIT_PENDING' && (
-                          <button type="button" onClick={() => void handleTransition(wo, 'SUBMITTED')} className="mw-btn-primary inline-flex items-center gap-1 px-2 py-1 text-[11px]">
-                            <ShieldCheck className="h-3 w-3" /> 审核通过
-                          </button>
-                        )}
-                        {wo.orderStatus === 'SUBMITTED' && (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setModalError(null);
-                              setAssigneeId('');
-                              setDispatchTarget(wo);
-                            }}
-                            className="mw-btn-primary inline-flex items-center gap-1 px-2 py-1 text-[11px]"
-                          >
-                            <Wrench className="h-3 w-3" /> 派单接单
-                          </button>
-                        )}
-                        {(wo.orderStatus === 'DISPATCHED' || wo.orderStatus === 'IN_PROGRESS') && (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setModalError(null);
-                              setCompleteForm({
-                                responsibility: wo.responsibility as typeof completeForm.responsibility,
-                                collectCost: wo.collectCost,
-                                partsCost: wo.partsCost,
-                                tenantCommentRating: '5',
-                                tenantCommentText: '',
-                              });
-                              setCompleteTarget(wo);
-                            }}
-                            className="mw-btn-secondary inline-flex items-center gap-1 px-2 py-1 text-[11px]"
-                          >
-                            <ClipboardCheck className="h-3 w-3" /> 完工交差
-                          </button>
-                        )}
-                        {wo.creditPostStatus === 'UNPOSTED' && (Number(wo.collectCost) > 0 || Number(wo.partsCost) > 0) && (
-                          <button type="button" onClick={() => void handlePostToFinance(wo)} className="mw-btn-primary inline-flex items-center gap-1 px-2 py-1 text-[11px]">
-                            <Receipt className="h-3 w-3" /> 一键财务入账
-                          </button>
-                        )}
-                        {(wo.orderStatus === 'COMPLETED_WAIT_CONFIRM' || wo.orderStatus === 'POSTED_TO_FINANCE') && (
-                          <button type="button" onClick={() => void handleTransition(wo, 'CLOSED_ARCHIVED')} className="mw-btn-secondary inline-flex items-center gap-1 px-2 py-1 text-[11px]">
-                            <CheckCircle2 className="h-3 w-3" /> 回访归档
-                          </button>
-                        )}
-                        {wo.creditPostStatus !== 'POSTED' && wo.orderStatus !== 'CLOSED_ARCHIVED' && wo.orderStatus !== 'CANCELLED' && (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setModalError(null);
-                              setEditForm({
-                                roomId: wo.roomId,
-                                kind: wo.kind as typeof editForm.kind,
-                                source: (wo.source === 'SYSTEM_AUTO' ? 'PC' : wo.source) as typeof editForm.source,
-                                description: wo.description,
-                                directEnterRepair: wo.directEnterRepair,
-                                responsibility: wo.responsibility as typeof editForm.responsibility,
-                                collectCost: wo.collectCost,
-                                partsCost: wo.partsCost,
-                              });
-                              setEditTarget(wo);
-                            }}
-                            className="mw-btn-secondary inline-flex items-center gap-1 px-2 py-1 text-[11px]"
-                          >
-                            <Edit3 className="h-3 w-3" /> 修改
-                          </button>
-                        )}
-                        {wo.creditPostStatus !== 'POSTED' && (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setModalError(null);
-                              setDeleteTarget(wo);
-                            }}
-                            className="inline-flex items-center gap-1 rounded border border-[#f3c9cb] px-2 py-1 text-[11px] text-[#a43e42] hover:bg-[#fff6f5]"
-                          >
-                            <Trash2 className="h-3 w-3" /> 删除
-                          </button>
-                        )}
-                      </div>
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </div>
+        )}
 
         {createOpen && (
           <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#191b2e]/35 p-4">

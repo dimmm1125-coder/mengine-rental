@@ -129,6 +129,7 @@ export class OperationsService {
           storeId: o.storeId,
           storeName: o.store.storeName,
           roomId: o.roomId,
+          houseCode: o.room.houseCode,
           roomLabel: `${o.room.housing.community.communityName} ${o.room.housing.doorNumber} · ${o.room.roomNumber}`,
           kind: o.kind,
           source: o.source,

@@ -2144,7 +2144,18 @@ export class PropertyService {
         }),
         tx.financeBill.findMany({
           where: { roomId: room.id, deletedAt: null },
-          include: { items: { select: { id: true, billItemCode: true, level2Code: true, amount: true, remark: true } } },
+          include: {
+            items: {
+              select: {
+                id: true,
+                billItemCode: true,
+                level2Code: true,
+                amount: true,
+                remark: true,
+                feeSubject: { select: { subjectName: true } },
+              },
+            },
+          },
           orderBy: [{ tradeDate: 'desc' }, { createdAt: 'desc' }],
           take: 100,
         }),
@@ -2233,7 +2244,7 @@ export class PropertyService {
         billStatus: b.billStatus,
         isOverdue: b.isOverdue,
         overdueDays: b.overdueDays,
-        itemSummary: b.items.map((i) => i.remark || i.level2Code).join(' / '),
+        itemSummary: b.items.map((i) => i.remark || i.feeSubject?.subjectName || i.level2Code).join(' / '),
       });
 
       const formattedBills = bills.map(formatBillRow);

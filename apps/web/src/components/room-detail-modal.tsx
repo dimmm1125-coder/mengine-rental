@@ -362,6 +362,16 @@ function EmptyTabNotice({ text }: { text: string }) {
   );
 }
 
+const ROOM_BILL_SOURCE_LABELS: Record<string, string> = {
+  CONTRACT_CYCLE: '合同周期',
+  DEPOSIT_EARNEST: '定金',
+  CHECKOUT_SETTLEMENT: '退房结算',
+  WORK_ORDER: '工单维修',
+  UTILITY_METER: '水电抄表',
+  MANUAL_ENTRY: '手工记账',
+  OTHER_INCOME_EXPEND: '其他收支',
+};
+
 function BillRecordsTable({
   items,
   emptyText,
@@ -388,10 +398,12 @@ function BillRecordsTable({
         <tbody className="divide-y divide-[#edf1f7]">
           {items.map((b) => {
             const st = BILL_STATUS_BADGES[b.billStatus];
+            const summaryText =
+              b.itemSummary || ROOM_BILL_SOURCE_LABELS[b.sourceType] || b.sourceType;
             return (
               <tr key={b.id} className="hover:bg-[#fafcff]">
                 <td className="whitespace-nowrap px-3 py-2.5 font-mono text-[11.5px] text-[#191b2e]">{b.billCode}</td>
-                <td className="px-3 py-2.5 text-[#191b2e]">{b.itemSummary || b.sourceType}</td>
+                <td className="px-3 py-2.5 text-[#191b2e]">{summaryText}</td>
                 <td className="whitespace-nowrap px-3 py-2.5 text-[#526077]">{b.counterpartyName}</td>
                 <td className="whitespace-nowrap px-3 py-2.5 text-[#526077]">
                   <div>{b.tradeDate}</div>

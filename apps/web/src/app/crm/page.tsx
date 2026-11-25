@@ -14,17 +14,20 @@ import {
   MessageSquarePlus,
   PhoneCall,
   Plus,
+  RotateCcw,
   Search,
   Send,
   ShieldCheck,
   Trash2,
   Trophy,
   Users,
+  X,
 } from 'lucide-react';
 import { AppShell } from '@/components/app-shell';
 import { useAuth } from '@/components/auth-provider';
 import { MwConfirmDialog } from '@/components/mw-confirm-dialog';
 import { MwSelect } from '@/components/mw-select';
+import { QftPagination } from '@/components/qft-pagination';
 import { apiRequest } from '@/lib/api';
 import { normalizeMoneyInput } from '@/lib/format';
 import {
@@ -92,10 +95,17 @@ function CrmContent() {
 
   const [plateFilter, setPlateFilter] = useState<string>('');
   const [poolFilter, setPoolFilter] = useState<string>('');
+  const [storeFilter, setStoreFilter] = useState<string>('');
+  const [businessTypeFilter, setBusinessTypeFilter] = useState<string>('');
+  const [auditStatusFilter, setAuditStatusFilter] = useState<string>('');
+  const [clientStateFilter, setClientStateFilter] = useState<string>('');
   const [demandTypeFilter, setDemandTypeFilter] = useState<string>('');
   const [onlyMineFilter, setOnlyMineFilter] = useState(false);
   const [keyword, setKeyword] = useState<string>('');
   const [urgencyFilter, setUrgencyFilter] = useState<string>('');
+  const [rankingModalOpen, setRankingModalOpen] = useState(false);
+  const [page, setPage] = useState<number>(1);
+  const [pageSize, setPageSize] = useState<number>(20);
   const [protectModalOpen, setProtectModalOpen] = useState(false);
   const [protectForm, setProtectForm] = useState({
     privateProtectDays: 15,
@@ -197,22 +207,25 @@ function CrmContent() {
   }, [openRowMenu]);
 
   const { data: housings } = useQuery({
-    queryKey: ['reserve-housings', profile?.companyId, plateFilter],
+    queryKey: ['reserve-housings', profile?.companyId, plateFilter, storeFilter, businessTypeFilter, auditStatusFilter],
     enabled: Boolean(profile),
-    queryFn: async () =>
-      (
-        await apiRequest<ReserveHousingRow[]>(
-          `/api/v1/crm/reserve-housings?pageSize=50${plateFilter ? `&plateType=${plateFilter}` : ''}`,
-        )
-      ).data,
+    queryFn: async () => {
+      const p = new URLSearchParams({ pageSize: '100' });
+      if (plateFilter) p.set('plateType', plateFilter);
+      if (storeFilter) p.set('storeId', storeFilter);
+      if (businessTypeFilter) p.set('businessType', businessTypeFilter);
+      if (auditStatusFilter) p.set('auditStatus', auditStatusFilter);
+      return (await apiRequest<ReserveHousingRow[]>(`/api/v1/crm/reserve-housings?${p.toString()}`)).data;
+    },
   });
 
   const { data: customers } = useQuery({
-    queryKey: ['reserve-customers', profile?.companyId, poolFilter, demandTypeFilter, onlyMineFilter],
+    queryKey: ['reserve-customers', profile?.companyId, poolFilter, clientStateFilter, demandTypeFilter, onlyMineFilter],
     enabled: Boolean(profile),
     queryFn: async () => {
-      const p = new URLSearchParams({ pageSize: '50' });
+      const p = new URLSearchParams({ pageSize: '100' });
       if (poolFilter) p.set('publicOrPrivate', poolFilter);
+      if (clientStateFilter) p.set('clientState', clientStateFilter);
       if (demandTypeFilter) p.set('demandTypeCode', demandTypeFilter);
       if (onlyMineFilter) p.set('onlyMine', 'true');
       return (await apiRequest<ReserveCustomerRow[]>(`/api/v1/crm/reserve-customers?${p.toString()}`)).data;
@@ -280,6 +293,7 @@ function CrmContent() {
     const list = customers || [];
     const q = keyword.trim().toLowerCase();
     return list.filter((rc) => {
+      if (storeFilter && rc.storeId !== storeFilter) return false;
       if (urgencyFilter && (rc.urgencyLevel || 'MEDIUM') !== urgencyFilter) return false;
       if (!q) return true;
       return [
@@ -291,11 +305,35 @@ function CrmContent() {
         .filter(Boolean)
         .some((v) => String(v).toLowerCase().includes(q));
     });
-  }, [customers, keyword, urgencyFilter]);
+  }, [customers, storeFilter, keyword, urgencyFilter]);
+
+  const pagedHousings = useMemo(() => {
+    const start = (page - 1) * pageSize;
+    return filteredHousings.slice(start, start + pageSize);
+  }, [filteredHousings, page, pageSize]);
+
+  const pagedCustomers = useMemo(() => {
+    const start = (page - 1) * pageSize;
+    return filteredCustomers.slice(start, start + pageSize);
+  }, [filteredCustomers, page, pageSize]);
+
+  const resetFilters = () => {
+    setPlateFilter('');
+    setPoolFilter('');
+    setStoreFilter('');
+    setBusinessTypeFilter('');
+    setAuditStatusFilter('');
+    setClientStateFilter('');
+    setDemandTypeFilter('');
+    setOnlyMineFilter(false);
+    setKeyword('');
+    setUrgencyFilter('');
+    setPage(1);
+  };
 
   const { data: stores } = useQuery({
     queryKey: ['crm-stores', profile?.companyId],
-    enabled: Boolean(profile && (newHousingOpen || newCustomerOpen)),
+    enabled: Boolean(profile),
     queryFn: async () => (await apiRequest<{ id: string; storeName: string }[]>('/api/v1/org/stores')).data,
   });
 
@@ -339,6 +377,7 @@ function CrmContent() {
 
   const switchTab = (next: 'housings' | 'customers') => {
     setTab(next);
+    setPage(1);
     router.replace(`/crm?tab=${next}`);
   };
 
@@ -579,16 +618,21 @@ function CrmContent() {
 
   return (
     <AppShell>
-      <div className="grid grid-cols-1 gap-3 xl:grid-cols-[1fr_300px]">
-      <div className="mw-saas-sheet">
+      <div className="space-y-3">
+      <div className="mw-saas-sheet flex flex-col">
         <h1 className="sr-only">储备房源与客源</h1>
 
-        <div className="mw-saas-sheet-toolbar">
-          <div className="flex rounded-[9px] border border-[#dce4ec] bg-[#f2f5fb] p-0.5 text-[12px] font-medium">
+        {/* QFT Underline Module Tabs & Right Action Bar */}
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#e5eaf2] bg-white px-4">
+          <div className="flex items-center gap-6">
             <button
               type="button"
               onClick={() => switchTab('housings')}
-              className={`inline-flex items-center gap-1.5 rounded-[7px] px-3.5 py-1.5 transition ${tab === 'housings' ? 'bg-white font-semibold text-[#245ce5] shadow-xs' : 'text-[#526077] hover:text-[#191b2e]'}`}
+              className={`relative inline-flex items-center gap-1.5 whitespace-nowrap py-2.5 text-[13.5px] transition ${
+                tab === 'housings'
+                  ? 'font-semibold text-[#245ce5] after:absolute after:inset-x-0 after:bottom-0 after:h-[2px] after:bg-[#245ce5]'
+                  : 'text-[#526077] hover:text-[#191b2e]'
+              }`}
             >
               <Building2 className="h-3.5 w-3.5" />
               储备房源 ({housings?.length ?? 0})
@@ -596,50 +640,37 @@ function CrmContent() {
             <button
               type="button"
               onClick={() => switchTab('customers')}
-              className={`inline-flex items-center gap-1.5 rounded-[7px] px-3.5 py-1.5 transition ${tab === 'customers' ? 'bg-white font-semibold text-[#245ce5] shadow-xs' : 'text-[#526077] hover:text-[#191b2e]'}`}
+              className={`relative inline-flex items-center gap-1.5 whitespace-nowrap py-2.5 text-[13.5px] transition ${
+                tab === 'customers'
+                  ? 'font-semibold text-[#245ce5] after:absolute after:inset-x-0 after:bottom-0 after:h-[2px] after:bg-[#245ce5]'
+                  : 'text-[#526077] hover:text-[#191b2e]'
+              }`}
             >
               <Users className="h-3.5 w-3.5" />
               储备客源 ({customers?.length ?? 0})
             </button>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
-            <div className="relative w-52">
-              <Search className="pointer-events-none absolute left-2.5 top-2.5 h-3.5 w-3.5 text-[#8b8fa3]" />
-              <input
-                type="text"
-                value={keyword}
-                onChange={(e) => setKeyword(e.target.value)}
-                placeholder={tab === 'housings' ? '搜物业地址 / 业主 / 电话' : '搜客户姓名 / 电话 / 商圈'}
-                className="h-[34px] w-full rounded-[9px] border border-[#dce4ec] bg-white pl-8 pr-3 text-[12px] text-[#191b2e] focus:border-[#245ce5] focus:outline-none"
-              />
-            </div>
-
-            {tab === 'customers' && (
-              <MwSelect
-                aria-label="筛选急切度"
-                size="sm"
-                value={urgencyFilter}
-                onChange={(e) => setUrgencyFilter(e.target.value)}
-                className="w-[152px]"
-              >
-                <option value="">全部急切度</option>
-                <option value="HIGH">紧急 (1周内)</option>
-                <option value="MEDIUM">一般 (1个月内)</option>
-                <option value="LOW">观望储备</option>
-              </MwSelect>
-            )}
-
+          <div className="flex flex-wrap items-center gap-2 py-1.5">
             <button
               type="button"
               onClick={() => {
                 setModalError(null);
                 setProtectModalOpen(true);
               }}
-              className="mw-btn-secondary inline-flex h-[34px] items-center gap-1 px-2.5 text-[12px]"
+              className="mw-btn-secondary inline-flex h-[32px] items-center gap-1 px-2.5 text-[12px]"
             >
               <ShieldCheck className="h-3.5 w-3.5 text-[#245ce5]" />
               保护规则
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setRankingModalOpen(true)}
+              className="mw-btn-secondary inline-flex h-[32px] items-center gap-1 px-2.5 text-[12px]"
+            >
+              <Trophy className="h-3.5 w-3.5 text-[#eb9b12]" />
+              业绩排行榜
             </button>
 
             {tab === 'housings' ? (
@@ -649,7 +680,7 @@ function CrmContent() {
                   setModalError(null);
                   setNewHousingOpen(true);
                 }}
-                className="mw-btn-primary inline-flex h-[34px] items-center gap-1.5 px-3 text-[12px] font-medium"
+                className="mw-btn-primary inline-flex h-[32px] items-center gap-1.5 px-3 text-[12px] font-medium"
               >
                 <Plus className="h-3.5 w-3.5" />
                 录入储备房源
@@ -661,7 +692,7 @@ function CrmContent() {
                   setModalError(null);
                   setNewCustomerOpen(true);
                 }}
-                className="mw-btn-primary inline-flex h-[34px] items-center gap-1.5 px-3 text-[12px] font-medium"
+                className="mw-btn-primary inline-flex h-[32px] items-center gap-1.5 px-3 text-[12px] font-medium"
               >
                 <Plus className="h-3.5 w-3.5" />
                 新增储备客源
@@ -670,154 +701,323 @@ function CrmContent() {
           </div>
         </div>
 
-        <div className="mw-saas-sheet-filters">
+        {/* QFT Filter Strip */}
+        <div className="space-y-2 border-b border-[#e5eaf2] bg-[#fafbfd] px-4 py-2 text-[12px]">
           {tab === 'housings' ? (
-            <div className="flex flex-wrap items-center gap-1.5 text-[12px]">
-              {[
-                { k: '', l: '全部盘源' },
-                { k: 'PRIVATE', l: '私盘保护' },
-                { k: 'PUBLIC', l: '公盘共享' },
-              ].map((p) => (
-                <button
-                  key={p.k}
-                  type="button"
-                  onClick={() => setPlateFilter(p.k)}
-                  className={`rounded-full border px-3 py-1 transition ${plateFilter === p.k ? 'border-[#245ce5]/40 bg-[#e4eeff] font-semibold text-[#185bb1]' : 'border-[#dce4ec] bg-white text-[#526077] hover:bg-[#f2f5fb]'}`}
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="flex items-center gap-1">
+                <span className="text-[#647189]">店面：</span>
+                <MwSelect
+                  aria-label="储备房源店面"
+                  size="xs"
+                  value={storeFilter}
+                  onChange={(e) => {
+                    setStoreFilter(e.target.value);
+                    setPage(1);
+                  }}
+                  className="min-w-[116px]"
                 >
-                  {p.l}
-                </button>
-              ))}
+                  <option value="">全部店面</option>
+                  {(stores || []).map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {s.storeName}
+                    </option>
+                  ))}
+                </MwSelect>
+              </div>
+              <div className="flex items-center gap-1">
+                <span className="text-[#647189]">业务类型：</span>
+                <MwSelect
+                  aria-label="储备房源业务类型"
+                  size="xs"
+                  value={businessTypeFilter}
+                  onChange={(e) => {
+                    setBusinessTypeFilter(e.target.value);
+                    setPage(1);
+                  }}
+                  className="min-w-[96px]"
+                >
+                  <option value="">全部</option>
+                  <option value="JOINT">合租</option>
+                  <option value="WHOLE">整租</option>
+                  <option value="CENTRALIZED">集中式</option>
+                </MwSelect>
+              </div>
+              <div className="flex items-center gap-1">
+                <span className="text-[#647189]">公私盘：</span>
+                <MwSelect
+                  aria-label="公私盘筛选"
+                  size="xs"
+                  value={plateFilter}
+                  onChange={(e) => {
+                    setPlateFilter(e.target.value);
+                    setPage(1);
+                  }}
+                  className="min-w-[104px]"
+                >
+                  <option value="">全部盘源</option>
+                  <option value="PRIVATE">私盘保护</option>
+                  <option value="PUBLIC">公盘共享</option>
+                </MwSelect>
+              </div>
+              <div className="flex items-center gap-1">
+                <span className="text-[#647189]">拿房审核：</span>
+                <MwSelect
+                  aria-label="拿房审核状态"
+                  size="xs"
+                  value={auditStatusFilter}
+                  onChange={(e) => {
+                    setAuditStatusFilter(e.target.value);
+                    setPage(1);
+                  }}
+                  className="min-w-[104px]"
+                >
+                  <option value="">全部状态</option>
+                  <option value="PENDING">待审核</option>
+                  <option value="APPROVED">已过审</option>
+                  <option value="REJECTED">已驳回</option>
+                </MwSelect>
+              </div>
+              <div className="relative flex items-center">
+                <Search className="pointer-events-none absolute left-2.5 h-3.5 w-3.5 text-[#8b8fa3]" />
+                <input
+                  type="text"
+                  value={keyword}
+                  onChange={(e) => {
+                    setKeyword(e.target.value);
+                    setPage(1);
+                  }}
+                  placeholder="搜物业地址 / 业主 / 电话"
+                  className="h-[28px] w-52 rounded-[6px] border border-[#dce4ec] bg-white pl-8 pr-2.5 text-[12px] text-[#191b2e] focus:border-[#245ce5] focus:outline-none"
+                />
+              </div>
+              <button
+                type="button"
+                onClick={resetFilters}
+                className="mw-btn-secondary inline-flex h-[28px] items-center gap-1 px-2.5 text-[12px]"
+              >
+                <RotateCcw className="h-3 w-3" />
+                重置
+              </button>
             </div>
           ) : (
-            <div className="flex flex-wrap items-center gap-1.5 text-[12px]">
-              {[
-                { k: '', l: '全部客源' },
-                { k: '1', l: '私客池' },
-                { k: '2', l: '公客池' },
-              ].map((p) => (
+            <>
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="flex items-center gap-1">
+                  <span className="text-[#647189]">店面：</span>
+                  <MwSelect
+                    aria-label="储备客源店面"
+                    size="xs"
+                    value={storeFilter}
+                    onChange={(e) => {
+                      setStoreFilter(e.target.value);
+                      setPage(1);
+                    }}
+                    className="min-w-[116px]"
+                  >
+                    <option value="">全部店面</option>
+                    {(stores || []).map((s) => (
+                      <option key={s.id} value={s.id}>
+                        {s.storeName}
+                      </option>
+                    ))}
+                  </MwSelect>
+                </div>
+                <div className="flex items-center gap-1">
+                  <span className="text-[#647189]">客池：</span>
+                  <MwSelect
+                    aria-label="公私客池筛选"
+                    size="xs"
+                    value={poolFilter}
+                    onChange={(e) => {
+                      setPoolFilter(e.target.value);
+                      setPage(1);
+                    }}
+                    className="min-w-[96px]"
+                  >
+                    <option value="">全部客源</option>
+                    <option value="1">私客池</option>
+                    <option value="2">公客池</option>
+                  </MwSelect>
+                </div>
+                <div className="flex items-center gap-1">
+                  <span className="text-[#647189]">客户状态：</span>
+                  <MwSelect
+                    aria-label="客户状态筛选"
+                    size="xs"
+                    value={clientStateFilter}
+                    onChange={(e) => {
+                      setClientStateFilter(e.target.value);
+                      setPage(1);
+                    }}
+                    className="min-w-[104px]"
+                  >
+                    <option value="">全部状态</option>
+                    <option value="FOLLOWING">跟进中</option>
+                    <option value="BOOKED">已约看房</option>
+                    <option value="SIGNED">已成交签约</option>
+                    <option value="LOST">已流失</option>
+                  </MwSelect>
+                </div>
+                <div className="flex items-center gap-1">
+                  <span className="text-[#647189]">着急程度：</span>
+                  <MwSelect
+                    aria-label="筛选急切度"
+                    size="xs"
+                    value={urgencyFilter}
+                    onChange={(e) => {
+                      setUrgencyFilter(e.target.value);
+                      setPage(1);
+                    }}
+                    className="min-w-[112px]"
+                  >
+                    <option value="">全部</option>
+                    <option value="HIGH">紧急 (1周内)</option>
+                    <option value="MEDIUM">一般 (1个月内)</option>
+                    <option value="LOW">观望储备</option>
+                  </MwSelect>
+                </div>
+                <div className="relative flex items-center">
+                  <Search className="pointer-events-none absolute left-2.5 h-3.5 w-3.5 text-[#8b8fa3]" />
+                  <input
+                    type="text"
+                    value={keyword}
+                    onChange={(e) => {
+                      setKeyword(e.target.value);
+                      setPage(1);
+                    }}
+                    placeholder="搜客户称谓 / 电话 / 商圈"
+                    className="h-[28px] w-52 rounded-[6px] border border-[#dce4ec] bg-white pl-8 pr-2.5 text-[12px] text-[#191b2e] focus:border-[#245ce5] focus:outline-none"
+                  />
+                </div>
                 <button
-                  key={p.k}
                   type="button"
-                  onClick={() => setPoolFilter(p.k)}
-                  className={`rounded-full border px-3 py-1 transition ${poolFilter === p.k ? 'border-[#245ce5]/40 bg-[#e4eeff] font-semibold text-[#185bb1]' : 'border-[#dce4ec] bg-white text-[#526077] hover:bg-[#f2f5fb]'}`}
+                  onClick={resetFilters}
+                  className="mw-btn-secondary inline-flex h-[28px] items-center gap-1 px-2.5 text-[12px]"
                 >
-                  {p.l}
+                  <RotateCcw className="h-3 w-3" />
+                  重置
                 </button>
-              ))}
-              <span className="mx-1 h-4 w-px bg-[#dce4ec]" />
-              {[
-                { k: '', l: '全部需求' },
-                { k: 'join_demand', l: '合租求租' },
-                { k: 'whole_demand', l: '整租求租' },
-                { k: 'buy_demand', l: '买房求购' },
-              ].map((d) => (
-                <button
-                  key={d.k}
-                  type="button"
-                  onClick={() => setDemandTypeFilter(d.k)}
-                  className={`rounded-full border px-2.5 py-1 transition ${demandTypeFilter === d.k ? 'border-[#216c54]/40 bg-[#edf8f2] font-semibold text-[#216c54]' : 'border-[#dce4ec] bg-white text-[#526077] hover:bg-[#f2f5fb]'}`}
-                >
-                  {d.l}
-                </button>
-              ))}
-              <label className="ml-1 inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[#dce4ec] bg-white px-2.5 py-1 text-[11.5px] text-[#4f5368]">
-                <input
-                  type="checkbox"
-                  checked={onlyMineFilter}
-                  onChange={(e) => setOnlyMineFilter(e.target.checked)}
-                />
-                仅看我的客源
-              </label>
-            </div>
-          )}
+              </div>
 
-          {(keyword || urgencyFilter) && (
-            <button
-              type="button"
-              onClick={() => {
-                setKeyword('');
-                setUrgencyFilter('');
-              }}
-              className="text-[11.5px] font-medium text-[#245ce5] hover:underline"
-            >
-              清空筛选条件
-            </button>
+              <div className="flex flex-wrap items-center gap-1.5 text-[11.5px]">
+                {[
+                  { k: '', l: '全部需求' },
+                  { k: 'join_demand', l: '合租求租' },
+                  { k: 'whole_demand', l: '整租求租' },
+                  { k: 'buy_demand', l: '买房求购' },
+                ].map((d) => (
+                  <button
+                    key={d.k || 'ALL'}
+                    type="button"
+                    onClick={() => {
+                      setDemandTypeFilter(d.k);
+                      setPage(1);
+                    }}
+                    className={`rounded-full border px-2.5 py-0.5 transition ${
+                      demandTypeFilter === d.k
+                        ? 'border-[#245ce5]/45 bg-[#e4eeff] font-semibold text-[#185bb1]'
+                        : 'border-[#dce4ec] bg-white text-[#526077] hover:bg-[#f2f5fb]'
+                    }`}
+                  >
+                    {d.l}
+                  </button>
+                ))}
+                <label className="ml-1 inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[#dce4ec] bg-white px-2.5 py-0.5 text-[11.5px] text-[#4f5368]">
+                  <input
+                    type="checkbox"
+                    checked={onlyMineFilter}
+                    onChange={(e) => {
+                      setOnlyMineFilter(e.target.checked);
+                      setPage(1);
+                    }}
+                  />
+                  仅看我的客源
+                </label>
+              </div>
+            </>
           )}
         </div>
 
         {errorMsg && (
-          <div className="mx-4 mt-3 rounded-[10px] border border-[#f3c9cb] bg-[#fff6f5] px-4 py-2 text-[12px] text-[#a43e42]">
+          <div className="mx-4 mt-2.5 rounded-[10px] border border-[#f3c9cb] bg-[#fff6f5] px-4 py-2 text-[12px] text-[#a43e42]">
             {errorMsg}
           </div>
         )}
         {statusNotice && (
-          <div className="mx-4 mt-3 rounded-[10px] border border-[#bfe5d2] bg-[#edf8f2] px-4 py-2 text-[12px] text-[#216c54]">
+          <div className="mx-4 mt-2.5 rounded-[10px] border border-[#bfe5d2] bg-[#edf8f2] px-4 py-2 text-[12px] text-[#216c54]">
             {statusNotice}
           </div>
         )}
 
-        {/* TAB 1: RESERVE HOUSINGS */}
+        {/* TAB 1: RESERVE HOUSINGS (10 data cols + Sticky Operation) */}
         {tab === 'housings' && (
-          <>
-            <div className="mw-saas-sheet-body">
+          <div className="flex flex-1 flex-col">
+            <div className="mw-saas-sheet-body max-h-[calc(100vh-310px)] overflow-auto">
               <table className="w-full text-left text-[12px]">
-                <thead className="border-b border-[#e2e8f0] bg-[#f8fafc] font-semibold text-[#475569]">
+                <thead className="sticky top-0 z-10 border-b border-[#e2e8f0] bg-[#f8fafc] font-semibold text-[#475569]">
                   <tr>
-                    <th className="whitespace-nowrap px-4 py-2.5">门店 / 业态</th>
-                    <th className="whitespace-nowrap px-4 py-2.5">拟收物业地址 (私盘脱敏)</th>
-                    <th className="whitespace-nowrap px-4 py-2.5">业主 / 装修</th>
-                    <th className="whitespace-nowrap px-4 py-2.5">预期拿房价</th>
-                    <th className="whitespace-nowrap px-4 py-2.5">公私盘 / 拿房审核</th>
-                    <th className="whitespace-nowrap px-4 py-2.5 text-right">操作</th>
+                    <th className="whitespace-nowrap px-3 py-2.5">店面</th>
+                    <th className="whitespace-nowrap px-3 py-2.5">业务类型</th>
+                    <th className="whitespace-nowrap px-3 py-2.5">拟收物业地址 (私盘脱敏)</th>
+                    <th className="whitespace-nowrap px-3 py-2.5">业主姓氏</th>
+                    <th className="whitespace-nowrap px-3 py-2.5">业主电话</th>
+                    <th className="whitespace-nowrap px-3 py-2.5">装修状况</th>
+                    <th className="whitespace-nowrap px-3 py-2.5">预期拿房价</th>
+                    <th className="whitespace-nowrap px-3 py-2.5">公私盘</th>
+                    <th className="whitespace-nowrap px-3 py-2.5">拿房审核</th>
+                    <th className="whitespace-nowrap px-3 py-2.5">最新跟进</th>
+                    <th className="sticky right-0 whitespace-nowrap bg-[#f8fafc] px-3 py-2.5 shadow-[-6px_0_10px_-6px_rgba(15,23,42,0.08)]">
+                      操作
+                    </th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#f1f5f9]">
-                  {filteredHousings.length === 0 ? (
+                  {pagedHousings.length === 0 ? (
                     <tr>
-                      <td colSpan={6} className="px-4 py-14 text-center text-[12.5px] text-[#8b8fa3]">
+                      <td colSpan={11} className="px-4 py-12 text-center text-[12.5px] text-[#8b8fa3]">
                         暂无符合条件的储备房源线索
                       </td>
                     </tr>
                   ) : (
-                    filteredHousings.map((rh) => {
+                    pagedHousings.map((rh) => {
                       const plate = RESERVE_PLATE_BADGES[rh.plateType] || RESERVE_PLATE_BADGES.PRIVATE;
                       return (
-                        <tr key={rh.id} className="hover:bg-[#f8fafc]">
-                          <td className="whitespace-nowrap px-4 py-3">
-                            <div className="font-medium text-[#191b2e]">{rh.storeName}</div>
-                            <div className="text-[11px] text-[#8b8fa3]">{BUSINESS_TYPE_LABELS[rh.businessType]}</div>
+                        <tr key={rh.id} className="hover:bg-[#f8fbff]">
+                          <td className="whitespace-nowrap px-3 py-2 font-medium text-[#191b2e]">{rh.storeName}</td>
+                          <td className="whitespace-nowrap px-3 py-2 text-[#4f5368]">
+                            {BUSINESS_TYPE_LABELS[rh.businessType] || rh.businessType}
                           </td>
-                          <td className="px-4 py-3">
-                            <div className="font-medium text-[#191b2e]">{rh.propertyAddress}</div>
-                            {rh.followUpLogs?.[0] && (
-                              <div className="mt-0.5 max-w-[300px] truncate text-[11px] text-[#647189]">
-                                最新跟进：{rh.followUpLogs[0].content}
-                              </div>
-                            )}
+                          <td className="max-w-[220px] truncate px-3 py-2 font-medium text-[#191b2e]" title={rh.propertyAddress}>
+                            {rh.propertyAddress}
                           </td>
-                          <td className="whitespace-nowrap px-4 py-3 text-[#4f5368]">
-                            <div>{rh.ownerSurname || '—'} · {rh.ownerPhoneMasked || ''}</div>
-                            <div className="text-[11px] text-[#8b8fa3]">{rh.renovationState || '未填装修态'}</div>
+                          <td className="whitespace-nowrap px-3 py-2 text-[#4f5368]">{rh.ownerSurname || '—'}</td>
+                          <td className="whitespace-nowrap px-3 py-2 font-mono text-[#647189]">{rh.ownerPhoneMasked || '—'}</td>
+                          <td className="whitespace-nowrap px-3 py-2 text-[#4f5368]">{rh.renovationState || '未填'}</td>
+                          <td className="whitespace-nowrap px-3 py-2 font-mono font-semibold text-[#191b2e] tabular-nums">
+                            {rh.expectedPrice ? `¥${rh.expectedPrice}` : '—'}
                           </td>
-                          <td className="whitespace-nowrap px-4 py-3 font-mono font-semibold text-[#191b2e] tabular-nums">
-                            ¥{rh.expectedPrice || '—'}
-                          </td>
-                          <td className="whitespace-nowrap px-4 py-3">
+                          <td className="whitespace-nowrap px-3 py-2">
                             <span className={plate.className}>{plate.label}</span>
-                            <span className="ml-1.5 rounded-full border border-[#dce4ec] bg-[#f8fbff] px-2 py-0.5 text-[11px] text-[#526077]">
+                          </td>
+                          <td className="whitespace-nowrap px-3 py-2">
+                            <span className="rounded-full border border-[#dce4ec] bg-[#f8fbff] px-2 py-0.5 text-[11px] text-[#526077]">
                               {AUDIT_GATE_LABELS[rh.auditStatus] || rh.auditStatus}
                             </span>
                           </td>
-                          <td className="whitespace-nowrap px-4 py-3 text-right">
-                            <div className="inline-flex items-center justify-end gap-1.5">
+                          <td className="max-w-[200px] truncate px-3 py-2 text-[#647189]" title={rh.followUpLogs?.[0]?.content || ''}>
+                            {rh.followUpLogs?.[0]?.content || '—'}
+                          </td>
+                          <td className="sticky right-0 whitespace-nowrap bg-white px-3 py-2 shadow-[-6px_0_10px_-6px_rgba(15,23,42,0.06)]">
+                            <div className="inline-flex items-center gap-1">
                               {rh.auditStatus === 'PENDING' && (
                                 <button
                                   type="button"
                                   onClick={() => void handleSubmitApproval(rh)}
-                                  className="inline-flex items-center gap-1 rounded-[7px] border border-[#bfd6ff] bg-[#eef4ff] px-2.5 py-1 text-[11.5px] font-medium text-[#185bb1] transition hover:bg-[#e0ecff]"
+                                  className="inline-flex items-center gap-1 rounded-[6px] border border-[#bfd6ff] bg-[#eef4ff] px-2 py-1 text-[11px] font-medium text-[#185bb1] hover:bg-[#e0ecff]"
                                 >
                                   <Send className="h-3 w-3" />
-                                  发起审批
+                                  审批
                                 </button>
                               )}
                               {rh.auditStatus === 'APPROVED' && (
@@ -834,10 +1034,10 @@ function CrmContent() {
                                     });
                                     setConvertTarget(rh);
                                   }}
-                                  className="inline-flex items-center gap-1 rounded-[7px] border border-[#bfd6ff] bg-[#eef4ff] px-2.5 py-1 text-[11.5px] font-medium text-[#185bb1] transition hover:bg-[#e0ecff]"
+                                  className="inline-flex items-center gap-1 rounded-[6px] border border-[#bfd6ff] bg-[#eef4ff] px-2 py-1 text-[11px] font-medium text-[#185bb1] hover:bg-[#e0ecff]"
                                 >
                                   <CheckCircle2 className="h-3 w-3" />
-                                  转为正式房源
+                                  转正式
                                 </button>
                               )}
                               <button
@@ -847,12 +1047,12 @@ function CrmContent() {
                                   setFollowNote('');
                                   setFollowHousingTarget(rh);
                                 }}
-                                className="mw-btn-secondary inline-flex items-center gap-1 px-2.5 py-1 text-[11.5px]"
+                                className="mw-btn-secondary inline-flex items-center gap-1 px-2 py-1 text-[11px]"
                               >
                                 <MessageSquarePlus className="h-3 w-3" />
                                 跟进
                                 {(rh.followUpLogs?.length ?? 0) > 0 && (
-                                  <span className="rounded-full bg-[#e4eeff] px-1.5 text-[10px] font-semibold text-[#185bb1]">
+                                  <span className="rounded-full bg-[#e4eeff] px-1 text-[10px] font-semibold text-[#185bb1]">
                                     {rh.followUpLogs?.length}
                                   </span>
                                 )}
@@ -869,7 +1069,7 @@ function CrmContent() {
                                     y: Math.min(rect.bottom + 6, window.innerHeight - 170),
                                   });
                                 }}
-                                className="mw-btn-secondary inline-flex items-center gap-1 px-2 py-1 text-[11.5px]"
+                                className="mw-btn-secondary inline-flex items-center gap-0.5 px-2 py-1 text-[11px]"
                               >
                                 更多
                                 <ChevronDown className="h-3 w-3" />
@@ -884,107 +1084,115 @@ function CrmContent() {
               </table>
             </div>
 
-            <div className="mw-saas-sheet-footer">
-              <div className="flex flex-wrap items-center gap-4 tabular-nums">
-                <span>
-                  当前展示 <strong className="font-semibold text-[#191b2e]">{filteredHousings.length}</strong> 套储备房源
-                </span>
-                <span>私盘 {filteredHousings.filter((r) => r.plateType === 'PRIVATE').length}</span>
-                <span>公盘 {filteredHousings.filter((r) => r.plateType === 'PUBLIC').length}</span>
-              </div>
-              <div className="flex items-center gap-4 tabular-nums">
-                <span className="text-[#9a5b10]">
-                  待审批 {filteredHousings.filter((r) => r.auditStatus === 'PENDING').length}
-                </span>
-                <span className="text-[#216c54]">
-                  已过审 {filteredHousings.filter((r) => r.auditStatus === 'APPROVED').length}
-                </span>
-              </div>
-            </div>
-          </>
+            <QftPagination
+              page={page}
+              pageSize={pageSize}
+              total={filteredHousings.length}
+              onPageChange={setPage}
+              onPageSizeChange={(n) => {
+                setPageSize(n);
+                setPage(1);
+              }}
+              leftSummary={
+                <div className="flex flex-wrap items-center gap-4 text-[12px] text-[#526077] tabular-nums">
+                  <span>共 <strong className="text-[#191b2e]">{filteredHousings.length}</strong> 套储备房</span>
+                  <span>私盘 {filteredHousings.filter((r) => r.plateType === 'PRIVATE').length}</span>
+                  <span>公盘 {filteredHousings.filter((r) => r.plateType === 'PUBLIC').length}</span>
+                  <span className="text-[#9a5b10]">待审批 {filteredHousings.filter((r) => r.auditStatus === 'PENDING').length}</span>
+                  <span className="text-[#216c54]">已过审 {filteredHousings.filter((r) => r.auditStatus === 'APPROVED').length}</span>
+                </div>
+              }
+            />
+          </div>
         )}
 
-        {/* TAB 2: RESERVE CUSTOMERS */}
+        {/* TAB 2: RESERVE CUSTOMERS (11 data cols + Sticky Operation) */}
         {tab === 'customers' && (
-          <>
-            <div className="mw-saas-sheet-body">
+          <div className="flex flex-1 flex-col">
+            <div className="mw-saas-sheet-body max-h-[calc(100vh-330px)] overflow-auto">
               <table className="w-full text-left text-[12px]">
-                <thead className="border-b border-[#e2e8f0] bg-[#f8fafc] font-semibold text-[#475569]">
+                <thead className="sticky top-0 z-10 border-b border-[#e2e8f0] bg-[#f8fafc] font-semibold text-[#475569]">
                   <tr>
-                    <th className="whitespace-nowrap px-4 py-2.5">客户称谓 / 电话</th>
-                    <th className="whitespace-nowrap px-4 py-2.5">意向商圈与业态</th>
-                    <th className="whitespace-nowrap px-4 py-2.5">租金预算</th>
-                    <th className="whitespace-nowrap px-4 py-2.5">跟进状态 / 客池 / 急切度</th>
-                    <th className="whitespace-nowrap px-4 py-2.5 text-right">操作</th>
+                    <th className="whitespace-nowrap px-3 py-2.5">店面</th>
+                    <th className="whitespace-nowrap px-3 py-2.5">客户称谓</th>
+                    <th className="whitespace-nowrap px-3 py-2.5">联系电话</th>
+                    <th className="whitespace-nowrap px-3 py-2.5">需求类型</th>
+                    <th className="whitespace-nowrap px-3 py-2.5">意向商圈 / 区域</th>
+                    <th className="whitespace-nowrap px-3 py-2.5">业务类型</th>
+                    <th className="whitespace-nowrap px-3 py-2.5">预算区间（元）</th>
+                    <th className="whitespace-nowrap px-3 py-2.5">着急程度</th>
+                    <th className="whitespace-nowrap px-3 py-2.5">公私客池</th>
+                    <th className="whitespace-nowrap px-3 py-2.5">客户状态</th>
+                    <th className="whitespace-nowrap px-3 py-2.5">最新跟进</th>
+                    <th className="sticky right-0 whitespace-nowrap bg-[#f8fafc] px-3 py-2.5 shadow-[-6px_0_10px_-6px_rgba(15,23,42,0.08)]">
+                      操作
+                    </th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#f1f5f9]">
-                  {filteredCustomers.length === 0 ? (
+                  {pagedCustomers.length === 0 ? (
                     <tr>
-                      <td colSpan={5} className="px-4 py-14 text-center text-[12.5px] text-[#8b8fa3]">
+                      <td colSpan={12} className="px-4 py-12 text-center text-[12.5px] text-[#8b8fa3]">
                         暂无符合条件的储备客源线索
                       </td>
                     </tr>
                   ) : (
-                    filteredCustomers.map((rc) => {
+                    pagedCustomers.map((rc) => {
                       const stBadge = CLIENT_STATE_BADGES[rc.clientState] || CLIENT_STATE_BADGES.FOLLOWING;
                       const urgencyLabel = rc.urgencyLevel ? URGENCY_LABELS[rc.urgencyLevel] || rc.urgencyLevel : '一般';
                       return (
-                        <tr key={rc.id} className="hover:bg-[#f8fafc]">
-                          <td className="whitespace-nowrap px-4 py-3">
-                            <div className="font-semibold text-[#191b2e]">
-                              {rc.clientSurname}
-                              {rc.salutation ? ` ${rc.salutation}` : ''}
-                            </div>
-                            <div className="font-mono text-[11px] text-[#647189] tabular-nums">{rc.phoneMasked}</div>
+                        <tr key={rc.id} className="hover:bg-[#f8fbff]">
+                          <td className="whitespace-nowrap px-3 py-2 text-[#4f5368]">{rc.storeName}</td>
+                          <td className="whitespace-nowrap px-3 py-2 font-semibold text-[#191b2e]">
+                            {rc.clientSurname}
+                            {rc.salutation ? ` ${rc.salutation}` : ''}
                           </td>
-                          <td className="px-4 py-3">
-                            <div className="flex items-center gap-1.5 font-medium text-[#191b2e]">
-                              <span>{rc.seekRentAddress || '不限商圈'}</span>
-                              {rc.demandTypeCode && (
-                                <span className="rounded bg-[#eef4ff] px-1.5 py-0.5 text-[10px] font-medium text-[#185bb1]">
-                                  {rc.demandTypeCode === 'buy_demand'
-                                    ? '求购'
-                                    : rc.demandTypeCode === 'whole_demand'
-                                      ? '整租求租'
-                                      : '合租求租'}
-                                </span>
-                              )}
-                            </div>
-                            <div className="text-[11px] text-[#8b8fa3]">
-                              {rc.storeName} · {rc.businessType ? BUSINESS_TYPE_LABELS[rc.businessType] : '全业态'}
-                            </div>
-                            {rc.followUpLogs?.[0] && (
-                              <div className="mt-0.5 max-w-[280px] truncate text-[11px] text-[#526077]">
-                                最近跟进：{rc.followUpLogs[0].content}
-                              </div>
-                            )}
+                          <td className="whitespace-nowrap px-3 py-2 font-mono text-[#647189] tabular-nums">{rc.phoneMasked || '—'}</td>
+                          <td className="whitespace-nowrap px-3 py-2">
+                            <span className="rounded bg-[#eef4ff] px-2 py-0.5 text-[11px] font-medium text-[#185bb1]">
+                              {rc.demandTypeCode === 'buy_demand'
+                                ? '买房求购'
+                                : rc.demandTypeCode === 'whole_demand'
+                                  ? '整租求租'
+                                  : '合租求租'}
+                            </span>
                           </td>
-                          <td className="whitespace-nowrap px-4 py-3 font-mono font-medium text-[#191b2e] tabular-nums">
+                          <td className="max-w-[180px] truncate px-3 py-2 text-[#191b2e]" title={rc.seekRentAddress || ''}>
+                            {rc.seekRentAddress || '不限商圈'}
+                          </td>
+                          <td className="whitespace-nowrap px-3 py-2 text-[#4f5368]">
+                            {rc.businessType ? BUSINESS_TYPE_LABELS[rc.businessType] || rc.businessType : '全业态'}
+                          </td>
+                          <td className="whitespace-nowrap px-3 py-2 font-mono font-medium text-[#191b2e] tabular-nums">
                             ¥{rc.minMoney || '0'} ~ ¥{rc.maxMoney || '不限'}
                           </td>
-                          <td className="whitespace-nowrap px-4 py-3">
-                            <div className="flex flex-wrap items-center gap-1.5">
-                              <span className={stBadge.className}>{stBadge.label}</span>
-                              <span className="rounded-md border border-[#e2e8f0] bg-[#f8fafc] px-2 py-0.5 text-[11px] font-medium text-[#475569]">
-                                {rc.publicOrPrivate === 1 ? '私客' : '公客'}
-                              </span>
-                              <span
-                                className={`rounded-md px-2 py-0.5 text-[11px] font-medium ${
-                                  rc.urgencyLevel === 'HIGH'
-                                    ? 'bg-[#fff1f0] text-[#a43e42]'
-                                    : 'bg-[#f1f5f9] text-[#526077]'
-                                }`}
-                              >
-                                {urgencyLabel}
-                              </span>
-                            </div>
+                          <td className="whitespace-nowrap px-3 py-2">
+                            <span
+                              className={`rounded-md px-2 py-0.5 text-[11px] font-medium ${
+                                rc.urgencyLevel === 'HIGH'
+                                  ? 'bg-[#fff1f0] text-[#a43e42]'
+                                  : 'bg-[#f1f5f9] text-[#526077]'
+                              }`}
+                            >
+                              {urgencyLabel}
+                            </span>
                           </td>
-                          <td className="whitespace-nowrap px-4 py-3 text-right">
-                            <div className="inline-flex items-center justify-end gap-1.5">
+                          <td className="whitespace-nowrap px-3 py-2">
+                            <span className="rounded-md border border-[#e2e8f0] bg-[#f8fafc] px-2 py-0.5 text-[11px] font-medium text-[#475569]">
+                              {rc.publicOrPrivate === 1 ? '私客' : '公客'}
+                            </span>
+                          </td>
+                          <td className="whitespace-nowrap px-3 py-2">
+                            <span className={stBadge.className}>{stBadge.label}</span>
+                          </td>
+                          <td className="max-w-[200px] truncate px-3 py-2 text-[#647189]" title={rc.followUpLogs?.[0]?.content || ''}>
+                            {rc.followUpLogs?.[0]?.content || '—'}
+                          </td>
+                          <td className="sticky right-0 whitespace-nowrap bg-white px-3 py-2 shadow-[-6px_0_10px_-6px_rgba(15,23,42,0.06)]">
+                            <div className="inline-flex items-center gap-1">
                               <Link
                                 href={`/property?prefillName=${encodeURIComponent(rc.clientSurname + (rc.salutation || ''))}`}
-                                className="rounded-[7px] border border-[#bfd6ff] bg-[#eef4ff] px-2.5 py-1 text-[11.5px] font-medium text-[#185bb1] transition hover:bg-[#e0ecff]"
+                                className="rounded-[6px] border border-[#bfd6ff] bg-[#eef4ff] px-2 py-1 text-[11px] font-medium text-[#185bb1] hover:bg-[#e0ecff]"
                               >
                                 选房签约
                               </Link>
@@ -996,12 +1204,12 @@ function CrmContent() {
                                   setFollowNextState((rc.clientState as 'FOLLOWING' | 'BOOKED' | 'SIGNED' | 'LOST') || 'FOLLOWING');
                                   setFollowCustomerTarget(rc);
                                 }}
-                                className="mw-btn-secondary inline-flex items-center gap-1 px-2.5 py-1 text-[11.5px]"
+                                className="mw-btn-secondary inline-flex items-center gap-1 px-2 py-1 text-[11px]"
                               >
                                 <PhoneCall className="h-3 w-3" />
                                 跟进
                                 {(rc.followUpLogs?.length ?? 0) > 0 && (
-                                  <span className="rounded-full bg-[#e4eeff] px-1.5 text-[10px] font-semibold text-[#185bb1]">
+                                  <span className="rounded-full bg-[#e4eeff] px-1 text-[10px] font-semibold text-[#185bb1]">
                                     {rc.followUpLogs?.length}
                                   </span>
                                 )}
@@ -1018,7 +1226,7 @@ function CrmContent() {
                                     y: Math.min(rect.bottom + 6, window.innerHeight - 190),
                                   });
                                 }}
-                                className="mw-btn-secondary inline-flex items-center gap-1 px-2 py-1 text-[11.5px]"
+                                className="mw-btn-secondary inline-flex items-center gap-0.5 px-2 py-1 text-[11px]"
                               >
                                 更多
                                 <ChevronDown className="h-3 w-3" />
@@ -1033,24 +1241,26 @@ function CrmContent() {
               </table>
             </div>
 
-            <div className="mw-saas-sheet-footer">
-              <div className="flex flex-wrap items-center gap-4 tabular-nums">
-                <span>
-                  当前展示 <strong className="font-semibold text-[#191b2e]">{filteredCustomers.length}</strong> 位储备客源
-                </span>
-                <span>私客 {filteredCustomers.filter((c) => c.publicOrPrivate === 1).length}</span>
-                <span>公客 {filteredCustomers.filter((c) => c.publicOrPrivate !== 1).length}</span>
-              </div>
-              <div className="flex items-center gap-4 tabular-nums">
-                <span className="text-[#a43e42]">
-                  紧急入住 {filteredCustomers.filter((c) => c.urgencyLevel === 'HIGH').length}
-                </span>
-                <span className="text-[#9a5b10]">
-                  已约看房 {filteredCustomers.filter((c) => c.clientState === 'BOOKED').length}
-                </span>
-              </div>
-            </div>
-          </>
+            <QftPagination
+              page={page}
+              pageSize={pageSize}
+              total={filteredCustomers.length}
+              onPageChange={setPage}
+              onPageSizeChange={(n) => {
+                setPageSize(n);
+                setPage(1);
+              }}
+              leftSummary={
+                <div className="flex flex-wrap items-center gap-4 text-[12px] text-[#526077] tabular-nums">
+                  <span>共 <strong className="text-[#191b2e]">{filteredCustomers.length}</strong> 位储备客源</span>
+                  <span>私客 {filteredCustomers.filter((c) => c.publicOrPrivate === 1).length}</span>
+                  <span>公客 {filteredCustomers.filter((c) => c.publicOrPrivate !== 1).length}</span>
+                  <span className="text-[#a43e42]">紧急 {filteredCustomers.filter((c) => c.urgencyLevel === 'HIGH').length}</span>
+                  <span className="text-[#9a5b10]">已约看房 {filteredCustomers.filter((c) => c.clientState === 'BOOKED').length}</span>
+                </div>
+              }
+            />
+          </div>
         )}
 
         {/* Fixed Row More Actions Popover */}
@@ -1562,59 +1772,80 @@ function CrmContent() {
         )}
       </div>
 
-      {/* Right Side Ranking Panel: 本月录房/录客排行榜 */}
-      <aside className="mw-card flex flex-col gap-3 p-4 self-start">
-        <div className="flex items-center justify-between border-b border-[#edf1f7] pb-2.5">
-          <div className="flex items-center gap-1.5 text-[13.5px] font-semibold text-[#191b2e]">
-            <Trophy className="h-4 w-4 text-[#eb9b12]" />
-            <span>本月录房 / 录客排行榜</span>
-          </div>
-          <span className="rounded bg-[#eef4ff] px-1.5 py-0.5 text-[10.5px] text-[#185bb1]">实时积分</span>
-        </div>
-        <div className="grid grid-cols-2 gap-2 text-[11.5px]">
-          <div className="rounded-[10px] border border-[#dce4ec] bg-[#f8fbff] p-2.5">
-            <div className="text-[#647189]">在池储备房</div>
-            <div className="mt-0.5 font-mono text-[16px] font-semibold text-[#191b2e]">
-              {rankingsData?.summary.totalReserveHousings ?? 0}
+      {/* Ranking Modal */}
+      {rankingModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#191b2e]/35 p-4">
+          <div className="w-full max-w-lg space-y-3.5 rounded-[20px] bg-white p-6 shadow-2xl">
+            <div className="flex items-center justify-between border-b border-[#edf1f7] pb-2.5">
+              <div className="flex items-center gap-2 text-[15px] font-semibold text-[#191b2e]">
+                <Trophy className="h-4 w-4 text-[#eb9b12]" />
+                <span>本月录房 / 录客排行榜</span>
+                <span className="rounded bg-[#eef4ff] px-1.5 py-0.5 text-[10.5px] font-normal text-[#185bb1]">实时积分</span>
+              </div>
+              <button
+                type="button"
+                aria-label="关闭排行榜弹窗"
+                onClick={() => setRankingModalOpen(false)}
+                className="rounded p-1 text-[#8b8fa3] hover:bg-[#f3f6fa]"
+              >
+                <X className="h-4 w-4" />
+              </button>
             </div>
-          </div>
-          <div className="rounded-[10px] border border-[#dce4ec] bg-[#f8fbff] p-2.5">
-            <div className="text-[#647189]">已签约转化</div>
-            <div className="mt-0.5 font-mono text-[16px] font-semibold text-[#216c54]">
-              {rankingsData?.summary.signedCustomers ?? 0}
-            </div>
-          </div>
-        </div>
-        <div className="space-y-2">
-          {(rankingsData?.rankings ?? []).slice(0, 8).map((r, idx) => (
-            <div
-              key={r.memberId}
-              className="flex items-center justify-between rounded-[10px] border border-[#edf1f7] bg-[#fbfcfe] px-3 py-2 text-[12px]"
-            >
-              <div className="flex items-center gap-2">
-                <span
-                  className={`flex h-5 w-5 items-center justify-center rounded-full font-mono text-[10.5px] font-bold ${
-                    idx === 0
-                      ? 'bg-[#fef7ec] text-[#9a5b10]'
-                      : idx === 1
-                        ? 'bg-[#eef4ff] text-[#185bb1]'
-                        : 'bg-[#f1f5f9] text-[#647189]'
-                  }`}
-                >
-                  {idx + 1}
-                </span>
-                <div>
-                  <div className="font-medium text-[#191b2e]">{r.displayName}</div>
-                  <div className="text-[10.5px] text-[#8b8fa3]">
-                    {r.storeName} · 录房{r.reserveHousingCount}/客{r.reserveCustomerCount}
-                  </div>
+            <div className="grid grid-cols-2 gap-3 text-[12px]">
+              <div className="rounded-[10px] border border-[#dce4ec] bg-[#f8fbff] p-3">
+                <div className="text-[#647189]">在池储备房</div>
+                <div className="mt-0.5 font-mono text-[18px] font-semibold text-[#191b2e]">
+                  {rankingsData?.summary.totalReserveHousings ?? 0}
                 </div>
               </div>
-              <div className="text-right font-mono font-semibold text-[#245ce5]">{r.score}分</div>
+              <div className="rounded-[10px] border border-[#dce4ec] bg-[#f8fbff] p-3">
+                <div className="text-[#647189]">已签约转化</div>
+                <div className="mt-0.5 font-mono text-[18px] font-semibold text-[#216c54]">
+                  {rankingsData?.summary.signedCustomers ?? 0}
+                </div>
+              </div>
             </div>
-          ))}
+            <div className="max-h-72 space-y-2 overflow-y-auto">
+              {(rankingsData?.rankings ?? []).slice(0, 10).map((r, idx) => (
+                <div
+                  key={r.memberId}
+                  className="flex items-center justify-between rounded-[10px] border border-[#edf1f7] bg-[#fbfcfe] px-3 py-2 text-[12px]"
+                >
+                  <div className="flex items-center gap-2.5">
+                    <span
+                      className={`flex h-5 w-5 items-center justify-center rounded-full font-mono text-[10.5px] font-bold ${
+                        idx === 0
+                          ? 'bg-[#fef7ec] text-[#9a5b10]'
+                          : idx === 1
+                            ? 'bg-[#eef4ff] text-[#185bb1]'
+                            : 'bg-[#f1f5f9] text-[#647189]'
+                      }`}
+                    >
+                      {idx + 1}
+                    </span>
+                    <div>
+                      <div className="font-medium text-[#191b2e]">{r.displayName}</div>
+                      <div className="text-[11px] text-[#8b8fa3]">
+                        {r.storeName} · 录房{r.reserveHousingCount}/客{r.reserveCustomerCount}
+                      </div>
+                    </div>
+                  </div>
+                  <div className="text-right font-mono font-semibold text-[#245ce5]">{r.score}分</div>
+                </div>
+              ))}
+            </div>
+            <div className="flex justify-end pt-1">
+              <button
+                type="button"
+                onClick={() => setRankingModalOpen(false)}
+                className="mw-btn-secondary px-4 py-1.5 text-[12px]"
+              >
+                关闭
+              </button>
+            </div>
+          </div>
         </div>
-      </aside>
+      )}
       </div>
     </AppShell>
   );

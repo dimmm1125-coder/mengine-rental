@@ -1,24 +1,22 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Check,
-  ClipboardList,
-  Clock,
   Eye,
   Plus,
+  RotateCcw,
   Search,
-  ShoppingCart,
   Trash2,
   Undo2,
-  Wallet,
   X,
 } from 'lucide-react';
 import { apiRequest } from '@/lib/api';
 import { useAuth } from '@/components/auth-provider';
 import { MwConfirmDialog } from '@/components/mw-confirm-dialog';
 import { MwSelect } from '@/components/mw-select';
+import { QftPagination } from '@/components/qft-pagination';
 
 interface AdminAppItem {
   id: string;
@@ -85,9 +83,12 @@ export function ApplicationsTab({ onNotify }: { onNotify: (msg: string) => void 
   const queryClient = useQueryClient();
 
   const [category, setCategory] = useState<string>('');
+  const [leaveCategoryFilter, setLeaveCategoryFilter] = useState<string>('');
   const [scope, setScope] = useState<'ALL' | 'TODO' | 'MINE' | 'CC'>('ALL');
   const [statusFilter, setStatusFilter] = useState<string>('');
   const [keyword, setKeyword] = useState('');
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(20);
 
   // Create Modal
   const [createOpen, setCreateOpen] = useState(false);
@@ -231,172 +232,243 @@ export function ApplicationsTab({ onNotify }: { onNotify: (msg: string) => void 
 
   const summary = data?.summary;
 
+  const filteredItems = useMemo(() => {
+    const list = data?.items || [];
+    if (category !== 'ATTENDANCE' || !leaveCategoryFilter) return list;
+    return list.filter((it) => it.leaveCategory === leaveCategoryFilter);
+  }, [data?.items, category, leaveCategoryFilter]);
+
+  const pagedItems = useMemo(() => {
+    const start = (page - 1) * pageSize;
+    return filteredItems.slice(start, start + pageSize);
+  }, [filteredItems, page, pageSize]);
+
+  const resetAppsFilter = () => {
+    setLeaveCategoryFilter('');
+    setScope('ALL');
+    setStatusFilter('');
+    setKeyword('');
+    setPage(1);
+  };
+
   return (
-    <div className="space-y-3">
-      {/* KPI Summary Strip */}
-      <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
-        <div className="mw-card flex items-center justify-between p-3.5">
-          <div>
-            <div className="text-[11px] text-[#647189]">待审批申请</div>
-            <div className="mt-1 text-[20px] font-bold text-[#9a5b10] tabular-nums">{summary?.pendingCount ?? 0}</div>
-          </div>
-          <ClipboardList className="h-6 w-6 text-[#9a5b10]/70" />
+    <div className="flex flex-1 flex-col">
+      {/* Sub-Tabs & Action */}
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#e5eaf2] bg-[#fafbfd] px-4">
+        <div className="flex items-center gap-5">
+          {[
+            { id: '', label: '全部申请' },
+            { id: 'ATTENDANCE', label: '考勤类申请' },
+            { id: 'REIMBURSE', label: '报销类申请' },
+            { id: 'PURCHASE', label: '采购类申请' },
+            { id: 'OTHER', label: '其他申请' },
+          ].map((c) => (
+            <button
+              key={c.id || 'ALL'}
+              type="button"
+              onClick={() => {
+                setCategory(c.id);
+                setLeaveCategoryFilter('');
+                setPage(1);
+              }}
+              className={`relative whitespace-nowrap py-2 text-[12.5px] transition ${
+                category === c.id
+                  ? 'font-semibold text-[#245ce5] after:absolute after:inset-x-0 after:bottom-0 after:h-[2px] after:bg-[#245ce5]'
+                  : 'text-[#526077] hover:text-[#191b2e]'
+              }`}
+            >
+              {c.label}
+            </button>
+          ))}
         </div>
-        <div className="mw-card flex items-center justify-between p-3.5">
-          <div>
-            <div className="text-[11px] text-[#647189]">本月累计请假</div>
-            <div className="mt-1 text-[20px] font-bold text-[#245ce5] tabular-nums">{summary?.monthLeaveHours ?? 0} 小时</div>
-          </div>
-          <Clock className="h-6 w-6 text-[#245ce5]/70" />
-        </div>
-        <div className="mw-card flex items-center justify-between p-3.5">
-          <div>
-            <div className="text-[11px] text-[#647189]">本月报销申请额</div>
-            <div className="mt-1 text-[20px] font-bold text-[#191b2e] tabular-nums">¥{summary?.monthReimburseAmount ?? '0.00'}</div>
-          </div>
-          <Wallet className="h-6 w-6 text-[#216c54]/70" />
-        </div>
-        <div className="mw-card flex items-center justify-between p-3.5">
-          <div>
-            <div className="text-[11px] text-[#647189]">本月采购申购额</div>
-            <div className="mt-1 text-[20px] font-bold text-[#5b3cc4] tabular-nums">¥{summary?.monthPurchaseAmount ?? '0.00'}</div>
-          </div>
-          <ShoppingCart className="h-6 w-6 text-[#5b3cc4]/70" />
+
+        <div className="py-1.5">
+          <button
+            type="button"
+            onClick={() => {
+              setFormErr(null);
+              setCreateOpen(true);
+            }}
+            className="mw-btn-primary inline-flex h-[30px] items-center gap-1.5 px-3 text-[12px] font-medium"
+          >
+            <Plus className="h-3.5 w-3.5" />
+            发起新申请
+          </button>
         </div>
       </div>
 
-      {/* Filter & Actions Bar */}
-      <div className="mw-card flex flex-wrap items-center justify-between gap-2.5 p-3">
+      {/* Filter Bar & Attendance Leave Pills */}
+      <div className="space-y-2 border-b border-[#e5eaf2] bg-[#fafbfd] px-4 py-2 text-[12px]">
         <div className="flex flex-wrap items-center gap-2">
-          <div className="flex rounded-[8px] border border-[#dce4ec] bg-[#f8fbff] p-0.5 text-[11.5px]">
+          <div className="flex items-center gap-1">
+            <span className="text-[#647189]">范围：</span>
+            <MwSelect
+              size="xs"
+              value={scope}
+              onChange={(e) => {
+                setScope(e.target.value as typeof scope);
+                setPage(1);
+              }}
+              className="w-[108px]"
+            >
+              <option value="ALL">全部范围</option>
+              <option value="TODO">待我审批</option>
+              <option value="MINE">我发起的</option>
+              <option value="CC">抄送我的</option>
+            </MwSelect>
+          </div>
+
+          <div className="flex items-center gap-1">
+            <span className="text-[#647189]">审批状态：</span>
+            <MwSelect
+              size="xs"
+              value={statusFilter}
+              onChange={(e) => {
+                setStatusFilter(e.target.value);
+                setPage(1);
+              }}
+              className="w-[108px]"
+            >
+              <option value="">全部状态</option>
+              <option value="PENDING">待审批</option>
+              <option value="APPROVED">已通过</option>
+              <option value="REJECTED">已驳回</option>
+              <option value="WITHDRAWN">已撤回</option>
+            </MwSelect>
+          </div>
+
+          <div className="relative flex items-center">
+            <Search className="pointer-events-none absolute left-2.5 h-3.5 w-3.5 text-[#8b8fa3]" />
+            <input
+              value={keyword}
+              onChange={(e) => {
+                setKeyword(e.target.value);
+                setPage(1);
+              }}
+              placeholder="搜申请单号 / 申请人 / 标题"
+              className="h-[28px] w-56 rounded-[6px] border border-[#dce4ec] bg-white pl-8 pr-2.5 text-[12px] focus:border-[#245ce5] focus:outline-none"
+            />
+          </div>
+
+          <button
+            type="button"
+            onClick={resetAppsFilter}
+            className="mw-btn-secondary inline-flex h-[28px] items-center gap-1 px-2.5 text-[12px]"
+          >
+            <RotateCcw className="h-3 w-3" />
+            重置
+          </button>
+        </div>
+
+        {category === 'ATTENDANCE' && (
+          <div className="flex flex-wrap items-center gap-1.5 text-[11.5px]">
             {[
-              { id: '', label: '全部申请' },
-              { id: 'ATTENDANCE', label: '考勤申请' },
-              { id: 'REIMBURSE', label: '报销申请' },
-              { id: 'PURCHASE', label: '采购申请' },
-              { id: 'OTHER', label: '其他申请' },
-            ].map((c) => (
+              { k: '', l: '全部请假类型' },
+              { k: 'PERSONAL', l: '事假' },
+              { k: 'SICK', l: '病假' },
+              { k: 'ANNUAL', l: '年假' },
+              { k: 'COMP', l: '调休假' },
+              { k: 'MARRIAGE_MATERNITY', l: '婚产丧假' },
+            ].map((lt) => (
               <button
-                key={c.id}
+                key={lt.k || 'ALL'}
                 type="button"
-                onClick={() => setCategory(c.id)}
-                className={`rounded-[6px] px-2.5 py-1 transition ${
-                  category === c.id ? 'bg-white font-semibold text-[#245ce5] shadow-xs' : 'text-[#526077] hover:text-[#191b2e]'
+                onClick={() => {
+                  setLeaveCategoryFilter(lt.k);
+                  setPage(1);
+                }}
+                className={`rounded-full border px-2.5 py-0.5 transition ${
+                  leaveCategoryFilter === lt.k
+                    ? 'border-[#245ce5]/45 bg-[#e4eeff] font-semibold text-[#185bb1]'
+                    : 'border-[#dce4ec] bg-white text-[#526077] hover:border-[#c7d3e3]'
                 }`}
               >
-                {c.label}
+                {lt.l}
               </button>
             ))}
           </div>
-
-          <MwSelect size="sm" value={scope} onChange={(e) => setScope(e.target.value as typeof scope)} className="w-[120px]">
-            <option value="ALL">全部范围</option>
-            <option value="TODO">待我审批</option>
-            <option value="MINE">我发起的</option>
-            <option value="CC">抄送我的</option>
-          </MwSelect>
-
-          <MwSelect size="sm" value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)} className="w-[116px]">
-            <option value="">全部状态</option>
-            <option value="PENDING">待审批</option>
-            <option value="APPROVED">已通过</option>
-            <option value="REJECTED">已驳回</option>
-            <option value="WITHDRAWN">已撤回</option>
-          </MwSelect>
-
-          <div className="relative">
-            <Search className="absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#8b8fa3]" />
-            <input
-              value={keyword}
-              onChange={(e) => setKeyword(e.target.value)}
-              placeholder="搜单号 / 申请人 / 标题"
-              className="h-[32px] w-48 rounded-[8px] border border-[#dce4ec] pl-8 pr-2.5 text-[12px]"
-            />
-          </div>
-        </div>
-
-        <button
-          type="button"
-          onClick={() => {
-            setFormErr(null);
-            setCreateOpen(true);
-          }}
-          className="mw-btn-primary inline-flex h-[32px] items-center gap-1.5 px-3 text-[12px] font-medium"
-        >
-          <Plus className="h-3.5 w-3.5" />
-          发起新申请
-        </button>
+        )}
       </div>
 
-      {/* Applications Table */}
-      <div className="mw-card overflow-x-auto">
+      {/* Applications 10-Col Flat Table + Sticky Action */}
+      <div className="mw-saas-sheet-body max-h-[calc(100vh-320px)] overflow-auto">
         <table className="w-full text-left text-[12px]">
-          <thead className="border-b border-[#dce4ec] bg-[#f8fbff] font-semibold text-[#596b7d]">
+          <thead className="sticky top-0 z-10 border-b border-[#e2e8f0] bg-[#f8fafc] font-semibold text-[#475569]">
             <tr>
-              <th className="px-3 py-2.5">申请单号 / 分类</th>
-              <th className="px-3 py-2.5">申请人 / 门店</th>
-              <th className="px-3 py-2.5">申请事由与摘要</th>
-              <th className="px-3 py-2.5">金额 / 时长与请假扣款</th>
-              <th className="px-3 py-2.5">审批状态</th>
-              <th className="px-3 py-2.5">操作</th>
+              <th className="whitespace-nowrap px-3 py-2.5">申请单号</th>
+              <th className="whitespace-nowrap px-3 py-2.5">申请分类</th>
+              <th className="whitespace-nowrap px-3 py-2.5">店面</th>
+              <th className="whitespace-nowrap px-3 py-2.5">申请人</th>
+              <th className="whitespace-nowrap px-3 py-2.5">申请标题</th>
+              <th className="whitespace-nowrap px-3 py-2.5">事由说明</th>
+              <th className="whitespace-nowrap px-3 py-2.5">时长 / 金额</th>
+              <th className="whitespace-nowrap px-3 py-2.5">定性扣款</th>
+              <th className="whitespace-nowrap px-3 py-2.5">提交时间</th>
+              <th className="whitespace-nowrap px-3 py-2.5">审批状态 / 审批人</th>
+              <th className="sticky right-0 whitespace-nowrap bg-[#f8fafc] px-3 py-2.5 shadow-[-6px_0_10px_-6px_rgba(15,23,42,0.08)]">
+                操作
+              </th>
             </tr>
           </thead>
-          <tbody className="divide-y divide-[#f3f6fa]">
-            {!isLoading && (data?.items.length ?? 0) === 0 && (
+          <tbody className="divide-y divide-[#f1f5f9]">
+            {!isLoading && pagedItems.length === 0 && (
               <tr>
-                <td colSpan={6} className="px-4 py-8 text-center text-[#8b8fa3]">
+                <td colSpan={11} className="px-4 py-12 text-center text-[#8b8fa3]">
                   暂无符合条件的申请单记录
                 </td>
               </tr>
             )}
-            {data?.items.map((item) => {
+            {pagedItems.map((item) => {
               const catMeta = CATEGORY_META[item.category] || CATEGORY_META.OTHER;
               const stMeta = STATUS_BADGES[item.status] || STATUS_BADGES.PENDING;
               return (
                 <tr key={item.id} className="hover:bg-[#f8fbff]">
-                  <td className="whitespace-nowrap px-3 py-2.5">
-                    <div className="font-mono font-semibold text-[#245ce5]">{item.applicationNo}</div>
-                    <span className={`mt-1 inline-flex rounded-full border px-2 py-0.5 text-[10px] font-medium ${catMeta.cls}`}>
+                  <td className="whitespace-nowrap px-3 py-2 font-mono font-semibold text-[#245ce5]">
+                    {item.applicationNo}
+                  </td>
+                  <td className="whitespace-nowrap px-3 py-2">
+                    <span className={`inline-flex rounded-full border px-2 py-0.5 text-[10.5px] font-medium ${catMeta.cls}`}>
                       {catMeta.label}
                     </span>
                   </td>
-                  <td className="whitespace-nowrap px-3 py-2.5">
-                    <div className="font-medium text-[#191b2e]">{item.applicantName}</div>
-                    <div className="text-[11px] text-[#647189]">{item.storeName || '-'}</div>
+                  <td className="whitespace-nowrap px-3 py-2 text-[#4f5368]">{item.storeName || '总部'}</td>
+                  <td className="whitespace-nowrap px-3 py-2 font-medium text-[#191b2e]">{item.applicantName}</td>
+                  <td className="max-w-[180px] truncate px-3 py-2 font-medium text-[#191b2e]" title={item.title}>
+                    {item.title}
                   </td>
-                  <td className="max-w-xs px-3 py-2.5">
-                    <div className="font-medium text-[#191b2e]">{item.title}</div>
-                    <div className="mt-0.5 line-clamp-2 text-[11px] text-[#647189]">{item.reason}</div>
+                  <td className="max-w-[220px] truncate px-3 py-2 text-[#647189]" title={item.reason}>
+                    {item.reason}
                   </td>
-                  <td className="whitespace-nowrap px-3 py-2.5 tabular-nums">
+                  <td className="whitespace-nowrap px-3 py-2 font-mono tabular-nums text-[#191b2e]">
                     {item.category === 'ATTENDANCE' ? (
-                      <div>
-                        <div className="text-[#191b2e]">
-                          {item.leaveCategory ? `${LEAVE_LABELS[item.leaveCategory] || item.leaveCategory} · ` : ''}
-                          {item.durationHours} 小时
-                        </div>
-                        {Number(item.deductAmount) > 0 && (
-                          <div className="text-[11px] text-[#a43e42]">定性扣款：¥{item.deductAmount}</div>
-                        )}
-                      </div>
+                      <span>
+                        {item.leaveCategory ? `${LEAVE_LABELS[item.leaveCategory] || item.leaveCategory} · ` : ''}
+                        {item.durationHours} 小时
+                      </span>
                     ) : (
-                      <div className="font-semibold text-[#191b2e]">¥{item.amount}</div>
+                      <span className="font-semibold">¥{item.amount}</span>
                     )}
                   </td>
-                  <td className="whitespace-nowrap px-3 py-2.5">
+                  <td className="whitespace-nowrap px-3 py-2 font-mono tabular-nums text-[#a43e42]">
+                    {item.category === 'ATTENDANCE' && Number(item.deductAmount) > 0 ? `¥${item.deductAmount}` : '—'}
+                  </td>
+                  <td className="whitespace-nowrap px-3 py-2 font-mono text-[#647189]">
+                    {item.createdAt.slice(0, 16).replace('T', ' ')}
+                  </td>
+                  <td className="whitespace-nowrap px-3 py-2">
                     <span className={`inline-flex rounded-full border px-2 py-0.5 text-[10.5px] font-medium ${stMeta.cls}`}>
                       {stMeta.label}
                     </span>
                     {item.approverName && (
-                      <div className="mt-0.5 text-[10.5px] text-[#8b8fa3]">审批人：{item.approverName}</div>
+                      <span className="ml-1.5 text-[10.5px] text-[#8b8fa3]">{item.approverName}</span>
                     )}
                   </td>
-                  <td className="whitespace-nowrap px-3 py-2.5">
-                    <div className="flex flex-wrap items-center gap-1.5">
+                  <td className="sticky right-0 whitespace-nowrap bg-white px-3 py-2 shadow-[-6px_0_10px_-6px_rgba(15,23,42,0.06)]">
+                    <div className="flex items-center gap-1">
                       <button
                         type="button"
                         onClick={() => setDetailItem(item)}
-                        className="inline-flex items-center gap-1 rounded-[7px] border border-[#dce4ec] bg-white px-2 py-1 text-[11px] text-[#4f5368] hover:bg-[#f3f6fa]"
+                        className="inline-flex items-center gap-1 rounded-[6px] border border-[#dce4ec] bg-white px-2 py-1 text-[11px] text-[#4f5368] hover:bg-[#f3f6fa]"
                       >
                         <Eye className="h-3 w-3" /> 详情
                       </button>
@@ -409,7 +481,7 @@ export function ApplicationsTab({ onNotify }: { onNotify: (msg: string) => void 
                               setDecideComment('同意通过');
                               setDecideDeduct(item.deductAmount);
                             }}
-                            className="inline-flex items-center gap-1 rounded-[7px] bg-[#216c54] px-2 py-1 text-[11px] font-medium text-white hover:bg-[#195340]"
+                            className="inline-flex items-center gap-0.5 rounded-[6px] bg-[#216c54] px-2 py-1 text-[11px] font-medium text-white hover:bg-[#195340]"
                           >
                             <Check className="h-3 w-3" /> 通过
                           </button>
@@ -420,7 +492,7 @@ export function ApplicationsTab({ onNotify }: { onNotify: (msg: string) => void 
                               setDecideComment('情况需补充说明，暂予驳回');
                               setDecideDeduct(item.deductAmount);
                             }}
-                            className="inline-flex items-center gap-1 rounded-[7px] bg-[#a43e42] px-2 py-1 text-[11px] font-medium text-white hover:bg-[#893135]"
+                            className="inline-flex items-center gap-0.5 rounded-[6px] bg-[#a43e42] px-2 py-1 text-[11px] font-medium text-white hover:bg-[#893135]"
                           >
                             <X className="h-3 w-3" /> 驳回
                           </button>
@@ -428,7 +500,7 @@ export function ApplicationsTab({ onNotify }: { onNotify: (msg: string) => void 
                             <button
                               type="button"
                               onClick={() => void handleWithdraw(item)}
-                              className="inline-flex items-center gap-1 rounded-[7px] border border-[#dce4ec] bg-white px-2 py-1 text-[11px] text-[#526077]"
+                              className="inline-flex items-center gap-0.5 rounded-[6px] border border-[#dce4ec] bg-white px-2 py-1 text-[11px] text-[#526077]"
                             >
                               <Undo2 className="h-3 w-3" /> 撤回
                             </button>
@@ -438,7 +510,7 @@ export function ApplicationsTab({ onNotify }: { onNotify: (msg: string) => void 
                       <button
                         type="button"
                         onClick={() => setDeleteTarget(item)}
-                        className="inline-flex items-center gap-1 rounded-[7px] border border-[#f3c9cb] bg-[#fff6f5] px-2 py-1 text-[11px] text-[#a43e42]"
+                        className="inline-flex items-center gap-0.5 rounded-[6px] border border-[#f3c9cb] bg-[#fff6f5] px-2 py-1 text-[11px] text-[#a43e42]"
                       >
                         <Trash2 className="h-3 w-3" /> 删除
                       </button>
@@ -450,6 +522,25 @@ export function ApplicationsTab({ onNotify }: { onNotify: (msg: string) => void 
           </tbody>
         </table>
       </div>
+
+      <QftPagination
+        page={page}
+        pageSize={pageSize}
+        total={filteredItems.length}
+        onPageChange={setPage}
+        onPageSizeChange={(n) => {
+          setPageSize(n);
+          setPage(1);
+        }}
+        leftSummary={
+          <div className="flex flex-wrap items-center gap-4 text-[12px] text-[#526077] tabular-nums">
+            <span>待审批 <strong className="text-[#9a5b10]">{summary?.pendingCount ?? 0}</strong> 项</span>
+            <span>本月请假 <strong className="text-[#245ce5]">{summary?.monthLeaveHours ?? 0}</strong> 小时</span>
+            <span className="font-mono">报销 <strong className="text-[#191b2e]">¥{summary?.monthReimburseAmount ?? '0.00'}</strong></span>
+            <span className="font-mono">采购 <strong className="text-[#5b3cc4]">¥{summary?.monthPurchaseAmount ?? '0.00'}</strong></span>
+          </div>
+        }
+      />
 
       {/* Create Modal */}
       {createOpen && (

@@ -21,7 +21,7 @@ export default function LoginPage() {
     setSubmitting(true);
     try {
       await login(account, password);
-      router.push('/property');
+      router.push('/dashboard');
     } catch (err) {
       setError((err as Error).message || '用户名或密码不正确');
     } finally {
