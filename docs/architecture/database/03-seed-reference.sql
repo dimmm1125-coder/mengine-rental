@@ -9,51 +9,203 @@
 --      default BusinessRuleConfig policies, and SuperAdmin Role + 16-flag policy.
 -- ============================================================================
 
--- 1. Platform Permission Catalog (Global, Idempotent)
+-- 1. Platform Permission Catalog (Global 11-Module QFT Tree, Idempotent)
 INSERT INTO "platform_permission_catalog" ("module_code", "auth_code", "name", "oper_type", "route_path", "sort_order")
 VALUES
-  -- 10 Top-Level Modules
-  ('home_page_manage', 'home_page_manage', '首页工作台', 'MODULE', '/dashboard', 10),
+  -- 11 Top-Level Modules
+  ('home_page_manage', 'home_page_manage', '首页管理',   'MODULE', '/dashboard', 10),
   ('lease',            'lease',            '租赁管理',   'MODULE', '/property', 20),
-  ('treaty_contract',  'treaty_contract',  '合同管理',   'MODULE', '/contracts', 30),
-  ('finance',          'finance',          '财务管理',   'MODULE', '/finance', 40),
+  ('finance',          'finance',          '财务管理',   'MODULE', '/finance', 30),
+  ('treaty_contract',  'treaty_contract',  '合同管理',   'MODULE', '/contracts', 40),
   ('approval_center',  'approval_center',  '审批中心',   'MODULE', '/approvals', 50),
-  ('weixin_manage',    'weixin_manage',    '微信管理',   'MODULE', '/wechat', 60),
-  ('attendance',       'attendance',       '人事行政',   'MODULE', '/hr', 70),
-  ('other_service',    'other_service',    '营销推广',   'MODULE', '/marketing', 80),
-  ('statistics',       'statistics',       '统计报表',   'MODULE', '/reports', 90),
-  ('system_code',      'system_code',      '系统设置',   'MODULE', '/settings', 100),
+  ('attendance',       'attendance',       '人事行政',   'MODULE', '/hr', 60),
+  ('weixin_manage',    'weixin_manage',    '微信管理',   'MODULE', '/wechat', 70),
+  ('workflow_bpm',     'workflow_bpm',     '工作流程',   'MODULE', '/approvals?view=bpm', 80),
+  ('other_service',    'other_service',    '营销推广',   'MODULE', '/marketing', 90),
+  ('statistics',       'statistics',       '统计报表',   'MODULE', '/reports', 100),
+  ('system_code',      'system_code',      '系统设置',   'MODULE', '/settings', 110),
 
-  -- Core Phase-1 Action & Menu Permissions
-  ('lease',           'lease:housing:view',            '查看房态与房源',     'MENU',   '/property/board', 21),
-  ('lease',           'lease:housing:write',           '录房与编辑房源',     'ACTION', NULL, 22),
-  ('lease',           'lease:room:state_change',       '变更房态控制标志',   'ACTION', NULL, 23),
-  ('lease',           'lease:room:register_deposit',   '登记定金锁定房间',   'ACTION', NULL, 24),
-  ('lease',           'lease:reserve:view',            '查看储备房客源',     'MENU',   '/crm', 25),
-  ('treaty_contract', 'contract:treaty:view',          '查看租客与房东合同', 'MENU',   '/contracts/list', 31),
-  ('treaty_contract', 'contract:treaty:create',        '发起签约与托管合同', 'ACTION', NULL, 32),
-  ('treaty_contract', 'contract:treaty:sign',          '签署与上传合同',     'ACTION', NULL, 33),
-  ('treaty_contract', 'contract:treaty:checkout',      '办理退房/转租/换房', 'ACTION', NULL, 34),
-  ('treaty_contract', 'contract:enterprise:manage',    '管理企业包租合同',   'ACTION', NULL, 35),
-  ('finance',         'finance:bill:view',             '查看账单与明细',     'MENU',   '/finance/bills', 41),
-  ('finance',         'finance:bill:create',           '手工制单与记账',     'ACTION', NULL, 42),
-  ('finance',         'finance:bill:settle',           '收付款核销平账',     'ACTION', NULL, 43),
-  ('finance',         'finance:flow:view',             '查看实收付资金流水', 'MENU',   '/finance/flows', 44),
-  ('finance',         'finance:flow:audit',            '流水初审/复核',      'ACTION', NULL, 45),
-  ('finance',         'finance:flow:cashier_final',    '出纳确认与终审',     'ACTION', NULL, 46),
-  ('finance',         'finance:flow:reverse',          '反平账与红冲回退',   'ACTION', NULL, 47),
-  ('finance',         'finance:payout:manage',         '管理代付批次与出款', 'ACTION', NULL, 48),
-  ('finance',         'finance:invoice:manage',        '开票管理',           'ACTION', NULL, 49),
-  ('approval_center', 'approval:business:view',        '查看统一审批中心',   'MENU',   '/approvals', 51),
-  ('approval_center', 'approval:business:decide',      '审批通过与驳回决策', 'ACTION', NULL, 52),
-  ('approval_center', 'approval:audit_alert:ack',      '确认财务审计待办',   'ACTION', NULL, 53),
-  ('system_code',     'system:org:manage',             '组织门店与员工管理', 'ACTION', '/settings/org', 101),
-  ('system_code',     'system:rbac:manage',            '职位权限与可见范围', 'ACTION', '/settings/rbac', 102),
-  ('system_code',     'system:dictionary:manage',      '维护系统字典与科目', 'ACTION', '/settings/dictionaries', 103),
-  ('system_code',     'system:rules:manage',           '配置业务规则继承链', 'ACTION', '/settings/rules', 104),
-  ('lease',           'iot:device:manage',             '管理智能硬件(预留)', 'ACTION', '/iot', 111),
-  ('lease',           'workorder:repair:manage',       '管理租后工单(预留)', 'ACTION', '/work-orders', 112)
-ON CONFLICT ("auth_code") DO NOTHING;
+  -- 首页管理
+  ('home_page_manage', 'home:dashboard:stats',    '查看实时统计卡片与公告栏', 'MENU',   '/dashboard', 11),
+  ('home_page_manage', 'home:dashboard:settings', '配置首页视图与指标提醒',   'ACTION', NULL, 12),
+  ('home_page_manage', 'home:wallet:view',        '查看企业账户钱包与资金余额', 'MENU', NULL, 13),
+  ('home_page_manage', 'home:wallet:withdraw',    '发起钱包提现与分账结算',   'ACTION', NULL, 14),
+  ('home_page_manage', 'home:wallet:config',      '管理商户钱包绑定信息',     'ACTION', NULL, 15),
+
+  -- 租赁管理
+  ('lease', 'lease:housing:view',            '查看房态与房源明细',           'MENU',   '/property/board', 21),
+  ('lease', 'lease:housing:write',           '录房与编辑房源信息',           'ACTION', NULL, 22),
+  ('lease', 'lease:room:register_deposit',   '登记定金锁定房间',             'ACTION', NULL, 23),
+  ('lease', 'lease:room:state_change',       '变更房态控制标志(净/配/冻)',   'ACTION', NULL, 24),
+  ('lease', 'lease:whole:delete',            '修改或删除整租房源与房间',     'ACTION', NULL, 25),
+  ('lease', 'iot:device:manage',             '管理绑定智能门锁与水电表',     'ACTION', '/iot', 26),
+  ('lease', 'lease:joint:view',              '查看合租房态与分间信息',       'MENU',   NULL, 27),
+  ('lease', 'lease:joint:operate',           '录入合租分间与调价下定',       'ACTION', NULL, 28),
+  ('lease', 'lease:joint:modify_delete',     '修改或删除合租房源与分间',     'ACTION', NULL, 29),
+  ('lease', 'lease:joint:iot',               '操作合租房间智能设备',         'ACTION', NULL, 30),
+  ('lease', 'lease:focus:view',              '查看集中式公寓楼栋与房态',     'MENU',   NULL, 31),
+  ('lease', 'lease:focus:operate',           '批量创建集中式房型与调价',     'ACTION', NULL, 32),
+  ('lease', 'lease:focus:modify_delete',     '修改或删除集中式项目房源',     'ACTION', NULL, 33),
+  ('lease', 'lease:focus:iot',               '操作集中式智能设备',           'ACTION', NULL, 34),
+  ('lease', 'lease:reserve_housing:view',    '查看公私盘储备房源',           'MENU',   NULL, 35),
+  ('lease', 'lease:reserve_housing:operate', '录入、跟进与认领储备房源',     'ACTION', NULL, 36),
+  ('lease', 'lease:reserve_housing:modify_delete', '删除或释放储备房源',     'ACTION', NULL, 37),
+  ('lease', 'lease:reserve:view',            '查看储备房客源',               'MENU',   '/crm', 38),
+  ('lease', 'lease:reserve_customer:operate','登记客户、写跟进与转签约',     'ACTION', NULL, 39),
+  ('lease', 'lease:reserve_customer:modify_delete', '删除或踢入公海客源',    'ACTION', NULL, 40),
+  ('lease', 'lease:patrol:view',             '查看巡房记录与计划',           'MENU',   NULL, 41),
+  ('lease', 'lease:patrol:operate',          '新增并完成巡房任务',           'ACTION', NULL, 42),
+  ('lease', 'lease:patrol:modify_delete',    '修改或删除巡房记录',           'ACTION', NULL, 43),
+  ('lease', 'lease:workorder:view',          '查看维修保洁工单',             'MENU',   NULL, 44),
+  ('lease', 'workorder:repair:manage',       '派单、验收与工单挂账',         'ACTION', '/work-orders', 45),
+  ('lease', 'lease:workorder:modify_delete', '作废或删除工单记录',           'ACTION', NULL, 46),
+  ('lease', 'lease:iot:view',                '查看智能门锁与水电表读数',     'MENU',   NULL, 47),
+  ('lease', 'lease:iot:operate',             '下发密码与远程通断电水',       'ACTION', NULL, 48),
+  ('lease', 'lease:iot:modify_delete',       '解绑硬件设备与调整单价',       'ACTION', NULL, 49),
+
+  -- 财务管理
+  ('finance', 'finance:flow:view',           '查看实收付资金流水',           'MENU',   '/finance/flows', 51),
+  ('finance', 'finance:flow:audit',          '流水初审/复核',                'ACTION', NULL, 52),
+  ('finance', 'finance:flow:cashier_final',  '出纳确认与终审',               'ACTION', NULL, 53),
+  ('finance', 'finance:flow:reverse',        '反平账与红冲回退',             'ACTION', NULL, 54),
+  ('finance', 'finance:bill:view',           '查看账单与费用明细',           'MENU',   '/finance/bills', 55),
+  ('finance', 'finance:bill:create',         '手工制单与记账',               'ACTION', NULL, 56),
+  ('finance', 'finance:bill:settle',         '收付款核销平账',               'ACTION', NULL, 57),
+  ('finance', 'finance:bill:modify_delete',  '修改、拆分或作废未结账单',     'ACTION', NULL, 58),
+  ('finance', 'finance:plan:view',           '查看周期性收支计划',           'MENU',   NULL, 59),
+  ('finance', 'finance:plan:operate',        '新增与调整收支计划',           'ACTION', NULL, 60),
+  ('finance', 'finance:plan:modify_delete',  '删除收支计划',                 'ACTION', NULL, 61),
+  ('finance', 'finance:arrears:view',        '查看欠款统计与账龄明细',       'MENU',   NULL, 62),
+  ('finance', 'finance:arrears:urge',        '发起欠款催缴通知与导出',       'ACTION', NULL, 63),
+  ('finance', 'finance:payout:view',         '查看代付明细与三方分账单',     'MENU',   NULL, 64),
+  ('finance', 'finance:payout:manage',       '管理代付批次与出款',           'ACTION', NULL, 65),
+  ('finance', 'finance:payout:modify_delete','撤回或取消待处理代付单',       'ACTION', NULL, 66),
+  ('finance', 'finance:invoice:view',        '查看发票申请与开票记录',       'MENU',   NULL, 67),
+  ('finance', 'finance:invoice:manage',      '审核并开具电子发票',           'ACTION', NULL, 68),
+  ('finance', 'finance:invoice:modify_delete','电子发票红冲作废',            'ACTION', NULL, 69),
+
+  -- 合同管理
+  ('treaty_contract', 'contract:treaty:view',          '查看租客与房东合同',   'MENU',   '/contracts/list', 71),
+  ('treaty_contract', 'contract:treaty:create',        '发起签约与托管合同',   'ACTION', NULL, 72),
+  ('treaty_contract', 'contract:treaty:sign',          '签署与上传合同',       'ACTION', NULL, 73),
+  ('treaty_contract', 'contract:treaty:checkout',      '办理退房/转租/换房',   'ACTION', NULL, 74),
+  ('treaty_contract', 'contract:enterprise:manage',    '管理企业包租合同',     'ACTION', NULL, 75),
+  ('treaty_contract', 'contract:tenant:modify_delete', '作废或删除租客合同',   'ACTION', NULL, 76),
+  ('treaty_contract', 'contract:landlord:view',        '查看房东委托/收房合同', 'MENU',  NULL, 77),
+  ('treaty_contract', 'contract:landlord:operate',     '登记、续签与退租房东合同', 'ACTION', NULL, 78),
+  ('treaty_contract', 'contract:landlord:modify_delete','作废或删除房东合同',  'ACTION', NULL, 79),
+
+  -- 审批中心
+  ('approval_center', 'approval:business:view',  '查看统一业务审批流',         'MENU',   '/approvals', 81),
+  ('approval_center', 'approval:business:decide','审批通过与驳回决策',         'ACTION', NULL, 82),
+  ('approval_center', 'approval:audit_alert:ack','确认财务审计待办',           'ACTION', NULL, 83),
+  ('approval_center', 'approval:reserve:view',   '查看储备房源上下架审批',     'MENU',   NULL, 84),
+  ('approval_center', 'approval:reserve:decide', '处理储备房源审批',           'ACTION', NULL, 85),
+  ('approval_center', 'approval:apply:view',     '查看我发起与抄送我的申请',   'MENU',   NULL, 86),
+  ('approval_center', 'approval:apply:decide',   '撤回或催办申请',             'ACTION', NULL, 87),
+  ('approval_center', 'approval:admin:view',     '查看请假/外勤/物品行政审批', 'MENU',   NULL, 88),
+  ('approval_center', 'approval:admin:decide',   '批复行政类审批',             'ACTION', NULL, 89),
+
+  -- 人事行政
+  ('attendance', 'hr:staff:view',            '查看员工档案与在职状态',       'MENU',   NULL, 91),
+  ('attendance', 'hr:staff:operate',         '办理入职、转正与离职交接',     'ACTION', NULL, 92),
+  ('attendance', 'hr:staff:modify_delete',   '编辑与删减人事档案',           'ACTION', NULL, 93),
+  ('attendance', 'hr:payroll:view',          '查看薪酬表与提成明细',         'MENU',   NULL, 94),
+  ('attendance', 'hr:payroll:operate',       '核算并提交薪酬审批批次',       'ACTION', NULL, 95),
+  ('attendance', 'hr:payroll:modify_delete', '退回或作废薪酬批次',           'ACTION', NULL, 96),
+  ('attendance', 'hr:attendance:view',       '查看打卡明细与月度考勤统计',   'MENU',   NULL, 97),
+  ('attendance', 'hr:attendance:operate',    '设置考勤班次与打卡补卡',       'ACTION', NULL, 98),
+  ('attendance', 'hr:duty:view',             '查看岗位工作职责清单',         'MENU',   NULL, 99),
+  ('attendance', 'hr:duty:operate',          '编辑岗位工作职责',             'ACTION', NULL, 100),
+  ('attendance', 'hr:outing:view',           '查看外勤出门登记记录',         'MENU',   NULL, 101),
+  ('attendance', 'hr:outing:operate',        '登记与审批外勤出门',           'ACTION', NULL, 102),
+  ('attendance', 'hr:warehouse:view',        '查看物资库存与资产台账',       'MENU',   NULL, 103),
+  ('attendance', 'hr:warehouse:operate',     '办理入库、领用与调拨',         'ACTION', NULL, 104),
+  ('attendance', 'hr:warehouse:modify_delete','调整或核销库存物品',          'ACTION', NULL, 105),
+
+  -- 微信管理
+  ('weixin_manage', 'wechat:repair:view',          '查看微信租客报修工单',     'MENU',   NULL, 111),
+  ('weixin_manage', 'wechat:repair:operate',       '受理与转派微信报修',       'ACTION', NULL, 112),
+  ('weixin_manage', 'wechat:complain:view',        '查看租客投诉与建议',       'MENU',   NULL, 113),
+  ('weixin_manage', 'wechat:complain:operate',     '回复并完结投诉工单',       'ACTION', NULL, 114),
+  ('weixin_manage', 'wechat:viewing:view',         '查看公众号/小程序预约看房','MENU',   NULL, 115),
+  ('weixin_manage', 'wechat:viewing:operate',      '分配管家跟进看房预约',     'ACTION', NULL, 116),
+  ('weixin_manage', 'wechat:checkout:view',        '查看线上退房/转租申请',    'MENU',   NULL, 117),
+  ('weixin_manage', 'wechat:checkout:operate',     '处理线上退房/转租申请',    'ACTION', NULL, 118),
+  ('weixin_manage', 'wechat:notice:view',          '查看租客端微信公告',       'MENU',   NULL, 119),
+  ('weixin_manage', 'wechat:notice:operate',       '发布与置顶微信公告',       'ACTION', NULL, 120),
+  ('weixin_manage', 'wechat:notice:modify_delete', '下架或删除微信公告',       'ACTION', NULL, 121),
+  ('weixin_manage', 'wechat:pay:view',             '查看微信在线缴费流水',     'MENU',   NULL, 122),
+  ('weixin_manage', 'wechat:pay:operate',          '核对与推送微信账单收款',   'ACTION', NULL, 123),
+  ('weixin_manage', 'wechat:feedback:view',        '查看业主端反馈记录',       'MENU',   NULL, 124),
+  ('weixin_manage', 'wechat:feedback:operate',     '处理并回复业主反馈',       'ACTION', NULL, 125),
+  ('weixin_manage', 'wechat:join:view',            '查看微信业主托管意向',     'MENU',   NULL, 126),
+  ('weixin_manage', 'wechat:join:operate',         '跟进房东托管意向',         'ACTION', NULL, 127),
+  ('weixin_manage', 'wechat:referral:view',        '查看老带新推荐明细',       'MENU',   NULL, 128),
+  ('weixin_manage', 'wechat:referral:operate',     '发放或核销推荐奖励',       'ACTION', NULL, 129),
+  ('weixin_manage', 'wechat:review:view',          '查看服务评价与满意度评分', 'MENU',   NULL, 130),
+  ('weixin_manage', 'wechat:review:operate',       '回复租客服务评价',         'ACTION', NULL, 131),
+
+  -- 工作流程 BPM
+  ('workflow_bpm', 'workflow:bpm:view',          '查看审批流节点设计器',       'MENU',   NULL, 141),
+  ('workflow_bpm', 'workflow:bpm:operate',       '配置与发布流程模板',         'ACTION', NULL, 142),
+  ('workflow_bpm', 'workflow:bpm:modify_delete', '停用或删除流程版本',         'ACTION', NULL, 143),
+
+  -- 营销推广
+  ('other_service', 'marketing:coupon:view',          '查看优惠券与发放台账',   'MENU',   NULL, 151),
+  ('other_service', 'marketing:coupon:operate',       '创建与发放租金代金券',   'ACTION', NULL, 152),
+  ('other_service', 'marketing:coupon:modify_delete', '作废或收回代金券',       'ACTION', NULL, 153),
+  ('other_service', 'marketing:cft:view',             '查看出房通获客渠道状态', 'MENU',   NULL, 154),
+  ('other_service', 'marketing:cft:operate',          '发布房源至出房通',       'ACTION', NULL, 155),
+  ('other_service', 'marketing:promo:view',           '查看全网发房推广效果',   'MENU',   NULL, 156),
+  ('other_service', 'marketing:promo:operate',        '上下架与刷新推广房源',   'ACTION', NULL, 157),
+  ('other_service', 'marketing:xianyu:view',          '查看闲鱼租房同步状态',   'MENU',   NULL, 158),
+  ('other_service', 'marketing:xianyu:operate',       '发布与维护闲鱼房源',     'ACTION', NULL, 159),
+  ('other_service', 'marketing:wuba:view',            '查看 58 同城渠道线索',   'MENU',   NULL, 160),
+  ('other_service', 'marketing:wuba:operate',         '发布与同步 58 房源',     'ACTION', NULL, 161),
+  ('other_service', 'marketing:wxlisting:view',       '查看微店挂牌房源列表',   'MENU',   NULL, 162),
+  ('other_service', 'marketing:wxlisting:operate',    '上下架微店挂牌与生成海报','ACTION', NULL, 163),
+
+  -- 统计报表
+  ('statistics', 'stats:performance:view',   '查看员工业绩与签约排行',       'MENU',   NULL, 171),
+  ('statistics', 'stats:performance:export', '导出业绩统计报表',             'ACTION', NULL, 172),
+  ('statistics', 'stats:finance:view',       '查看现金流与实收实付报表',     'MENU',   NULL, 173),
+  ('statistics', 'stats:finance:export',     '导出财务分析报表',             'ACTION', NULL, 174),
+  ('statistics', 'stats:checkout:view',      '查看退房原因与违约统计',       'MENU',   NULL, 175),
+  ('statistics', 'stats:checkout:export',    '导出退房分析报表',             'ACTION', NULL, 176),
+  ('statistics', 'stats:other:view',         '查看自定义汇总与能耗报表',     'MENU',   NULL, 177),
+  ('statistics', 'stats:other:export',       '导出明细台账报表',             'ACTION', NULL, 178),
+  ('statistics', 'stats:ops:view',           '查看空置率/出租率运营大盘',    'MENU',   NULL, 179),
+  ('statistics', 'stats:ops:export',         '导出运营看板数据',             'ACTION', NULL, 180),
+
+  -- 系统设置
+  ('system_code', 'system:org:manage',          '组织门店与员工管理',           'ACTION', '/settings/org', 191),
+  ('system_code', 'system:org:edit',            '新增/编辑城市、门店与分组',    'ACTION', NULL, 192),
+  ('system_code', 'system:rbac:manage',         '职位权限与可见范围',           'ACTION', '/settings/rbac', 193),
+  ('system_code', 'system:rbac:edit',           '新增员工、编辑职位与授权',     'ACTION', NULL, 194),
+  ('system_code', 'system:rbac:delete',         '关闭/删除员工与合并删除职位',  'ACTION', NULL, 195),
+  ('system_code', 'system:dictionary:manage',   '维护系统字典与费用科目',       'ACTION', '/settings/dictionaries', 196),
+  ('system_code', 'system:dictionary:edit',     '增删改字典选项与科目配置',     'ACTION', NULL, 197),
+  ('system_code', 'system:rules:manage',        '配置业务规则与审批策略',       'ACTION', '/settings/rules', 198),
+  ('system_code', 'system:contract_tpl:manage', '管理电子合同模板与签章渠道',   'ACTION', NULL, 199),
+  ('system_code', 'system:sms:view',            '查看短信模板与发送余量',       'MENU',   NULL, 200),
+  ('system_code', 'system:sms:operate',         '启停短信模板与测试发送',       'ACTION', NULL, 201),
+  ('system_code', 'system:wechat:view',         '查看公众号/小程序对接配置',    'MENU',   NULL, 202),
+  ('system_code', 'system:wechat:operate',      '修改微信消息模板与展示规则',   'ACTION', NULL, 203),
+  ('system_code', 'system:recycle:view',        '查看已删除房源/合同回收站',    'MENU',   NULL, 204),
+  ('system_code', 'system:recycle:restore',     '还原或彻底清理回收站数据',     'ACTION', NULL, 205),
+  ('system_code', 'system:payment:view',        '查看收付款通道与费率',         'MENU',   NULL, 206),
+  ('system_code', 'system:payment:operate',     '配置商户分账与清分参数',       'ACTION', NULL, 207),
+  ('system_code', 'system:blacklist:view',      '查看租客风险黑名单',           'MENU',   NULL, 208),
+  ('system_code', 'system:blacklist:operate',   '添加黑名单限制人员',           'ACTION', NULL, 209),
+  ('system_code', 'system:blacklist:delete',    '移出黑名单记录',               'ACTION', NULL, 210)
+ON CONFLICT ("auth_code") DO UPDATE SET
+  "module_code" = EXCLUDED."module_code",
+  "name" = EXCLUDED."name",
+  "oper_type" = EXCLUDED."oper_type",
+  "route_path" = EXCLUDED."route_path",
+  "sort_order" = EXCLUDED."sort_order",
+  "is_active" = true;
 
 -- 2. Platform 32-Vendor IoT Brand Catalog (Global Public Metadata, Zero Credentials)
 INSERT INTO "platform_iot_brands" ("brand_no", "brand_name", "adapter_key", "supported_device_types")
@@ -234,9 +386,11 @@ BEGIN
   ON CONFLICT ("company_id", "scope_type", "scope_id", "rule_domain", "rule_key") DO NOTHING;
 
   -- 3.5 Default SuperAdmin Position + Full 16-Flag Visibility Policy
-  INSERT INTO "position_roles" ("company_id", "role_code", "role_name", "is_super_manager", "data_range", "view_housing_data_mode")
-  VALUES (p_company_id, 'SUPER_ADMIN', '企业超级管理员', true, 'COMPANY', 3)
-  ON CONFLICT ("company_id", "role_code") DO NOTHING;
+  INSERT INTO "position_roles" ("company_id", "role_code", "role_name", "description", "is_super_manager", "data_range", "view_housing_data_mode", "updated_by_name")
+  VALUES (p_company_id, 'SUPER_ADMIN', '管理员', '此职位由系统生成，拥有系统全部功能与数据权限', true, 'COMPANY', 1, '系统创建')
+  ON CONFLICT ("company_id", "role_code") DO UPDATE SET
+    "description" = EXCLUDED."description",
+    "updated_by_name" = EXCLUDED."updated_by_name";
 
   SELECT "id" INTO v_admin_pos_id
   FROM "position_roles"

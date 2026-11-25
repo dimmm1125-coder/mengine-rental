@@ -288,6 +288,21 @@ CREATE TABLE "store_groups" (
 );
 
 -- CreateTable
+CREATE TABLE "org_departments" (
+    "id" UUID NOT NULL DEFAULT gen_random_uuid(),
+    "company_id" UUID NOT NULL,
+    "parent_id" UUID,
+    "dept_name" VARCHAR(120) NOT NULL,
+    "manager_member_id" UUID,
+    "sort_order" INTEGER NOT NULL DEFAULT 0,
+    "deleted_at" TIMESTAMPTZ(6),
+    "created_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updated_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+    CONSTRAINT "org_departments_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
 CREATE TABLE "position_roles" (
     "id" UUID NOT NULL DEFAULT gen_random_uuid(),
     "company_id" UUID NOT NULL,
@@ -298,6 +313,8 @@ CREATE TABLE "position_roles" (
     "data_range" "DataRangeScope" NOT NULL DEFAULT 'STORE',
     "view_housing_data_mode" INTEGER NOT NULL DEFAULT 1,
     "field_masking_config" JSONB NOT NULL DEFAULT '{}',
+    "core_permissions" JSONB NOT NULL DEFAULT '{}',
+    "updated_by_name" VARCHAR(80),
     "deleted_at" TIMESTAMPTZ(6),
     "created_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
     "updated_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -324,12 +341,17 @@ CREATE TABLE "visible_range_policies" (
     "company_id" UUID NOT NULL,
     "position_id" UUID NOT NULL,
     "view_refine_data_mode" INTEGER NOT NULL DEFAULT 1,
+    "primary_scope_mode" VARCHAR(24) NOT NULL DEFAULT 'ALL',
+    "can_see_city_ids" JSONB NOT NULL DEFAULT '[]',
+    "can_see_store_ids" JSONB NOT NULL DEFAULT '[]',
     "can_see_store_group_ids" JSONB NOT NULL DEFAULT '[]',
     "can_see_other_deposit_status" BOOLEAN NOT NULL DEFAULT false,
     "can_see_other_treat_checkout" BOOLEAN NOT NULL DEFAULT false,
     "can_see_other_treat_barter" BOOLEAN NOT NULL DEFAULT false,
     "can_see_other_treat_sublease" BOOLEAN NOT NULL DEFAULT false,
     "can_see_room_is_freeze" BOOLEAN NOT NULL DEFAULT false,
+    "other_store_city_ids" JSONB NOT NULL DEFAULT '[]',
+    "other_store_ids" JSONB NOT NULL DEFAULT '[]',
     "other_store_group_ids" JSONB NOT NULL DEFAULT '[]',
     "other_store_not_rented" BOOLEAN NOT NULL DEFAULT false,
     "other_store_oneself_deposit_status" BOOLEAN NOT NULL DEFAULT false,
@@ -351,10 +373,19 @@ CREATE TABLE "company_members" (
     "user_id" UUID NOT NULL,
     "store_id" UUID NOT NULL,
     "group_id" UUID,
+    "department_id" UUID,
     "position_id" UUID NOT NULL,
     "user_number" VARCHAR(64) NOT NULL,
     "display_name" VARCHAR(80) NOT NULL,
+    "info_card_no" VARCHAR(64),
     "employment_status" "EmploymentStatus" NOT NULL DEFAULT 'ACTIVE',
+    "is_disabled" BOOLEAN NOT NULL DEFAULT false,
+    "pending_assign" BOOLEAN NOT NULL DEFAULT false,
+    "app_login_enabled" BOOLEAN NOT NULL DEFAULT true,
+    "auto_lock_days" INTEGER NOT NULL DEFAULT 0,
+    "last_pc_login_at" TIMESTAMPTZ(6),
+    "last_app_login_at" TIMESTAMPTZ(6),
+    "last_login_ip" VARCHAR(64),
     "is_regular_worker" BOOLEAN NOT NULL DEFAULT true,
     "hire_date" DATE,
     "regular_date" DATE,
@@ -1564,6 +1595,9 @@ CREATE UNIQUE INDEX "store_fronts_company_id_store_code_key" ON "store_fronts"("
 CREATE INDEX "store_groups_company_id_store_id_idx" ON "store_groups"("company_id", "store_id");
 
 -- CreateIndex
+CREATE INDEX "org_departments_company_id_parent_id_sort_order_idx" ON "org_departments"("company_id", "parent_id", "sort_order");
+
+-- CreateIndex
 CREATE INDEX "position_roles_company_id_idx" ON "position_roles"("company_id");
 
 -- CreateIndex
@@ -1583,6 +1617,12 @@ CREATE INDEX "visible_range_policies_company_id_idx" ON "visible_range_policies"
 
 -- CreateIndex
 CREATE INDEX "company_members_company_id_store_id_employment_status_idx" ON "company_members"("company_id", "store_id", "employment_status");
+
+-- CreateIndex
+CREATE INDEX "company_members_company_id_department_id_is_disabled_idx" ON "company_members"("company_id", "department_id", "is_disabled");
+
+-- CreateIndex
+CREATE INDEX "company_members_company_id_pending_assign_idx" ON "company_members"("company_id", "pending_assign");
 
 -- CreateIndex
 CREATE UNIQUE INDEX "company_members_company_id_user_id_key" ON "company_members"("company_id", "user_id");
@@ -1876,6 +1916,12 @@ ALTER TABLE "store_groups" ADD CONSTRAINT "store_groups_store_id_fkey" FOREIGN K
 ALTER TABLE "store_groups" ADD CONSTRAINT "store_groups_parent_group_id_fkey" FOREIGN KEY ("parent_group_id") REFERENCES "store_groups"("id") ON DELETE SET NULL ON UPDATE CASCADE;
 
 -- AddForeignKey
+ALTER TABLE "org_departments" ADD CONSTRAINT "org_departments_company_id_fkey" FOREIGN KEY ("company_id") REFERENCES "companies"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "org_departments" ADD CONSTRAINT "org_departments_parent_id_fkey" FOREIGN KEY ("parent_id") REFERENCES "org_departments"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+
+-- AddForeignKey
 ALTER TABLE "position_roles" ADD CONSTRAINT "position_roles_company_id_fkey" FOREIGN KEY ("company_id") REFERENCES "companies"("id") ON DELETE CASCADE ON UPDATE CASCADE;
 
 -- AddForeignKey
@@ -1904,6 +1950,9 @@ ALTER TABLE "company_members" ADD CONSTRAINT "company_members_store_id_fkey" FOR
 
 -- AddForeignKey
 ALTER TABLE "company_members" ADD CONSTRAINT "company_members_group_id_fkey" FOREIGN KEY ("group_id") REFERENCES "store_groups"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "company_members" ADD CONSTRAINT "company_members_department_id_fkey" FOREIGN KEY ("department_id") REFERENCES "org_departments"("id") ON DELETE SET NULL ON UPDATE CASCADE;
 
 -- AddForeignKey
 ALTER TABLE "company_members" ADD CONSTRAINT "company_members_position_id_fkey" FOREIGN KEY ("position_id") REFERENCES "position_roles"("id") ON DELETE RESTRICT ON UPDATE CASCADE;

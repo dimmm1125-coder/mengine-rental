@@ -2070,4 +2070,223 @@ describe('mengine-rental Core 5-Domain NestJS Fastify E2E (Live PostgreSQL 16 FO
     });
     expect(delAnn.status).toBe(200);
   });
+
+  it('supports QFT 1:1 RBAC permission center: departments, employees, positions, merge/copy/lookup, core fields, face verify & 5-tab audit logs', async () => {
+    const suffix = Date.now().toString().slice(-5);
+
+    // 1. Department tree CRUD
+    const deptTreeBefore = await req('GET', '/api/v1/rbac/departments', { token: adminAlphaToken });
+    expect(deptTreeBefore.status).toBe(200);
+    expect(Array.isArray(deptTreeBefore.json.data.departments)).toBe(true);
+    const rootDeptId = deptTreeBefore.json.data.departments[0]?.id as string;
+    expect(rootDeptId).toBeTruthy();
+
+    const createDeptRes = await req('POST', '/api/v1/rbac/departments', {
+      token: adminAlphaToken,
+      body: {
+        parentId: rootDeptId,
+        deptName: `E2E临时业务部_${suffix}`,
+        sortOrder: 99,
+      },
+    });
+    expect(createDeptRes.status).toBe(201);
+    const newDeptId = createDeptRes.json.data.id as string;
+
+    const patchDeptRes = await req('PATCH', `/api/v1/rbac/departments/${newDeptId}`, {
+      token: adminAlphaToken,
+      body: { deptName: `E2E更新部门_${suffix}`, sortOrder: 88 },
+    });
+    expect(patchDeptRes.status).toBe(200);
+    expect(patchDeptRes.json.data.deptName).toBe(`E2E更新部门_${suffix}`);
+
+    // 2. Position templates, create, copy, merge candidates, merge, lookup & SUPER_ADMIN protection
+    const tplRes = await req('GET', '/api/v1/rbac/position-templates', { token: adminAlphaToken });
+    expect(tplRes.status).toBe(200);
+    expect(tplRes.json.data.length).toBeGreaterThanOrEqual(3);
+
+    const posListRes = await req('GET', '/api/v1/rbac/positions', { token: adminAlphaToken });
+    expect(posListRes.status).toBe(200);
+    const superPos = (posListRes.json.data as Array<{ id: string; isSuperManager: boolean }>).find((p) => p.isSuperManager);
+    expect(superPos).toBeTruthy();
+
+    // Built-in SUPER_ADMIN deletion must be forbidden
+    const delSuperRes = await req('DELETE', `/api/v1/rbac/positions/${superPos!.id}`, { token: adminAlphaToken });
+    expect(delSuperRes.status).toBe(403);
+
+    const basePosRes = await req('POST', '/api/v1/rbac/positions', {
+      token: adminAlphaToken,
+      body: {
+        roleCode: `E2E_POS_${suffix}`,
+        roleName: `E2E审计专员_${suffix}`,
+        description: 'E2E临时创建职位',
+        dataRange: 'STORE',
+        viewHousingDataMode: 1,
+        authCodes: ['finance:bill:view', 'finance'],
+        fieldMaskingConfig: {},
+        visibleRangePolicy: {
+          viewRefineDataMode: 1,
+          primaryScopeMode: 'ALL',
+          canSeeCityIds: [],
+          canSeeStoreIds: [],
+          canSeeStoreGroupIds: [],
+          canSeeOtherDepositStatus: false,
+          canSeeOtherTreatCheckOut: false,
+          canSeeOtherTreatBarter: false,
+          canSeeOtherTreatSublease: false,
+          canSeeRoomIsFreeze: false,
+          otherStoreCityIds: [],
+          otherStoreIds: [],
+          otherStoreGroupIds: [],
+          otherStoreNotRented: false,
+          otherStoreOneselfDepositStatus: false,
+          otherStoreOneselfAlreadyRented: false,
+          otherStoreOneselfAlreadyRecv: false,
+          otherStoreOtherTreatCheckOut: false,
+          otherStoreOtherTreatBarter: false,
+          otherStoreOtherTreatSublease: false,
+          otherStoreRoomIsFreeze: false,
+        },
+      },
+    });
+    expect(basePosRes.status).toBe(201);
+    const basePosId = basePosRes.json.data.id as string;
+
+    const copyPosRes = await req('POST', `/api/v1/rbac/positions/${basePosId}/copy`, {
+      token: adminAlphaToken,
+      body: {
+        roleName: `E2E复制审计专员_${suffix}`,
+        roleCode: `E2E_POS_COPY_${suffix}`,
+      },
+    });
+    expect(copyPosRes.status).toBe(201);
+    const copyPosId = copyPosRes.json.data.id as string;
+
+    const mergeCandidatesRes = await req('GET', '/api/v1/rbac/positions/merge-candidates', { token: adminAlphaToken });
+    expect(mergeCandidatesRes.status).toBe(200);
+    const candidateIds = (mergeCandidatesRes.json.data as Array<{ positions: Array<{ id: string }> }>).flatMap((g) =>
+      g.positions.map((p) => p.id),
+    );
+    expect(candidateIds).toContain(basePosId);
+    expect(candidateIds).toContain(copyPosId);
+
+    const mergeRes = await req('POST', '/api/v1/rbac/positions/merge', {
+      token: adminAlphaToken,
+      body: {
+        sourcePositionIds: [copyPosId],
+        targetPositionId: basePosId,
+      },
+    });
+    expect(mergeRes.status).toBe(200);
+
+    // 3. Employee CRUD, toggle status, password reset, Excel export, QR invite -> unassigned -> batch-assign -> delete
+    const createEmpRes = await req('POST', '/api/v1/rbac/employees', {
+      token: adminAlphaToken,
+      body: {
+        realName: `E2E授权员工_${suffix}`,
+        phone: `139${suffix}001`,
+        departmentId: newDeptId,
+        positionId: basePosId,
+        storeId: DEMO_IDS.storePudong,
+        appLoginEnabled: true,
+        autoLockDays: 7,
+      },
+    });
+    expect(createEmpRes.status).toBe(201);
+    const empId = createEmpRes.json.data.id as string;
+
+    const empListRes = await req('GET', `/api/v1/rbac/employees?keyword=${encodeURIComponent(suffix)}`, {
+      token: adminAlphaToken,
+    });
+    expect(empListRes.status).toBe(200);
+    expect((empListRes.json.data.items as Array<{ id: string }>).some((e) => e.id === empId)).toBe(true);
+
+    const empDetailRes = await req('GET', `/api/v1/rbac/employees/${empId}`, { token: adminAlphaToken });
+    expect(empDetailRes.status).toBe(200);
+    expect(empDetailRes.json.data.displayName).toBe(`E2E授权员工_${suffix}`);
+
+    const lookupRes = await req('GET', '/api/v1/rbac/permission-lookup?authCode=finance:bill:view', {
+      token: adminAlphaToken,
+    });
+    expect(lookupRes.status).toBe(200);
+    expect((lookupRes.json.data.positions as Array<{ id: string }>).some((p) => p.id === basePosId)).toBe(true);
+
+    const updateEmpRes = await req('PATCH', `/api/v1/rbac/employees/${empId}`, {
+      token: adminAlphaToken,
+      body: { infoCardNo: `CARD-${suffix}`, autoLockDays: 15 },
+    });
+    expect(updateEmpRes.status).toBe(200);
+
+    const disableEmpRes = await req('PATCH', `/api/v1/rbac/employees/${empId}/status`, {
+      token: adminAlphaToken,
+      body: { isDisabled: true },
+    });
+    expect(disableEmpRes.status).toBe(200);
+    expect(disableEmpRes.json.data.isDisabled).toBe(true);
+
+    const resetPwdRes = await req('POST', `/api/v1/rbac/employees/${empId}/reset-password`, {
+      token: adminAlphaToken,
+      body: { newPassword: 'NewPass123!' },
+    });
+    expect(resetPwdRes.status).toBe(200);
+
+    const exportEmpXlsx = await reqBinary('/api/v1/rbac/employees/export?status=ALL', adminAlphaToken);
+    expect(exportEmpXlsx.status).toBe(200);
+    expect(exportEmpXlsx.buffer.length).toBeGreaterThan(500);
+
+    // Invite register -> unassigned -> batch-assign -> cleanup
+    const inviteRes = await req('POST', '/api/v1/rbac/invite-register', {
+      token: adminAlphaToken,
+      body: {
+        realName: `E2E扫码待分配_${suffix}`,
+        phone: `138${suffix}999`,
+        storeId: DEMO_IDS.storePudong,
+        positionId: basePosId,
+      },
+    });
+    expect(inviteRes.status).toBe(201);
+    const inviteEmpId = inviteRes.json.data.id as string;
+
+    const batchAssignRes = await req('POST', '/api/v1/rbac/employees/batch-assign', {
+      token: adminAlphaToken,
+      body: {
+        memberIds: [inviteEmpId],
+        departmentId: rootDeptId,
+        positionId: basePosId,
+        storeId: DEMO_IDS.storePudong,
+      },
+    });
+    expect(batchAssignRes.status).toBe(200);
+
+    // Clean up temporary employees, position, and department
+    expect((await req('DELETE', `/api/v1/rbac/employees/${inviteEmpId}`, { token: adminAlphaToken })).status).toBe(200);
+    expect((await req('DELETE', `/api/v1/rbac/employees/${empId}`, { token: adminAlphaToken })).status).toBe(200);
+    expect((await req('DELETE', `/api/v1/rbac/positions/${basePosId}`, { token: adminAlphaToken })).status).toBe(200);
+    expect((await req('DELETE', `/api/v1/rbac/departments/${newDeptId}`, { token: adminAlphaToken })).status).toBe(200);
+
+    // 4. Core fields, face verify & 5-tab audit logs
+    const coreBefore = await req('GET', '/api/v1/rbac/core-fields', { token: adminAlphaToken });
+    expect(coreBefore.status).toBe(200);
+    const coreSave = await req('PUT', '/api/v1/rbac/core-fields', {
+      token: adminAlphaToken,
+      body: coreBefore.json.data,
+    });
+    expect(coreSave.status).toBe(200);
+
+    const faceSave = await req('PUT', '/api/v1/rbac/face-verify', {
+      token: adminAlphaToken,
+      body: { enabled: true, mode: 'TEMP_1H' },
+    });
+    expect(faceSave.status).toBe(200);
+    expect(faceSave.json.data.enabled).toBe(true);
+    await req('PUT', '/api/v1/rbac/face-verify', {
+      token: adminAlphaToken,
+      body: { enabled: false, mode: 'PERMANENT' },
+    });
+
+    for (const logTab of ['DEPARTMENT', 'EMPLOYEE', 'POSITION', 'CORE_FIELDS', 'PERMISSION_HISTORY']) {
+      const logRes = await req('GET', `/api/v1/rbac/audit-logs?tab=${logTab}`, { token: adminAlphaToken });
+      expect(logRes.status).toBe(200);
+      expect(Array.isArray(logRes.json.data.items)).toBe(true);
+    }
+  });
 });

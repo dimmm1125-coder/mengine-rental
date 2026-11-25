@@ -65,6 +65,7 @@ AS $$
   WHERE m.user_id = p_user_id
     AND c.status = 'ACTIVE'
     AND m.employment_status IN ('PROBATION', 'ACTIVE')
+    AND m.is_disabled = false
   ORDER BY c.company_name ASC;
 $$;
 
@@ -98,7 +99,7 @@ DECLARE
   t text;
   mutable_tables text[] := ARRAY[
     'companies', 'company_feature_flags', 'tenant_quota_ledgers', 'user_accounts',
-    'company_cities', 'store_fronts', 'store_groups', 'position_roles',
+    'company_cities', 'store_fronts', 'store_groups', 'org_departments', 'position_roles',
     'visible_range_policies', 'company_members', 'sys_dictionary_items',
     'legal_contract_subjects', 'business_rule_configs', 'user_view_preferences',
     'property_communities', 'housings', 'rooms', 'room_delivery_assets',
@@ -147,6 +148,7 @@ DECLARE
     'company_cities',
     'store_fronts',
     'store_groups',
+    'org_departments',
     'position_roles',
     'position_permissions',
     'visible_range_policies',
@@ -228,6 +230,10 @@ ALTER TABLE "tenant_quota_ledgers"
 ALTER TABLE "visible_range_policies"
   ADD CONSTRAINT "chk_visible_range_refine_mode"
   CHECK ("view_refine_data_mode" IN (1, 2, 3));
+
+ALTER TABLE "visible_range_policies"
+  ADD CONSTRAINT "chk_visible_range_primary_scope_mode"
+  CHECK ("primary_scope_mode" IN ('ALL', 'SELF_RELATED'));
 
 ALTER TABLE "rooms"
   ADD CONSTRAINT "chk_room_non_negative_prices"

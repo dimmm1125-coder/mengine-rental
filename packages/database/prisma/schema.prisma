@@ -343,6 +343,7 @@ model Company {
   cities                   CompanyCity[]
   storeFronts              StoreFront[]
   storeGroups              StoreGroup[]
+  orgDepartments           OrgDepartment[]
   positionRoles            PositionRole[]
   positionPermissions      PositionPermission[]
   visibleRangePolicies     VisibleRangePolicy[]
@@ -610,6 +611,26 @@ model StoreGroup {
   @@map("store_groups")
 }
 
+model OrgDepartment {
+  id              String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  companyId       String    @map("company_id") @db.Uuid
+  parentId        String?   @map("parent_id") @db.Uuid
+  deptName        String    @map("dept_name") @db.VarChar(120)
+  managerMemberId String?   @map("manager_member_id") @db.Uuid
+  sortOrder       Int       @default(0) @map("sort_order")
+  deletedAt       DateTime? @map("deleted_at") @db.Timestamptz(6)
+  createdAt       DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt       DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  company  Company         @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  parent   OrgDepartment?  @relation("OrgDeptTree", fields: [parentId], references: [id])
+  children OrgDepartment[] @relation("OrgDeptTree")
+  members  CompanyMember[]
+
+  @@index([companyId, parentId, sortOrder])
+  @@map("org_departments")
+}
+
 model PositionRole {
   id                  String         @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   companyId           String         @map("company_id") @db.Uuid
@@ -620,6 +641,8 @@ model PositionRole {
   dataRange           DataRangeScope @default(STORE) @map("data_range")
   viewHousingDataMode Int            @default(1) @map("view_housing_data_mode")
   fieldMaskingConfig  Json           @default("{}") @map("field_masking_config")
+  corePermissions     Json           @default("{}") @map("core_permissions")
+  updatedByName       String?        @map("updated_by_name") @db.VarChar(80)
   deletedAt           DateTime?      @map("deleted_at") @db.Timestamptz(6)
   createdAt           DateTime       @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt           DateTime       @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
@@ -660,6 +683,9 @@ model VisibleRangePolicy {
 
   // Mode & same-store/group fine visibility flags
   viewRefineDataMode         Int     @default(1) @map("view_refine_data_mode")
+  primaryScopeMode           String  @default("ALL") @map("primary_scope_mode") @db.VarChar(24)
+  canSeeCityIds              Json    @default("[]") @map("can_see_city_ids")
+  canSeeStoreIds             Json    @default("[]") @map("can_see_store_ids")
   canSeeStoreGroupIds        Json    @default("[]") @map("can_see_store_group_ids")
   canSeeOtherDepositStatus   Boolean @default(false) @map("can_see_other_deposit_status")
   canSeeOtherTreatCheckOut   Boolean @default(false) @map("can_see_other_treat_checkout")
@@ -667,7 +693,9 @@ model VisibleRangePolicy {
   canSeeOtherTreatSublease   Boolean @default(false) @map("can_see_other_treat_sublease")
   canSeeRoomIsFreeze         Boolean @default(false) @map("can_see_room_is_freeze")
 
-  // Cross-store room visibility matrix (8 booleans + allowed group whitelist)
+  // Cross-store room visibility matrix (8 booleans + allowed store/group whitelist)
+  otherStoreCityIds              Json    @default("[]") @map("other_store_city_ids")
+  otherStoreIds                  Json    @default("[]") @map("other_store_ids")
   otherStoreGroupIds             Json    @default("[]") @map("other_store_group_ids")
   otherStoreNotRented            Boolean @default(false) @map("other_store_not_rented")
   otherStoreOneselfDepositStatus Boolean @default(false) @map("other_store_oneself_deposit_status")
@@ -693,10 +721,19 @@ model CompanyMember {
   userId             String           @map("user_id") @db.Uuid
   storeId            String           @map("store_id") @db.Uuid
   groupId            String?          @map("group_id") @db.Uuid
+  departmentId       String?          @map("department_id") @db.Uuid
   positionId         String           @map("position_id") @db.Uuid
   userNumber         String           @map("user_number") @db.VarChar(64)
   displayName        String           @map("display_name") @db.VarChar(80)
+  infoCardNo         String?          @map("info_card_no") @db.VarChar(64)
   employmentStatus   EmploymentStatus @default(ACTIVE) @map("employment_status")
+  isDisabled         Boolean          @default(false) @map("is_disabled")
+  pendingAssign      Boolean          @default(false) @map("pending_assign")
+  appLoginEnabled    Boolean          @default(true) @map("app_login_enabled")
+  autoLockDays       Int              @default(0) @map("auto_lock_days")
+  lastPcLoginAt      DateTime?        @map("last_pc_login_at") @db.Timestamptz(6)
+  lastAppLoginAt     DateTime?        @map("last_app_login_at") @db.Timestamptz(6)
+  lastLoginIp        String?          @map("last_login_ip") @db.VarChar(64)
   isRegularWorker    Boolean          @default(true) @map("is_regular_worker")
   hireDate           DateTime?        @map("hire_date") @db.Date
   regularDate        DateTime?        @map("regular_date") @db.Date
@@ -715,6 +752,7 @@ model CompanyMember {
   user         UserAccount     @relation(fields: [userId], references: [id])
   store        StoreFront      @relation("MemberStore", fields: [storeId], references: [id])
   group        StoreGroup?     @relation("MemberGroup", fields: [groupId], references: [id])
+  department   OrgDepartment?  @relation(fields: [departmentId], references: [id])
   position     PositionRole    @relation(fields: [positionId], references: [id])
   referrer     CompanyMember?  @relation("MemberReferrer", fields: [referrerMemberId], references: [id])
   referredList CompanyMember[] @relation("MemberReferrer")
@@ -749,6 +787,8 @@ model CompanyMember {
   @@unique([companyId, userId])
   @@unique([companyId, userNumber])
   @@index([companyId, storeId, employmentStatus])
+  @@index([companyId, departmentId, isDisabled])
+  @@index([companyId, pendingAssign])
   @@map("company_members")
 }
 

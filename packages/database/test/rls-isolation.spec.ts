@@ -32,6 +32,7 @@ describe('PostgreSQL 16+ FORCE ROW LEVEL SECURITY Isolation Proof (mengine_app N
     const mediaAssets = await runtimePrisma.roomMediaAsset.findMany();
     const followUps = await runtimePrisma.roomFollowUpRecord.findMany();
     const memos = await runtimePrisma.roomMemoReminder.findMany();
+    const depts = await runtimePrisma.orgDepartment.findMany();
     expect(rooms).toEqual([]);
     expect(contracts).toEqual([]);
     expect(bills).toEqual([]);
@@ -42,6 +43,7 @@ describe('PostgreSQL 16+ FORCE ROW LEVEL SECURITY Isolation Proof (mengine_app N
     expect(mediaAssets).toEqual([]);
     expect(followUps).toEqual([]);
     expect(memos).toEqual([]);
+    expect(depts).toEqual([]);
   });
 
   it('isolates Demo Alpha from Demo Beta strictly inside transaction-local RLS context', async () => {
@@ -89,11 +91,15 @@ describe('PostgreSQL 16+ FORCE ROW LEVEL SECURITY Isolation Proof (mengine_app N
       memos: 0,
     });
 
-    // Querying Demo Beta's room UUID inside Demo Alpha's transaction MUST return null
+    // Querying Demo Beta's room & dept UUID inside Demo Alpha's transaction MUST return null
     const crossRead = await runInTenantTx(runtimePrisma, DEMO_IDS.companyAlpha, async (tx) => {
       return tx.room.findUnique({ where: { id: DEMO_IDS.roomBetaWhole1 } });
     });
     expect(crossRead).toBeNull();
+    const crossDeptRead = await runInTenantTx(runtimePrisma, DEMO_IDS.companyAlpha, async (tx) => {
+      return tx.orgDepartment.findUnique({ where: { id: DEMO_IDS.deptBetaRoot } });
+    });
+    expect(crossDeptRead).toBeNull();
 
     // Global SECURITY DEFINER login helper enumerates both active memberships for multi-company admin
     const companies = await listUserCompaniesViaRlsHelper(runtimePrisma, DEMO_IDS.userAdmin);

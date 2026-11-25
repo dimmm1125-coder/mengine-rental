@@ -1,6 +1,13 @@
-import { AUTH_CODES } from '@mengine/contracts';
+import {
+  ALL_QFT_ACTION_CODES,
+  AUTH_CODES,
+  QFT_ROLE_TEMPLATES,
+  buildDefaultCompanyCoreFieldConfig,
+  buildDefaultPositionCorePermissions,
+  syncLegacyFieldMaskingFromCore,
+} from '@mengine/contracts';
 import { encryptPii, hashPassword, hmacBlindIndex, maskBankAccount, maskPhone } from '@mengine/domain-rules';
-import type { PrismaClient } from '@prisma/client';
+import type { Prisma, PrismaClient } from '@prisma/client';
 import { seedQftExtendedDemo } from './seed-qft-extensions';
 
 export const DEMO_IDS = {
@@ -10,6 +17,17 @@ export const DEMO_IDS = {
   userAdmin: 'aaaaaaaa-0000-4000-8000-000000000001',
   userAgent: 'bbbbbbbb-0000-4000-8000-000000000002',
   userMgr: 'cccccccc-0000-4000-8000-000000000003',
+  userPending: 'dddddddd-0000-4000-8000-000000000004',
+
+  deptAlphaRoot: '11111111-000d-4000-8000-000000000101',
+  deptAlphaOps: '11111111-000d-4000-8000-000000000102',
+  deptAlphaFinance: '11111111-000d-4000-8000-000000000103',
+  deptAlphaPudong: '11111111-000d-4000-8000-000000000104',
+  deptAlphaXuhui: '11111111-000d-4000-8000-000000000105',
+  deptBetaRoot: '22222222-000d-4000-8000-000000000101',
+
+  posAlphaFinance: '11111111-0010-4000-8000-000000000003',
+  posAlphaStoreMgr: '11111111-0010-4000-8000-000000000004',
 
   cityShanghai: '11111111-0001-4000-8000-000000000001',
   cityHangzhou: '11111111-0001-4000-8000-000000000002',
@@ -27,6 +45,7 @@ export const DEMO_IDS = {
   memberAlphaAdmin: '11111111-0004-4000-8000-000000000001',
   memberAlphaAgent: '11111111-0004-4000-8000-000000000002',
   memberAlphaMgr: '11111111-0004-4000-8000-000000000003',
+  memberAlphaPending: '11111111-0004-4000-8000-000000000004',
   memberBetaAdmin: '22222222-0004-4000-8000-000000000001',
 
   communityAlpha1: '11111111-0005-4000-8000-000000000001',
@@ -114,6 +133,17 @@ export async function seedCleanRoomDemo(prisma: PrismaClient): Promise<void> {
         phoneMasked: maskPhone('13800000003'),
         passwordHash,
         realName: '徐汇示例店长',
+        isPlatformAdmin: false,
+        status: 'ACTIVE',
+      },
+      {
+        id: DEMO_IDS.userPending,
+        username: 'pending@demo.local',
+        phoneEncrypted: encryptPii('13800000004'),
+        phoneHash: hmacBlindIndex('13800000004'),
+        phoneMasked: maskPhone('13800000004'),
+        passwordHash,
+        realName: '林新入职（待分配）',
         isPlatformAdmin: false,
         status: 'ACTIVE',
       },
@@ -225,6 +255,18 @@ export async function seedCleanRoomDemo(prisma: PrismaClient): Promise<void> {
     ],
   });
 
+  // 4b. Org Departments (员工/部门 tree)
+  await prisma.orgDepartment.createMany({
+    data: [
+      { id: DEMO_IDS.deptAlphaRoot, companyId: DEMO_IDS.companyAlpha, parentId: null, deptName: '总部职能中心', managerMemberId: DEMO_IDS.memberAlphaAdmin, sortOrder: 1 },
+      { id: DEMO_IDS.deptAlphaOps, companyId: DEMO_IDS.companyAlpha, parentId: null, deptName: '资产运营中心', managerMemberId: DEMO_IDS.memberAlphaMgr, sortOrder: 2 },
+      { id: DEMO_IDS.deptAlphaFinance, companyId: DEMO_IDS.companyAlpha, parentId: DEMO_IDS.deptAlphaRoot, deptName: '财务结算部', managerMemberId: DEMO_IDS.memberAlphaAdmin, sortOrder: 1 },
+      { id: DEMO_IDS.deptAlphaPudong, companyId: DEMO_IDS.companyAlpha, parentId: DEMO_IDS.deptAlphaOps, deptName: '浦东业务一部', managerMemberId: DEMO_IDS.memberAlphaAgent, sortOrder: 1 },
+      { id: DEMO_IDS.deptAlphaXuhui, companyId: DEMO_IDS.companyAlpha, parentId: DEMO_IDS.deptAlphaOps, deptName: '徐汇业务二部', managerMemberId: DEMO_IDS.memberAlphaMgr, sortOrder: 2 },
+      { id: DEMO_IDS.deptBetaRoot, companyId: DEMO_IDS.companyBeta, parentId: null, deptName: '华南运营总办', managerMemberId: DEMO_IDS.memberBetaAdmin, sortOrder: 1 },
+    ],
+  });
+
   // 5. Positions & RBAC Permissions + 16-Flag VisibleRangePolicy
   const alphaAdminPos = await prisma.positionRole.findUniqueOrThrow({
     where: { companyId_roleCode: { companyId: DEMO_IDS.companyAlpha, roleCode: 'SUPER_ADMIN' } },
@@ -233,15 +275,37 @@ export async function seedCleanRoomDemo(prisma: PrismaClient): Promise<void> {
     where: { companyId_roleCode: { companyId: DEMO_IDS.companyBeta, roleCode: 'SUPER_ADMIN' } },
   });
 
+  const companyCoreCfg = buildDefaultCompanyCoreFieldConfig();
+  const fullCorePerms = buildDefaultPositionCorePermissions(true);
+  const restrictedCorePerms = buildDefaultPositionCorePermissions(false);
+
+  await prisma.positionRole.update({
+    where: { id: alphaAdminPos.id },
+    data: {
+      corePermissions: fullCorePerms as unknown as Prisma.InputJsonValue,
+      fieldMaskingConfig: syncLegacyFieldMaskingFromCore(fullCorePerms, companyCoreCfg),
+    },
+  });
+  await prisma.positionRole.update({
+    where: { id: betaAdminPos.id },
+    data: {
+      corePermissions: fullCorePerms as unknown as Prisma.InputJsonValue,
+      fieldMaskingConfig: syncLegacyFieldMaskingFromCore(fullCorePerms, companyCoreCfg),
+    },
+  });
+
   const agentPos = await prisma.positionRole.create({
     data: {
       id: '11111111-0010-4000-8000-000000000002',
       companyId: DEMO_IDS.companyAlpha,
       roleCode: 'SALES_AGENT',
       roleName: '门店业务管家（受限脱敏）',
+      description: '标准门店管家角色：可管理本店房源并签约，房东底价与租客完整手机号脱敏',
+      updatedByName: '系统示范管理员',
       isSuperManager: false,
       dataRange: 'STORE',
       viewHousingDataMode: 2,
+      corePermissions: restrictedCorePerms as unknown as Prisma.InputJsonValue,
       fieldMaskingConfig: {
         viewHouseJoePrice: false,
         viewTenantsPhone: false,
@@ -255,17 +319,109 @@ export async function seedCleanRoomDemo(prisma: PrismaClient): Promise<void> {
         create: {
           companyId: DEMO_IDS.companyAlpha,
           viewRefineDataMode: 2,
+          primaryScopeMode: 'ALL',
+          canSeeCityIds: [DEMO_IDS.cityShanghai],
+          canSeeStoreIds: [DEMO_IDS.storePudong],
           canSeeStoreGroupIds: [DEMO_IDS.groupPudongA, DEMO_IDS.groupPudongB],
           canSeeOtherDepositStatus: true,
           canSeeOtherTreatCheckOut: false,
           canSeeOtherTreatBarter: true,
           canSeeOtherTreatSublease: true,
           canSeeRoomIsFreeze: false,
+          otherStoreCityIds: [],
+          otherStoreIds: [DEMO_IDS.storeXuhui],
           otherStoreGroupIds: [],
           otherStoreNotRented: true,
           otherStoreOneselfDepositStatus: false,
           otherStoreOneselfAlreadyRented: false,
           otherStoreOneselfAlreadyRecv: false,
+          otherStoreOtherTreatCheckOut: false,
+          otherStoreOtherTreatBarter: false,
+          otherStoreOtherTreatSublease: false,
+          otherStoreRoomIsFreeze: false,
+        },
+      },
+    },
+  });
+
+  const financeTpl = QFT_ROLE_TEMPLATES.find((t) => t.templateCode === 'FINANCE')!;
+  const managerTpl = QFT_ROLE_TEMPLATES.find((t) => t.templateCode === 'MANAGER')!;
+
+  const financePos = await prisma.positionRole.create({
+    data: {
+      id: DEMO_IDS.posAlphaFinance,
+      companyId: DEMO_IDS.companyAlpha,
+      roleCode: 'FINANCE_SPEC',
+      roleName: '财务专员',
+      description: financeTpl.description,
+      updatedByName: '系统示范管理员',
+      isSuperManager: false,
+      dataRange: financeTpl.dataRange,
+      viewHousingDataMode: financeTpl.viewHousingDataMode,
+      corePermissions: fullCorePerms as unknown as Prisma.InputJsonValue,
+      fieldMaskingConfig: syncLegacyFieldMaskingFromCore(fullCorePerms, companyCoreCfg),
+      visibleRangePolicy: {
+        create: {
+          companyId: DEMO_IDS.companyAlpha,
+          viewRefineDataMode: 1,
+          primaryScopeMode: 'ALL',
+          canSeeCityIds: [DEMO_IDS.cityShanghai, DEMO_IDS.cityHangzhou],
+          canSeeStoreIds: [DEMO_IDS.storePudong, DEMO_IDS.storeXuhui],
+          canSeeStoreGroupIds: [],
+          canSeeOtherDepositStatus: true,
+          canSeeOtherTreatCheckOut: true,
+          canSeeOtherTreatBarter: true,
+          canSeeOtherTreatSublease: true,
+          canSeeRoomIsFreeze: true,
+          otherStoreCityIds: [],
+          otherStoreIds: [],
+          otherStoreGroupIds: [],
+          otherStoreNotRented: true,
+          otherStoreOneselfDepositStatus: true,
+          otherStoreOneselfAlreadyRented: true,
+          otherStoreOneselfAlreadyRecv: true,
+          otherStoreOtherTreatCheckOut: true,
+          otherStoreOtherTreatBarter: true,
+          otherStoreOtherTreatSublease: true,
+          otherStoreRoomIsFreeze: true,
+        },
+      },
+    },
+  });
+
+  const storeMgrPos = await prisma.positionRole.create({
+    data: {
+      id: DEMO_IDS.posAlphaStoreMgr,
+      companyId: DEMO_IDS.companyAlpha,
+      roleCode: 'STORE_MANAGER',
+      roleName: '门店店长',
+      description: managerTpl.description,
+      updatedByName: '系统示范管理员',
+      isSuperManager: false,
+      dataRange: managerTpl.dataRange,
+      viewHousingDataMode: managerTpl.viewHousingDataMode,
+      corePermissions: fullCorePerms as unknown as Prisma.InputJsonValue,
+      fieldMaskingConfig: syncLegacyFieldMaskingFromCore(fullCorePerms, companyCoreCfg),
+      visibleRangePolicy: {
+        create: {
+          companyId: DEMO_IDS.companyAlpha,
+          viewRefineDataMode: 1,
+          primaryScopeMode: 'ALL',
+          canSeeCityIds: [DEMO_IDS.cityShanghai],
+          canSeeStoreIds: [DEMO_IDS.storeXuhui],
+          canSeeStoreGroupIds: [DEMO_IDS.groupXuhuiA],
+          canSeeOtherDepositStatus: true,
+          canSeeOtherTreatCheckOut: true,
+          canSeeOtherTreatBarter: true,
+          canSeeOtherTreatSublease: true,
+          canSeeRoomIsFreeze: true,
+          otherStoreCityIds: [DEMO_IDS.cityShanghai],
+          otherStoreIds: [DEMO_IDS.storePudong],
+          otherStoreGroupIds: [],
+          otherStoreNotRented: true,
+          otherStoreOneselfDepositStatus: true,
+          otherStoreOneselfAlreadyRented: true,
+          otherStoreOneselfAlreadyRecv: true,
           otherStoreOtherTreatCheckOut: false,
           otherStoreOtherTreatBarter: false,
           otherStoreOtherTreatSublease: false,
@@ -313,12 +469,38 @@ export async function seedCleanRoomDemo(prisma: PrismaClient): Promise<void> {
   });
 
   await prisma.positionPermission.createMany({
-    data: catalogItems.map((perm) => ({
-      companyId: DEMO_IDS.companyBeta,
-      positionId: betaAdminPos.id,
-      permissionId: perm.id,
-      authCode: perm.authCode,
-    })),
+    data: catalogItems
+      .filter((perm) => financeTpl.authCodes.includes(perm.authCode))
+      .map((perm) => ({
+        companyId: DEMO_IDS.companyAlpha,
+        positionId: financePos.id,
+        permissionId: perm.id,
+        authCode: perm.authCode,
+      })),
+    skipDuplicates: true,
+  });
+
+  await prisma.positionPermission.createMany({
+    data: catalogItems
+      .filter((perm) => managerTpl.authCodes.includes(perm.authCode))
+      .map((perm) => ({
+        companyId: DEMO_IDS.companyAlpha,
+        positionId: storeMgrPos.id,
+        permissionId: perm.id,
+        authCode: perm.authCode,
+      })),
+    skipDuplicates: true,
+  });
+
+  await prisma.positionPermission.createMany({
+    data: catalogItems
+      .filter((perm) => ALL_QFT_ACTION_CODES.includes(perm.authCode) || true)
+      .map((perm) => ({
+        companyId: DEMO_IDS.companyBeta,
+        positionId: betaAdminPos.id,
+        permissionId: perm.id,
+        authCode: perm.authCode,
+      })),
     skipDuplicates: true,
   });
 
@@ -331,10 +513,16 @@ export async function seedCleanRoomDemo(prisma: PrismaClient): Promise<void> {
         userId: DEMO_IDS.userAdmin,
         storeId: DEMO_IDS.storePudong,
         groupId: DEMO_IDS.groupPudongA,
+        departmentId: DEMO_IDS.deptAlphaRoot,
         positionId: alphaAdminPos.id,
         userNumber: 'EMP-HD-001',
+        infoCardNo: 'CARD-0001',
         displayName: '系统示范管理员',
         employmentStatus: 'ACTIVE',
+        appLoginEnabled: true,
+        autoLockDays: 0,
+        lastLoginIp: '10.16.0.10',
+        lastPcLoginAt: new Date('2026-11-23T09:15:00Z'),
       },
       {
         id: DEMO_IDS.memberAlphaAgent,
@@ -342,10 +530,16 @@ export async function seedCleanRoomDemo(prisma: PrismaClient): Promise<void> {
         userId: DEMO_IDS.userAgent,
         storeId: DEMO_IDS.storePudong,
         groupId: DEMO_IDS.groupPudongA,
+        departmentId: DEMO_IDS.deptAlphaPudong,
         positionId: agentPos.id,
         userNumber: 'EMP-HD-002',
+        infoCardNo: 'CARD-0002',
         displayName: '浦东示例管家',
         employmentStatus: 'ACTIVE',
+        appLoginEnabled: true,
+        autoLockDays: 15,
+        lastLoginIp: '10.16.0.21',
+        lastPcLoginAt: new Date('2026-11-22T14:20:00Z'),
       },
       {
         id: DEMO_IDS.memberAlphaMgr,
@@ -353,10 +547,31 @@ export async function seedCleanRoomDemo(prisma: PrismaClient): Promise<void> {
         userId: DEMO_IDS.userMgr,
         storeId: DEMO_IDS.storeXuhui,
         groupId: DEMO_IDS.groupXuhuiA,
-        positionId: alphaAdminPos.id,
+        departmentId: DEMO_IDS.deptAlphaXuhui,
+        positionId: storeMgrPos.id,
         userNumber: 'EMP-HD-003',
+        infoCardNo: 'CARD-0003',
         displayName: '徐汇示例店长',
         employmentStatus: 'ACTIVE',
+        appLoginEnabled: true,
+        autoLockDays: 30,
+        lastLoginIp: '10.16.0.32',
+        lastPcLoginAt: new Date('2026-11-23T08:40:00Z'),
+      },
+      {
+        id: DEMO_IDS.memberAlphaPending,
+        companyId: DEMO_IDS.companyAlpha,
+        userId: DEMO_IDS.userPending,
+        storeId: DEMO_IDS.storePudong,
+        groupId: null,
+        departmentId: null,
+        positionId: agentPos.id,
+        userNumber: 'EMP-HD-004',
+        displayName: '林新入职（待分配）',
+        employmentStatus: 'PROBATION',
+        pendingAssign: true,
+        appLoginEnabled: true,
+        autoLockDays: 0,
       },
       {
         id: DEMO_IDS.memberBetaAdmin,
@@ -364,10 +579,81 @@ export async function seedCleanRoomDemo(prisma: PrismaClient): Promise<void> {
         userId: DEMO_IDS.userAdmin,
         storeId: DEMO_IDS.storeNanshan,
         groupId: DEMO_IDS.groupNanshanA,
+        departmentId: DEMO_IDS.deptBetaRoot,
         positionId: betaAdminPos.id,
         userNumber: 'EMP-HN-001',
         displayName: '系统示范管理员',
         employmentStatus: 'ACTIVE',
+      },
+    ],
+  });
+
+  // 6b. Global RBAC Configs (核心字段设置 & 人脸识别设置) + Initial 5-Tab RBAC 操作日志
+  await prisma.businessRuleConfig.createMany({
+    data: [
+      {
+        companyId: DEMO_IDS.companyAlpha,
+        scopeType: 'COMPANY',
+        scopeId: DEMO_IDS.companyAlpha,
+        ruleDomain: 'CRM_PROTECT',
+        ruleKey: 'RBAC_CORE_FIELDS_CONFIG',
+        rulePayload: companyCoreCfg as unknown as Prisma.InputJsonValue,
+        updatedById: DEMO_IDS.memberAlphaAdmin,
+      },
+      {
+        companyId: DEMO_IDS.companyAlpha,
+        scopeType: 'COMPANY',
+        scopeId: DEMO_IDS.companyAlpha,
+        ruleDomain: 'REALNAME_VERIFY',
+        ruleKey: 'RBAC_FACE_VERIFY_CONFIG',
+        rulePayload: { enabled: false, mode: 'PERMANENT', expiresAt: null },
+        updatedById: DEMO_IDS.memberAlphaAdmin,
+      },
+    ],
+    skipDuplicates: true,
+  });
+
+  await prisma.financialAuditLog.createMany({
+    data: [
+      {
+        companyId: DEMO_IDS.companyAlpha,
+        entityType: 'OrgDepartment',
+        entityId: DEMO_IDS.deptAlphaOps,
+        actionCode: 'DEPT_CREATE',
+        actorMemberId: DEMO_IDS.memberAlphaAdmin,
+        afterState: { operatorName: '系统示范管理员', actionLabel: '新增部门', targetLabel: '资产运营中心', summary: '初始化部门树并指定负责人为 徐汇示例店长' },
+      },
+      {
+        companyId: DEMO_IDS.companyAlpha,
+        entityType: 'CompanyMember',
+        entityId: DEMO_IDS.memberAlphaAgent,
+        actionCode: 'MEMBER_CREATE',
+        actorMemberId: DEMO_IDS.memberAlphaAdmin,
+        afterState: { operatorName: '系统示范管理员', actionLabel: '新增员工', targetLabel: '浦东示例管家', summary: '分配至 浦东业务一部 / 门店业务管家（受限脱敏）' },
+      },
+      {
+        companyId: DEMO_IDS.companyAlpha,
+        entityType: 'PositionRole',
+        entityId: agentPos.id,
+        actionCode: 'POSITION_CREATE',
+        actorMemberId: DEMO_IDS.memberAlphaAdmin,
+        afterState: { operatorName: '系统示范管理员', actionLabel: '新增职位', targetLabel: '门店业务管家（受限脱敏）', summary: '设置房源模式=以管家为单位，配置门店级可见范围' },
+      },
+      {
+        companyId: DEMO_IDS.companyAlpha,
+        entityType: 'RbacCoreFieldConfig',
+        entityId: DEMO_IDS.companyAlpha,
+        actionCode: 'CORE_FIELDS_COMPANY_UPDATE',
+        actorMemberId: DEMO_IDS.memberAlphaAdmin,
+        afterState: { operatorName: '系统示范管理员', actionLabel: '修改核心字段', targetLabel: '全公司核心字段保护策略', summary: '受控字段包含收房价格、房东证件、租客证件与联系方式' },
+      },
+      {
+        companyId: DEMO_IDS.companyAlpha,
+        entityType: 'PositionPermissionHistory',
+        entityId: agentPos.id,
+        actionCode: 'POSITION_PERMISSION_DIFF',
+        actorMemberId: DEMO_IDS.memberAlphaAdmin,
+        afterState: { operatorName: '系统示范管理员', actionLabel: '变更功能权限', targetLabel: '门店业务管家（受限脱敏）', summary: '授权 11 项基础租赁/合同查看与定金登记权限' },
       },
     ],
   });

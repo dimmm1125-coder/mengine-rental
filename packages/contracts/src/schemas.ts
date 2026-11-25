@@ -103,12 +103,17 @@ export const ApprovalStatusSchema = z.enum(['PENDING', 'IN_REVIEW', 'APPROVED', 
 
 export const VisibleRangePolicySchema = z.object({
   viewRefineDataMode: z.union([z.literal(1), z.literal(2), z.literal(3)]),
+  primaryScopeMode: z.enum(['ALL', 'SELF_RELATED']).optional(),
+  canSeeCityIds: z.array(uuidSchema).optional(),
+  canSeeStoreIds: z.array(uuidSchema).optional(),
   canSeeStoreGroupIds: z.array(uuidSchema).default([]),
   canSeeOtherDepositStatus: z.boolean(),
   canSeeOtherTreatCheckOut: z.boolean(),
   canSeeOtherTreatBarter: z.boolean(),
   canSeeOtherTreatSublease: z.boolean(),
   canSeeRoomIsFreeze: z.boolean(),
+  otherStoreCityIds: z.array(uuidSchema).optional(),
+  otherStoreIds: z.array(uuidSchema).optional(),
   otherStoreGroupIds: z.array(uuidSchema).default([]),
   otherStoreNotRented: z.boolean(),
   otherStoreOneselfDepositStatus: z.boolean(),
@@ -161,12 +166,29 @@ export const ResignTransferRequestSchema = z.object({
   leaveDate: dateStringSchema,
   leaveReason: z.string().max(255).nullable().optional(),
 });
+export const CoreFieldBizMatrixSchema = z.object({
+  landlordFields: z.record(z.boolean()).default({}),
+  tenantFields: z.record(z.boolean()).default({}),
+  creatorSelfBypass: z.boolean().default(true),
+  salesmanSelfBypass: z.boolean().default(true),
+  butlerSelfBypass: z.boolean().default(true),
+});
+
+export const CoreFieldMatrixSchema = z.object({
+  WHOLE: CoreFieldBizMatrixSchema,
+  JOINT: CoreFieldBizMatrixSchema,
+  CENTRALIZED: CoreFieldBizMatrixSchema,
+});
+
 export const UpsertPositionRequestSchema = z.object({
   roleCode: z.string().min(1).max(64),
   roleName: z.string().min(1).max(120),
+  description: z.string().max(255).nullable().optional(),
   dataRange: DataRangeScopeSchema,
+  viewHousingDataMode: z.union([z.literal(1), z.literal(2), z.literal(3)]).optional(),
   authCodes: z.array(z.string()),
   fieldMaskingConfig: z.record(z.boolean()).default({}),
+  corePermissions: CoreFieldMatrixSchema.optional(),
   visibleRangePolicy: VisibleRangePolicySchema,
 });
 
@@ -1081,3 +1103,128 @@ export const CreateSystemAnnouncementSchema = z.object({
   content: z.string().min(1).max(5000),
   isPinned: z.boolean().default(false),
 });
+
+// ============================================================================
+// RBAC / PERMISSION CENTER (员工授权 1:1 QFT ALIGNMENT)
+// ============================================================================
+
+export const CreateDepartmentRequestSchema = z.object({
+  parentId: uuidSchema.nullable().optional(),
+  deptName: z.string().min(1).max(120),
+  managerMemberId: uuidSchema.nullable().optional(),
+  sortOrder: z.number().int().min(0).max(9999).default(0),
+});
+
+export const UpdateDepartmentRequestSchema = z.object({
+  parentId: uuidSchema.nullable().optional(),
+  deptName: z.string().min(1).max(120).optional(),
+  managerMemberId: uuidSchema.nullable().optional(),
+  sortOrder: z.number().int().min(0).max(9999).optional(),
+});
+
+export const TransferDepartmentMembersRequestSchema = z.object({
+  memberIds: z.array(uuidSchema).min(1),
+  targetDepartmentId: uuidSchema,
+});
+
+export const CreateRbacEmployeeRequestSchema = z.object({
+  realName: z.string().min(1).max(80),
+  phone: z.string().min(6).max(32),
+  idCardNumber: z.string().max(32).nullable().optional(),
+  departmentId: uuidSchema.nullable().optional(),
+  infoCardNo: z.string().max(64).nullable().optional(),
+  positionId: uuidSchema,
+  storeId: uuidSchema,
+  groupId: uuidSchema.nullable().optional(),
+  userNumber: z.string().max(64).optional(),
+  password: z.string().min(6).max(64).optional(),
+  appLoginEnabled: z.boolean().default(true),
+  autoLockDays: z.number().int().refine((v) => [0, 3, 5, 7, 15, 30].includes(v)).default(0),
+});
+
+export const UpdateRbacEmployeeRequestSchema = z.object({
+  realName: z.string().min(1).max(80).optional(),
+  phone: z.string().min(6).max(32).optional(),
+  idCardNumber: z.string().max(32).nullable().optional(),
+  departmentId: uuidSchema.nullable().optional(),
+  infoCardNo: z.string().max(64).nullable().optional(),
+  positionId: uuidSchema.optional(),
+  storeId: uuidSchema.optional(),
+  groupId: uuidSchema.nullable().optional(),
+  appLoginEnabled: z.boolean().optional(),
+  autoLockDays: z.number().int().refine((v) => [0, 3, 5, 7, 15, 30].includes(v)).optional(),
+  pendingAssign: z.boolean().optional(),
+});
+
+export const ToggleEmployeeStatusRequestSchema = z.object({
+  isDisabled: z.boolean(),
+});
+
+export const ResetEmployeePasswordRequestSchema = z.object({
+  newPassword: z.string().min(6).max(64),
+});
+
+export const BatchCloseEmployeesRequestSchema = z.object({
+  memberIds: z.array(uuidSchema).min(1),
+});
+
+export const BatchAssignEmployeesRequestSchema = z.object({
+  memberIds: z.array(uuidSchema).min(1),
+  departmentId: uuidSchema.nullable().optional(),
+  positionId: uuidSchema.optional(),
+  storeId: uuidSchema.optional(),
+  groupId: uuidSchema.nullable().optional(),
+});
+
+export const InviteRegisterEmployeeRequestSchema = z.object({
+  realName: z.string().min(1).max(80),
+  phone: z.string().min(6).max(32),
+  idCardNumber: z.string().max(32).nullable().optional(),
+  storeId: uuidSchema.optional(),
+  positionId: uuidSchema.optional(),
+  password: z.string().min(6).max(64).default('DemoPass123!'),
+});
+
+export const BatchImportEmployeesRequestSchema = z.object({
+  rows: z
+    .array(
+      z.object({
+        realName: z.string().min(1).max(80),
+        phone: z.string().min(6).max(32),
+        idCardNumber: z.string().max(32).nullable().optional(),
+        departmentName: z.string().max(120).optional(),
+        positionName: z.string().max(120).optional(),
+        storeName: z.string().max(120).optional(),
+        infoCardNo: z.string().max(64).nullable().optional(),
+        appLoginEnabled: z.boolean().optional(),
+      }),
+    )
+    .min(1)
+    .max(200),
+});
+
+export const CopyPositionRequestSchema = z.object({
+  roleName: z.string().min(1).max(120),
+  roleCode: z.string().min(1).max(64).optional(),
+  description: z.string().max(255).nullable().optional(),
+});
+
+export const BatchTransferPositionRequestSchema = z.object({
+  targetPositionId: uuidSchema,
+  memberIds: z.array(uuidSchema).optional(),
+});
+
+export const MergePositionsRequestSchema = z.object({
+  sourcePositionIds: z.array(uuidSchema).min(1),
+  targetPositionId: uuidSchema,
+});
+
+export const BatchScopePositionRequestSchema = z.object({
+  targetPositionIds: z.array(uuidSchema).min(1),
+});
+
+export const FaceVerifyConfigSchema = z.object({
+  enabled: z.boolean().default(false),
+  mode: z.enum(['TEMP_1H', 'PERMANENT']).default('PERMANENT'),
+});
+

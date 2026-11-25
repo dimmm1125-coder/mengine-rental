@@ -7,6 +7,7 @@ export const AUTH_CODES = {
   MODULE_APPROVAL: 'approval_center',
   MODULE_WECHAT: 'weixin_manage',
   MODULE_HR: 'attendance',
+  MODULE_WORKFLOW: 'workflow_bpm',
   MODULE_MARKETING: 'other_service',
   MODULE_STATISTICS: 'statistics',
   MODULE_SYSTEM: 'system_code',

@@ -1,9 +1,20 @@
 import { randomBytes } from 'node:crypto';
 import { HttpStatus, Injectable } from '@nestjs/common';
-import { ERROR_CODES, type VisibleRangePolicyDto } from '@mengine/contracts';
+import {
+  CORE_BIZ_TYPES,
+  ERROR_CODES,
+  QFT_PERMISSION_MODULES,
+  buildDefaultCompanyCoreFieldConfig,
+  buildDefaultPositionCorePermissions,
+  normalizeCoreField3BizMatrix,
+  syncLegacyFieldMaskingFromCore,
+  type UpsertPositionRequestSchema,
+  type VisibleRangePolicyDto,
+} from '@mengine/contracts';
 import { Prisma } from '@mengine/database';
 import {
   encryptPii,
+  formatVisibleScopeSummary,
   hashPassword,
   hmacBlindIndex,
   maskPhone,
@@ -11,6 +22,7 @@ import {
   verifyPassword,
 } from '@mengine/domain-rules';
 import * as jwt from 'jsonwebtoken';
+import { z } from 'zod';
 import { getJwtSecret } from '../../common/auth.guards';
 import { DomainHttpException } from '../../common/http-envelope';
 import { appendAuditLog, appendOutboxEvent } from '../../common/outbox.service';
@@ -31,7 +43,10 @@ export class IamService {
     return { accessToken, expiresInSeconds };
   }
 
-  async login(input: { account: string; password: string; companyId?: string | null; terminalMode?: string }) {
+  async login(
+    input: { account: string; password: string; companyId?: string | null; terminalMode?: string },
+    clientIp?: string,
+  ) {
     const cleanAccount = input.account.trim();
     const accountHash = hmacBlindIndex(cleanAccount);
 
@@ -42,6 +57,12 @@ export class IamService {
     });
 
     if (!user || !verifyPassword(input.password, user.passwordHash)) {
+      if (user) {
+        await this.prisma.runtime.userAccount.update({
+          where: { id: user.id },
+          data: { failedLoginAttempts: { increment: 1 } },
+        });
+      }
       throw new DomainHttpException(HttpStatus.UNAUTHORIZED, ERROR_CODES.UNAUTHORIZED, 'Invalid account or password');
     }
     if (user.status !== 'ACTIVE') {
@@ -61,20 +82,51 @@ export class IamService {
       throw new DomainHttpException(HttpStatus.FORBIDDEN, ERROR_CODES.FORBIDDEN, 'Requested company is not accessible');
     }
 
+    const terminalMode = input.terminalMode || 'PC';
+    const loginIp = clientIp || '127.0.0.1';
+
+    await this.prisma.withTenant(target.company_id, async (tx) => {
+      const member = await tx.companyMember.findUnique({ where: { id: target.member_id } });
+      if (!member || member.isDisabled || !['PROBATION', 'ACTIVE'].includes(member.employmentStatus)) {
+        throw new DomainHttpException(HttpStatus.FORBIDDEN, ERROR_CODES.FORBIDDEN, '该员工账号已关闭或无有效在职状态');
+      }
+      if (terminalMode === 'APP' && !member.appLoginEnabled) {
+        throw new DomainHttpException(HttpStatus.FORBIDDEN, ERROR_CODES.FORBIDDEN, '该员工未开启 APP 登录权限');
+      }
+      if (member.autoLockDays > 0) {
+        const lastAt = member.lastAppLoginAt || member.lastPcLoginAt;
+        if (lastAt && Date.now() - lastAt.getTime() > member.autoLockDays * 86_400_000) {
+          throw new DomainHttpException(
+            HttpStatus.FORBIDDEN,
+            ERROR_CODES.FORBIDDEN,
+            `账号超过 ${member.autoLockDays} 天未登录，已自动锁定，请联系管理员重置`,
+          );
+        }
+      }
+      await tx.companyMember.update({
+        where: { id: member.id },
+        data: {
+          lastLoginIp: loginIp,
+          ...(terminalMode === 'APP' ? { lastAppLoginAt: new Date() } : { lastPcLoginAt: new Date() }),
+        },
+      });
+    });
+
     const rawRefresh = randomBytes(48).toString('hex');
     const session = await this.prisma.runtime.refreshSession.create({
       data: {
         userId: user.id,
         currentCompanyId: target.company_id,
         tokenHash: sha256Hex(rawRefresh),
-        terminalMode: input.terminalMode || 'PC',
+        terminalMode,
+        ipAddress: loginIp,
         expiresAt: new Date(Date.now() + 7 * 24 * 3600 * 1000),
       },
     });
 
     await this.prisma.runtime.userAccount.update({
       where: { id: user.id },
-      data: { lastLoginAt: new Date(), failedLoginAttempts: 0 },
+      data: { lastLoginAt: new Date(), lastLoginIp: loginIp, failedLoginAttempts: 0 },
     });
 
     const { accessToken, expiresInSeconds } = this.signAccessToken({
@@ -628,67 +680,163 @@ export class IamService {
     return result.summary;
   }
 
-  async listPositions(companyId: string) {
+  private mapVisibleRangeDto(vr: {
+    viewRefineDataMode: number;
+    primaryScopeMode: string;
+    canSeeCityIds: unknown;
+    canSeeStoreIds: unknown;
+    canSeeStoreGroupIds: unknown;
+    canSeeOtherDepositStatus: boolean;
+    canSeeOtherTreatCheckOut: boolean;
+    canSeeOtherTreatBarter: boolean;
+    canSeeOtherTreatSublease: boolean;
+    canSeeRoomIsFreeze: boolean;
+    otherStoreCityIds: unknown;
+    otherStoreIds: unknown;
+    otherStoreGroupIds: unknown;
+    otherStoreNotRented: boolean;
+    otherStoreOneselfDepositStatus: boolean;
+    otherStoreOneselfAlreadyRented: boolean;
+    otherStoreOneselfAlreadyRecv: boolean;
+    otherStoreOtherTreatCheckOut: boolean;
+    otherStoreOtherTreatBarter: boolean;
+    otherStoreOtherTreatSublease: boolean;
+    otherStoreRoomIsFreeze: boolean;
+  }): VisibleRangePolicyDto {
+    return {
+      viewRefineDataMode: (vr.viewRefineDataMode as 1 | 2 | 3) || 1,
+      primaryScopeMode: (vr.primaryScopeMode as 'ALL' | 'SELF_RELATED') || 'ALL',
+      canSeeCityIds: Array.isArray(vr.canSeeCityIds) ? (vr.canSeeCityIds as string[]) : [],
+      canSeeStoreIds: Array.isArray(vr.canSeeStoreIds) ? (vr.canSeeStoreIds as string[]) : [],
+      canSeeStoreGroupIds: Array.isArray(vr.canSeeStoreGroupIds) ? (vr.canSeeStoreGroupIds as string[]) : [],
+      canSeeOtherDepositStatus: vr.canSeeOtherDepositStatus,
+      canSeeOtherTreatCheckOut: vr.canSeeOtherTreatCheckOut,
+      canSeeOtherTreatBarter: vr.canSeeOtherTreatBarter,
+      canSeeOtherTreatSublease: vr.canSeeOtherTreatSublease,
+      canSeeRoomIsFreeze: vr.canSeeRoomIsFreeze,
+      otherStoreCityIds: Array.isArray(vr.otherStoreCityIds) ? (vr.otherStoreCityIds as string[]) : [],
+      otherStoreIds: Array.isArray(vr.otherStoreIds) ? (vr.otherStoreIds as string[]) : [],
+      otherStoreGroupIds: Array.isArray(vr.otherStoreGroupIds) ? (vr.otherStoreGroupIds as string[]) : [],
+      otherStoreNotRented: vr.otherStoreNotRented,
+      otherStoreOneselfDepositStatus: vr.otherStoreOneselfDepositStatus,
+      otherStoreOneselfAlreadyRented: vr.otherStoreOneselfAlreadyRented,
+      otherStoreOneselfAlreadyRecv: vr.otherStoreOneselfAlreadyRecv,
+      otherStoreOtherTreatCheckOut: vr.otherStoreOtherTreatCheckOut,
+      otherStoreOtherTreatBarter: vr.otherStoreOtherTreatBarter,
+      otherStoreOtherTreatSublease: vr.otherStoreOtherTreatSublease,
+      otherStoreRoomIsFreeze: vr.otherStoreRoomIsFreeze,
+    };
+  }
+
+  async listPositions(companyId: string, keyword?: string) {
     return this.prisma.withTenant(companyId, async (tx) => {
-      const roles = await tx.positionRole.findMany({
-        where: { deletedAt: null },
-        include: { _count: { select: { members: true } } },
-        orderBy: { createdAt: 'asc' },
+      const [roles, stores] = await Promise.all([
+        tx.positionRole.findMany({
+          where: {
+            deletedAt: null,
+            ...(keyword?.trim()
+              ? {
+                  OR: [
+                    { roleName: { contains: keyword.trim(), mode: 'insensitive' } },
+                    { roleCode: { contains: keyword.trim(), mode: 'insensitive' } },
+                    { description: { contains: keyword.trim(), mode: 'insensitive' } },
+                  ],
+                }
+              : {}),
+          },
+          include: {
+            visibleRangePolicy: true,
+            _count: { select: { permissions: true } },
+            members: {
+              where: { employmentStatus: { not: 'RESIGNED' } },
+              select: { id: true, isDisabled: true, employmentStatus: true },
+            },
+          },
+          orderBy: [{ isSuperManager: 'desc' }, { createdAt: 'asc' }],
+        }),
+        tx.storeFront.findMany({ where: { deletedAt: null }, select: { id: true, storeName: true } }),
+      ]);
+      const storeNameMap = new Map(stores.map((s) => [s.id, s.storeName]));
+
+      return roles.map((r) => {
+        const activeMemberCount = r.members.filter((m) => !m.isDisabled).length;
+        const disabledMemberCount = r.members.filter((m) => m.isDisabled).length;
+        const vrDto = r.visibleRangePolicy ? this.mapVisibleRangeDto(r.visibleRangePolicy) : null;
+        return {
+          id: r.id,
+          roleCode: r.roleCode,
+          roleName: r.roleName,
+          description: r.description ?? null,
+          isSuperManager: r.isSuperManager,
+          dataRange: r.dataRange,
+          viewHousingDataMode: r.viewHousingDataMode,
+          memberCount: activeMemberCount + disabledMemberCount,
+          activeMemberCount,
+          disabledMemberCount,
+          authCodeCount: r._count.permissions,
+          visibleScopeSummary: formatVisibleScopeSummary({
+            isSuperManager: r.isSuperManager,
+            dataRange: r.dataRange,
+            visibleRangePolicy: vrDto,
+            storeNameMap,
+          }),
+          updatedByName: r.updatedByName ?? (r.isSuperManager ? '系统创建' : null),
+          updatedAt: r.isSuperManager ? null : r.updatedAt.toISOString(),
+        };
       });
-      return roles.map((r) => ({
-        id: r.id,
-        roleCode: r.roleCode,
-        roleName: r.roleName,
-        isSuperManager: r.isSuperManager,
-        dataRange: r.dataRange,
-        memberCount: r._count.members,
-      }));
     });
   }
 
   async getPositionDetail(companyId: string, positionId: string) {
     return this.prisma.withTenant(companyId, async (tx) => {
-      const role = await tx.positionRole.findFirst({
-        where: { id: positionId, deletedAt: null },
-        include: {
-          permissions: { select: { authCode: true } },
-          visibleRangePolicy: true,
-          _count: { select: { members: true } },
-        },
-      });
+      const [role, stores] = await Promise.all([
+        tx.positionRole.findFirst({
+          where: { id: positionId, deletedAt: null },
+          include: {
+            permissions: { select: { authCode: true } },
+            visibleRangePolicy: true,
+            members: {
+              where: { employmentStatus: { not: 'RESIGNED' } },
+              select: { id: true, isDisabled: true },
+            },
+          },
+        }),
+        tx.storeFront.findMany({ where: { deletedAt: null }, select: { id: true, storeName: true } }),
+      ]);
       if (!role) {
         throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, 'PositionRole not found');
       }
-      const vr = role.visibleRangePolicy;
+      const storeNameMap = new Map(stores.map((s) => [s.id, s.storeName]));
+      const vrDto = role.visibleRangePolicy ? this.mapVisibleRangeDto(role.visibleRangePolicy) : null;
+      const activeMemberCount = role.members.filter((m) => !m.isDisabled).length;
+      const disabledMemberCount = role.members.filter((m) => m.isDisabled).length;
+
       return {
         id: role.id,
         roleCode: role.roleCode,
         roleName: role.roleName,
+        description: role.description ?? null,
         isSuperManager: role.isSuperManager,
         dataRange: role.dataRange,
-        memberCount: role._count.members,
+        viewHousingDataMode: role.viewHousingDataMode,
+        memberCount: activeMemberCount + disabledMemberCount,
+        activeMemberCount,
+        disabledMemberCount,
         authCodes: role.permissions.map((p) => p.authCode),
-        fieldMaskingConfig: role.fieldMaskingConfig as Record<string, boolean>,
-        visibleRangePolicy: vr
-          ? {
-              viewRefineDataMode: vr.viewRefineDataMode as 1 | 2 | 3,
-              canSeeStoreGroupIds: (vr.canSeeStoreGroupIds as string[]) || [],
-              canSeeOtherDepositStatus: vr.canSeeOtherDepositStatus,
-              canSeeOtherTreatCheckOut: vr.canSeeOtherTreatCheckOut,
-              canSeeOtherTreatBarter: vr.canSeeOtherTreatBarter,
-              canSeeOtherTreatSublease: vr.canSeeOtherTreatSublease,
-              canSeeRoomIsFreeze: vr.canSeeRoomIsFreeze,
-              otherStoreGroupIds: (vr.otherStoreGroupIds as string[]) || [],
-              otherStoreNotRented: vr.otherStoreNotRented,
-              otherStoreOneselfDepositStatus: vr.otherStoreOneselfDepositStatus,
-              otherStoreOneselfAlreadyRented: vr.otherStoreOneselfAlreadyRented,
-              otherStoreOneselfAlreadyRecv: vr.otherStoreOneselfAlreadyRecv,
-              otherStoreOtherTreatCheckOut: vr.otherStoreOtherTreatCheckOut,
-              otherStoreOtherTreatBarter: vr.otherStoreOtherTreatBarter,
-              otherStoreOtherTreatSublease: vr.otherStoreOtherTreatSublease,
-              otherStoreRoomIsFreeze: vr.otherStoreRoomIsFreeze,
-            }
-          : null,
+        fieldMaskingConfig: (role.fieldMaskingConfig as Record<string, boolean>) || {},
+        corePermissions: normalizeCoreField3BizMatrix(
+          role.corePermissions,
+          role.isSuperManager ? 'ALL_TRUE' : 'ALL_FALSE',
+        ),
+        visibleScopeSummary: formatVisibleScopeSummary({
+          isSuperManager: role.isSuperManager,
+          dataRange: role.dataRange,
+          visibleRangePolicy: vrDto,
+          storeNameMap,
+        }),
+        updatedByName: role.updatedByName ?? (role.isSuperManager ? '系统创建' : null),
+        updatedAt: role.updatedAt.toISOString(),
+        visibleRangePolicy: vrDto,
       };
     });
   }
@@ -696,44 +844,105 @@ export class IamService {
   async upsertPosition(
     tenant: TenantContext,
     positionId: string | null,
-    input: {
-      roleCode: string;
-      roleName: string;
-      dataRange: 'SELF' | 'GROUP' | 'STORE' | 'CITY' | 'COMPANY';
-      authCodes: string[];
-      fieldMaskingConfig: Record<string, boolean>;
-      visibleRangePolicy: VisibleRangePolicyDto;
-    },
+    input: z.infer<typeof UpsertPositionRequestSchema>,
   ) {
     const catalog = await this.prisma.runtime.platformPermissionCatalog.findMany({
       where: { authCode: { in: input.authCodes } },
     });
 
     const savedId = await this.prisma.withTenant(tenant.companyId, async (tx) => {
+      const companyCoreCfgRow = await tx.businessRuleConfig.findFirst({
+        where: {
+          scopeType: 'COMPANY',
+          scopeId: tenant.companyId,
+          ruleDomain: 'CRM_PROTECT',
+          ruleKey: 'RBAC_CORE_FIELDS_CONFIG',
+        },
+      });
+      const companyCoreCfg = companyCoreCfgRow
+        ? normalizeCoreField3BizMatrix(companyCoreCfgRow.rulePayload, 'COMPANY_DEFAULT')
+        : buildDefaultCompanyCoreFieldConfig();
+
       let roleId = positionId;
+      let prevAuthCodes: string[] = [];
+      let prevRoleName = '';
+
       if (!roleId) {
+        const dupCode = await tx.positionRole.findFirst({
+          where: { roleCode: input.roleCode, deletedAt: null },
+        });
+        const finalRoleCode = dupCode
+          ? `${input.roleCode}_${Date.now().toString(36).slice(-4).toUpperCase()}`
+          : input.roleCode;
+
+        const corePerms = input.corePermissions
+          ? normalizeCoreField3BizMatrix(input.corePermissions, 'ALL_FALSE')
+          : buildDefaultPositionCorePermissions(false);
+
+        // Preserve explicit legacy fieldMaskingConfig if caller didn't pass corePermissions
+        const resolvedMasking = input.corePermissions
+          ? { ...syncLegacyFieldMaskingFromCore(corePerms, companyCoreCfg), ...input.fieldMaskingConfig }
+          : input.fieldMaskingConfig;
+
         const created = await tx.positionRole.create({
           data: {
             companyId: tenant.companyId,
-            roleCode: input.roleCode,
+            roleCode: finalRoleCode,
             roleName: input.roleName,
+            description: input.description ?? null,
             dataRange: input.dataRange,
-            fieldMaskingConfig: input.fieldMaskingConfig as Prisma.InputJsonValue,
+            viewHousingDataMode: input.viewHousingDataMode ?? input.visibleRangePolicy.viewRefineDataMode ?? 1,
+            fieldMaskingConfig: resolvedMasking as Prisma.InputJsonValue,
+            corePermissions: corePerms as unknown as Prisma.InputJsonValue,
+            updatedByName: tenant.displayName,
           },
         });
         roleId = created.id;
       } else {
-        const existing = await tx.positionRole.findFirst({ where: { id: roleId, deletedAt: null } });
+        const existing = await tx.positionRole.findFirst({
+          where: { id: roleId, deletedAt: null },
+          include: { permissions: { select: { authCode: true } } },
+        });
         if (!existing) {
           throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, 'PositionRole not found');
         }
+        if (existing.isSuperManager) {
+          throw new DomainHttpException(
+            HttpStatus.FORBIDDEN,
+            ERROR_CODES.FORBIDDEN,
+            '系统内置管理员职位由系统生成，拥有全量权限，禁止修改',
+          );
+        }
+        prevAuthCodes = existing.permissions.map((p) => p.authCode);
+        prevRoleName = existing.roleName;
+
+        const hasExistingCore =
+          existing.corePermissions &&
+          typeof existing.corePermissions === 'object' &&
+          CORE_BIZ_TYPES.some((b) => Boolean((existing.corePermissions as Record<string, unknown>)[b.key]));
+
+        const corePerms = input.corePermissions
+          ? normalizeCoreField3BizMatrix(input.corePermissions, 'ALL_FALSE')
+          : hasExistingCore
+            ? normalizeCoreField3BizMatrix(existing.corePermissions, 'ALL_FALSE')
+            : buildDefaultPositionCorePermissions(false);
+
+        const resolvedMasking = input.corePermissions
+          ? { ...syncLegacyFieldMaskingFromCore(corePerms, companyCoreCfg), ...input.fieldMaskingConfig }
+          : input.fieldMaskingConfig;
+
         await tx.positionRole.update({
           where: { id: roleId },
           data: {
             roleCode: input.roleCode,
             roleName: input.roleName,
+            description: input.description !== undefined ? input.description : existing.description,
             dataRange: input.dataRange,
-            fieldMaskingConfig: input.fieldMaskingConfig as Prisma.InputJsonValue,
+            viewHousingDataMode:
+              input.viewHousingDataMode ?? input.visibleRangePolicy.viewRefineDataMode ?? existing.viewHousingDataMode,
+            fieldMaskingConfig: resolvedMasking as Prisma.InputJsonValue,
+            corePermissions: corePerms as unknown as Prisma.InputJsonValue,
+            updatedByName: tenant.displayName,
           },
         });
         await tx.positionPermission.deleteMany({ where: { positionId: roleId } });
@@ -752,45 +961,77 @@ export class IamService {
       }
 
       const p = input.visibleRangePolicy;
+      const vrData = {
+        viewRefineDataMode: p.viewRefineDataMode,
+        primaryScopeMode: p.primaryScopeMode ?? 'ALL',
+        canSeeCityIds: (p.canSeeCityIds ?? []) as Prisma.InputJsonValue,
+        canSeeStoreIds: (p.canSeeStoreIds ?? []) as Prisma.InputJsonValue,
+        canSeeStoreGroupIds: p.canSeeStoreGroupIds as Prisma.InputJsonValue,
+        canSeeOtherDepositStatus: p.canSeeOtherDepositStatus,
+        canSeeOtherTreatCheckOut: p.canSeeOtherTreatCheckOut,
+        canSeeOtherTreatBarter: p.canSeeOtherTreatBarter,
+        canSeeOtherTreatSublease: p.canSeeOtherTreatSublease,
+        canSeeRoomIsFreeze: p.canSeeRoomIsFreeze,
+        otherStoreCityIds: (p.otherStoreCityIds ?? []) as Prisma.InputJsonValue,
+        otherStoreIds: (p.otherStoreIds ?? []) as Prisma.InputJsonValue,
+        otherStoreGroupIds: p.otherStoreGroupIds as Prisma.InputJsonValue,
+        otherStoreNotRented: p.otherStoreNotRented,
+        otherStoreOneselfDepositStatus: p.otherStoreOneselfDepositStatus,
+        otherStoreOneselfAlreadyRented: p.otherStoreOneselfAlreadyRented,
+        otherStoreOneselfAlreadyRecv: p.otherStoreOneselfAlreadyRecv,
+        otherStoreOtherTreatCheckOut: p.otherStoreOtherTreatCheckOut,
+        otherStoreOtherTreatBarter: p.otherStoreOtherTreatBarter,
+        otherStoreOtherTreatSublease: p.otherStoreOtherTreatSublease,
+        otherStoreRoomIsFreeze: p.otherStoreRoomIsFreeze,
+      };
       await tx.visibleRangePolicy.upsert({
         where: { positionId: roleId! },
         create: {
           companyId: tenant.companyId,
           positionId: roleId!,
-          viewRefineDataMode: p.viewRefineDataMode,
-          canSeeStoreGroupIds: p.canSeeStoreGroupIds as Prisma.InputJsonValue,
-          canSeeOtherDepositStatus: p.canSeeOtherDepositStatus,
-          canSeeOtherTreatCheckOut: p.canSeeOtherTreatCheckOut,
-          canSeeOtherTreatBarter: p.canSeeOtherTreatBarter,
-          canSeeOtherTreatSublease: p.canSeeOtherTreatSublease,
-          canSeeRoomIsFreeze: p.canSeeRoomIsFreeze,
-          otherStoreGroupIds: p.otherStoreGroupIds as Prisma.InputJsonValue,
-          otherStoreNotRented: p.otherStoreNotRented,
-          otherStoreOneselfDepositStatus: p.otherStoreOneselfDepositStatus,
-          otherStoreOneselfAlreadyRented: p.otherStoreOneselfAlreadyRented,
-          otherStoreOneselfAlreadyRecv: p.otherStoreOneselfAlreadyRecv,
-          otherStoreOtherTreatCheckOut: p.otherStoreOtherTreatCheckOut,
-          otherStoreOtherTreatBarter: p.otherStoreOtherTreatBarter,
-          otherStoreOtherTreatSublease: p.otherStoreOtherTreatSublease,
-          otherStoreRoomIsFreeze: p.otherStoreRoomIsFreeze,
+          ...vrData,
         },
-        update: {
-          viewRefineDataMode: p.viewRefineDataMode,
-          canSeeStoreGroupIds: p.canSeeStoreGroupIds as Prisma.InputJsonValue,
-          canSeeOtherDepositStatus: p.canSeeOtherDepositStatus,
-          canSeeOtherTreatCheckOut: p.canSeeOtherTreatCheckOut,
-          canSeeOtherTreatBarter: p.canSeeOtherTreatBarter,
-          canSeeOtherTreatSublease: p.canSeeOtherTreatSublease,
-          canSeeRoomIsFreeze: p.canSeeRoomIsFreeze,
-          otherStoreGroupIds: p.otherStoreGroupIds as Prisma.InputJsonValue,
-          otherStoreNotRented: p.otherStoreNotRented,
-          otherStoreOneselfDepositStatus: p.otherStoreOneselfDepositStatus,
-          otherStoreOneselfAlreadyRented: p.otherStoreOneselfAlreadyRented,
-          otherStoreOneselfAlreadyRecv: p.otherStoreOneselfAlreadyRecv,
-          otherStoreOtherTreatCheckOut: p.otherStoreOtherTreatCheckOut,
-          otherStoreOtherTreatBarter: p.otherStoreOtherTreatBarter,
-          otherStoreOtherTreatSublease: p.otherStoreOtherTreatSublease,
-          otherStoreRoomIsFreeze: p.otherStoreRoomIsFreeze,
+        update: vrData,
+      });
+
+      const nextSet = new Set(catalog.map((c) => c.authCode));
+      const prevSet = new Set(prevAuthCodes);
+      const addedCodes = [...nextSet].filter((c) => !prevSet.has(c));
+      const removedCodes = [...prevSet].filter((c) => !nextSet.has(c));
+
+      await appendAuditLog(tx, {
+        companyId: tenant.companyId,
+        entityType: 'PositionRole',
+        entityId: roleId!,
+        actionCode: positionId ? 'POSITION_UPDATE' : 'POSITION_CREATE',
+        actorMemberId: tenant.memberId,
+        requestId: tenant.requestId,
+        afterState: {
+          operatorName: tenant.displayName,
+          actionLabel: positionId ? '编辑职位' : '新增职位',
+          targetLabel: input.roleName,
+          previousName: prevRoleName || null,
+          summary: `数据层级=${input.dataRange}，功能权限=${catalog.length}项`,
+        },
+      });
+
+      await appendAuditLog(tx, {
+        companyId: tenant.companyId,
+        entityType: 'PositionPermissionHistory',
+        entityId: roleId!,
+        actionCode: 'POSITION_PERMISSION_DIFF',
+        actorMemberId: tenant.memberId,
+        requestId: tenant.requestId,
+        beforeState: { authCodesCount: prevAuthCodes.length },
+        afterState: {
+          operatorName: tenant.displayName,
+          actionLabel: positionId ? '变更职位权限' : '初始化职位权限',
+          targetLabel: input.roleName,
+          addedCount: addedCodes.length,
+          removedCount: removedCodes.length,
+          addedCodes: addedCodes.slice(0, 12),
+          removedCodes: removedCodes.slice(0, 12),
+          summary: `新增授权 ${addedCodes.length} 项，取消授权 ${removedCodes.length} 项，当前共 ${catalog.length} 项权限`,
         },
       });
 
@@ -805,13 +1046,23 @@ export class IamService {
       where: { isActive: true },
       orderBy: [{ sortOrder: 'asc' }],
     });
+    const catalogMap = new Map(all.map((n) => [n.authCode, n]));
 
-    const modules = all.filter((n) => n.operType === 'MODULE');
-    return modules.map((mod) => ({
-      authCode: mod.authCode,
-      name: mod.name,
+    return QFT_PERMISSION_MODULES.map((mod) => ({
+      authCode: mod.moduleAuthCode,
+      name: mod.moduleName,
       moduleCode: mod.moduleCode,
-      operType: mod.operType,
+      operType: 'MODULE',
+      routePath: mod.routePath,
+      subModules: mod.subModules.map((sm) => ({
+        subModuleCode: sm.subModuleCode,
+        subModuleName: sm.subModuleName,
+        actions: sm.actions.map((act) => ({
+          ...act,
+          id: catalogMap.get(act.authCode)?.id ?? null,
+          isActive: catalogMap.has(act.authCode) ? catalogMap.get(act.authCode)!.isActive : true,
+        })),
+      })),
       children: all
         .filter((n) => n.operType !== 'MODULE' && n.moduleCode === mod.moduleCode)
         .map((c) => ({

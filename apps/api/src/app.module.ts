@@ -14,6 +14,7 @@ import { GovernanceController } from './modules/governance/governance.controller
 import { GovernanceService } from './modules/governance/governance.service';
 import { IamController } from './modules/iam/iam.controller';
 import { IamService } from './modules/iam/iam.service';
+import { RbacAdminService } from './modules/iam/rbac-admin.service';
 import { IotController } from './modules/iot/iot.controller';
 import { IotService } from './modules/iot/iot.service';
 import { OperationsController } from './modules/operations/operations.controller';
@@ -37,6 +38,7 @@ import { RoomMediaService } from './modules/property/room-media.service';
   providers: [
     TenantPrismaService,
     IamService,
+    RbacAdminService,
     PropertyService,
     RoomMediaService,
     ContractService,

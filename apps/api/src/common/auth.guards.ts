@@ -20,12 +20,17 @@ export function getJwtSecret(): string {
 
 const DEFAULT_VISIBLE_RANGE: VisibleRangePolicyDto = {
   viewRefineDataMode: 1,
+  primaryScopeMode: 'ALL',
+  canSeeCityIds: [],
+  canSeeStoreIds: [],
   canSeeStoreGroupIds: [],
   canSeeOtherDepositStatus: false,
   canSeeOtherTreatCheckOut: false,
   canSeeOtherTreatBarter: false,
   canSeeOtherTreatSublease: false,
   canSeeRoomIsFreeze: false,
+  otherStoreCityIds: [],
+  otherStoreIds: [],
   otherStoreGroupIds: [],
   otherStoreNotRented: false,
   otherStoreOneselfDepositStatus: false,
@@ -92,6 +97,7 @@ export class JwtAuthGuard implements CanActivate {
         where: {
           id: payload.mid,
           userId: payload.sub,
+          isDisabled: false,
           employmentStatus: { in: ['PROBATION', 'ACTIVE'] },
         },
         include: {
@@ -117,12 +123,17 @@ export class JwtAuthGuard implements CanActivate {
       const visibleRangePolicy: VisibleRangePolicyDto = vr
         ? {
             viewRefineDataMode: (vr.viewRefineDataMode as 1 | 2 | 3) || 1,
+            primaryScopeMode: (vr.primaryScopeMode as 'ALL' | 'SELF_RELATED') || 'ALL',
+            canSeeCityIds: Array.isArray(vr.canSeeCityIds) ? (vr.canSeeCityIds as string[]) : [],
+            canSeeStoreIds: Array.isArray(vr.canSeeStoreIds) ? (vr.canSeeStoreIds as string[]) : [],
             canSeeStoreGroupIds: Array.isArray(vr.canSeeStoreGroupIds) ? (vr.canSeeStoreGroupIds as string[]) : [],
             canSeeOtherDepositStatus: vr.canSeeOtherDepositStatus,
             canSeeOtherTreatCheckOut: vr.canSeeOtherTreatCheckOut,
             canSeeOtherTreatBarter: vr.canSeeOtherTreatBarter,
             canSeeOtherTreatSublease: vr.canSeeOtherTreatSublease,
             canSeeRoomIsFreeze: vr.canSeeRoomIsFreeze,
+            otherStoreCityIds: Array.isArray(vr.otherStoreCityIds) ? (vr.otherStoreCityIds as string[]) : [],
+            otherStoreIds: Array.isArray(vr.otherStoreIds) ? (vr.otherStoreIds as string[]) : [],
             otherStoreGroupIds: Array.isArray(vr.otherStoreGroupIds) ? (vr.otherStoreGroupIds as string[]) : [],
             otherStoreNotRented: vr.otherStoreNotRented,
             otherStoreOneselfDepositStatus: vr.otherStoreOneselfDepositStatus,

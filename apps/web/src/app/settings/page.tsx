@@ -3,12 +3,13 @@
 import React, { Suspense, useEffect, useMemo, useState } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Building2, Edit3, MessageSquare, Plus, RotateCcw, Save, Send, ShieldAlert, Trash2, UserCog, UserMinus } from 'lucide-react';
-import { AUTH_CODES, type VisibleRangePolicyDto } from '@mengine/contracts';
+import { Building2, Edit3, MessageSquare, Plus, RotateCcw, Send, ShieldAlert, Trash2, UserCog, UserMinus } from 'lucide-react';
+import { AUTH_CODES } from '@mengine/contracts';
 import { AppShell } from '@/components/app-shell';
 import { useAuth } from '@/components/auth-provider';
 import { MwConfirmDialog } from '@/components/mw-confirm-dialog';
 import { MwSelect } from '@/components/mw-select';
+import { RbacCenter } from '@/components/rbac/rbac-center';
 import {
   OrgArchitectureTree,
   type OrgTreeNode,
@@ -18,7 +19,6 @@ import {
 import { apiRequest } from '@/lib/api';
 import {
   DATA_RANGE_LABELS,
-  FIELD_PERMISSION_LABELS,
   QUOTA_LABELS,
   RULE_DOMAIN_LABELS,
   SCOPE_TIER_LABELS,
@@ -45,25 +45,6 @@ interface SmsTemplateItem {
   content: string;
   isEnabled: boolean;
 }
-
-const DEFAULT_VISIBLE_RANGE: VisibleRangePolicyDto = {
-  viewRefineDataMode: 1,
-  canSeeStoreGroupIds: [],
-  canSeeOtherDepositStatus: false,
-  canSeeOtherTreatCheckOut: false,
-  canSeeOtherTreatBarter: false,
-  canSeeOtherTreatSublease: false,
-  canSeeRoomIsFreeze: false,
-  otherStoreGroupIds: [],
-  otherStoreNotRented: false,
-  otherStoreOneselfDepositStatus: false,
-  otherStoreOneselfAlreadyRented: false,
-  otherStoreOneselfAlreadyRecv: false,
-  otherStoreOtherTreatCheckOut: false,
-  otherStoreOtherTreatBarter: false,
-  otherStoreOtherTreatSublease: false,
-  otherStoreRoomIsFreeze: false,
-};
 
 const AUDIT_GATE_ITEMS = [
   { key: 'tenantsBefore', label: '租客签前审核' },
@@ -97,40 +78,6 @@ interface PositionSummary {
   dataRange: string;
   memberCount: number;
 }
-
-interface PositionDetail {
-  id: string;
-  roleCode: string;
-  roleName: string;
-  isSuperManager: boolean;
-  dataRange: 'SELF' | 'GROUP' | 'STORE' | 'CITY' | 'COMPANY';
-  authCodes: string[];
-  fieldMaskingConfig: Record<string, boolean>;
-  visibleRangePolicy: VisibleRangePolicyDto;
-}
-
-interface CatalogModuleNode {
-  authCode: string;
-  name: string;
-  moduleCode: string;
-  children: Array<{ authCode: string; name: string }>;
-}
-
-const VISIBILITY_FLAG_LABELS: Array<{ key: keyof VisibleRangePolicyDto; label: string; group: 'SAME' | 'CROSS' }> = [
-  { key: 'canSeeOtherDepositStatus', label: '查看本店他人已定房源', group: 'SAME' },
-  { key: 'canSeeOtherTreatCheckOut', label: '查看本店他人待退房源', group: 'SAME' },
-  { key: 'canSeeOtherTreatBarter', label: '查看本店他人待换房源', group: 'SAME' },
-  { key: 'canSeeOtherTreatSublease', label: '查看本店他人待转租房源', group: 'SAME' },
-  { key: 'canSeeRoomIsFreeze', label: '查看本店冻结房源', group: 'SAME' },
-  { key: 'otherStoreNotRented', label: '查看跨店未租空房', group: 'CROSS' },
-  { key: 'otherStoreOneselfDepositStatus', label: '查看跨店本人定金房', group: 'CROSS' },
-  { key: 'otherStoreOneselfAlreadyRented', label: '查看跨店本人已租房', group: 'CROSS' },
-  { key: 'otherStoreOneselfAlreadyRecv', label: '查看跨店本人收房', group: 'CROSS' },
-  { key: 'otherStoreOtherTreatCheckOut', label: '查看跨店待退房源', group: 'CROSS' },
-  { key: 'otherStoreOtherTreatBarter', label: '查看跨店待换房源', group: 'CROSS' },
-  { key: 'otherStoreOtherTreatSublease', label: '查看跨店待转租房源', group: 'CROSS' },
-  { key: 'otherStoreRoomIsFreeze', label: '查看跨店冻结房源', group: 'CROSS' },
-];
 
 type SettingsTab =
   | 'stores'
@@ -194,19 +141,6 @@ function SettingsContent() {
     userNumber: `EMP-${Date.now().toString().slice(-4)}`,
     storeId: '',
     positionId: '',
-  });
-
-  // RBAC state
-  const [selectedPosId, setSelectedPosId] = useState('');
-  const [editedPolicy, setEditedPolicy] = useState<VisibleRangePolicyDto | null>(null);
-  const [editedAuthCodes, setEditedAuthCodes] = useState<string[]>([]);
-  const [editedFieldMasking, setEditedFieldMasking] = useState<Record<string, boolean>>({});
-  const [editedDataRange, setEditedDataRange] = useState<'SELF' | 'GROUP' | 'STORE' | 'CITY' | 'COMPANY'>('STORE');
-  const [createPosOpen, setCreatePosOpen] = useState(false);
-  const [newPosForm, setNewPosForm] = useState({
-    roleCode: '',
-    roleName: '',
-    dataRange: 'STORE' as 'SELF' | 'GROUP' | 'STORE' | 'CITY' | 'COMPANY',
   });
 
   // Org Create / Member Assign modals
@@ -487,28 +421,6 @@ function SettingsContent() {
     queryFn: async () => (await apiRequest<SmsTemplateItem[]>('/api/v1/settings/sms-templates')).data,
   });
 
-  const { data: permCatalog } = useQuery({
-    queryKey: ['rbac-perm-catalog'],
-    enabled: Boolean(profile && tab === 'rbac' && hasPermission(AUTH_CODES.SYSTEM_RBAC_MANAGE)),
-    queryFn: async () => (await apiRequest<CatalogModuleNode[]>('/api/v1/rbac/permission-catalog')).data,
-  });
-
-  const activePosId = selectedPosId || positions?.[0]?.id || '';
-  const { data: positionDetail } = useQuery({
-    queryKey: ['rbac-position-detail', activePosId],
-    enabled: Boolean(profile && tab === 'rbac' && activePosId && hasPermission(AUTH_CODES.SYSTEM_RBAC_MANAGE)),
-    queryFn: async () => (await apiRequest<PositionDetail>(`/api/v1/rbac/positions/${activePosId}`)).data,
-  });
-
-  useEffect(() => {
-    if (positionDetail) {
-      setEditedPolicy(positionDetail.visibleRangePolicy);
-      setEditedAuthCodes(positionDetail.authCodes || []);
-      setEditedFieldMasking(positionDetail.fieldMaskingConfig || {});
-      setEditedDataRange(positionDetail.dataRange);
-    }
-  }, [positionDetail]);
-
   const { data: effectiveRules } = useQuery({
     queryKey: ['rules-effective', profile?.companyId, ruleDomain, ruleScopeType, profile?.storeId],
     enabled: Boolean(profile && tab === 'rules' && hasPermission(AUTH_CODES.SYSTEM_RULES_MANAGE)),
@@ -661,24 +573,6 @@ function SettingsContent() {
     setStatusMsg(null);
     setTab(next);
     router.replace(`/settings?tab=${next}`);
-  };
-
-  const handleSaveRbacPolicy = async () => {
-    if (!positionDetail || !editedPolicy) return;
-    setStatusMsg(null);
-    await apiRequest(`/api/v1/rbac/positions/${positionDetail.id}`, {
-      method: 'PUT',
-      body: {
-        roleCode: positionDetail.roleCode,
-        roleName: positionDetail.roleName,
-        dataRange: editedDataRange,
-        authCodes: editedAuthCodes,
-        fieldMaskingConfig: editedFieldMasking,
-        visibleRangePolicy: editedPolicy,
-      },
-    });
-    setStatusMsg('职位权限与可见范围配置已保存并生效');
-    await queryClient.invalidateQueries({ queryKey: ['rbac-position-detail'] });
   };
 
   const handleSaveRuleOverride = async (e: React.FormEvent) => {
@@ -866,26 +760,6 @@ function SettingsContent() {
       queryClient.invalidateQueries({ queryKey: ['org-members'] }),
       queryClient.invalidateQueries({ queryKey: ['org-tree'] }),
     ]);
-  };
-
-  const handleCreatePosition = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const res = await apiRequest<{ id: string }>('/api/v1/rbac/positions', {
-      method: 'POST',
-      body: {
-        roleCode: newPosForm.roleCode,
-        roleName: newPosForm.roleName,
-        dataRange: newPosForm.dataRange,
-        authCodes: [AUTH_CODES.LEASE_HOUSING_VIEW, AUTH_CODES.CONTRACT_TREATY_VIEW, AUTH_CODES.FINANCE_BILL_VIEW],
-        fieldMaskingConfig: {},
-        visibleRangePolicy: DEFAULT_VISIBLE_RANGE,
-      },
-    });
-    setCreatePosOpen(false);
-    setSelectedPosId(res.data.id);
-    setNewPosForm({ roleCode: '', roleName: '', dataRange: 'STORE' });
-    setStatusMsg('已新建职位角色，请按需勾选权限与可见范围');
-    await queryClient.invalidateQueries({ queryKey: ['rbac-positions'] });
   };
 
   const handleToggleSmsTemplate = async (t: SmsTemplateItem) => {
@@ -1169,135 +1043,8 @@ function SettingsContent() {
           </div>
         )}
 
-        {/* TAB 2: RBAC FULL 3-LAYER POLICY EDITOR */}
-        {tab === 'rbac' && (
-          <div className="mw-card space-y-5 p-5">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div className="flex flex-wrap items-center gap-3">
-                <label className="text-[13px] font-medium text-[#4f5368]">选择职位：</label>
-                <MwSelect
-                  aria-label="选择职位角色"
-                  size="md"
-                  value={activePosId}
-                  onChange={(e) => setSelectedPosId(e.target.value)}
-                  className="min-w-[260px]"
-                >
-                  {positions?.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.roleName} ({p.roleCode} · {DATA_RANGE_LABELS[p.dataRange] || p.dataRange})
-                    </option>
-                  ))}
-                </MwSelect>
-                <MwSelect
-                  aria-label="职位数据域"
-                  size="md"
-                  value={editedDataRange}
-                  onChange={(e) => setEditedDataRange(e.target.value as typeof editedDataRange)}
-                  className="min-w-[176px]"
-                >
-                  {Object.entries(DATA_RANGE_LABELS).map(([k, lbl]) => (
-                    <option key={k} value={k}>
-                      数据域：{lbl}
-                    </option>
-                  ))}
-                </MwSelect>
-              </div>
-              <div className="flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => setCreatePosOpen(true)}
-                  className="mw-btn-secondary inline-flex h-[36px] items-center gap-1 px-3 text-[12px] font-medium"
-                >
-                  <Plus className="h-3.5 w-3.5" />
-                  新建职位
-                </button>
-                {editedPolicy && (
-                  <button
-                    type="button"
-                    onClick={() => void handleSaveRbacPolicy()}
-                    className="mw-btn-primary inline-flex h-[36px] items-center gap-1.5 px-4 text-[13px] font-medium"
-                  >
-                    <Save className="h-3.5 w-3.5" />
-                    保存职位权限配置
-                  </button>
-                )}
-              </div>
-            </div>
-
-            {editedPolicy && (
-              <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-                <div className="space-y-2.5 rounded-[12px] border border-[#dce4ec] bg-[#f8fbff] p-4">
-                  <div className="text-[12px] font-semibold text-[#191b2e]">本店同组房态可见范围</div>
-                  {VISIBILITY_FLAG_LABELS.filter((f) => f.group === 'SAME').map((flag) => (
-                    <label key={flag.key} className="flex items-center gap-2 text-[13px] text-[#4f5368]">
-                      <input
-                        type="checkbox"
-                        checked={Boolean(editedPolicy[flag.key])}
-                        onChange={(e) => setEditedPolicy({ ...editedPolicy, [flag.key]: e.target.checked })}
-                      />
-                      {flag.label}
-                    </label>
-                  ))}
-                </div>
-
-                <div className="space-y-2.5 rounded-[12px] border border-[#dce4ec] bg-[#f8fbff] p-4">
-                  <div className="text-[12px] font-semibold text-[#191b2e]">跨门店协同可见范围</div>
-                  {VISIBILITY_FLAG_LABELS.filter((f) => f.group === 'CROSS').map((flag) => (
-                    <label key={flag.key} className="flex items-center gap-2 text-[13px] text-[#4f5368]">
-                      <input
-                        type="checkbox"
-                        checked={Boolean(editedPolicy[flag.key])}
-                        onChange={(e) => setEditedPolicy({ ...editedPolicy, [flag.key]: e.target.checked })}
-                      />
-                      {flag.label}
-                    </label>
-                  ))}
-                </div>
-
-                <div className="space-y-2.5 rounded-[12px] border border-[#dce4ec] bg-[#f8fbff] p-4">
-                  <div className="text-[12px] font-semibold text-[#191b2e]">敏感字段查看权限</div>
-                  {FIELD_PERMISSION_LABELS.map((fp) => (
-                    <label key={fp.key} className="flex items-center gap-2 text-[13px] text-[#4f5368]">
-                      <input
-                        type="checkbox"
-                        checked={Boolean(editedFieldMasking[fp.key])}
-                        onChange={(e) => setEditedFieldMasking({ ...editedFieldMasking, [fp.key]: e.target.checked })}
-                      />
-                      {fp.label}
-                    </label>
-                  ))}
-                </div>
-
-                <div className="space-y-2.5 rounded-[12px] border border-[#dce4ec] bg-[#f8fbff] p-4">
-                  <div className="text-[12px] font-semibold text-[#191b2e]">功能操作权限（按模块勾选）</div>
-                  <div className="max-h-60 space-y-2 overflow-y-auto pr-1">
-                    {permCatalog?.map((mod) => (
-                      <div key={mod.authCode} className="rounded-lg border border-[#dce4ec] bg-white p-2.5">
-                        <div className="text-[12px] font-semibold text-[#191b2e]">{mod.name}</div>
-                        <div className="mt-1.5 flex flex-wrap gap-2">
-                          {mod.children.map((ch) => (
-                            <label key={ch.authCode} className="inline-flex items-center gap-1 text-[11px] text-[#4f5368]">
-                              <input
-                                type="checkbox"
-                                checked={editedAuthCodes.includes(ch.authCode)}
-                                onChange={(e) => {
-                                  setEditedAuthCodes((prev) =>
-                                    e.target.checked ? [...prev, ch.authCode] : prev.filter((x) => x !== ch.authCode),
-                                  );
-                                }}
-                              />
-                              {ch.name}
-                            </label>
-                          ))}
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              </div>
-            )}
-          </div>
-        )}
+        {/* TAB 2: RBAC FULL 3-LAYER POLICY CENTER */}
+        {tab === 'rbac' && <RbacCenter />}
 
         {/* TAB 3: 3-TIER RULE INHERITANCE */}
         {tab === 'rules' && (
@@ -2235,40 +1982,6 @@ function SettingsContent() {
               <div className="flex justify-end gap-2 pt-2">
                 <button type="button" onClick={() => setMemberAssignTarget(null)} className="mw-btn-secondary px-3.5 py-2 text-[13px]">取消</button>
                 <button type="submit" className="mw-btn-primary px-4 py-2 text-[13px] font-medium">保存调岗调店</button>
-              </div>
-            </form>
-          </div>
-        )}
-
-        {/* Create Position Modal */}
-        {createPosOpen && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#191b2e]/35 p-4">
-            <form onSubmit={(e) => void handleCreatePosition(e)} className="w-full max-w-sm space-y-3 rounded-[20px] bg-white p-6 shadow-2xl">
-              <h3 className="text-[16px] font-semibold text-[#191b2e]">新建员工授权职位</h3>
-              <div>
-                <label className="text-[12px] text-[#526077]">职位编码</label>
-                <input required placeholder="如：STORE_CASHIER" value={newPosForm.roleCode} onChange={(e) => setNewPosForm({ ...newPosForm, roleCode: e.target.value })} className="mt-1 h-[36px] w-full rounded-[8px] border border-[#dce4ec] px-2.5 text-[13px]" />
-              </div>
-              <div>
-                <label className="text-[12px] text-[#526077]">职位名称</label>
-                <input required placeholder="如：门店驻场出纳" value={newPosForm.roleName} onChange={(e) => setNewPosForm({ ...newPosForm, roleName: e.target.value })} className="mt-1 h-[36px] w-full rounded-[8px] border border-[#dce4ec] px-2.5 text-[13px]" />
-              </div>
-              <div>
-                <label className="text-[12px] text-[#526077]">默认数据范围</label>
-                <MwSelect
-                  size="md"
-                  value={newPosForm.dataRange}
-                  onChange={(e) => setNewPosForm({ ...newPosForm, dataRange: e.target.value as typeof newPosForm.dataRange })}
-                  className="mt-1 w-full"
-                >
-                  {Object.entries(DATA_RANGE_LABELS).map(([k, lbl]) => (
-                    <option key={k} value={k}>{lbl}</option>
-                  ))}
-                </MwSelect>
-              </div>
-              <div className="flex justify-end gap-2 pt-2">
-                <button type="button" onClick={() => setCreatePosOpen(false)} className="mw-btn-secondary px-3.5 py-2 text-[13px]">取消</button>
-                <button type="submit" className="mw-btn-primary px-4 py-2 text-[13px] font-medium">确认创建</button>
               </div>
             </form>
           </div>

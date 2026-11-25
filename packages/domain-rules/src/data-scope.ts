@@ -1,4 +1,4 @@
-import type { VisibleRangePolicyDto } from '@mengine/contracts';
+import type { CoreBizType, CoreField3BizMatrix, VisibleRangePolicyDto } from '@mengine/contracts';
 import { AUTH_CODES } from '@mengine/contracts';
 import { toMoneyStr } from './money';
 import { maskPersonName, maskPhone } from './crypto';
@@ -31,6 +31,7 @@ export function buildRoomDataScopeWhere(ctx: MemberScopeContext): Record<string,
   // Branch 2: Same group / same store / same city
   if (ctx.dataRange === 'GROUP' || ctx.dataRange === 'STORE' || ctx.dataRange === 'CITY') {
     const scopeAndConditions: Record<string, unknown>[] = [];
+    const allowedStoreIds = Array.isArray(p.canSeeStoreIds) ? p.canSeeStoreIds : [];
     if (ctx.dataRange === 'GROUP') {
       const allowedGroups = Array.from(
         new Set([...(ctx.groupId ? [ctx.groupId] : []), ...p.canSeeStoreGroupIds]),
@@ -41,12 +42,27 @@ export function buildRoomDataScopeWhere(ctx: MemberScopeContext): Record<string,
         scopeAndConditions.push({ storeId: ctx.storeId, salesmanMemberId: ctx.memberId });
       }
     } else if (ctx.dataRange === 'STORE') {
-      scopeAndConditions.push({ storeId: ctx.storeId });
-    } else if (ctx.dataRange === 'CITY') {
-      if (ctx.cityStoreIds && ctx.cityStoreIds.length > 0) {
-        scopeAndConditions.push({ storeId: { in: ctx.cityStoreIds } });
+      if (allowedStoreIds.length > 0) {
+        scopeAndConditions.push({ storeId: { in: Array.from(new Set([ctx.storeId, ...allowedStoreIds])) } });
       } else {
         scopeAndConditions.push({ storeId: ctx.storeId });
+      }
+    } else if (ctx.dataRange === 'CITY') {
+      const cityStores = Array.from(new Set([...(ctx.cityStoreIds || []), ...allowedStoreIds]));
+      if (cityStores.length > 0) {
+        scopeAndConditions.push({ storeId: { in: cityStores } });
+      } else {
+        scopeAndConditions.push({ storeId: ctx.storeId });
+      }
+    }
+
+    if (p.primaryScopeMode === 'SELF_RELATED') {
+      if (p.viewRefineDataMode === 2) {
+        scopeAndConditions.push({
+          OR: [{ butlerMemberId: ctx.memberId }, { salesmanMemberId: ctx.memberId }],
+        });
+      } else if (p.viewRefineDataMode === 3) {
+        scopeAndConditions.push({ housing: { salesmanMemberId: ctx.memberId } });
       }
     }
 
@@ -98,7 +114,10 @@ export function buildRoomDataScopeWhere(ctx: MemberScopeContext): Record<string,
 
   if (crossSubConditions.length > 0) {
     const crossBranch: Record<string, unknown> = {
-      storeId: { not: ctx.storeId },
+      storeId:
+        Array.isArray(p.otherStoreIds) && p.otherStoreIds.length > 0
+          ? { in: p.otherStoreIds }
+          : { not: ctx.storeId },
       OR: crossSubConditions,
     };
     if (p.otherStoreGroupIds.length > 0) {
@@ -230,4 +249,93 @@ export function projectRoomWithFieldMasking(room: RawRoomProjectionInput, ctx: M
     _fieldPermissions: fp,
     version: room.version,
   };
+}
+
+export function evaluateCoreFieldEffectiveAccess(params: {
+  companyCoreConfig: CoreField3BizMatrix;
+  positionCorePerms: CoreField3BizMatrix;
+  businessType: CoreBizType;
+  party: 'LANDLORD' | 'TENANT';
+  fieldKey: string;
+  isSuperManager: boolean;
+  selfMatch?: {
+    isCreator?: boolean;
+    isSalesman?: boolean;
+    isButler?: boolean;
+  };
+}): boolean {
+  if (params.isSuperManager) return true;
+  const companySlice = params.companyCoreConfig[params.businessType];
+  const posSlice = params.positionCorePerms[params.businessType];
+  const mapKey = params.party === 'LANDLORD' ? 'landlordFields' : 'tenantFields';
+
+  // If the field is not marked protected in company-wide 核心字段设置, everyone can see it
+  if (!companySlice[mapKey][params.fieldKey]) {
+    return true;
+  }
+
+  // Explicitly granted at position 核心权限 level
+  if (posSlice[mapKey][params.fieldKey] === true) {
+    return true;
+  }
+
+  // Self-data bypass rule (录入人 / 业务员 / 管家 是自己)
+  if (params.selfMatch) {
+    if (params.selfMatch.isCreator && companySlice.creatorSelfBypass && posSlice.creatorSelfBypass) return true;
+    if (params.selfMatch.isSalesman && companySlice.salesmanSelfBypass && posSlice.salesmanSelfBypass) return true;
+    if (params.selfMatch.isButler && companySlice.butlerSelfBypass && posSlice.butlerSelfBypass) return true;
+  }
+
+  return false;
+}
+
+export function formatVisibleScopeSummary(params: {
+  isSuperManager?: boolean;
+  dataRange: 'SELF' | 'GROUP' | 'STORE' | 'CITY' | 'COMPANY';
+  visibleRangePolicy?: VisibleRangePolicyDto | null;
+  storeNameMap?: Map<string, string>;
+}): string {
+  if (params.isSuperManager || params.dataRange === 'COMPANY') {
+    return '查看所有房源（企业全量）';
+  }
+  const vr = params.visibleRangePolicy;
+  const modeLabel =
+    vr?.viewRefineDataMode === 2
+      ? '以管家为单位'
+      : vr?.viewRefineDataMode === 3
+        ? '以收房业务员为单位'
+        : '以店或组为单位';
+
+  const rangeMap: Record<string, string> = {
+    SELF: '仅看本人相关房源',
+    GROUP: '本分组房源',
+    STORE: '本店面所有房源',
+    CITY: '同城市所有门店房源',
+    COMPANY: '全公司所有房源',
+  };
+  let primary = rangeMap[params.dataRange] || '本店面房源';
+  if (vr?.canSeeStoreIds && vr.canSeeStoreIds.length > 0 && params.storeNameMap) {
+    const names = vr.canSeeStoreIds
+      .map((id) => params.storeNameMap!.get(id))
+      .filter((v): v is string => Boolean(v));
+    if (names.length > 0) {
+      primary = `${names.slice(0, 2).join('、')}${names.length > 2 ? `等${names.length}店` : ''}`;
+    }
+  }
+  if (vr?.primaryScopeMode === 'SELF_RELATED') {
+    primary += '(仅本人相关)';
+  }
+
+  const crossCount = [
+    vr?.otherStoreNotRented,
+    vr?.otherStoreOneselfDepositStatus,
+    vr?.otherStoreOneselfAlreadyRented,
+    vr?.otherStoreOneselfAlreadyRecv,
+    vr?.otherStoreOtherTreatCheckOut,
+    vr?.otherStoreOtherTreatBarter,
+    vr?.otherStoreOtherTreatSublease,
+    vr?.otherStoreRoomIsFreeze,
+  ].filter(Boolean).length;
+
+  return `${modeLabel} · ${primary}${crossCount > 0 ? ` + 跨店${crossCount}项` : ''}`;
 }
