@@ -119,7 +119,8 @@ DECLARE
     'marketing_coupon_campaigns', 'marketing_coupon_issues',
     'marketing_promotion_channels', 'marketing_promotion_listings',
     'marketing_tenant58_orders', 'marketing_capital_supervisions',
-    'business_service_orders', 'business_app_subscriptions'
+    'business_service_orders', 'business_app_subscriptions',
+    'patrol_rules', 'patrol_tasks', 'property_verify_records', 'hotel_short_orders'
   ];
 BEGIN
   FOREACH t IN ARRAY mutable_tables LOOP
@@ -223,7 +224,11 @@ DECLARE
     'marketing_tenant58_orders',
     'marketing_capital_supervisions',
     'business_service_orders',
-    'business_app_subscriptions'
+    'business_app_subscriptions',
+    'patrol_rules',
+    'patrol_tasks',
+    'property_verify_records',
+    'hotel_short_orders'
   ];
 BEGIN
   FOREACH t IN ARRAY tenant_tables LOOP
@@ -478,6 +483,21 @@ ALTER TABLE "business_service_orders"
     AND "unit_price" >= 0
     AND "total_amount" >= 0
     AND "quota_delta" >= 0
+  );
+
+ALTER TABLE "patrol_tasks"
+  ADD CONSTRAINT "chk_patrol_task_score_range"
+  CHECK ("score" BETWEEN 0 AND 100);
+
+ALTER TABLE "hotel_short_orders"
+  ADD CONSTRAINT "chk_hotel_short_order_bounds"
+  CHECK (
+    "check_out_date" >= "check_in_date"
+    AND "nights" > 0
+    AND "nightly_rate" >= 0
+    AND "total_amount" >= 0
+    AND "deposit_amount" >= 0
+    AND "paid_amount" >= 0
   );
 
 -- ============================================================================

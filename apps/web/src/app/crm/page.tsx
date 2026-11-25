@@ -16,7 +16,9 @@ import {
   Plus,
   Search,
   Send,
+  ShieldCheck,
   Trash2,
+  Trophy,
   Users,
 } from 'lucide-react';
 import { AppShell } from '@/components/app-shell';
@@ -66,6 +68,7 @@ interface ReserveCustomerRow {
   phoneMasked: string | null;
   seekRentAddress: string | null;
   businessType: string | null;
+  demandTypeCode?: string | null;
   minMoney: string | null;
   maxMoney: string | null;
   urgencyLevel: string | null;
@@ -89,8 +92,18 @@ function CrmContent() {
 
   const [plateFilter, setPlateFilter] = useState<string>('');
   const [poolFilter, setPoolFilter] = useState<string>('');
+  const [demandTypeFilter, setDemandTypeFilter] = useState<string>('');
+  const [onlyMineFilter, setOnlyMineFilter] = useState(false);
   const [keyword, setKeyword] = useState<string>('');
   const [urgencyFilter, setUrgencyFilter] = useState<string>('');
+  const [protectModalOpen, setProtectModalOpen] = useState(false);
+  const [protectForm, setProtectForm] = useState({
+    privateProtectDays: 15,
+    autoReleasePublicDays: 30,
+    maxPrivateCustomersPerStaff: 50,
+    reserveHousingRequireAudit: true,
+    preventDuplicatePhone: true,
+  });
   const [openRowMenu, setOpenRowMenu] = useState<{
     kind: 'customer' | 'housing';
     id: string;
@@ -143,6 +156,7 @@ function CrmContent() {
     phone: '',
     seekRentAddress: '',
     businessType: 'JOINT' as 'CENTRALIZED' | 'WHOLE' | 'JOINT',
+    demandTypeCode: 'join_demand',
     minMoney: '',
     maxMoney: '',
     urgencyLevel: 'HIGH',
@@ -156,6 +170,7 @@ function CrmContent() {
     phone: '',
     seekRentAddress: '',
     businessType: 'JOINT' as 'CENTRALIZED' | 'WHOLE' | 'JOINT',
+    demandTypeCode: 'join_demand',
     minMoney: '',
     maxMoney: '',
     urgencyLevel: 'HIGH',
@@ -193,15 +208,62 @@ function CrmContent() {
   });
 
   const { data: customers } = useQuery({
-    queryKey: ['reserve-customers', profile?.companyId, poolFilter],
+    queryKey: ['reserve-customers', profile?.companyId, poolFilter, demandTypeFilter, onlyMineFilter],
+    enabled: Boolean(profile),
+    queryFn: async () => {
+      const p = new URLSearchParams({ pageSize: '50' });
+      if (poolFilter) p.set('publicOrPrivate', poolFilter);
+      if (demandTypeFilter) p.set('demandTypeCode', demandTypeFilter);
+      if (onlyMineFilter) p.set('onlyMine', 'true');
+      return (await apiRequest<ReserveCustomerRow[]>(`/api/v1/crm/reserve-customers?${p.toString()}`)).data;
+    },
+  });
+
+  const { data: rankingsData } = useQuery({
+    queryKey: ['crm-rankings', profile?.companyId],
     enabled: Boolean(profile),
     queryFn: async () =>
       (
-        await apiRequest<ReserveCustomerRow[]>(
-          `/api/v1/crm/reserve-customers?pageSize=50${poolFilter ? `&publicOrPrivate=${poolFilter}` : ''}`,
-        )
+        await apiRequest<{
+          summary: {
+            totalReserveHousings: number;
+            totalReserveCustomers: number;
+            privateCustomers: number;
+            publicCustomers: number;
+            signedCustomers: number;
+          };
+          rankings: Array<{
+            memberId: string;
+            displayName: string;
+            storeName: string;
+            reserveHousingCount: number;
+            convertedHousingCount: number;
+            reserveCustomerCount: number;
+            signedCustomerCount: number;
+            score: number;
+          }>;
+        }>('/api/v1/crm/rankings')
       ).data,
   });
+
+  const { data: protectRuleData } = useQuery({
+    queryKey: ['crm-protect-rules', profile?.companyId],
+    enabled: Boolean(profile && protectModalOpen),
+    queryFn: async () =>
+      (
+        await apiRequest<{
+          privateProtectDays: number;
+          autoReleasePublicDays: number;
+          maxPrivateCustomersPerStaff: number;
+          reserveHousingRequireAudit: boolean;
+          preventDuplicatePhone: boolean;
+        }>('/api/v1/crm/protect-rules')
+      ).data,
+  });
+
+  useEffect(() => {
+    if (protectRuleData) setProtectForm(protectRuleData);
+  }, [protectRuleData]);
 
   const filteredHousings = useMemo(() => {
     const list = housings || [];
@@ -247,9 +309,32 @@ function CrmContent() {
     await Promise.all([
       queryClient.invalidateQueries({ queryKey: ['reserve-housings'] }),
       queryClient.invalidateQueries({ queryKey: ['reserve-customers'] }),
+      queryClient.invalidateQueries({ queryKey: ['crm-rankings'] }),
       queryClient.invalidateQueries({ queryKey: ['approvals'] }),
       queryClient.invalidateQueries({ queryKey: ['rooms'] }),
     ]);
+  };
+
+  const handleSaveProtectRules = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setModalError(null);
+    try {
+      await apiRequest('/api/v1/crm/protect-rules', {
+        method: 'PUT',
+        body: {
+          privateProtectDays: Number(protectForm.privateProtectDays),
+          autoReleasePublicDays: Number(protectForm.autoReleasePublicDays),
+          maxPrivateCustomersPerStaff: Number(protectForm.maxPrivateCustomersPerStaff),
+          reserveHousingRequireAudit: protectForm.reserveHousingRequireAudit,
+          preventDuplicatePhone: protectForm.preventDuplicatePhone,
+        },
+      });
+      await queryClient.invalidateQueries({ queryKey: ['crm-protect-rules'] });
+      setProtectModalOpen(false);
+      setStatusNotice('已保存企业私客/私盘自动掉公保护规则');
+    } catch (err) {
+      setModalError((err as Error).message);
+    }
   };
 
   const switchTab = (next: 'housings' | 'customers') => {
@@ -428,6 +513,7 @@ function CrmContent() {
           ...(editRcForm.phone.trim() ? { phone: editRcForm.phone.trim() } : {}),
           seekRentAddress: editRcForm.seekRentAddress.trim() || null,
           businessType: editRcForm.businessType,
+          demandTypeCode: editRcForm.demandTypeCode,
           minMoney: editRcForm.minMoney.trim() ? normalizeMoneyInput(editRcForm.minMoney) : null,
           maxMoney: editRcForm.maxMoney.trim() ? normalizeMoneyInput(editRcForm.maxMoney) : null,
           urgencyLevel: editRcForm.urgencyLevel,
@@ -493,6 +579,7 @@ function CrmContent() {
 
   return (
     <AppShell>
+      <div className="grid grid-cols-1 gap-3 xl:grid-cols-[1fr_300px]">
       <div className="mw-saas-sheet">
         <h1 className="sr-only">储备房源与客源</h1>
 
@@ -542,6 +629,18 @@ function CrmContent() {
                 <option value="LOW">观望储备</option>
               </MwSelect>
             )}
+
+            <button
+              type="button"
+              onClick={() => {
+                setModalError(null);
+                setProtectModalOpen(true);
+              }}
+              className="mw-btn-secondary inline-flex h-[34px] items-center gap-1 px-2.5 text-[12px]"
+            >
+              <ShieldCheck className="h-3.5 w-3.5 text-[#245ce5]" />
+              保护规则
+            </button>
 
             {tab === 'housings' ? (
               <button
@@ -605,6 +704,30 @@ function CrmContent() {
                   {p.l}
                 </button>
               ))}
+              <span className="mx-1 h-4 w-px bg-[#dce4ec]" />
+              {[
+                { k: '', l: '全部需求' },
+                { k: 'join_demand', l: '合租求租' },
+                { k: 'whole_demand', l: '整租求租' },
+                { k: 'buy_demand', l: '买房求购' },
+              ].map((d) => (
+                <button
+                  key={d.k}
+                  type="button"
+                  onClick={() => setDemandTypeFilter(d.k)}
+                  className={`rounded-full border px-2.5 py-1 transition ${demandTypeFilter === d.k ? 'border-[#216c54]/40 bg-[#edf8f2] font-semibold text-[#216c54]' : 'border-[#dce4ec] bg-white text-[#526077] hover:bg-[#f2f5fb]'}`}
+                >
+                  {d.l}
+                </button>
+              ))}
+              <label className="ml-1 inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[#dce4ec] bg-white px-2.5 py-1 text-[11.5px] text-[#4f5368]">
+                <input
+                  type="checkbox"
+                  checked={onlyMineFilter}
+                  onChange={(e) => setOnlyMineFilter(e.target.checked)}
+                />
+                仅看我的客源
+              </label>
             </div>
           )}
 
@@ -816,7 +939,18 @@ function CrmContent() {
                             <div className="font-mono text-[11px] text-[#647189] tabular-nums">{rc.phoneMasked}</div>
                           </td>
                           <td className="px-4 py-3">
-                            <div className="font-medium text-[#191b2e]">{rc.seekRentAddress || '不限商圈'}</div>
+                            <div className="flex items-center gap-1.5 font-medium text-[#191b2e]">
+                              <span>{rc.seekRentAddress || '不限商圈'}</span>
+                              {rc.demandTypeCode && (
+                                <span className="rounded bg-[#eef4ff] px-1.5 py-0.5 text-[10px] font-medium text-[#185bb1]">
+                                  {rc.demandTypeCode === 'buy_demand'
+                                    ? '求购'
+                                    : rc.demandTypeCode === 'whole_demand'
+                                      ? '整租求租'
+                                      : '合租求租'}
+                                </span>
+                              )}
+                            </div>
                             <div className="text-[11px] text-[#8b8fa3]">
                               {rc.storeName} · {rc.businessType ? BUSINESS_TYPE_LABELS[rc.businessType] : '全业态'}
                             </div>
@@ -991,6 +1125,7 @@ function CrmContent() {
                   phone: '',
                   seekRentAddress: activeCustomerForMenu.seekRentAddress || '',
                   businessType: (activeCustomerForMenu.businessType as 'CENTRALIZED' | 'WHOLE' | 'JOINT') || 'JOINT',
+                  demandTypeCode: activeCustomerForMenu.demandTypeCode || 'join_demand',
                   minMoney: activeCustomerForMenu.minMoney || '',
                   maxMoney: activeCustomerForMenu.maxMoney || '',
                   urgencyLevel: activeCustomerForMenu.urgencyLevel || 'MEDIUM',
@@ -1196,6 +1331,27 @@ function CrmContent() {
                 <input required placeholder="手机号 *" value={rcForm.phone} onChange={(e) => setRcForm({ ...rcForm, phone: e.target.value })} className="h-[36px] rounded border border-[#dce4ec] px-2 text-[12px]" />
               </div>
               <input placeholder="意向区域 / 地铁站商圈" value={rcForm.seekRentAddress} onChange={(e) => setRcForm({ ...rcForm, seekRentAddress: e.target.value })} className="h-[36px] w-full rounded border border-[#dce4ec] px-2.5 text-[12px]" />
+              <div className="grid grid-cols-2 gap-2">
+                <MwSelect
+                  size="md"
+                  value={rcForm.demandTypeCode}
+                  onChange={(e) => setRcForm({ ...rcForm, demandTypeCode: e.target.value })}
+                  className="w-full"
+                >
+                  <option value="join_demand">合租求租</option>
+                  <option value="whole_demand">整租求租</option>
+                  <option value="buy_demand">买房求购</option>
+                </MwSelect>
+                <MwSelect
+                  size="md"
+                  value={String(rcForm.publicOrPrivate)}
+                  onChange={(e) => setRcForm({ ...rcForm, publicOrPrivate: Number(e.target.value) as 1 | 2 })}
+                  className="w-full"
+                >
+                  <option value="1">私客保护池</option>
+                  <option value="2">公客共享池</option>
+                </MwSelect>
+              </div>
               <div className="grid grid-cols-3 gap-2">
                 <input placeholder="最低预算 (如 2000)" value={rcForm.minMoney} onChange={(e) => setRcForm({ ...rcForm, minMoney: e.target.value })} className="h-[36px] rounded border border-[#dce4ec] px-2 font-mono text-[12px]" />
                 <input placeholder="最高预算 (如 3000)" value={rcForm.maxMoney} onChange={(e) => setRcForm({ ...rcForm, maxMoney: e.target.value })} className="h-[36px] rounded border border-[#dce4ec] px-2 font-mono text-[12px]" />
@@ -1229,6 +1385,27 @@ function CrmContent() {
                 <input placeholder="新手机号(留空不变)" value={editRcForm.phone} onChange={(e) => setEditRcForm({ ...editRcForm, phone: e.target.value })} className="h-[36px] rounded border border-[#dce4ec] px-2 text-[12px]" />
               </div>
               <input placeholder="意向区域地址" value={editRcForm.seekRentAddress} onChange={(e) => setEditRcForm({ ...editRcForm, seekRentAddress: e.target.value })} className="h-[36px] w-full rounded border border-[#dce4ec] px-2.5 text-[12px]" />
+              <div className="grid grid-cols-2 gap-2">
+                <MwSelect
+                  size="md"
+                  value={editRcForm.demandTypeCode}
+                  onChange={(e) => setEditRcForm({ ...editRcForm, demandTypeCode: e.target.value })}
+                  className="w-full"
+                >
+                  <option value="join_demand">合租求租</option>
+                  <option value="whole_demand">整租求租</option>
+                  <option value="buy_demand">买房求购</option>
+                </MwSelect>
+                <MwSelect
+                  size="md"
+                  value={String(editRcForm.publicOrPrivate)}
+                  onChange={(e) => setEditRcForm({ ...editRcForm, publicOrPrivate: Number(e.target.value) as 1 | 2 })}
+                  className="w-full"
+                >
+                  <option value="1">私客保护池</option>
+                  <option value="2">公客共享池</option>
+                </MwSelect>
+              </div>
               <div className="grid grid-cols-3 gap-2">
                 <input placeholder="最低预算" value={editRcForm.minMoney} onChange={(e) => setEditRcForm({ ...editRcForm, minMoney: e.target.value })} className="h-[36px] rounded border border-[#dce4ec] px-2 font-mono text-[12px]" />
                 <input placeholder="最高预算" value={editRcForm.maxMoney} onChange={(e) => setEditRcForm({ ...editRcForm, maxMoney: e.target.value })} className="h-[36px] rounded border border-[#dce4ec] px-2 font-mono text-[12px]" />
@@ -1321,6 +1498,123 @@ function CrmContent() {
           onConfirm={handleDeleteCustomer}
           onCancel={() => setDeleteCustomerTarget(null)}
         />
+
+        {protectModalOpen && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#191b2e]/35 p-4">
+            <form onSubmit={(e) => void handleSaveProtectRules(e)} className="w-full max-w-md space-y-3 rounded-[20px] bg-white p-6 shadow-2xl text-[12.5px]">
+              <h3 className="text-[15.5px] font-semibold text-[#191b2e]">私盘 / 私客储备保护规则设置</h3>
+              <div className="grid grid-cols-2 gap-3">
+                <label className="space-y-1">
+                  <span className="text-[#526077]">私客保护期 (天)</span>
+                  <input
+                    type="number"
+                    min={1}
+                    value={protectForm.privateProtectDays}
+                    onChange={(e) => setProtectForm({ ...protectForm, privateProtectDays: Number(e.target.value || 15) })}
+                    className="h-[34px] w-full rounded border border-[#dce4ec] px-2.5 font-mono"
+                  />
+                </label>
+                <label className="space-y-1">
+                  <span className="text-[#526077]">超时未跟进掉公天数</span>
+                  <input
+                    type="number"
+                    min={1}
+                    value={protectForm.autoReleasePublicDays}
+                    onChange={(e) => setProtectForm({ ...protectForm, autoReleasePublicDays: Number(e.target.value || 30) })}
+                    className="h-[34px] w-full rounded border border-[#dce4ec] px-2.5 font-mono"
+                  />
+                </label>
+              </div>
+              <label className="block space-y-1">
+                <span className="text-[#526077]">单员工最大私客上限 (人)</span>
+                <input
+                  type="number"
+                  min={1}
+                  value={protectForm.maxPrivateCustomersPerStaff}
+                  onChange={(e) =>
+                    setProtectForm({ ...protectForm, maxPrivateCustomersPerStaff: Number(e.target.value || 50) })
+                  }
+                  className="h-[34px] w-full rounded border border-[#dce4ec] px-2.5 font-mono"
+                />
+              </label>
+              <label className="flex items-center gap-2">
+                <input
+                  type="checkbox"
+                  checked={protectForm.reserveHousingRequireAudit}
+                  onChange={(e) => setProtectForm({ ...protectForm, reserveHousingRequireAudit: e.target.checked })}
+                />
+                <span>储备房源转正式房源前强制走拿房审批流</span>
+              </label>
+              <label className="flex items-center gap-2">
+                <input
+                  type="checkbox"
+                  checked={protectForm.preventDuplicatePhone}
+                  onChange={(e) => setProtectForm({ ...protectForm, preventDuplicatePhone: e.target.checked })}
+                />
+                <span>启用手机号盲索引跨门店撞单查重提醒</span>
+              </label>
+              <div className="flex justify-end gap-2 pt-2">
+                <button type="button" onClick={() => setProtectModalOpen(false)} className="mw-btn-secondary px-3.5 py-2">取消</button>
+                <button type="submit" className="mw-btn-primary px-4 py-2 font-medium">保存规则</button>
+              </div>
+            </form>
+          </div>
+        )}
+      </div>
+
+      {/* Right Side Ranking Panel: 本月录房/录客排行榜 */}
+      <aside className="mw-card flex flex-col gap-3 p-4 self-start">
+        <div className="flex items-center justify-between border-b border-[#edf1f7] pb-2.5">
+          <div className="flex items-center gap-1.5 text-[13.5px] font-semibold text-[#191b2e]">
+            <Trophy className="h-4 w-4 text-[#eb9b12]" />
+            <span>本月录房 / 录客排行榜</span>
+          </div>
+          <span className="rounded bg-[#eef4ff] px-1.5 py-0.5 text-[10.5px] text-[#185bb1]">实时积分</span>
+        </div>
+        <div className="grid grid-cols-2 gap-2 text-[11.5px]">
+          <div className="rounded-[10px] border border-[#dce4ec] bg-[#f8fbff] p-2.5">
+            <div className="text-[#647189]">在池储备房</div>
+            <div className="mt-0.5 font-mono text-[16px] font-semibold text-[#191b2e]">
+              {rankingsData?.summary.totalReserveHousings ?? 0}
+            </div>
+          </div>
+          <div className="rounded-[10px] border border-[#dce4ec] bg-[#f8fbff] p-2.5">
+            <div className="text-[#647189]">已签约转化</div>
+            <div className="mt-0.5 font-mono text-[16px] font-semibold text-[#216c54]">
+              {rankingsData?.summary.signedCustomers ?? 0}
+            </div>
+          </div>
+        </div>
+        <div className="space-y-2">
+          {(rankingsData?.rankings ?? []).slice(0, 8).map((r, idx) => (
+            <div
+              key={r.memberId}
+              className="flex items-center justify-between rounded-[10px] border border-[#edf1f7] bg-[#fbfcfe] px-3 py-2 text-[12px]"
+            >
+              <div className="flex items-center gap-2">
+                <span
+                  className={`flex h-5 w-5 items-center justify-center rounded-full font-mono text-[10.5px] font-bold ${
+                    idx === 0
+                      ? 'bg-[#fef7ec] text-[#9a5b10]'
+                      : idx === 1
+                        ? 'bg-[#eef4ff] text-[#185bb1]'
+                        : 'bg-[#f1f5f9] text-[#647189]'
+                  }`}
+                >
+                  {idx + 1}
+                </span>
+                <div>
+                  <div className="font-medium text-[#191b2e]">{r.displayName}</div>
+                  <div className="text-[10.5px] text-[#8b8fa3]">
+                    {r.storeName} · 录房{r.reserveHousingCount}/客{r.reserveCustomerCount}
+                  </div>
+                </div>
+              </div>
+              <div className="text-right font-mono font-semibold text-[#245ce5]">{r.score}分</div>
+            </div>
+          ))}
+        </div>
+      </aside>
       </div>
     </AppShell>
   );

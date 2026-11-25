@@ -18,6 +18,7 @@ import {
   type ScopeTier,
 } from '@mengine/domain-rules';
 import { DomainHttpException } from '../../common/http-envelope';
+import { buildQftExcelBuffer, parseUploadedExcelRows } from '../../common/excel.util';
 import { appendAuditLog, appendOutboxEvent } from '../../common/outbox.service';
 import type { TenantContext } from '../../common/tenant.context';
 import { TenantPrismaService } from '../../common/tenant-prisma.service';
@@ -303,6 +304,24 @@ export class PropertyService {
       onlyDirty?: string;
       onlyFrozen?: string;
       onlyWegArrears?: string;
+      orientation?: string;
+      minFloor?: string;
+      maxFloor?: string;
+      minArea?: string;
+      maxArea?: string;
+      minFloorPrice?: string;
+      maxFloorPrice?: string;
+      hasPrivateBath?: string;
+      hasBalcony?: string;
+      hasAirConditioner?: string;
+      hasSmartLock?: string;
+      hasSmartMeter?: string;
+      salesmanMemberId?: string;
+      butlerMemberId?: string;
+      houseTag?: string;
+      burnHouseOnly?: string;
+      onlyConfiguring?: string;
+      onlyExpired?: string;
     },
   ): Prisma.RoomWhereInput {
     const scopeWhere = buildRoomDataScopeWhere(tenant) as Prisma.RoomWhereInput;
@@ -333,12 +352,62 @@ export class PropertyService {
         },
       });
     }
+    const minFloorPriceNum = filters.minFloorPrice?.trim() ? Number(filters.minFloorPrice.trim()) : NaN;
+    const maxFloorPriceNum = filters.maxFloorPrice?.trim() ? Number(filters.maxFloorPrice.trim()) : NaN;
+    if (Number.isFinite(minFloorPriceNum) || Number.isFinite(maxFloorPriceNum)) {
+      andFilters.push({
+        ownerFloorPrice: {
+          ...(Number.isFinite(minFloorPriceNum) ? { gte: String(minFloorPriceNum) } : {}),
+          ...(Number.isFinite(maxFloorPriceNum) ? { lte: String(maxFloorPriceNum) } : {}),
+        },
+      });
+    }
+    const minFloorNum = filters.minFloor?.trim() ? Number(filters.minFloor.trim()) : NaN;
+    const maxFloorNum = filters.maxFloor?.trim() ? Number(filters.maxFloor.trim()) : NaN;
+    if (Number.isFinite(minFloorNum) || Number.isFinite(maxFloorNum)) {
+      andFilters.push({
+        floorNumber: {
+          ...(Number.isFinite(minFloorNum) ? { gte: Math.floor(minFloorNum) } : {}),
+          ...(Number.isFinite(maxFloorNum) ? { lte: Math.floor(maxFloorNum) } : {}),
+        },
+      });
+    }
+    const minAreaNum = filters.minArea?.trim() ? Number(filters.minArea.trim()) : NaN;
+    const maxAreaNum = filters.maxArea?.trim() ? Number(filters.maxArea.trim()) : NaN;
+    if (Number.isFinite(minAreaNum) || Number.isFinite(maxAreaNum)) {
+      andFilters.push({
+        insideAreaSqm: {
+          ...(Number.isFinite(minAreaNum) ? { gte: String(minAreaNum) } : {}),
+          ...(Number.isFinite(maxAreaNum) ? { lte: String(maxAreaNum) } : {}),
+        },
+      });
+    }
     const minVacantNum = filters.minVacantDays?.trim() ? Number(filters.minVacantDays.trim()) : NaN;
     if (Number.isFinite(minVacantNum) && minVacantNum > 0) {
       andFilters.push({ vacantDays: { gte: Math.floor(minVacantNum) } });
     }
+    if (filters.orientation?.trim()) andFilters.push({ orientation: filters.orientation.trim() });
+    if (filters.hasPrivateBath === 'true') andFilters.push({ hasPrivateBath: true });
+    if (filters.hasBalcony === 'true') andFilters.push({ hasBalcony: true });
+    if (filters.hasAirConditioner === 'true') andFilters.push({ hasAirConditioner: true });
+    if (filters.hasSmartLock === 'true') {
+      andFilters.push({ smartDevices: { some: { deviceType: 'SMART_LOCK' } } });
+    }
+    if (filters.hasSmartMeter === 'true') {
+      andFilters.push({
+        smartDevices: { some: { deviceType: { in: ['ELECTRICITY_METER', 'COLD_WATER_METER', 'HOT_WATER_METER'] } } },
+      });
+    }
+    if (filters.salesmanMemberId) andFilters.push({ salesmanMemberId: filters.salesmanMemberId });
+    if (filters.butlerMemberId) andFilters.push({ butlerMemberId: filters.butlerMemberId });
+    if (filters.houseTag?.trim()) {
+      andFilters.push({ houseTags: { array_contains: [filters.houseTag.trim()] } });
+    }
     if (filters.onlyDirty === 'true') andFilters.push({ isDirty: true });
     if (filters.onlyFrozen === 'true') andFilters.push({ isFrozen: true });
+    if (filters.onlyConfiguring === 'true') andFilters.push({ isConfiguring: true });
+    if (filters.onlyExpired === 'true') andFilters.push({ leaseState: 'EXPIRED' });
+    if (filters.burnHouseOnly === 'true') andFilters.push({ burnHouseFlag: true });
     if (filters.onlyWegArrears === 'true') andFilters.push({ wegArrearsDays: { gt: 0 } });
     if (filters.keyword) {
       andFilters.push({
@@ -367,6 +436,24 @@ export class PropertyService {
       onlyDirty?: string;
       onlyFrozen?: string;
       onlyWegArrears?: string;
+      orientation?: string;
+      minFloor?: string;
+      maxFloor?: string;
+      minArea?: string;
+      maxArea?: string;
+      minFloorPrice?: string;
+      maxFloorPrice?: string;
+      hasPrivateBath?: string;
+      hasBalcony?: string;
+      hasAirConditioner?: string;
+      hasSmartLock?: string;
+      hasSmartMeter?: string;
+      salesmanMemberId?: string;
+      butlerMemberId?: string;
+      houseTag?: string;
+      burnHouseOnly?: string;
+      onlyConfiguring?: string;
+      onlyExpired?: string;
     },
     page = 1,
     pageSize = 20,
@@ -385,6 +472,9 @@ export class PropertyService {
               },
             },
             store: { select: { storeName: true } },
+            salesman: { select: { displayName: true } },
+            butler: { select: { displayName: true } },
+            smartDevices: { select: { deviceType: true } },
           },
           orderBy: [{ houseCode: 'asc' }, { roomNumber: 'asc' }],
           skip: (page - 1) * pageSize,
@@ -398,7 +488,13 @@ export class PropertyService {
         activeContractIds.length > 0
           ? await tx.contractTreaty.findMany({
               where: { id: { in: activeContractIds } },
-              select: { id: true, counterpartyNameSnapshot: true, counterpartyPhoneMasked: true },
+              select: {
+                id: true,
+                counterpartyNameSnapshot: true,
+                counterpartyPhoneMasked: true,
+                contractEnd: true,
+                depositMoney: true,
+              },
             })
           : [];
       const contractMap = new Map(contracts.map((c) => [c.id, c]));
@@ -406,18 +502,37 @@ export class PropertyService {
       return {
         items: rooms.map((r) => {
           const ac = r.activeContractId ? contractMap.get(r.activeContractId) : undefined;
+          const proj = projectRoomWithFieldMasking(
+            {
+              ...r,
+              activeTenantName: ac?.counterpartyNameSnapshot ?? null,
+              activeTenantPhoneMasked: ac?.counterpartyPhoneMasked ?? null,
+            },
+            tenant,
+          );
           return {
-            ...projectRoomWithFieldMasking(
-              {
-                ...r,
-                activeTenantName: ac?.counterpartyNameSnapshot ?? null,
-                activeTenantPhoneMasked: ac?.counterpartyPhoneMasked ?? null,
-              },
-              tenant,
-            ),
+            ...proj,
             storeName: r.store.storeName,
             communityName: r.housing.community.communityName,
             doorNumber: r.housing.doorNumber,
+            insideAreaSqm: r.insideAreaSqm ? toMoneyStr(r.insideAreaSqm) : null,
+            orientation: r.orientation,
+            floorNumber: r.floorNumber,
+            roomTypeName: r.roomTypeName,
+            hasPrivateBath: r.hasPrivateBath,
+            hasBalcony: r.hasBalcony,
+            hasAirConditioner: r.hasAirConditioner,
+            houseTags: Array.isArray(r.houseTags) ? r.houseTags : [],
+            burnHouseFlag: r.burnHouseFlag,
+            wegArrearsDays: r.wegArrearsDays,
+            salesmanName: r.salesman?.displayName ?? null,
+            butlerName: r.butler?.displayName ?? null,
+            hasSmartLock: r.smartDevices.some((d) => d.deviceType === 'SMART_LOCK'),
+            hasSmartElec: r.smartDevices.some((d) => d.deviceType === 'ELECTRICITY_METER'),
+            hasSmartWater: r.smartDevices.some((d) => d.deviceType === 'COLD_WATER_METER' || d.deviceType === 'HOT_WATER_METER'),
+            activeContractEnd: ac?.contractEnd ? ac.contractEnd.toISOString().slice(0, 10) : null,
+            activeContractDeposit:
+              proj._fieldPermissions.viewTenantsDepositMoney && ac?.depositMoney ? toMoneyStr(ac.depositMoney) : null,
           };
         }),
         total,
@@ -2415,6 +2530,445 @@ export class PropertyService {
         throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, '备忘提醒不存在');
       }
       await tx.roomMemoReminder.delete({ where: { id: existing.id } });
+    });
+  }
+
+  /**
+   * QFT Classic Split Mode 14-tab aggregated bundle for a selected Housing.
+   */
+  async getHousingClassicBundle(tenant: TenantContext, housingId: string) {
+    return this.prisma.withTenant(tenant.companyId, async (tx) => {
+      const housing = await tx.housing.findFirst({
+        where: { id: housingId, deletedAt: null },
+        include: {
+          community: true,
+          store: { select: { storeName: true } },
+          rooms: { where: { deletedAt: null }, orderBy: [{ roomNumber: 'asc' }] },
+        },
+      });
+      if (!housing) {
+        throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, '房源套房不存在');
+      }
+
+      const roomIds = housing.rooms.map((r) => r.id);
+      const [
+        contracts,
+        bills,
+        deliveryAssets,
+        workOrders,
+        patrolTasks,
+        followUps,
+        memos,
+        auditLogs,
+      ] = await Promise.all([
+        tx.contractTreaty.findMany({
+          where: { housingId, deletedAt: null },
+          orderBy: [{ createdAt: 'desc' }],
+          take: 50,
+        }),
+        tx.financeBill.findMany({
+          where: { OR: [{ housingId }, { roomId: { in: roomIds } }], deletedAt: null },
+          include: { items: { select: { remark: true, amount: true }, take: 3 } },
+          orderBy: [{ tradeDate: 'desc' }],
+          take: 80,
+        }),
+        roomIds.length > 0
+          ? tx.roomDeliveryAsset.findMany({ where: { roomId: { in: roomIds } } })
+          : Promise.resolve([]),
+        roomIds.length > 0
+          ? tx.repairWorkOrder.findMany({
+              where: { roomId: { in: roomIds }, deletedAt: null },
+              orderBy: [{ createdAt: 'desc' }],
+              take: 50,
+            })
+          : Promise.resolve([]),
+        roomIds.length > 0
+          ? tx.patrolTask.findMany({
+              where: { roomId: { in: roomIds } },
+              orderBy: [{ scheduledDate: 'desc' }],
+              take: 30,
+            })
+          : Promise.resolve([]),
+        roomIds.length > 0
+          ? tx.roomFollowUpRecord.findMany({
+              where: { roomId: { in: roomIds } },
+              orderBy: [{ createdAt: 'desc' }],
+              take: 50,
+            })
+          : Promise.resolve([]),
+        roomIds.length > 0
+          ? tx.roomMemoReminder.findMany({
+              where: { roomId: { in: roomIds } },
+              orderBy: [{ remindAt: 'desc' }],
+              take: 50,
+            })
+          : Promise.resolve([]),
+        tx.financialAuditLog.findMany({
+          where: {
+            OR: [
+              { entityId: housingId },
+              ...(roomIds.length > 0 ? [{ entityId: { in: roomIds } }] : []),
+            ],
+          },
+          orderBy: [{ createdAt: 'desc' }],
+          take: 50,
+        }),
+      ]);
+
+      const billIds = bills.map((b) => b.id);
+      const flows =
+        billIds.length > 0
+          ? await tx.financeFlowRecord.findMany({
+              where: { allocations: { some: { billId: { in: billIds } } } },
+              orderBy: [{ transactionAt: 'desc' }],
+              take: 50,
+            })
+          : [];
+
+      const canSeeFloor = tenant.isSuperManager || tenant.fieldMaskingConfig.viewHouseJoePrice === true;
+      const roomLabelMap = new Map(housing.rooms.map((r) => [r.id, r.roomNumber]));
+
+      return {
+        housing: {
+          id: housing.id,
+          houseCode: housing.houseCode,
+          doorNumber: housing.doorNumber,
+          communityName: housing.community.communityName,
+          address: housing.community.address,
+          storeName: housing.store.storeName,
+          businessType: housing.businessType,
+          huxing: housing.huxing,
+          ownerFloorPrice: canSeeFloor && housing.ownerFloorPrice ? toMoneyStr(housing.ownerFloorPrice) : null,
+        },
+        rooms: housing.rooms.map((r) => projectRoomWithFieldMasking(r, tenant)),
+        landlordContracts: contracts
+          .filter((c) => c.rentType === 'LANDLORD_PAYABLE')
+          .map((c) => ({
+            id: c.id,
+            contractNo: c.contractNo,
+            counterpartyName: c.counterpartyNameSnapshot,
+            contractStart: c.contractStart.toISOString().slice(0, 10),
+            contractEnd: c.contractEnd.toISOString().slice(0, 10),
+            rentPrice: toMoneyStr(c.rentPrice),
+            contractStatus: c.contractStatus,
+          })),
+        tenantContracts: contracts
+          .filter((c) => c.rentType === 'TENANT_RECEIVABLE')
+          .map((c) => ({
+            id: c.id,
+            roomNumber: c.roomId ? roomLabelMap.get(c.roomId) || '-' : '整套',
+            contractNo: c.contractNo,
+            counterpartyName: c.counterpartyNameSnapshot,
+            contractStart: c.contractStart.toISOString().slice(0, 10),
+            contractEnd: c.contractEnd.toISOString().slice(0, 10),
+            rentPrice: toMoneyStr(c.rentPrice),
+            contractStatus: c.contractStatus,
+          })),
+        tenantBills: bills
+          .filter((b) => b.tradeDirection === 'RECEIVABLE')
+          .map((b) => ({
+            id: b.id,
+            billCode: b.billCode,
+            counterpartyName: b.counterpartyName,
+            tradeDate: b.tradeDate.toISOString().slice(0, 10),
+            receivableAmount: toMoneyStr(b.receivableAmount),
+            debtAmount: toMoneyStr(b.debtAmount),
+            billStatus: b.billStatus,
+            summary: b.items[0]?.remark || b.billTerm || b.sourceType,
+          })),
+        landlordBills: bills
+          .filter((b) => b.tradeDirection === 'PAYABLE')
+          .map((b) => ({
+            id: b.id,
+            billCode: b.billCode,
+            counterpartyName: b.counterpartyName,
+            tradeDate: b.tradeDate.toISOString().slice(0, 10),
+            receivableAmount: toMoneyStr(b.receivableAmount),
+            debtAmount: toMoneyStr(b.debtAmount),
+            billStatus: b.billStatus,
+            summary: b.items[0]?.remark || b.billTerm || b.sourceType,
+          })),
+        arrearsBills: bills
+          .filter((b) => toDecimal(b.debtAmount).gt(0) && ['PENDING', 'PARTIAL', 'OVERDUE'].includes(b.billStatus))
+          .map((b) => ({
+            id: b.id,
+            billCode: b.billCode,
+            counterpartyName: b.counterpartyName,
+            tradeDate: b.tradeDate.toISOString().slice(0, 10),
+            debtAmount: toMoneyStr(b.debtAmount),
+            overdueDays: b.overdueDays,
+            billStatus: b.billStatus,
+          })),
+        flows: flows.map((f) => ({
+          id: f.id,
+          serialNumber: f.serialNumber,
+          paymentMethodCode: f.paymentMethodCode,
+          tradeAmount: toMoneyStr(f.tradeAmount),
+          finalAuditStatus: f.finalAuditStatus,
+          transactionAt: f.transactionAt.toISOString().slice(0, 16).replace('T', ' '),
+        })),
+        deliveryAssets: deliveryAssets.map((d) => ({
+          id: d.id,
+          roomNumber: roomLabelMap.get(d.roomId) || '-',
+          itemName: d.itemName,
+          quantity: d.quantity,
+          unitValue: d.unitValue ? toMoneyStr(d.unitValue) : '-',
+          condition: d.condition,
+          isVerified: d.isVerified,
+        })),
+        repairs: workOrders
+          .filter((w) => w.kind === 'REPAIR')
+          .map((w) => ({
+            id: w.id,
+            orderNo: w.orderNo,
+            roomNumber: roomLabelMap.get(w.roomId) || '-',
+            description: w.description,
+            orderStatus: w.orderStatus,
+            collectCost: toMoneyStr(w.collectCost),
+          })),
+        cleanings: workOrders
+          .filter((w) => w.kind === 'CLEANING')
+          .map((w) => ({
+            id: w.id,
+            orderNo: w.orderNo,
+            roomNumber: roomLabelMap.get(w.roomId) || '-',
+            description: w.description,
+            orderStatus: w.orderStatus,
+            collectCost: toMoneyStr(w.collectCost),
+          })),
+        patrols: patrolTasks.map((p) => ({
+          id: p.id,
+          taskNo: p.taskNo,
+          roomAddress: p.roomAddress,
+          inspectorName: p.inspectorName,
+          scheduledDate: p.scheduledDate.toISOString().slice(0, 10),
+          status: p.status,
+          score: p.score,
+          issueSummary: p.issueSummary,
+        })),
+        followUps: followUps.map((f) => ({
+          id: f.id,
+          roomNumber: roomLabelMap.get(f.roomId) || '-',
+          followType: f.followType,
+          content: f.content,
+          authorName: f.authorName,
+          createdAt: f.createdAt.toISOString().slice(0, 16).replace('T', ' '),
+        })),
+        memos: memos.map((m) => ({
+          id: m.id,
+          roomNumber: roomLabelMap.get(m.roomId) || '-',
+          title: m.title,
+          remindAt: m.remindAt.toISOString().slice(0, 16).replace('T', ' '),
+          priority: m.priority,
+          isCompleted: m.isCompleted,
+        })),
+        auditLogs: auditLogs.map((l) => ({
+          id: l.id,
+          actionCode: l.actionCode,
+          deltaAmount: l.deltaAmount ? toMoneyStr(l.deltaAmount) : null,
+          createdAt: l.createdAt.toISOString().slice(0, 16).replace('T', ' '),
+        })),
+      };
+    });
+  }
+
+  /**
+   * QFT 18-column Room Export (.xlsx)
+   */
+  async exportRoomsXlsx(tenant: TenantContext, filters: Parameters<PropertyService['listRooms']>[1]) {
+    const { items } = await this.listRooms(tenant, filters, 1, 500);
+    const bizMap: Record<string, string> = { JOINT: '合租', WHOLE: '整租', CENTRALIZED: '集中式' };
+    const stateMap: Record<string, string> = { VACANT: '未租/空置', RESERVED: '已下定', LEASED: '已出租', EXPIRED: '已到期' };
+    const headers = [
+      '房源编号',
+      '门店',
+      '小区项目',
+      '门牌号',
+      '房间号',
+      '业态',
+      '主出租态',
+      '定价(元)',
+      '底价(元)',
+      '收房底价(元)',
+      '套内面积(㎡)',
+      '朝向',
+      '楼层',
+      '房型',
+      '租客姓名',
+      '租客电话',
+      '空置天数',
+      '水电欠费天数',
+    ];
+    const rows = items.map((r) => [
+      r.houseCode,
+      r.storeName ?? '',
+      r.communityName ?? '',
+      r.doorNumber ?? '',
+      r.roomNumber,
+      bizMap[r.businessType] ?? r.businessType,
+      stateMap[r.leaseState] ?? r.leaseState,
+      r.pricingAmount,
+      r.lowPriceAmount ?? '',
+      r.ownerFloorPrice ?? '***',
+      r.insideAreaSqm ?? '',
+      r.orientation ?? '',
+      r.floorNumber ?? '',
+      r.roomTypeName ?? '',
+      r.activeTenantNameMasked ?? '',
+      r.activeTenantPhoneMasked ?? '',
+      r.vacantDays,
+      r.wegArrearsDays ?? 0,
+    ]);
+    return buildQftExcelBuffer(headers, rows, '房源房间明细表');
+  }
+
+  /**
+   * QFT Room Batch Import from Excel/CSV (.xlsx/.csv)
+   */
+  async importRoomsFromExcel(tenant: TenantContext, dataBase64: string) {
+    const parsed = parseUploadedExcelRows(dataBase64, 500);
+    return this.prisma.withTenant(tenant.companyId, async (tx) => {
+      const [stores, communities, ledger] = await Promise.all([
+        tx.storeFront.findMany({ orderBy: { createdAt: 'asc' } }),
+        tx.propertyCommunity.findMany({ where: { deletedAt: null }, orderBy: { createdAt: 'asc' } }),
+        tx.tenantQuotaLedger.findUnique({
+          where: { companyId_quotaType: { companyId: tenant.companyId, quotaType: 'ROOM_COUNT' } },
+        }),
+      ]);
+
+      const defaultStore = stores.find((s) => s.id === tenant.storeId) ?? stores[0];
+      const defaultCommunity = communities[0];
+      if (!defaultStore || !defaultCommunity) {
+        throw new DomainHttpException(
+          HttpStatus.BAD_REQUEST,
+          ERROR_CODES.VALIDATION_ERROR,
+          '企业缺少可用门店或小区字典，请先完成基础档案配置',
+        );
+      }
+
+      const bizRevMap: Record<string, 'JOINT' | 'WHOLE' | 'CENTRALIZED'> = {
+        合租: 'JOINT',
+        JOINT: 'JOINT',
+        整租: 'WHOLE',
+        WHOLE: 'WHOLE',
+        集中: 'CENTRALIZED',
+        集中式: 'CENTRALIZED',
+        CENTRALIZED: 'CENTRALIZED',
+      };
+
+      const existingCount = parsed.rows.length;
+      if (ledger && ledger.usedAmount + ledger.reservedAmount + existingCount > ledger.totalPurchased) {
+        throw new DomainHttpException(
+          HttpStatus.CONFLICT,
+          ERROR_CODES.QUOTA_EXCEEDED,
+          `导入 ${existingCount} 间房源将超出企业 ROOM_COUNT 剩余配额`,
+        );
+      }
+
+      let importedCount = 0;
+      const skippedRows: Array<{ rowNo: number; reason: string }> = [];
+
+      for (const row of parsed.rows) {
+        const v = row.values;
+        const doorNumber = (v['门牌号'] || v['门牌'] || '').trim();
+        const priceRaw = (v['定价(元)'] || v['定价'] || v['挂牌月租'] || '').trim();
+        if (!doorNumber || !priceRaw || Number.isNaN(Number(priceRaw))) {
+          skippedRows.push({ rowNo: row.rowNo, reason: '缺少门牌号或有效定价' });
+          continue;
+        }
+        const storeName = (v['门店'] || '').trim();
+        const commName = (v['小区项目'] || v['小区'] || '').trim();
+        const matchedStore = stores.find((s) => s.storeName === storeName) ?? defaultStore;
+        const matchedComm = communities.find((c) => c.communityName === commName) ?? defaultCommunity;
+        const bizRaw = (v['业态'] || '整租').trim();
+        const businessType = bizRevMap[bizRaw] ?? 'WHOLE';
+        const houseCode = (v['房源编号'] || '').trim() || `IMP-${Date.now().toString().slice(-6)}-${row.rowNo}`;
+        const roomNumber = (v['房间号'] || '').trim() || (businessType === 'WHOLE' ? '整套' : 'A卧');
+        const pricingAmount = toMoneyStr(priceRaw);
+        const ownerFloorRaw = (v['收房底价(元)'] || v['收房底价'] || '').trim();
+        const ownerFloorPrice = ownerFloorRaw && !Number.isNaN(Number(ownerFloorRaw)) && !ownerFloorRaw.includes('*')
+          ? toMoneyStr(ownerFloorRaw)
+          : null;
+
+        let housing = await tx.housing.findFirst({ where: { houseCode, deletedAt: null } });
+        if (!housing) {
+          housing = await tx.housing.create({
+            data: {
+              companyId: tenant.companyId,
+              storeId: matchedStore.id,
+              groupId: tenant.groupId,
+              communityId: matchedComm.id,
+              businessType,
+              houseCode,
+              doorNumber,
+              ownerFloorPrice,
+              salesmanMemberId: tenant.memberId,
+              butlerMemberId: tenant.memberId,
+              takeoverAuditStatus: 'APPROVED',
+            },
+          });
+        }
+
+        const dupRoom = await tx.room.findFirst({ where: { housingId: housing.id, roomNumber, deletedAt: null } });
+        if (dupRoom) {
+          skippedRows.push({ rowNo: row.rowNo, reason: `房号 ${houseCode} ${roomNumber} 已存在` });
+          continue;
+        }
+
+        await tx.room.create({
+          data: {
+            companyId: tenant.companyId,
+            housingId: housing.id,
+            storeId: matchedStore.id,
+            groupId: tenant.groupId,
+            businessType,
+            houseCode,
+            roomNumber,
+            orientation: (v['朝向'] || '').trim() || null,
+            floorNumber: v['楼层'] && Number.isFinite(Number(v['楼层'])) ? Math.floor(Number(v['楼层'])) : null,
+            insideAreaSqm: v['套内面积(㎡)'] && Number.isFinite(Number(v['套内面积(㎡)'])) ? toMoneyStr(v['套内面积(㎡)']) : null,
+            roomTypeName: (v['房型'] || '').trim() || null,
+            pricingAmount,
+            ownerFloorPrice,
+            salesmanMemberId: tenant.memberId,
+            butlerMemberId: tenant.memberId,
+          },
+        });
+        importedCount += 1;
+      }
+
+      if (ledger && importedCount > 0) {
+        const updatedLedger = await tx.tenantQuotaLedger.update({
+          where: { id: ledger.id },
+          data: { usedAmount: { increment: importedCount }, version: { increment: 1 } },
+        });
+        await tx.tenantQuotaTransaction.create({
+          data: {
+            companyId: tenant.companyId,
+            ledgerId: ledger.id,
+            quotaType: 'ROOM_COUNT',
+            delta: -importedCount,
+            balanceAfter: Math.max(0, updatedLedger.totalPurchased - updatedLedger.usedAmount - updatedLedger.reservedAmount),
+            bizRefType: 'RoomExcelImport',
+            operatorMemberId: tenant.memberId,
+            remark: `Excel 批量导入新增 ${importedCount} 间房源`,
+          },
+        });
+      }
+
+      if (importedCount > 0) {
+        await appendAuditLog(tx, {
+          companyId: tenant.companyId,
+          entityType: 'Room',
+          entityId: tenant.companyId,
+          actionCode: 'ROOMS_EXCEL_IMPORT',
+          actorMemberId: tenant.memberId,
+          requestId: tenant.requestId,
+          afterState: { importedCount, skippedCount: skippedRows.length },
+        });
+      }
+
+      return { importedCount, skippedCount: skippedRows.length, skippedRows };
     });
   }
 }

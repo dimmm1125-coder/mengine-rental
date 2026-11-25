@@ -1524,3 +1524,105 @@ export const ToggleBusinessAppSchema = z.object({
   subStatus: z.enum(['TRIAL', 'ACTIVE', 'DISABLED']),
 });
 
+// ============================================================================
+// WAVE 3: 租赁管理深度 1:1 (房源导入 / 巡房 / 批量核验 / 酒店订单 / 保护规则 / 批量删单)
+// ============================================================================
+
+export const ImportRoomsExcelSchema = z.object({
+  dataBase64: z.string().min(8),
+});
+
+export const UpsertPatrolRuleSchema = z.object({
+  ruleName: z.string().min(1).max(120),
+  businessType: z.enum(['ALL', 'JOINT', 'WHOLE', 'CENTRALIZED']).default('ALL'),
+  storeId: uuidSchema.nullable().optional(),
+  cycleType: z.enum(['WEEKLY', 'BIWEEKLY', 'MONTHLY', 'QUARTERLY']).default('MONTHLY'),
+  checklistItems: z
+    .array(
+      z.object({
+        itemName: z.string().min(1).max(120),
+        required: z.boolean().default(true),
+      }),
+    )
+    .default([]),
+  assigneeName: z.string().min(1).max(80),
+  isActive: z.boolean().default(true),
+});
+
+export const GeneratePatrolTasksSchema = z.object({
+  scheduledDate: dateStringSchema,
+  limit: z.number().int().min(1).max(50).default(10),
+});
+
+export const CreatePatrolTaskSchema = z.object({
+  ruleId: uuidSchema.nullable().optional(),
+  roomId: uuidSchema.nullable().optional(),
+  roomAddress: z.string().min(1).max(200),
+  storeId: uuidSchema.nullable().optional(),
+  inspectorName: z.string().min(1).max(80),
+  scheduledDate: dateStringSchema,
+  remark: z.string().max(500).nullable().optional(),
+});
+
+export const CompletePatrolTaskSchema = z.object({
+  status: z.enum(['COMPLETED', 'ISSUE_FOUND']).default('COMPLETED'),
+  score: z.number().int().min(0).max(100).default(100),
+  checkResults: z
+    .array(
+      z.object({
+        itemName: z.string().min(1).max(120),
+        passed: z.boolean(),
+        note: z.string().max(200).optional(),
+      }),
+    )
+    .default([]),
+  issueSummary: z.string().max(500).nullable().optional(),
+  remark: z.string().max(500).nullable().optional(),
+});
+
+export const BatchVerifyPropertiesSchema = z.object({
+  roomIds: z.array(uuidSchema).min(1).max(50),
+  cityName: z.string().min(1).max(64).default('上海市'),
+  verifyChannel: z.string().min(1).max(120).default('上海市住房租赁公共服务平台(沙箱)'),
+  certNoPrefix: z.string().max(40).optional(),
+});
+
+export const FilePropertyVerifySchema = z.object({
+  filingNo: z.string().max(80).optional(),
+});
+
+export const CreateHotelOrderSchema = z.object({
+  roomId: uuidSchema.nullable().optional(),
+  roomAddress: z.string().min(1).max(200),
+  storeId: uuidSchema.nullable().optional(),
+  channelSource: z.enum(['DIRECT', 'MEITUAN', 'CTRIP', 'WECHAT', 'FLIGGY']).default('DIRECT'),
+  guestName: z.string().min(1).max(80),
+  guestPhone: z.string().min(6).max(32),
+  guestIdCardMasked: z.string().max(32).nullable().optional(),
+  checkInDate: dateStringSchema,
+  checkOutDate: dateStringSchema,
+  nightlyRate: decimalMoneySchema,
+  depositAmount: decimalMoneySchema.default('0.00'),
+  paidAmount: decimalMoneySchema.default('0.00'),
+  remark: z.string().max(500).nullable().optional(),
+});
+
+export const TransitionHotelOrderSchema = z.object({
+  action: z.enum(['CHECK_IN', 'CHECK_OUT', 'CANCEL']),
+  doorPasswordCode: z.string().max(32).optional(),
+  postToFinance: z.boolean().default(false),
+  remark: z.string().max(500).nullable().optional(),
+});
+
+export const BatchDeleteWorkOrdersSchema = z.object({
+  orderIds: z.array(uuidSchema).min(1).max(100),
+});
+
+export const UpsertCrmProtectRuleSchema = z.object({
+  privateProtectDays: z.number().int().min(1).max(365).default(15),
+  autoReleasePublicDays: z.number().int().min(1).max(365).default(30),
+  maxPrivateCustomersPerStaff: z.number().int().min(1).max(1000).default(50),
+  reserveHousingRequireAudit: z.boolean().default(true),
+  preventDuplicatePhone: z.boolean().default(true),
+});
+

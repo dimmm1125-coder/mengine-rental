@@ -24,6 +24,7 @@ import {
   CreateRoomMemoRequestSchema,
   CreateRoomRequestSchema,
   GrantCouponRequestSchema,
+  ImportRoomsExcelSchema,
   RefundDepositRequestSchema,
   RegisterDepositRequestSchema,
   ReorderRoomMediaRequestSchema,
@@ -37,6 +38,7 @@ import {
   UpsertRuleRequestSchema,
   UpsertViewPreferenceRequestSchema,
 } from '@mengine/contracts';
+import { sendExcelReply } from '../../common/excel.util';
 import { paginated } from '../../common/http-envelope';
 import { CurrentTenant, Public, RequirePermission, type TenantContext } from '../../common/tenant.context';
 import { ZodValidationPipe } from '../../common/zod-validation.pipe';
@@ -101,6 +103,12 @@ export class PropertyController {
     return this.propertyService.getHousingDetail(tenant, housingId);
   }
 
+  @Get('housings/:housingId/classic-bundle')
+  @RequirePermission(AUTH_CODES.LEASE_HOUSING_VIEW)
+  getHousingClassicBundle(@CurrentTenant() tenant: TenantContext, @Param('housingId', ParseUUIDPipe) housingId: string) {
+    return this.propertyService.getHousingClassicBundle(tenant, housingId);
+  }
+
   @Patch('housings/:housingId')
   @RequirePermission(AUTH_CODES.LEASE_HOUSING_WRITE)
   updateHousing(
@@ -110,6 +118,71 @@ export class PropertyController {
     body: ReturnType<typeof UpdateHousingRequestSchema.parse>,
   ) {
     return this.propertyService.updateHousing(tenant, housingId, body);
+  }
+
+  @Get('rooms/export')
+  @RequirePermission(AUTH_CODES.LEASE_HOUSING_VIEW)
+  async exportRooms(
+    @CurrentTenant() tenant: TenantContext,
+    @Res() reply: FastifyReply,
+    @Query('businessType') businessType?: string,
+    @Query('leaseState') leaseState?: string,
+    @Query('subState') subState?: string,
+    @Query('storeId') storeId?: string,
+    @Query('keyword') keyword?: string,
+    @Query('minPrice') minPrice?: string,
+    @Query('maxPrice') maxPrice?: string,
+    @Query('minVacantDays') minVacantDays?: string,
+    @Query('onlyDirty') onlyDirty?: string,
+    @Query('onlyFrozen') onlyFrozen?: string,
+    @Query('onlyWegArrears') onlyWegArrears?: string,
+    @Query('orientation') orientation?: string,
+    @Query('minFloor') minFloor?: string,
+    @Query('maxFloor') maxFloor?: string,
+    @Query('minArea') minArea?: string,
+    @Query('maxArea') maxArea?: string,
+    @Query('hasPrivateBath') hasPrivateBath?: string,
+    @Query('hasBalcony') hasBalcony?: string,
+    @Query('hasAirConditioner') hasAirConditioner?: string,
+    @Query('hasSmartLock') hasSmartLock?: string,
+    @Query('hasSmartMeter') hasSmartMeter?: string,
+    @Query('burnHouseOnly') burnHouseOnly?: string,
+  ) {
+    const buffer = await this.propertyService.exportRoomsXlsx(tenant, {
+      businessType,
+      leaseState,
+      subState,
+      storeId,
+      keyword,
+      minPrice,
+      maxPrice,
+      minVacantDays,
+      onlyDirty,
+      onlyFrozen,
+      onlyWegArrears,
+      orientation,
+      minFloor,
+      maxFloor,
+      minArea,
+      maxArea,
+      hasPrivateBath,
+      hasBalcony,
+      hasAirConditioner,
+      hasSmartLock,
+      hasSmartMeter,
+      burnHouseOnly,
+    });
+    sendExcelReply(reply, `房源房间台账_${new Date().toISOString().slice(0, 10)}.xlsx`, buffer);
+  }
+
+  @Post('rooms/import')
+  @RequirePermission(AUTH_CODES.LEASE_HOUSING_WRITE)
+  importRooms(
+    @CurrentTenant() tenant: TenantContext,
+    @Body(new ZodValidationPipe(ImportRoomsExcelSchema))
+    body: ReturnType<typeof ImportRoomsExcelSchema.parse>,
+  ) {
+    return this.propertyService.importRoomsFromExcel(tenant, body.dataBase64);
   }
 
   @Get('rooms')
@@ -127,6 +200,24 @@ export class PropertyController {
     @Query('onlyDirty') onlyDirty?: string,
     @Query('onlyFrozen') onlyFrozen?: string,
     @Query('onlyWegArrears') onlyWegArrears?: string,
+    @Query('orientation') orientation?: string,
+    @Query('minFloor') minFloor?: string,
+    @Query('maxFloor') maxFloor?: string,
+    @Query('minArea') minArea?: string,
+    @Query('maxArea') maxArea?: string,
+    @Query('minFloorPrice') minFloorPrice?: string,
+    @Query('maxFloorPrice') maxFloorPrice?: string,
+    @Query('hasPrivateBath') hasPrivateBath?: string,
+    @Query('hasBalcony') hasBalcony?: string,
+    @Query('hasAirConditioner') hasAirConditioner?: string,
+    @Query('hasSmartLock') hasSmartLock?: string,
+    @Query('hasSmartMeter') hasSmartMeter?: string,
+    @Query('salesmanMemberId') salesmanMemberId?: string,
+    @Query('butlerMemberId') butlerMemberId?: string,
+    @Query('houseTag') houseTag?: string,
+    @Query('burnHouseOnly') burnHouseOnly?: string,
+    @Query('onlyConfiguring') onlyConfiguring?: string,
+    @Query('onlyExpired') onlyExpired?: string,
     @Query('page') pageStr?: string,
     @Query('pageSize') pageSizeStr?: string,
   ) {
@@ -134,7 +225,37 @@ export class PropertyController {
     const pageSize = Math.min(100, Math.max(1, Number(pageSizeStr || 20)));
     const { items, total } = await this.propertyService.listRooms(
       tenant,
-      { businessType, leaseState, subState, storeId, keyword, minPrice, maxPrice, minVacantDays, onlyDirty, onlyFrozen, onlyWegArrears },
+      {
+        businessType,
+        leaseState,
+        subState,
+        storeId,
+        keyword,
+        minPrice,
+        maxPrice,
+        minVacantDays,
+        onlyDirty,
+        onlyFrozen,
+        onlyWegArrears,
+        orientation,
+        minFloor,
+        maxFloor,
+        minArea,
+        maxArea,
+        minFloorPrice,
+        maxFloorPrice,
+        hasPrivateBath,
+        hasBalcony,
+        hasAirConditioner,
+        hasSmartLock,
+        hasSmartMeter,
+        salesmanMemberId,
+        butlerMemberId,
+        houseTag,
+        burnHouseOnly,
+        onlyConfiguring,
+        onlyExpired,
+      },
       page,
       pageSize,
     );

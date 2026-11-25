@@ -60,6 +60,8 @@ export default function WorkOrdersPage() {
 
   const [sourceFilter, setSourceFilter] = useState('');
   const [kindFilter, setKindFilter] = useState('');
+  const [selectedOrderIds, setSelectedOrderIds] = useState<string[]>([]);
+  const [batchDeleteOpen, setBatchDeleteOpen] = useState(false);
   const [createOpen, setCreateOpen] = useState(false);
   const [editTarget, setEditTarget] = useState<WorkOrderRow | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<WorkOrderRow | null>(null);
@@ -196,10 +198,35 @@ export default function WorkOrdersPage() {
     try {
       await apiRequest(`/api/v1/work-orders/${deleteTarget.id}`, { method: 'DELETE' });
       setStatusNotice(`已删除工单 ${deleteTarget.orderNo}`);
+      setSelectedOrderIds((prev) => prev.filter((id) => id !== deleteTarget.id));
       setDeleteTarget(null);
       await refreshOrders();
     } catch (err) {
       setModalError((err as Error).message);
+    } finally {
+      setDeleting(false);
+    }
+  };
+
+  const handleBatchDelete = async () => {
+    if (selectedOrderIds.length === 0) return;
+    setDeleting(true);
+    setErrorMsg(null);
+    try {
+      const res = await apiRequest<{ deletedCount: number; skippedPostedCount: number }>(
+        '/api/v1/work-orders/batch-delete',
+        { method: 'POST', body: { orderIds: selectedOrderIds } },
+      );
+      setBatchDeleteOpen(false);
+      setSelectedOrderIds([]);
+      setStatusNotice(
+        `批量删除完成：已删除 ${res.data.deletedCount} 条工单${
+          res.data.skippedPostedCount > 0 ? `，自动跳过 ${res.data.skippedPostedCount} 条已入账工单` : ''
+        }`,
+      );
+      await refreshOrders();
+    } catch (err) {
+      setErrorMsg((err as Error).message);
     } finally {
       setDeleting(false);
     }
@@ -294,9 +321,9 @@ export default function WorkOrdersPage() {
           <div className="flex flex-wrap gap-1 rounded-[10px] border border-[#dce4ec] bg-[#f2f5fb] p-0.5 text-[12px] font-medium">
             {[
               { k: '', l: `全部工单 (${summary?.total ?? 0})` },
-              { k: 'REPAIR', l: '工程维修' },
-              { k: 'CLEANING', l: '退租保洁' },
-              { k: 'PATROL', l: '巡房' },
+              { k: 'REPAIR', l: '维修工单' },
+              { k: 'CLEANING', l: '保洁工单' },
+              { k: 'PATROL', l: '巡房转单' },
             ].map((s) => (
               <button
                 key={s.k}
@@ -357,9 +384,18 @@ export default function WorkOrdersPage() {
               </button>
             ))}
           </div>
-          <span className="text-[11.5px] text-[#8b8fa3] tabular-nums">
-            共 {orders?.length ?? 0} 条记录
-          </span>
+          <div className="flex items-center gap-3 text-[11.5px] text-[#8b8fa3] tabular-nums">
+            {selectedOrderIds.length > 0 && hasPermission(AUTH_CODES.WORKORDER_REPAIR_MANAGE) && (
+              <button
+                type="button"
+                onClick={() => setBatchDeleteOpen(true)}
+                className="inline-flex items-center gap-1 rounded-[7px] border border-[#f3c9cb] bg-[#fff6f5] px-2.5 py-1 text-[11.5px] font-medium text-[#a43e42] hover:bg-[#ffe8e6]"
+              >
+                <Trash2 className="h-3 w-3" /> 批量删除 ({selectedOrderIds.length})
+              </button>
+            )}
+            <span>共 {orders?.length ?? 0} 条记录</span>
+          </div>
         </div>
 
         {errorMsg && <div className="rounded-[10px] border border-[#f3c9cb] bg-[#fff6f5] px-4 py-2 text-[12px] text-[#a43e42]">{errorMsg}</div>}
@@ -369,6 +405,14 @@ export default function WorkOrdersPage() {
           <table className="w-full text-left text-[12px]">
             <thead className="border-b border-[#dce4ec] bg-[#f8fbff] font-semibold text-[#596b7d]">
               <tr>
+                <th className="w-9 px-2.5 py-2.5">
+                  <input
+                    type="checkbox"
+                    aria-label="全选工单"
+                    checked={Boolean(orders && orders.length > 0 && orders.every((o) => selectedOrderIds.includes(o.id)))}
+                    onChange={(e) => setSelectedOrderIds(e.target.checked && orders ? orders.map((o) => o.id) : [])}
+                  />
+                </th>
                 <th className="whitespace-nowrap px-2.5 py-2.5">工单号 / 类型来源</th>
                 <th className="whitespace-nowrap px-2.5 py-2.5">房源与故障描述</th>
                 <th className="whitespace-nowrap px-2.5 py-2.5">责任归属 / 费用</th>
@@ -382,6 +426,18 @@ export default function WorkOrdersPage() {
                 const postBadge = CREDIT_POST_LABELS[wo.creditPostStatus] || CREDIT_POST_LABELS.UNPOSTED;
                 return (
                   <tr key={wo.id} className="hover:bg-[#f8fbff]">
+                    <td className="px-2.5 py-2.5">
+                      <input
+                        type="checkbox"
+                        aria-label={`选择工单 ${wo.orderNo}`}
+                        checked={selectedOrderIds.includes(wo.id)}
+                        onChange={(e) =>
+                          setSelectedOrderIds((prev) =>
+                            e.target.checked ? [...prev, wo.id] : prev.filter((id) => id !== wo.id),
+                          )
+                        }
+                      />
+                    </td>
                     <td className="whitespace-nowrap px-2.5 py-2.5">
                       <div className="font-mono font-semibold text-[#245ce5]">{wo.orderNo}</div>
                       <div className="text-[11px] text-[#647189]">
@@ -718,6 +774,18 @@ export default function WorkOrdersPage() {
           error={modalError}
           onConfirm={handleConfirmDelete}
           onCancel={() => setDeleteTarget(null)}
+        />
+
+        <MwConfirmDialog
+          open={batchDeleteOpen}
+          title="批量删除工单确认"
+          description={`确认批量删除选中的 ${selectedOrderIds.length} 条工单吗？已财务入账的工单将被自动跳过。`}
+          confirmText="确认批量删除"
+          tone="danger"
+          loading={deleting}
+          error={errorMsg}
+          onConfirm={() => void handleBatchDelete()}
+          onCancel={() => setBatchDeleteOpen(false)}
         />
       </div>
     </AppShell>

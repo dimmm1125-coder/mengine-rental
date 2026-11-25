@@ -49,6 +49,15 @@ export function resolveTabForRoute(pathname: string, sp: URLSearchParams): Works
   if (pathname.startsWith('/iot')) {
     return { key: '/iot', title: '智能硬件', href: '/iot' };
   }
+  if (pathname.startsWith('/patrol')) {
+    return { key: '/patrol', title: '巡房管理', href: '/patrol' };
+  }
+  if (pathname.startsWith('/property-verify')) {
+    return { key: '/property-verify', title: '批量核验', href: '/property-verify' };
+  }
+  if (pathname.startsWith('/hotel-orders')) {
+    return { key: '/hotel-orders', title: '酒店订单', href: '/hotel-orders' };
+  }
   if (pathname.startsWith('/finance')) {
     const tab = sp.get('tab');
     const map: Record<string, string> = {

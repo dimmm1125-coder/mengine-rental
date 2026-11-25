@@ -340,7 +340,13 @@ export class CrmService {
 
   async listReserveCustomers(
     companyId: string,
-    filters: { publicOrPrivate?: number; clientState?: string; urgencyLevel?: string },
+    filters: {
+      publicOrPrivate?: number;
+      clientState?: string;
+      urgencyLevel?: string;
+      demandTypeCode?: string;
+      salesmanMemberId?: string;
+    },
     page = 1,
     pageSize = 20,
   ) {
@@ -350,6 +356,8 @@ export class CrmService {
         ...(filters.publicOrPrivate ? { publicOrPrivate: filters.publicOrPrivate } : {}),
         ...(filters.clientState ? { clientState: filters.clientState } : {}),
         ...(filters.urgencyLevel ? { urgencyLevel: filters.urgencyLevel } : {}),
+        ...(filters.demandTypeCode ? { demandTypeCode: filters.demandTypeCode } : {}),
+        ...(filters.salesmanMemberId ? { salesmanMemberId: filters.salesmanMemberId } : {}),
       };
 
       const [items, total] = await Promise.all([
@@ -521,6 +529,137 @@ export class CrmService {
         where: { id },
         data: { deletedAt: new Date() },
       });
+    });
+  }
+
+  async getCrmRankings(companyId: string) {
+    return this.prisma.withTenant(companyId, async (tx) => {
+      const [members, reserveHousings, reserveCustomers, housings, rooms] = await Promise.all([
+        tx.companyMember.findMany({
+          where: { employmentStatus: { in: ['ACTIVE', 'PROBATION'] }, isDisabled: false },
+          include: { store: { select: { storeName: true } } },
+          orderBy: [{ createdAt: 'asc' }],
+        }),
+        tx.reserveHousing.findMany({
+          select: { salesmanMemberId: true, deletedAt: true, renovationState: true },
+        }),
+        tx.reserveCustomer.findMany({
+          where: { deletedAt: null },
+          select: { salesmanMemberId: true, clientState: true, publicOrPrivate: true },
+        }),
+        tx.housing.findMany({
+          where: { deletedAt: null },
+          select: { salesmanMemberId: true },
+        }),
+        tx.room.findMany({
+          where: { deletedAt: null },
+          select: { salesmanMemberId: true, leaseState: true },
+        }),
+      ]);
+
+      const rankings = members.map((m) => {
+        const rhList = reserveHousings.filter((r) => r.salesmanMemberId === m.id);
+        const rcList = reserveCustomers.filter((c) => c.salesmanMemberId === m.id);
+        const hCount = housings.filter((h) => h.salesmanMemberId === m.id).length;
+        const leasedRoomCount = rooms.filter((r) => r.salesmanMemberId === m.id && r.leaseState === 'LEASED').length;
+        const convertedCount = rhList.filter((r) => r.deletedAt !== null && r.renovationState === '已转正式房源').length;
+        const signedCustomerCount = rcList.filter((c) => c.clientState === 'SIGNED').length;
+        const score = rhList.length * 10 + convertedCount * 20 + rcList.length * 5 + signedCustomerCount * 25 + hCount * 15;
+        return {
+          memberId: m.id,
+          displayName: m.displayName,
+          storeName: m.store.storeName,
+          reserveHousingCount: rhList.length,
+          convertedHousingCount: convertedCount,
+          reserveCustomerCount: rcList.length,
+          privateCustomerCount: rcList.filter((c) => c.publicOrPrivate === 1).length,
+          signedCustomerCount,
+          formalHousingCount: hCount,
+          leasedRoomCount,
+          score,
+        };
+      });
+
+      rankings.sort((a, b) => b.score - a.score);
+      return {
+        summary: {
+          totalReserveHousings: reserveHousings.filter((r) => r.deletedAt === null).length,
+          totalReserveCustomers: reserveCustomers.length,
+          privateCustomers: reserveCustomers.filter((c) => c.publicOrPrivate === 1).length,
+          publicCustomers: reserveCustomers.filter((c) => c.publicOrPrivate === 2).length,
+          signedCustomers: reserveCustomers.filter((c) => c.clientState === 'SIGNED').length,
+        },
+        rankings,
+      };
+    });
+  }
+
+  async getProtectRuleConfig(companyId: string) {
+    return this.prisma.withTenant(companyId, async (tx) => {
+      const cfg = await tx.businessRuleConfig.findUnique({
+        where: {
+          companyId_scopeType_scopeId_ruleDomain_ruleKey: {
+            companyId,
+            scopeType: 'COMPANY',
+            scopeId: companyId,
+            ruleDomain: 'CRM_PROTECT',
+            ruleKey: 'reserve_protect_policy',
+          },
+        },
+      });
+      const payload = (cfg?.rulePayload || {}) as Partial<{
+        privateProtectDays: number;
+        autoReleasePublicDays: number;
+        maxPrivateCustomersPerStaff: number;
+        reserveHousingRequireAudit: boolean;
+        preventDuplicatePhone: boolean;
+      }>;
+      return {
+        privateProtectDays: payload.privateProtectDays ?? 15,
+        autoReleasePublicDays: payload.autoReleasePublicDays ?? 30,
+        maxPrivateCustomersPerStaff: payload.maxPrivateCustomersPerStaff ?? 50,
+        reserveHousingRequireAudit: payload.reserveHousingRequireAudit ?? true,
+        preventDuplicatePhone: payload.preventDuplicatePhone ?? true,
+      };
+    });
+  }
+
+  async upsertProtectRuleConfig(
+    tenant: TenantContext,
+    input: {
+      privateProtectDays: number;
+      autoReleasePublicDays: number;
+      maxPrivateCustomersPerStaff: number;
+      reserveHousingRequireAudit: boolean;
+      preventDuplicatePhone: boolean;
+    },
+  ) {
+    return this.prisma.withTenant(tenant.companyId, async (tx) => {
+      const saved = await tx.businessRuleConfig.upsert({
+        where: {
+          companyId_scopeType_scopeId_ruleDomain_ruleKey: {
+            companyId: tenant.companyId,
+            scopeType: 'COMPANY',
+            scopeId: tenant.companyId,
+            ruleDomain: 'CRM_PROTECT',
+            ruleKey: 'reserve_protect_policy',
+          },
+        },
+        create: {
+          companyId: tenant.companyId,
+          scopeType: 'COMPANY',
+          scopeId: tenant.companyId,
+          ruleDomain: 'CRM_PROTECT',
+          ruleKey: 'reserve_protect_policy',
+          rulePayload: input as unknown as Prisma.InputJsonValue,
+          updatedById: tenant.memberId,
+        },
+        update: {
+          rulePayload: input as unknown as Prisma.InputJsonValue,
+          updatedById: tenant.memberId,
+        },
+      });
+      return saved.rulePayload as typeof input;
     });
   }
 }

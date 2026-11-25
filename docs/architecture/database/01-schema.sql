@@ -1948,6 +1948,104 @@ CREATE TABLE "business_app_subscriptions" (
     CONSTRAINT "business_app_subscriptions_pkey" PRIMARY KEY ("id")
 );
 
+-- CreateTable
+CREATE TABLE "patrol_rules" (
+    "id" UUID NOT NULL DEFAULT gen_random_uuid(),
+    "company_id" UUID NOT NULL,
+    "rule_name" VARCHAR(120) NOT NULL,
+    "business_type" VARCHAR(24) NOT NULL DEFAULT 'ALL',
+    "store_id" UUID,
+    "store_name" VARCHAR(120),
+    "cycle_type" VARCHAR(24) NOT NULL DEFAULT 'MONTHLY',
+    "checklist_items" JSONB NOT NULL DEFAULT '[]',
+    "assignee_name" VARCHAR(80) NOT NULL,
+    "is_active" BOOLEAN NOT NULL DEFAULT true,
+    "created_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updated_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+    CONSTRAINT "patrol_rules_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "patrol_tasks" (
+    "id" UUID NOT NULL DEFAULT gen_random_uuid(),
+    "company_id" UUID NOT NULL,
+    "task_no" VARCHAR(48) NOT NULL,
+    "rule_id" UUID,
+    "room_id" UUID,
+    "room_address" VARCHAR(200) NOT NULL,
+    "store_id" UUID,
+    "store_name" VARCHAR(120),
+    "inspector_name" VARCHAR(80) NOT NULL,
+    "scheduled_date" DATE NOT NULL,
+    "completed_at" TIMESTAMPTZ(6),
+    "status" VARCHAR(24) NOT NULL DEFAULT 'PENDING',
+    "score" INTEGER NOT NULL DEFAULT 100,
+    "check_results" JSONB NOT NULL DEFAULT '[]',
+    "issue_summary" VARCHAR(500),
+    "converted_work_order_id" UUID,
+    "remark" VARCHAR(500),
+    "created_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updated_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+    CONSTRAINT "patrol_tasks_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "property_verify_records" (
+    "id" UUID NOT NULL DEFAULT gen_random_uuid(),
+    "company_id" UUID NOT NULL,
+    "verify_no" VARCHAR(48) NOT NULL,
+    "room_id" UUID,
+    "house_code" VARCHAR(64) NOT NULL,
+    "room_address" VARCHAR(200) NOT NULL,
+    "city_name" VARCHAR(64) NOT NULL,
+    "verify_channel" VARCHAR(120) NOT NULL,
+    "cert_no" VARCHAR(80),
+    "verify_status" VARCHAR(24) NOT NULL DEFAULT 'UNVERIFIED',
+    "verify_code" VARCHAR(80),
+    "filing_no" VARCHAR(80),
+    "verified_at" TIMESTAMPTZ(6),
+    "expires_at" TIMESTAMPTZ(6),
+    "fail_reason" VARCHAR(300),
+    "operator_name" VARCHAR(80) NOT NULL,
+    "created_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updated_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+    CONSTRAINT "property_verify_records_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "hotel_short_orders" (
+    "id" UUID NOT NULL DEFAULT gen_random_uuid(),
+    "company_id" UUID NOT NULL,
+    "order_no" VARCHAR(48) NOT NULL,
+    "room_id" UUID,
+    "room_address" VARCHAR(200) NOT NULL,
+    "store_id" UUID,
+    "store_name" VARCHAR(120),
+    "channel_source" VARCHAR(32) NOT NULL DEFAULT 'DIRECT',
+    "guest_name" VARCHAR(80) NOT NULL,
+    "guest_phone_encrypted" VARCHAR(512) NOT NULL,
+    "guest_phone_masked" VARCHAR(32) NOT NULL,
+    "guest_id_card_masked" VARCHAR(32),
+    "check_in_date" DATE NOT NULL,
+    "check_out_date" DATE NOT NULL,
+    "nights" INTEGER NOT NULL DEFAULT 1,
+    "nightly_rate" DECIMAL(14,2) NOT NULL,
+    "total_amount" DECIMAL(14,2) NOT NULL,
+    "deposit_amount" DECIMAL(14,2) NOT NULL DEFAULT 0,
+    "paid_amount" DECIMAL(14,2) NOT NULL DEFAULT 0,
+    "order_status" VARCHAR(24) NOT NULL DEFAULT 'RESERVED',
+    "door_password_code" VARCHAR(32),
+    "finance_bill_id" UUID,
+    "remark" VARCHAR(500),
+    "created_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updated_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+    CONSTRAINT "hotel_short_orders_pkey" PRIMARY KEY ("id")
+);
+
 -- CreateIndex
 CREATE UNIQUE INDEX "companies_company_code_key" ON "companies"("company_code");
 
@@ -2364,6 +2462,27 @@ CREATE UNIQUE INDEX "business_app_subscriptions_company_id_app_code_key" ON "bus
 
 -- CreateIndex
 CREATE INDEX "business_app_subscriptions_company_id_sub_status_idx" ON "business_app_subscriptions"("company_id", "sub_status");
+
+-- CreateIndex
+CREATE INDEX "patrol_rules_company_id_is_active_business_type_idx" ON "patrol_rules"("company_id", "is_active", "business_type");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "patrol_tasks_company_id_task_no_key" ON "patrol_tasks"("company_id", "task_no");
+
+-- CreateIndex
+CREATE INDEX "patrol_tasks_company_id_status_scheduled_date_idx" ON "patrol_tasks"("company_id", "status", "scheduled_date");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "property_verify_records_company_id_verify_no_key" ON "property_verify_records"("company_id", "verify_no");
+
+-- CreateIndex
+CREATE INDEX "property_verify_records_company_id_verify_status_city_name_idx" ON "property_verify_records"("company_id", "verify_status", "city_name");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "hotel_short_orders_company_id_order_no_key" ON "hotel_short_orders"("company_id", "order_no");
+
+-- CreateIndex
+CREATE INDEX "hotel_short_orders_company_id_order_status_check_in_date_idx" ON "hotel_short_orders"("company_id", "order_status", "check_in_date");
 
 -- AddForeignKey
 ALTER TABLE "company_feature_flags" ADD CONSTRAINT "company_feature_flags_company_id_fkey" FOREIGN KEY ("company_id") REFERENCES "companies"("id") ON DELETE CASCADE ON UPDATE CASCADE;
@@ -2970,4 +3089,19 @@ ALTER TABLE "business_service_orders" ADD CONSTRAINT "business_service_orders_co
 
 -- AddForeignKey
 ALTER TABLE "business_app_subscriptions" ADD CONSTRAINT "business_app_subscriptions_company_id_fkey" FOREIGN KEY ("company_id") REFERENCES "companies"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "patrol_rules" ADD CONSTRAINT "patrol_rules_company_id_fkey" FOREIGN KEY ("company_id") REFERENCES "companies"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "patrol_tasks" ADD CONSTRAINT "patrol_tasks_company_id_fkey" FOREIGN KEY ("company_id") REFERENCES "companies"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "patrol_tasks" ADD CONSTRAINT "patrol_tasks_rule_id_fkey" FOREIGN KEY ("rule_id") REFERENCES "patrol_rules"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "property_verify_records" ADD CONSTRAINT "property_verify_records_company_id_fkey" FOREIGN KEY ("company_id") REFERENCES "companies"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "hotel_short_orders" ADD CONSTRAINT "hotel_short_orders_company_id_fkey" FOREIGN KEY ("company_id") REFERENCES "companies"("id") ON DELETE CASCADE ON UPDATE CASCADE;
 

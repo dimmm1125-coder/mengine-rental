@@ -179,7 +179,13 @@ function AppShellInner({ children }: { children: React.ReactNode }) {
       defaultHref: '/property?mode=JOINT',
       show: hasPermission(AUTH_CODES.LEASE_HOUSING_VIEW),
       matchPath: (p) =>
-        p.startsWith('/property') || p.startsWith('/crm') || p.startsWith('/work-orders') || p.startsWith('/iot'),
+        p.startsWith('/property') ||
+        p.startsWith('/crm') ||
+        p.startsWith('/work-orders') ||
+        p.startsWith('/iot') ||
+        p.startsWith('/patrol') ||
+        p.startsWith('/property-verify') ||
+        p.startsWith('/hotel-orders'),
       subItems: [
         {
           label: '合租管理',
@@ -220,6 +226,21 @@ function AppShellInner({ children }: { children: React.ReactNode }) {
           label: '智能硬件',
           href: '/iot',
           match: (p) => p.startsWith('/iot'),
+        },
+        {
+          label: '巡房管理',
+          href: '/patrol',
+          match: (p) => p.startsWith('/patrol'),
+        },
+        {
+          label: '批量核验',
+          href: '/property-verify',
+          match: (p) => p.startsWith('/property-verify'),
+        },
+        {
+          label: '酒店订单',
+          href: '/hotel-orders',
+          match: (p) => p.startsWith('/hotel-orders'),
         },
       ],
     },

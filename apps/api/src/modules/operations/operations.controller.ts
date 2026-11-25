@@ -3,6 +3,7 @@ import type { FastifyReply } from 'fastify';
 import {
   AuditPayrollBatchRequestSchema,
   AUTH_CODES,
+  BatchDeleteWorkOrdersSchema,
   ClockAttendanceRequestSchema,
   CloseWeChatComplainRequestSchema,
   CreateAdminApplicationSchema,
@@ -122,6 +123,17 @@ export class OperationsController {
   @RequirePermission(AUTH_CODES.WORKORDER_REPAIR_MANAGE)
   async deleteWorkOrder(@CurrentTenant() tenant: TenantContext, @Param('orderId', ParseUUIDPipe) orderId: string) {
     await this.operationsService.deleteWorkOrder(tenant, orderId);
+  }
+
+  @Post('work-orders/batch-delete')
+  @HttpCode(HttpStatus.OK)
+  @RequirePermission(AUTH_CODES.WORKORDER_REPAIR_MANAGE)
+  batchDeleteWorkOrders(
+    @CurrentTenant() tenant: TenantContext,
+    @Body(new ZodValidationPipe(BatchDeleteWorkOrdersSchema))
+    body: ReturnType<typeof BatchDeleteWorkOrdersSchema.parse>,
+  ) {
+    return this.operationsService.batchDeleteWorkOrders(tenant, body.orderIds);
   }
 
   @Post('work-orders/:orderId/transition')

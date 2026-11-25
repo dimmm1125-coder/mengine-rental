@@ -2726,4 +2726,189 @@ describe('mengine-rental Core 5-Domain NestJS Fastify E2E (Live PostgreSQL 16 FO
     expect(appToggleRes.status).toBe(200);
     expect(appToggleRes.json.data.subStatus).toBe('TRIAL');
   });
+
+  it('supports Wave 3 lease extensions: 33-dim filters, classic-bundle, room excel round-trip, patrol->repair, verify->filing, hotel->finance, crm rankings & batch-delete work-orders', async () => {
+    const suffix = Date.now().toString().slice(-6);
+
+    // 1. Rooms extended filters + classic split bundle + Excel export/import round-trip
+    const roomsRes = await req('GET', '/api/v1/rooms?pageSize=20&onlyExpired=false', { token: adminAlphaToken });
+    expect(roomsRes.status).toBe(200);
+    const firstRoom = (roomsRes.json.data as Array<{ id: string; housingId: string; pricingAmount: string }>).find(
+      (r) => r.id === DEMO_IDS.roomAlphaJointA,
+    );
+    expect(firstRoom).toBeTruthy();
+
+    const bundleRes = await req('GET', `/api/v1/housings/${firstRoom!.housingId}/classic-bundle`, {
+      token: adminAlphaToken,
+    });
+    expect(bundleRes.status).toBe(200);
+    expect(bundleRes.json.data.housing.id).toBe(firstRoom!.housingId);
+    expect(Array.isArray(bundleRes.json.data.rooms)).toBe(true);
+    expect(Array.isArray(bundleRes.json.data.tenantContracts)).toBe(true);
+    expect(Array.isArray(bundleRes.json.data.auditLogs)).toBe(true);
+
+    const exportRoomsBin = await reqBinary('/api/v1/rooms/export', adminAlphaToken);
+    expect(exportRoomsBin.status).toBe(200);
+    const exportWb = XLSX.read(exportRoomsBin.buffer, { type: 'buffer' });
+    const firstSheet = exportWb.Sheets[exportWb.SheetNames[0]];
+    const exportedRows = XLSX.utils.sheet_to_json<Record<string, unknown>>(firstSheet);
+    expect(exportedRows.length).toBeGreaterThan(0);
+
+    // Import 1 new room via Excel workbook
+    const importWb = XLSX.utils.book_new();
+    const importWs = XLSX.utils.json_to_sheet([
+      {
+        '房源编号': `IMP-E2E-${suffix}`,
+        '门店': '浦东张江示范店',
+        '小区项目': '张江汤臣豪园',
+        '门牌号': `E2E-${suffix}室`,
+        '房间号': '整套',
+        '业态': '整租',
+        '定价(元)': '4200.00',
+        '收房底价(元)': '3500.00',
+        '朝向': '南',
+        '楼层': '8',
+        '套内面积(㎡)': '55.00',
+        '房型': '1室1厅',
+      },
+    ]);
+    XLSX.utils.book_append_sheet(importWb, importWs, '房源导入');
+    const importBuf = XLSX.write(importWb, { type: 'buffer', bookType: 'xlsx' }) as Buffer;
+    const importRes = await req('POST', '/api/v1/rooms/import', {
+      token: adminAlphaToken,
+      body: { dataBase64: importBuf.toString('base64') },
+    });
+    expect(importRes.status).toBe(201);
+    expect(importRes.json.data.importedCount).toBe(1);
+
+    // 2. Patrol rule -> generate tasks -> complete with ISSUE_FOUND -> convert to RepairWorkOrder -> export
+    const patrolRuleRes = await req('POST', '/api/v1/patrol/rules', {
+      token: adminAlphaToken,
+      body: {
+        ruleName: `E2E月度巡房_${suffix}`,
+        businessType: 'JOINT',
+        storeId: DEMO_IDS.storePudong,
+        cycleType: 'MONTHLY',
+        checklistItems: [{ itemName: '水电燃气阀闭锁检查', required: true }],
+        assigneeName: '示范巡检员',
+        isActive: true,
+      },
+    });
+    expect(patrolRuleRes.status).toBe(201);
+    const ruleId = patrolRuleRes.json.data.id as string;
+
+    const genRes = await req('POST', `/api/v1/patrol/rules/${ruleId}/generate`, {
+      token: adminAlphaToken,
+      body: { scheduledDate: '2026-06-15', limit: 1 },
+    });
+    expect(genRes.status).toBe(200);
+    expect(genRes.json.data.createdCount).toBe(1);
+    const patrolTaskId = genRes.json.data.taskIds[0] as string;
+
+    const completePatrolRes = await req('POST', `/api/v1/patrol/tasks/${patrolTaskId}/complete`, {
+      token: adminAlphaToken,
+      body: {
+        status: 'ISSUE_FOUND',
+        score: 75,
+        checkResults: [{ itemName: '水电燃气阀闭锁检查', passed: false, note: '卫生间地漏轻微堵塞' }],
+        issueSummary: '卫生间地漏轻微堵塞',
+      },
+    });
+    expect(completePatrolRes.status).toBe(200);
+    expect(completePatrolRes.json.data.status).toBe('ISSUE_FOUND');
+
+    const convertRes = await req('POST', `/api/v1/patrol/tasks/${patrolTaskId}/convert-repair`, {
+      token: adminAlphaToken,
+      body: {},
+    });
+    expect(convertRes.status).toBe(200);
+    const convertedWorkOrderId = convertRes.json.data.workOrderId as string;
+    expect(convertedWorkOrderId).toBeTruthy();
+
+    // 3. Property Verify batch + filing + export
+    const batchVerifyRes = await req('POST', '/api/v1/property-verify/batch', {
+      token: adminAlphaToken,
+      body: {
+        roomIds: [DEMO_IDS.roomAlphaJointA],
+        cityName: '上海市',
+        verifyChannel: '上海市住房租赁公共服务平台(沙箱)',
+        certNoPrefix: `沪2026-${suffix}`,
+      },
+    });
+    expect(batchVerifyRes.status).toBe(200);
+    expect(batchVerifyRes.json.data.verifiedCount).toBe(1);
+    const verifyId = batchVerifyRes.json.data.ids[0] as string;
+
+    const filingRes = await req('POST', `/api/v1/property-verify/${verifyId}/filing`, {
+      token: adminAlphaToken,
+      body: { filingNo: `WQ-E2E-${suffix}` },
+    });
+    expect(filingRes.status).toBe(200);
+    expect(filingRes.json.data.verifyStatus).toBe('FILED');
+    expect(filingRes.json.data.filingNo).toBe(`WQ-E2E-${suffix}`);
+
+    // 4. Hotel short order create -> CHECK_IN (password) -> CHECK_OUT (postToFinance -> FinanceBill)
+    const createHotelRes = await req('POST', '/api/v1/hotel-orders', {
+      token: adminAlphaToken,
+      body: {
+        roomId: DEMO_IDS.roomAlphaJointB,
+        roomAddress: '张江汤臣豪园 1栋102室 B卧',
+        storeId: DEMO_IDS.storePudong,
+        channelSource: 'MEITUAN',
+        guestName: `王短租_${suffix}`,
+        guestPhone: '13800138999',
+        checkInDate: '2026-06-20',
+        checkOutDate: '2026-06-22',
+        nightlyRate: '220.00',
+        depositAmount: '200.00',
+        paidAmount: '220.00',
+      },
+    });
+    expect(createHotelRes.status).toBe(201);
+    const hotelOrderId = createHotelRes.json.data.id as string;
+    expect(createHotelRes.json.data.nights).toBe(2);
+    expect(createHotelRes.json.data.totalAmount).toBe('440.00');
+
+    const checkInRes = await req('POST', `/api/v1/hotel-orders/${hotelOrderId}/transition`, {
+      token: adminAlphaToken,
+      body: { action: 'CHECK_IN', postToFinance: false },
+    });
+    expect(checkInRes.status).toBe(200);
+    expect(checkInRes.json.data.orderStatus).toBe('CHECKED_IN');
+    expect(checkInRes.json.data.doorPasswordCode).toBeTruthy();
+
+    const checkOutRes = await req('POST', `/api/v1/hotel-orders/${hotelOrderId}/transition`, {
+      token: adminAlphaToken,
+      body: { action: 'CHECK_OUT', postToFinance: true },
+    });
+    expect(checkOutRes.status).toBe(200);
+    expect(checkOutRes.json.data.orderStatus).toBe('CHECKED_OUT');
+    expect(checkOutRes.json.data.financeBillId).toBeTruthy();
+
+    // 5. CRM Rankings & Protect Rules
+    const rankingsRes = await req('GET', '/api/v1/crm/rankings', { token: adminAlphaToken });
+    expect(rankingsRes.status).toBe(200);
+    expect(Array.isArray(rankingsRes.json.data.rankings)).toBe(true);
+
+    const protectSaveRes = await req('PUT', '/api/v1/crm/protect-rules', {
+      token: adminAlphaToken,
+      body: {
+        privateProtectDays: 20,
+        autoReleasePublicDays: 45,
+        maxPrivateCustomersPerStaff: 60,
+        reserveHousingRequireAudit: true,
+        preventDuplicatePhone: true,
+      },
+    });
+    expect(protectSaveRes.status).toBe(200);
+    expect(protectSaveRes.json.data.privateProtectDays).toBe(20);
+
+    // 6. Batch delete WorkOrders (delete the patrol-converted workOrder)
+    const batchDelRes = await req('POST', '/api/v1/work-orders/batch-delete', {
+      token: adminAlphaToken,
+      body: { orderIds: [convertedWorkOrderId] },
+    });
+    expect(batchDelRes.status).toBe(200);
+    expect(batchDelRes.json.data.deletedCount).toBe(1);
+  });
 });

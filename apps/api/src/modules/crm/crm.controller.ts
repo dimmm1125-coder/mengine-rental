@@ -1,4 +1,4 @@
-import { Body, Controller, Delete, Get, HttpCode, HttpStatus, Param, ParseUUIDPipe, Patch, Post, Query } from '@nestjs/common';
+import { Body, Controller, Delete, Get, HttpCode, HttpStatus, Param, ParseUUIDPipe, Patch, Post, Put, Query } from '@nestjs/common';
 import {
   AUTH_CODES,
   ConvertReserveHousingRequestSchema,
@@ -6,6 +6,7 @@ import {
   CreateReserveHousingRequestSchema,
   UpdateReserveCustomerRequestSchema,
   UpdateReserveHousingRequestSchema,
+  UpsertCrmProtectRuleSchema,
 } from '@mengine/contracts';
 import { paginated } from '../../common/http-envelope';
 import { CurrentTenant, RequirePermission, type TenantContext } from '../../common/tenant.context';
@@ -92,6 +93,8 @@ export class CrmController {
     @Query('publicOrPrivate') publicOrPrivateStr?: string,
     @Query('clientState') clientState?: string,
     @Query('urgencyLevel') urgencyLevel?: string,
+    @Query('demandTypeCode') demandTypeCode?: string,
+    @Query('onlyMine') onlyMine?: string,
     @Query('page') pageStr?: string,
     @Query('pageSize') pageSizeStr?: string,
   ) {
@@ -100,11 +103,39 @@ export class CrmController {
     const publicOrPrivate = publicOrPrivateStr ? Number(publicOrPrivateStr) : undefined;
     const { items, total } = await this.crmService.listReserveCustomers(
       tenant.companyId,
-      { publicOrPrivate, clientState, urgencyLevel },
+      {
+        publicOrPrivate,
+        clientState,
+        urgencyLevel,
+        demandTypeCode,
+        salesmanMemberId: onlyMine === 'true' ? tenant.memberId : undefined,
+      },
       page,
       pageSize,
     );
     return paginated(items, page, pageSize, total);
+  }
+
+  @Get('rankings')
+  @RequirePermission(AUTH_CODES.LEASE_HOUSING_VIEW)
+  getRankings(@CurrentTenant() tenant: TenantContext) {
+    return this.crmService.getCrmRankings(tenant.companyId);
+  }
+
+  @Get('protect-rules')
+  @RequirePermission(AUTH_CODES.LEASE_HOUSING_VIEW)
+  getProtectRules(@CurrentTenant() tenant: TenantContext) {
+    return this.crmService.getProtectRuleConfig(tenant.companyId);
+  }
+
+  @Put('protect-rules')
+  @RequirePermission(AUTH_CODES.LEASE_HOUSING_WRITE)
+  upsertProtectRules(
+    @CurrentTenant() tenant: TenantContext,
+    @Body(new ZodValidationPipe(UpsertCrmProtectRuleSchema))
+    body: ReturnType<typeof UpsertCrmProtectRuleSchema.parse>,
+  ) {
+    return this.crmService.upsertProtectRuleConfig(tenant, body);
   }
 
   @Post('reserve-customers')

@@ -409,6 +409,10 @@ model Company {
   marketingCapitalSupervisions MarketingCapitalSupervision[]
   businessServiceOrders       BusinessServiceOrder[]
   businessAppSubscriptions    BusinessAppSubscription[]
+  patrolRules                 PatrolRule[]
+  patrolTasks                 PatrolTask[]
+  propertyVerifyRecords       PropertyVerifyRecord[]
+  hotelShortOrders            HotelShortOrder[]
   financialAuditLogs        FinancialAuditLog[]
   auditTodoAlerts          AuditTodoAlert[]
   domainOutboxEvents       DomainOutboxEvent[]
@@ -2756,4 +2760,119 @@ model BusinessAppSubscription {
   @@unique([companyId, appCode])
   @@index([companyId, subStatus])
   @@map("business_app_subscriptions")
+}
+
+// ============================================================================
+// WAVE 3: 租赁管理深度 1:1 (巡房管理 / 批量核验备案 / 日租酒店订单)
+// ============================================================================
+
+model PatrolRule {
+  id             String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  companyId      String   @map("company_id") @db.Uuid
+  ruleName       String   @map("rule_name") @db.VarChar(120)
+  businessType   String   @default("ALL") @map("business_type") @db.VarChar(24)
+  storeId        String?  @map("store_id") @db.Uuid
+  storeName      String?  @map("store_name") @db.VarChar(120)
+  cycleType      String   @default("MONTHLY") @map("cycle_type") @db.VarChar(24)
+  checklistItems Json     @default("[]") @map("checklist_items")
+  assigneeName   String   @map("assignee_name") @db.VarChar(80)
+  isActive       Boolean  @default(true) @map("is_active")
+  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt      DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  company Company      @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  tasks   PatrolTask[]
+
+  @@index([companyId, isActive, businessType])
+  @@map("patrol_rules")
+}
+
+model PatrolTask {
+  id                   String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  companyId            String    @map("company_id") @db.Uuid
+  taskNo               String    @map("task_no") @db.VarChar(48)
+  ruleId               String?   @map("rule_id") @db.Uuid
+  roomId               String?   @map("room_id") @db.Uuid
+  roomAddress          String    @map("room_address") @db.VarChar(200)
+  storeId              String?   @map("store_id") @db.Uuid
+  storeName            String?   @map("store_name") @db.VarChar(120)
+  inspectorName        String    @map("inspector_name") @db.VarChar(80)
+  scheduledDate        DateTime  @map("scheduled_date") @db.Date
+  completedAt          DateTime? @map("completed_at") @db.Timestamptz(6)
+  status               String    @default("PENDING") @db.VarChar(24)
+  score                Int       @default(100)
+  checkResults         Json      @default("[]") @map("check_results")
+  issueSummary         String?   @map("issue_summary") @db.VarChar(500)
+  convertedWorkOrderId String?   @map("converted_work_order_id") @db.Uuid
+  remark               String?   @db.VarChar(500)
+  createdAt            DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt            DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  company Company     @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  rule    PatrolRule? @relation(fields: [ruleId], references: [id], onDelete: SetNull)
+
+  @@unique([companyId, taskNo])
+  @@index([companyId, status, scheduledDate])
+  @@map("patrol_tasks")
+}
+
+model PropertyVerifyRecord {
+  id            String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  companyId     String    @map("company_id") @db.Uuid
+  verifyNo      String    @map("verify_no") @db.VarChar(48)
+  roomId        String?   @map("room_id") @db.Uuid
+  houseCode     String    @map("house_code") @db.VarChar(64)
+  roomAddress   String    @map("room_address") @db.VarChar(200)
+  cityName      String    @map("city_name") @db.VarChar(64)
+  verifyChannel String    @map("verify_channel") @db.VarChar(120)
+  certNo        String?   @map("cert_no") @db.VarChar(80)
+  verifyStatus  String    @default("UNVERIFIED") @map("verify_status") @db.VarChar(24)
+  verifyCode    String?   @map("verify_code") @db.VarChar(80)
+  filingNo      String?   @map("filing_no") @db.VarChar(80)
+  verifiedAt    DateTime? @map("verified_at") @db.Timestamptz(6)
+  expiresAt     DateTime? @map("expires_at") @db.Timestamptz(6)
+  failReason    String?   @map("fail_reason") @db.VarChar(300)
+  operatorName  String    @map("operator_name") @db.VarChar(80)
+  createdAt     DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt     DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  company Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
+
+  @@unique([companyId, verifyNo])
+  @@index([companyId, verifyStatus, cityName])
+  @@map("property_verify_records")
+}
+
+model HotelShortOrder {
+  id                  String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  companyId           String   @map("company_id") @db.Uuid
+  orderNo             String   @map("order_no") @db.VarChar(48)
+  roomId              String?  @map("room_id") @db.Uuid
+  roomAddress         String   @map("room_address") @db.VarChar(200)
+  storeId             String?  @map("store_id") @db.Uuid
+  storeName           String?  @map("store_name") @db.VarChar(120)
+  channelSource       String   @default("DIRECT") @map("channel_source") @db.VarChar(32)
+  guestName           String   @map("guest_name") @db.VarChar(80)
+  guestPhoneEncrypted String   @map("guest_phone_encrypted") @db.VarChar(512)
+  guestPhoneMasked    String   @map("guest_phone_masked") @db.VarChar(32)
+  guestIdCardMasked   String?  @map("guest_id_card_masked") @db.VarChar(32)
+  checkInDate         DateTime @map("check_in_date") @db.Date
+  checkOutDate        DateTime @map("check_out_date") @db.Date
+  nights              Int      @default(1)
+  nightlyRate         Decimal  @map("nightly_rate") @db.Decimal(14, 2)
+  totalAmount         Decimal  @map("total_amount") @db.Decimal(14, 2)
+  depositAmount       Decimal  @default(0) @map("deposit_amount") @db.Decimal(14, 2)
+  paidAmount          Decimal  @default(0) @map("paid_amount") @db.Decimal(14, 2)
+  orderStatus         String   @default("RESERVED") @map("order_status") @db.VarChar(24)
+  doorPasswordCode    String?  @map("door_password_code") @db.VarChar(32)
+  financeBillId       String?  @map("finance_bill_id") @db.Uuid
+  remark              String?  @db.VarChar(500)
+  createdAt           DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt           DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  company Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
+
+  @@unique([companyId, orderNo])
+  @@index([companyId, orderStatus, checkInDate])
+  @@map("hotel_short_orders")
 }

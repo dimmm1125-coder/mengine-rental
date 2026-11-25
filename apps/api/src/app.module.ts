@@ -17,10 +17,12 @@ import { IamService } from './modules/iam/iam.service';
 import { RbacAdminService } from './modules/iam/rbac-admin.service';
 import { IotController } from './modules/iot/iot.controller';
 import { IotService } from './modules/iot/iot.service';
+import { LeaseExtensionsController } from './modules/operations/lease-extensions.controller';
 import { MarketingBusinessController } from './modules/operations/marketing-business.controller';
 import { OperationsController } from './modules/operations/operations.controller';
 import { OperationsService } from './modules/operations/operations.service';
 import { QftAdminWechatService } from './modules/operations/qft-admin-wechat.service';
+import { QftLeaseExtensionsService } from './modules/operations/qft-lease-extensions.service';
 import { QftMarketingBusinessService } from './modules/operations/qft-marketing-business.service';
 import { WorkbenchService } from './modules/operations/workbench.service';
 import { PropertyController } from './modules/property/property.controller';
@@ -38,6 +40,7 @@ import { RoomMediaService } from './modules/property/room-media.service';
     IotController,
     OperationsController,
     MarketingBusinessController,
+    LeaseExtensionsController,
   ],
   providers: [
     TenantPrismaService,
@@ -54,6 +57,7 @@ import { RoomMediaService } from './modules/property/room-media.service';
     OperationsService,
     QftAdminWechatService,
     QftMarketingBusinessService,
+    QftLeaseExtensionsService,
     WorkbenchService,
     { provide: APP_GUARD, useClass: JwtAuthGuard },
     { provide: APP_GUARD, useClass: RbacGuard },

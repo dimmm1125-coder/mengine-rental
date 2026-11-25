@@ -32,6 +32,7 @@ import {
   SlidersHorizontal,
   Sparkles,
   Trash2,
+  Upload,
   Wrench,
   X,
   Zap,
@@ -48,8 +49,16 @@ import {
 } from '@/components/contract-bill-preview-panel';
 import { MwConfirmDialog } from '@/components/mw-confirm-dialog';
 import { MwSelect } from '@/components/mw-select';
+import { ClassicSplitView } from '@/components/property/classic-split-view';
+import {
+  ExtendedRoomFilters,
+  INITIAL_EXTENDED_FILTERS,
+  MoreFiltersDrawer,
+} from '@/components/property/more-filters-drawer';
+import { PreferenceSettingsModal } from '@/components/property/preference-settings-modal';
+import { RoomImportModal } from '@/components/property/room-import-modal';
 import { RoomDetailModal } from '@/components/room-detail-modal';
-import { apiRequest } from '@/lib/api';
+import { apiDownloadFile, apiRequest } from '@/lib/api';
 import { exportToCsv } from '@/lib/csv-export';
 import { normalizeMoneyInput } from '@/lib/format';
 import {
@@ -84,6 +93,22 @@ interface RoomRow {
   activeTenantPhoneMasked: string | null;
   vacantDays: number;
   wegArrearsDays?: number;
+  insideAreaSqm?: string | null;
+  orientation?: string | null;
+  floorNumber?: number | null;
+  roomTypeName?: string | null;
+  hasPrivateBath?: boolean;
+  hasBalcony?: boolean;
+  hasAirConditioner?: boolean;
+  houseTags?: string[];
+  burnHouseFlag?: boolean;
+  salesmanName?: string | null;
+  butlerName?: string | null;
+  hasSmartLock?: boolean;
+  hasSmartElec?: boolean;
+  hasSmartWater?: boolean;
+  activeContractEnd?: string | null;
+  activeContractDeposit?: string | null;
   availableActions: string[];
   _fieldPermissions: Record<string, boolean>;
   version: number;
@@ -155,6 +180,15 @@ const DEFAULT_COLUMNS = [
   { key: 'ownerFloorPrice', label: '收房底价', visible: true },
   { key: 'tenant', label: '在租租客', visible: true },
   { key: 'flags', label: '运营控制标', visible: true },
+  { key: 'insideAreaSqm', label: '套内面积', visible: true },
+  { key: 'orientation', label: '朝向 / 楼层', visible: true },
+  { key: 'roomTypeName', label: '房型', visible: true },
+  { key: 'vacantDays', label: '空置天数', visible: true },
+  { key: 'wegArrearsDays', label: '水电欠费', visible: true },
+  { key: 'smartDevices', label: '智能硬件', visible: true },
+  { key: 'activeContractEnd', label: '合同到期日', visible: false },
+  { key: 'salesmanName', label: '销售员 / 管家', visible: false },
+  { key: 'houseTags', label: '房源标签', visible: false },
 ];
 
 const CARD_ACCENT_STYLES: Record<RoomRow['leaseState'], { bar: string; cardBg: string; border: string }> = {
@@ -185,26 +219,26 @@ function PropertyContent() {
   const [storeFilter, setStoreFilter] = useState<string>('');
   const [keyword, setKeyword] = useState('');
   const [moreFiltersOpen, setMoreFiltersOpen] = useState(false);
-  const [minPrice, setMinPrice] = useState('');
-  const [maxPrice, setMaxPrice] = useState('');
-  const [minVacantDays, setMinVacantDays] = useState('');
-  const [onlyDirty, setOnlyDirty] = useState(false);
-  const [onlyFrozen, setOnlyFrozen] = useState(false);
-  const [onlyWegArrears, setOnlyWegArrears] = useState(false);
+  const [extFilters, setExtFilters] = useState<ExtendedRoomFilters>(INITIAL_EXTENDED_FILTERS);
+  const [prefModalOpen, setPrefModalOpen] = useState(false);
+  const [importModalOpen, setImportModalOpen] = useState(false);
+  const [frozenColCount, setFrozenColCount] = useState(2);
+  const [rowDensity, setRowDensity] = useState<'COMPACT' | 'DEFAULT' | 'RELAXED'>('DEFAULT');
   const [selectedRoomIds, setSelectedRoomIds] = useState<string[]>([]);
   const [batchPriceOpen, setBatchPriceOpen] = useState(false);
   const [batchPriceForm, setBatchPriceForm] = useState<{ mode: 'FIXED' | 'DELTA_AMOUNT' | 'DELTA_PCT'; value: string }>({
     mode: 'DELTA_AMOUNT',
     value: '',
   });
-  const [viewModeByMode, setViewModeByMode] = useState<Record<string, 'grid' | 'table'>>({
+  const [viewModeByMode, setViewModeByMode] = useState<Record<string, 'grid' | 'table' | 'classic'>>({
     JOINT: 'table',
     WHOLE: 'table',
     '': 'table',
     CENTRALIZED: 'grid',
   });
-  const viewMode: 'grid' | 'table' = viewModeByMode[businessType] ?? (businessType === 'CENTRALIZED' ? 'grid' : 'table');
-  const setViewMode = (next: 'grid' | 'table') =>
+  const viewMode: 'grid' | 'table' | 'classic' =
+    viewModeByMode[businessType] ?? (businessType === 'CENTRALIZED' ? 'grid' : 'table');
+  const setViewMode = (next: 'grid' | 'table' | 'classic') =>
     setViewModeByMode((prev) => ({ ...prev, [businessType]: next }));
   const [selectedRoom, setSelectedRoom] = useState<RoomRow | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -232,13 +266,33 @@ function PropertyContent() {
     queryKey: ['views', profile?.companyId, viewCode],
     enabled: Boolean(profile),
     queryFn: async () =>
-      (await apiRequest<{ id: string; isDefault: boolean; columnConfig: typeof DEFAULT_COLUMNS }[]>(`/api/v1/views/${viewCode}`)).data,
+      (
+        await apiRequest<
+          Array<{
+            id: string;
+            isDefault: boolean;
+            rowHeight?: 'COMPACT' | 'DEFAULT' | 'RELAXED';
+            filterConfig?: { frozenColCount?: number };
+            columnConfig: typeof DEFAULT_COLUMNS;
+          }>
+        >(`/api/v1/views/${viewCode}`)
+      ).data,
   });
 
   useEffect(() => {
     const def = savedViews?.find((v) => v.isDefault) || savedViews?.[0];
     if (def && Array.isArray(def.columnConfig) && def.columnConfig.length > 0) {
-      setColumns(def.columnConfig);
+      const savedMap = new Map(def.columnConfig.map((c) => [c.key, c.visible]));
+      setColumns(
+        DEFAULT_COLUMNS.map((c) => ({
+          ...c,
+          visible: savedMap.has(c.key) ? Boolean(savedMap.get(c.key)) : c.visible,
+        })),
+      );
+      if (def.rowHeight) setRowDensity(def.rowHeight);
+      if (typeof def.filterConfig?.frozenColCount === 'number') {
+        setFrozenColCount(Math.max(0, Math.min(5, def.filterConfig.frozenColCount)));
+      }
     } else {
       setColumns(DEFAULT_COLUMNS);
     }
@@ -398,38 +452,75 @@ function PropertyContent() {
   if (opFilter !== 'ALL') queryParams.set('subState', opFilter);
   if (storeFilter) queryParams.set('storeId', storeFilter);
   if (keyword.trim()) queryParams.set('keyword', keyword.trim());
-  if (minPrice.trim()) queryParams.set('minPrice', minPrice.trim());
-  if (maxPrice.trim()) queryParams.set('maxPrice', maxPrice.trim());
-  if (minVacantDays.trim()) queryParams.set('minVacantDays', minVacantDays.trim());
-  if (onlyDirty) queryParams.set('onlyDirty', 'true');
-  if (onlyFrozen) queryParams.set('onlyFrozen', 'true');
-  if (onlyWegArrears) queryParams.set('onlyWegArrears', 'true');
+  if (extFilters.minPrice.trim()) queryParams.set('minPrice', extFilters.minPrice.trim());
+  if (extFilters.maxPrice.trim()) queryParams.set('maxPrice', extFilters.maxPrice.trim());
+  if (extFilters.minFloorPrice.trim()) queryParams.set('minFloorPrice', extFilters.minFloorPrice.trim());
+  if (extFilters.maxFloorPrice.trim()) queryParams.set('maxFloorPrice', extFilters.maxFloorPrice.trim());
+  if (extFilters.orientation.trim()) queryParams.set('orientation', extFilters.orientation.trim());
+  if (extFilters.minFloor.trim()) queryParams.set('minFloor', extFilters.minFloor.trim());
+  if (extFilters.maxFloor.trim()) queryParams.set('maxFloor', extFilters.maxFloor.trim());
+  if (extFilters.minArea.trim()) queryParams.set('minArea', extFilters.minArea.trim());
+  if (extFilters.maxArea.trim()) queryParams.set('maxArea', extFilters.maxArea.trim());
+  if (extFilters.houseTag.trim()) queryParams.set('houseTag', extFilters.houseTag.trim());
+  if (extFilters.minVacantDays.trim()) queryParams.set('minVacantDays', extFilters.minVacantDays.trim());
+  if (extFilters.salesmanMemberId) queryParams.set('salesmanMemberId', extFilters.salesmanMemberId);
+  if (extFilters.butlerMemberId) queryParams.set('butlerMemberId', extFilters.butlerMemberId);
+  if (extFilters.hasPrivateBath) queryParams.set('hasPrivateBath', 'true');
+  if (extFilters.hasBalcony) queryParams.set('hasBalcony', 'true');
+  if (extFilters.hasAirConditioner) queryParams.set('hasAirConditioner', 'true');
+  if (extFilters.hasSmartLock) queryParams.set('hasSmartLock', 'true');
+  if (extFilters.hasSmartMeter) queryParams.set('hasSmartMeter', 'true');
+  if (extFilters.onlyDirty) queryParams.set('onlyDirty', 'true');
+  if (extFilters.onlyFrozen) queryParams.set('onlyFrozen', 'true');
+  if (extFilters.onlyConfiguring) queryParams.set('onlyConfiguring', 'true');
+  if (extFilters.onlyExpired) queryParams.set('onlyExpired', 'true');
+  if (extFilters.burnHouseOnly) queryParams.set('burnHouseOnly', 'true');
+  if (extFilters.onlyWegArrears) queryParams.set('onlyWegArrears', 'true');
+
+  const hasExtendedFilters = Boolean(
+    extFilters.minPrice ||
+      extFilters.maxPrice ||
+      extFilters.minFloorPrice ||
+      extFilters.maxFloorPrice ||
+      extFilters.orientation ||
+      extFilters.minFloor ||
+      extFilters.maxFloor ||
+      extFilters.minArea ||
+      extFilters.maxArea ||
+      extFilters.roomTypeName ||
+      extFilters.houseTag ||
+      extFilters.minVacantDays ||
+      extFilters.salesmanMemberId ||
+      extFilters.butlerMemberId ||
+      extFilters.hasPrivateBath ||
+      extFilters.hasBalcony ||
+      extFilters.hasAirConditioner ||
+      extFilters.hasSmartLock ||
+      extFilters.hasSmartMeter ||
+      extFilters.onlyDirty ||
+      extFilters.onlyFrozen ||
+      extFilters.onlyConfiguring ||
+      extFilters.onlyExpired ||
+      extFilters.burnHouseOnly ||
+      extFilters.onlyWegArrears,
+  );
 
   const statsParams = new URLSearchParams();
   if (businessType) statsParams.set('businessType', businessType);
   if (storeFilter) statsParams.set('storeId', storeFilter);
 
   const { data: roomsRaw, isLoading } = useQuery({
-    queryKey: [
-      'rooms',
-      profile?.companyId,
-      businessType,
-      leaseState,
-      opFilter,
-      storeFilter,
-      keyword,
-      minPrice,
-      maxPrice,
-      minVacantDays,
-      onlyDirty,
-      onlyFrozen,
-      onlyWegArrears,
-    ],
+    queryKey: ['rooms', profile?.companyId, queryParams.toString()],
     enabled: Boolean(profile),
     queryFn: async () => (await apiRequest<RoomRow[]>(`/api/v1/rooms?${queryParams.toString()}`)).data,
   });
 
-  const rooms = roomsRaw || [];
+  const rooms = useMemo(() => {
+    const base = roomsRaw || [];
+    const rtKw = extFilters.roomTypeName.trim().toLowerCase();
+    if (!rtKw) return base;
+    return base.filter((r) => (r.roomTypeName || '').toLowerCase().includes(rtKw));
+  }, [roomsRaw, extFilters.roomTypeName]);
 
   const { data: roomDetail } = useQuery({
     queryKey: ['room-detail', selectedRoom?.id],
@@ -487,8 +578,14 @@ function PropertyContent() {
   const canManageOrg = hasPermission(AUTH_CODES.SYSTEM_ORG_MANAGE);
   const { data: stores } = useQuery({
     queryKey: ['stores', profile?.companyId],
-    enabled: Boolean(profile && canManageOrg),
+    enabled: Boolean(profile && (canManageOrg || moreFiltersOpen)),
     queryFn: async () => (await apiRequest<{ id: string; storeName: string }[]>('/api/v1/org/stores')).data,
+  });
+
+  const { data: orgMembers } = useQuery({
+    queryKey: ['property-filter-members', profile?.companyId],
+    enabled: Boolean(profile && moreFiltersOpen),
+    queryFn: async () => (await apiRequest<{ id: string; displayName: string }[]>('/api/v1/org/members?pageSize=100')).data,
   });
 
   const { data: communities } = useQuery({
@@ -647,20 +744,36 @@ function PropertyContent() {
 
   const saveColumnsPreference = async () => {
     const existing = savedViews?.[0];
+    const payload = {
+      scope: 'PERSONAL',
+      viewName: '默认房态列',
+      isDefault: true,
+      rowHeight: rowDensity,
+      filterConfig: { frozenColCount },
+      columnConfig: columns,
+    };
     if (existing) {
       await apiRequest(`/api/v1/views/${viewCode}/${existing.id}`, {
         method: 'PUT',
-        body: { scope: 'PERSONAL', viewName: '默认房态列', isDefault: true, rowHeight: 'DEFAULT', filterConfig: {}, columnConfig: columns },
+        body: payload,
       });
     } else {
       await apiRequest(`/api/v1/views/${viewCode}`, {
         method: 'POST',
-        body: { scope: 'PERSONAL', viewName: '默认房态列', isDefault: true, rowHeight: 'DEFAULT', filterConfig: {}, columnConfig: columns },
+        body: payload,
       });
     }
     setColumnModalOpen(false);
-    setStatusNotice('已保存个人列显示配置');
+    setStatusNotice(`已保存列显示、前 ${frozenColCount} 列冻结及行高配置`);
     await queryClient.invalidateQueries({ queryKey: ['views'] });
+  };
+
+  const resetAllFilters = () => {
+    setLeaseState('');
+    setOpFilter('ALL');
+    setStoreFilter('');
+    setKeyword('');
+    setExtFilters(INITIAL_EXTENDED_FILTERS);
   };
 
   const handleCreateHousing = async (e: React.FormEvent) => {
@@ -1468,6 +1581,54 @@ function PropertyContent() {
   };
 
   const colVisible = (key: string) => columns.find((c) => c.key === key)?.visible !== false;
+  const COL_WIDTHS: Record<string, number> = {
+    address: 220,
+    businessType: 76,
+    leaseState: 88,
+    pricingAmount: 96,
+    ownerFloorPrice: 96,
+    tenant: 148,
+    flags: 185,
+    insideAreaSqm: 88,
+    orientation: 100,
+    roomTypeName: 108,
+    vacantDays: 92,
+    wegArrearsDays: 92,
+    smartDevices: 112,
+    activeContractEnd: 112,
+    salesmanName: 124,
+    houseTags: 140,
+  };
+  const visibleColumns = columns.filter((c) => c.visible);
+  const stickyLeftMap = new Map<string, number>();
+  if (frozenColCount > 0) {
+    let accLeft = 36;
+    for (let i = 0; i < Math.min(frozenColCount, visibleColumns.length); i += 1) {
+      const k = visibleColumns[i].key;
+      stickyLeftMap.set(k, accLeft);
+      accLeft += COL_WIDTHS[k] ?? 100;
+    }
+  }
+  const rowPadClass = rowDensity === 'COMPACT' ? 'py-1.5' : rowDensity === 'RELAXED' ? 'py-3.5' : 'py-2.5';
+  const getStickyHeaderProps = (colKey: string) => {
+    const left = stickyLeftMap.get(colKey);
+    const minW = COL_WIDTHS[colKey] ?? 100;
+    if (left === undefined) return { className: 'whitespace-nowrap px-2.5 py-2.5', style: { minWidth: minW } };
+    return {
+      className:
+        'sticky z-30 whitespace-nowrap bg-[#f8fafc] px-2.5 py-2.5 shadow-[2px_0_4px_-2px_rgba(15,23,42,0.12)]',
+      style: { left, minWidth: minW },
+    };
+  };
+  const getStickyCellProps = (colKey: string) => {
+    const left = stickyLeftMap.get(colKey);
+    const minW = COL_WIDTHS[colKey] ?? 100;
+    if (left === undefined) return { className: `whitespace-nowrap px-2.5 ${rowPadClass}`, style: { minWidth: minW } };
+    return {
+      className: `sticky z-10 whitespace-nowrap bg-white px-2.5 ${rowPadClass} shadow-[2px_0_4px_-2px_rgba(15,23,42,0.12)]`,
+      style: { left, minWidth: minW },
+    };
+  };
 
   return (
     <AppShell>
@@ -1654,11 +1815,35 @@ function PropertyContent() {
                     type="button"
                     onClick={() => {
                       setBatchMenuOpen(false);
-                      exportRoomsCsv();
+                      void apiDownloadFile(`/api/v1/rooms/export?${queryParams.toString()}`, '房源房间明细表.xlsx');
                     }}
                     className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[#4f5368] hover:bg-[#f3f6fa]"
                   >
                     <Download className="h-3.5 w-3.5 text-[#245ce5]" />
+                    导出标准 Excel (.xlsx)
+                  </button>
+                  {hasPermission(AUTH_CODES.LEASE_HOUSING_WRITE) && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setBatchMenuOpen(false);
+                        setImportModalOpen(true);
+                      }}
+                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[#4f5368] hover:bg-[#f3f6fa]"
+                    >
+                      <Upload className="h-3.5 w-3.5 text-[#216c54]" />
+                      批量导入房源 (.xlsx)
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setBatchMenuOpen(false);
+                      exportRoomsCsv();
+                    }}
+                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[#4f5368] hover:bg-[#f3f6fa]"
+                  >
+                    <Download className="h-3.5 w-3.5 text-[#647189]" />
                     导出当前房源 CSV
                   </button>
                   <button
@@ -1701,13 +1886,25 @@ function PropertyContent() {
               )}
             </div>
 
-            <Link
-              href="/settings?tab=rules"
+            {hasPermission(AUTH_CODES.LEASE_HOUSING_WRITE) && (
+              <button
+                type="button"
+                onClick={() => setImportModalOpen(true)}
+                className="mw-btn-secondary hidden h-[34px] items-center gap-1 px-2.5 text-[12px] font-medium xl:inline-flex"
+              >
+                <Upload className="h-3.5 w-3.5 text-[#216c54]" />
+                <span>导入房源</span>
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={() => setPrefModalOpen(true)}
               className="mw-btn-secondary hidden h-[34px] items-center gap-1 px-2.5 text-[12px] font-medium xl:inline-flex"
             >
               <SlidersHorizontal className="h-3.5 w-3.5 text-[#647189]" />
               <span>偏好设置</span>
-            </Link>
+            </button>
 
             {hasPermission(AUTH_CODES.LEASE_HOUSING_WRITE) && (
               <button
@@ -1848,30 +2045,10 @@ function PropertyContent() {
               </button>
             ))}
 
-            {(leaseState ||
-              opFilter !== 'ALL' ||
-              storeFilter ||
-              keyword ||
-              minPrice ||
-              maxPrice ||
-              minVacantDays ||
-              onlyDirty ||
-              onlyFrozen ||
-              onlyWegArrears) && (
+            {(leaseState || opFilter !== 'ALL' || storeFilter || keyword || hasExtendedFilters) && (
               <button
                 type="button"
-                onClick={() => {
-                  setLeaseState('');
-                  setOpFilter('ALL');
-                  setStoreFilter('');
-                  setKeyword('');
-                  setMinPrice('');
-                  setMaxPrice('');
-                  setMinVacantDays('');
-                  setOnlyDirty(false);
-                  setOnlyFrozen(false);
-                  setOnlyWegArrears(false);
-                }}
+                onClick={resetAllFilters}
                 className="px-1.5 text-[11px] font-medium text-[#245ce5] hover:underline"
               >
                 重置
@@ -1900,15 +2077,15 @@ function PropertyContent() {
             {subView === 'rooms' && (
               <button
                 type="button"
-                onClick={() => setMoreFiltersOpen((v) => !v)}
+                onClick={() => setMoreFiltersOpen(true)}
                 className={`inline-flex h-[30px] items-center gap-1 rounded-[8px] border px-2.5 text-[11.5px] font-medium transition ${
-                  moreFiltersOpen || minPrice || maxPrice || minVacantDays || onlyDirty || onlyFrozen || onlyWegArrears
+                  moreFiltersOpen || hasExtendedFilters
                     ? 'border-[#245ce5]/45 bg-[#e4eeff] text-[#185bb1]'
                     : 'mw-btn-secondary'
                 }`}
               >
                 <SlidersHorizontal className="h-3.5 w-3.5 text-[#245ce5]" />
-                更多筛选
+                33维筛选
               </button>
             )}
 
@@ -1919,7 +2096,7 @@ function PropertyContent() {
                 className="mw-btn-secondary inline-flex h-[30px] items-center gap-1 px-2.5 text-[11.5px]"
               >
                 <Columns3 className="h-3.5 w-3.5 text-[#245ce5]" />
-                列配置
+                列配置/冻结
               </button>
             )}
 
@@ -1945,57 +2122,20 @@ function PropertyContent() {
                   <LayoutGrid className="h-3 w-3" />
                   房态图
                 </button>
+                <button
+                  type="button"
+                  onClick={() => setViewMode('classic')}
+                  className={`inline-flex items-center gap-1 rounded-[6px] px-2.5 py-1 whitespace-nowrap transition ${
+                    viewMode === 'classic' ? 'bg-white font-semibold text-[#245ce5] shadow-xs' : 'text-[#526077]'
+                  }`}
+                >
+                  <Building2 className="h-3 w-3" />
+                  经典模式
+                </button>
               </div>
             )}
           </div>
         </div>
-
-        {/* Collapsible QFT More Filters Panel */}
-        {subView === 'rooms' && moreFiltersOpen && (
-          <div className="flex flex-wrap items-center gap-3 border-b border-[#edf1f7] bg-[#f8fafd] px-4 py-2.5 text-[12px]">
-            <div className="flex items-center gap-1.5">
-              <span className="text-[#526077]">月租区间:</span>
-              <input
-                type="number"
-                value={minPrice}
-                onChange={(e) => setMinPrice(e.target.value)}
-                placeholder="最低价"
-                className="h-[30px] w-24 rounded-[7px] border border-[#dce4ec] px-2 font-mono"
-              />
-              <span className="text-[#8b8fa3]">—</span>
-              <input
-                type="number"
-                value={maxPrice}
-                onChange={(e) => setMaxPrice(e.target.value)}
-                placeholder="最高价"
-                className="h-[30px] w-24 rounded-[7px] border border-[#dce4ec] px-2 font-mono"
-              />
-            </div>
-            <div className="flex items-center gap-1.5">
-              <span className="text-[#526077]">空置满(天):</span>
-              <input
-                type="number"
-                min={0}
-                value={minVacantDays}
-                onChange={(e) => setMinVacantDays(e.target.value)}
-                placeholder="≥ 天数"
-                className="h-[30px] w-20 rounded-[7px] border border-[#dce4ec] px-2 font-mono"
-              />
-            </div>
-            <label className="inline-flex cursor-pointer items-center gap-1.5 text-[#4f5368]">
-              <input type="checkbox" checked={onlyDirty} onChange={(e) => setOnlyDirty(e.target.checked)} />
-              仅脏房
-            </label>
-            <label className="inline-flex cursor-pointer items-center gap-1.5 text-[#4f5368]">
-              <input type="checkbox" checked={onlyFrozen} onChange={(e) => setOnlyFrozen(e.target.checked)} />
-              仅锁房冻结
-            </label>
-            <label className="inline-flex cursor-pointer items-center gap-1.5 text-[#a43e42]">
-              <input type="checkbox" checked={onlyWegArrears} onChange={(e) => setOnlyWegArrears(e.target.checked)} />
-              仅水电欠费房
-            </label>
-          </div>
-        )}
 
         {actionError && (
           <div className="mw-toast-enter mx-4 mt-3 rounded-[10px] border border-[#f3c9cb] bg-[#fff6f5] px-4 py-2 text-[12px] text-[#a43e42]">
@@ -2101,6 +2241,17 @@ function PropertyContent() {
               </tbody>
             </table>
           </div>
+        )}
+
+        {/* VIEW 0: QFT CLASSIC SPLIT MODE (经典分屏 + 14子页签联查) */}
+        {subView === 'rooms' && viewMode === 'classic' && (
+          <ClassicSplitView
+            groupedHousings={groupedHousings}
+            onSelectRoomById={(id) => {
+              const found = rooms.find((x) => x.id === id);
+              if (found) setSelectedRoom(found);
+            }}
+          />
         )}
 
         {/* VIEW 1: ROOM GRID BOARD (房态图) */}
@@ -2260,37 +2411,126 @@ function PropertyContent() {
                               </div>
                             </div>
 
-                            <div className="mt-2.5 flex min-h-[20px] flex-wrap items-center gap-1">
-                              {r.isDirty && (
-                                <span className="rounded bg-[#fef7ec] px-1.5 py-0.5 text-[10px] font-medium text-[#9a5b10]">
-                                  脏房
-                                </span>
-                              )}
-                              {r.isConfiguring && (
-                                <span className="rounded bg-[#f3f6fa] px-1.5 py-0.5 text-[10px] font-medium text-[#526077]">
-                                  配置中
-                                </span>
-                              )}
-                              {r.isFrozen && (
-                                <span className="rounded bg-[#fff6f5] px-1.5 py-0.5 text-[10px] font-medium text-[#a43e42]">
-                                  已冻结
-                                </span>
-                              )}
-                              {r.treatCheckOut && (
-                                <span className="rounded bg-[#fff6f5] px-1.5 py-0.5 text-[10px] font-medium text-[#a43e42]">
-                                  待退房
-                                </span>
-                              )}
-                              {r.treatBarter && (
-                                <span className="rounded bg-[#fef7ec] px-1.5 py-0.5 text-[10px] font-medium text-[#9a5b10]">
-                                  待换房
-                                </span>
-                              )}
-                              {r.treatSublease && (
-                                <span className="rounded bg-[#fef7ec] px-1.5 py-0.5 text-[10px] font-medium text-[#9a5b10]">
-                                  待转租
-                                </span>
-                              )}
+                            <div className="mt-2.5 flex min-h-[24px] flex-wrap items-center justify-between gap-1.5">
+                              <div className="flex flex-wrap items-center gap-1">
+                                {r.isDirty && (
+                                  <span className="rounded bg-[#fef7ec] px-1.5 py-0.5 text-[10px] font-medium text-[#9a5b10]">
+                                    脏房
+                                  </span>
+                                )}
+                                {r.isConfiguring && (
+                                  <span className="rounded bg-[#f3f6fa] px-1.5 py-0.5 text-[10px] font-medium text-[#526077]">
+                                    配置中
+                                  </span>
+                                )}
+                                {r.isFrozen && (
+                                  <span className="rounded bg-[#fff6f5] px-1.5 py-0.5 text-[10px] font-medium text-[#a43e42]">
+                                    已冻结
+                                  </span>
+                                )}
+                                {r.treatCheckOut && (
+                                  <span className="rounded bg-[#fff6f5] px-1.5 py-0.5 text-[10px] font-medium text-[#a43e42]">
+                                    待退房
+                                  </span>
+                                )}
+                                {r.treatBarter && (
+                                  <span className="rounded bg-[#fef7ec] px-1.5 py-0.5 text-[10px] font-medium text-[#9a5b10]">
+                                    待换房
+                                  </span>
+                                )}
+                                {r.treatSublease && (
+                                  <span className="rounded bg-[#fef7ec] px-1.5 py-0.5 text-[10px] font-medium text-[#9a5b10]">
+                                    待转租
+                                  </span>
+                                )}
+                              </div>
+                              {/* QFT Card Micro-Action Badges */}
+                              <div className="flex items-center gap-1" onClick={(e) => e.stopPropagation()}>
+                                {r.leaseState === 'VACANT' && (
+                                  <>
+                                    <button
+                                      type="button"
+                                      onClick={() => runRoomAction(r, 'register_tenant')}
+                                      className="rounded border border-[#bfe5d2] bg-white px-1.5 py-0.5 text-[10px] font-semibold text-[#216c54] hover:bg-[#edf8f2]"
+                                      title="登记租客签约"
+                                    >
+                                      +签
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => runRoomAction(r, 'register_deposit')}
+                                      className="rounded border border-[#f3d9a8] bg-white px-1.5 py-0.5 text-[10px] font-semibold text-[#9a5b10] hover:bg-[#fef7ec]"
+                                      title="登记定金锁房"
+                                    >
+                                      定
+                                    </button>
+                                  </>
+                                )}
+                                {r.leaseState === 'RESERVED' && (
+                                  <>
+                                    <button
+                                      type="button"
+                                      onClick={() => runRoomAction(r, 'register_tenant')}
+                                      className="rounded border border-[#bfe5d2] bg-white px-1.5 py-0.5 text-[10px] font-semibold text-[#216c54] hover:bg-[#edf8f2]"
+                                      title="定金转签约"
+                                    >
+                                      +签
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => runRoomAction(r, 'refund_deposit')}
+                                      className="rounded border border-[#f3c9cb] bg-white px-1.5 py-0.5 text-[10px] font-semibold text-[#a43e42] hover:bg-[#fff6f5]"
+                                      title="申请退定"
+                                    >
+                                      退定
+                                    </button>
+                                  </>
+                                )}
+                                {(r.leaseState === 'LEASED' || r.leaseState === 'EXPIRED') && (
+                                  <>
+                                    <button
+                                      type="button"
+                                      onClick={() => runRoomAction(r, 'tenant_bill')}
+                                      className="rounded border border-[#bfd6ff] bg-white px-1.5 py-0.5 text-[10px] font-semibold text-[#185bb1] hover:bg-[#e4eeff]"
+                                      title="查看租客账单"
+                                    >
+                                      账
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => runRoomAction(r, 'checkout')}
+                                      className="rounded border border-[#f3c9cb] bg-white px-1.5 py-0.5 text-[10px] font-semibold text-[#a43e42] hover:bg-[#fff6f5]"
+                                      title="办理退房"
+                                    >
+                                      退
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => runRoomAction(r, 'renew')}
+                                      className="rounded border border-[#bfd6ff] bg-white px-1.5 py-0.5 text-[10px] font-semibold text-[#245ce5] hover:bg-[#e4eeff]"
+                                      title="续约重签"
+                                    >
+                                      续
+                                    </button>
+                                  </>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={() => runRoomAction(r, 'repair')}
+                                  className="rounded border border-[#dce4ec] bg-white px-1.5 py-0.5 text-[10px] font-medium text-[#526077] hover:bg-[#f2f5fb]"
+                                  title="登记维修"
+                                >
+                                  修
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => runRoomAction(r, 'clean')}
+                                  className="rounded border border-[#dce4ec] bg-white px-1.5 py-0.5 text-[10px] font-medium text-[#526077] hover:bg-[#f2f5fb]"
+                                  title="登记保洁"
+                                >
+                                  洁
+                                </button>
+                              </div>
                             </div>
                           </div>
                         </div>
@@ -2334,11 +2574,15 @@ function PropertyContent() {
                 </div>
               </div>
             )}
-            <div className="mw-saas-sheet-body">
-              <table className="w-full text-left text-[12px]">
-                <thead className="border-b border-[#e2e8f0] bg-[#f8fafc] text-[12px] font-semibold text-[#475569]">
+            <div className="mw-saas-sheet-body max-h-[calc(100vh-290px)] overflow-auto">
+              <table className="w-full border-collapse text-left text-[12px]">
+                <thead className="sticky top-0 z-20 border-b border-[#e2e8f0] bg-[#f8fafc] text-[12px] font-semibold text-[#475569]">
                   <tr>
-                    <th className="w-8 px-2.5 py-2.5">
+                    <th
+                      className={`w-[36px] min-w-[36px] px-2.5 py-2.5 ${
+                        frozenColCount > 0 ? 'sticky left-0 z-30 bg-[#f8fafc]' : ''
+                      }`}
+                    >
                       <input
                         type="checkbox"
                         aria-label="全选本页房源"
@@ -2346,22 +2590,159 @@ function PropertyContent() {
                         onChange={(e) => setSelectedRoomIds(e.target.checked ? rooms.map((r) => r.id) : [])}
                       />
                     </th>
-                    {colVisible('address') && <th className="whitespace-nowrap px-2.5 py-2.5">房源 / 门牌</th>}
-                    {colVisible('businessType') && <th className="whitespace-nowrap px-2.5 py-2.5">业态</th>}
-                    {colVisible('leaseState') && <th className="whitespace-nowrap px-2.5 py-2.5">状态</th>}
-                    {colVisible('pricingAmount') && <th className="whitespace-nowrap px-2.5 py-2.5">挂牌月租</th>}
-                    {colVisible('ownerFloorPrice') && <th className="whitespace-nowrap px-2.5 py-2.5">收房底价</th>}
-                    {colVisible('tenant') && <th className="whitespace-nowrap px-2.5 py-2.5">在租租客</th>}
-                    {colVisible('flags') && <th className="whitespace-nowrap px-2.5 py-2.5">房态标签</th>}
+                    {visibleColumns.map((col) => {
+                      const hp = getStickyHeaderProps(col.key);
+                      return (
+                        <th key={col.key} className={hp.className} style={hp.style}>
+                          {col.label}
+                        </th>
+                      );
+                    })}
                     <th className="whitespace-nowrap px-2.5 py-2.5">操作</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#f3f6fa]">
                   {rooms.map((r) => {
                     const badge = ROOM_LEASE_BADGES[r.leaseState];
+                    const renderColCell = (key: string) => {
+                      switch (key) {
+                        case 'address':
+                          return (
+                            <>
+                              <div className="font-medium text-[#191b2e]">
+                                {r.communityName} · {r.doorNumber} · {r.roomNumber}
+                              </div>
+                              <div className="text-[11px] text-[#8b8fa3]">
+                                {r.storeName} · {r.houseCode}
+                              </div>
+                            </>
+                          );
+                        case 'businessType':
+                          return (
+                            <span className="text-[#4f5368]">
+                              {BUSINESS_TYPE_LABELS[r.businessType] || r.businessType}
+                            </span>
+                          );
+                        case 'leaseState':
+                          return <span className={badge.className}>{badge.label}</span>;
+                        case 'pricingAmount':
+                          return (
+                            <span className="font-mono font-medium text-[#191b2e] tabular-nums">
+                              ¥{r.pricingAmount}
+                            </span>
+                          );
+                        case 'ownerFloorPrice':
+                          return r.ownerFloorPrice !== null ? (
+                            <span className="font-mono text-[#4f5368] tabular-nums">¥{r.ownerFloorPrice}</span>
+                          ) : (
+                            <span className="inline-flex items-center gap-1 whitespace-nowrap rounded-full border border-[#dce4ec] bg-[#f3f6fa] px-2 py-0.5 text-[11px] text-[#647189]">
+                              <EyeOff className="h-3 w-3" /> 无权查看
+                            </span>
+                          );
+                        case 'tenant':
+                          return r.activeTenantNameMasked ? (
+                            <span className="text-[#4f5368]">
+                              {r.activeTenantNameMasked} · {r.activeTenantPhoneMasked}
+                            </span>
+                          ) : (
+                            <span className="text-[#8b8fa3]">—</span>
+                          );
+                        case 'flags':
+                          return (
+                            <div className="flex flex-nowrap gap-1">
+                              <button
+                                type="button"
+                                onClick={() => void toggleFlag(r, 'isDirty')}
+                                className={`inline-flex items-center gap-1 whitespace-nowrap rounded-md border px-1.5 py-0.5 text-[11px] ${
+                                  r.isDirty ? 'border-[#f3d9a8] bg-[#fef7ec] text-[#9a5b10]' : 'border-[#dce4ec] text-[#8b8fa3]'
+                                }`}
+                              >
+                                <Sparkles className="h-3 w-3" /> {r.isDirty ? '脏房' : '洁净'}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => void toggleFlag(r, 'isConfiguring')}
+                                className={`inline-flex items-center gap-1 whitespace-nowrap rounded-md border px-1.5 py-0.5 text-[11px] ${
+                                  r.isConfiguring ? 'border-[#bfd6ff] bg-[#e4eeff] text-[#185bb1]' : 'border-[#dce4ec] text-[#8b8fa3]'
+                                }`}
+                              >
+                                <Wrench className="h-3 w-3" /> {r.isConfiguring ? '配置中' : '已配'}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => void toggleFlag(r, 'isFrozen')}
+                                className={`inline-flex items-center gap-1 whitespace-nowrap rounded-md border px-1.5 py-0.5 text-[11px] ${
+                                  r.isFrozen ? 'border-[#f3c9cb] bg-[#fff6f5] text-[#a43e42]' : 'border-[#dce4ec] text-[#8b8fa3]'
+                                }`}
+                              >
+                                <Lock className="h-3 w-3" /> {r.isFrozen ? '冻结' : '正常'}
+                              </button>
+                            </div>
+                          );
+                        case 'insideAreaSqm':
+                          return <span className="font-mono text-[#4f5368]">{r.insideAreaSqm ? `${r.insideAreaSqm}㎡` : '—'}</span>;
+                        case 'orientation':
+                          return (
+                            <span className="text-[#4f5368]">
+                              {r.orientation || '—'} {r.floorNumber !== null && r.floorNumber !== undefined ? `/ ${r.floorNumber}F` : ''}
+                            </span>
+                          );
+                        case 'roomTypeName':
+                          return <span className="text-[#4f5368]">{r.roomTypeName || '—'}</span>;
+                        case 'vacantDays':
+                          return (
+                            <span className={r.burnHouseFlag ? 'font-mono font-semibold text-[#a43e42]' : 'font-mono text-[#4f5368]'}>
+                              {r.vacantDays} 天{r.burnHouseFlag ? ' 🔥' : ''}
+                            </span>
+                          );
+                        case 'wegArrearsDays':
+                          return (r.wegArrearsDays ?? 0) > 0 ? (
+                            <span className="rounded bg-[#fff1f0] px-1.5 py-0.5 font-mono text-[11px] font-semibold text-[#a43e42]">
+                              欠费 {r.wegArrearsDays} 天
+                            </span>
+                          ) : (
+                            <span className="text-[#8b8fa3]">正常</span>
+                          );
+                        case 'smartDevices':
+                          return (
+                            <div className="flex items-center gap-1 text-[10.5px]">
+                              {r.hasSmartLock && <span className="rounded bg-[#e4eeff] px-1.5 py-0.5 text-[#185bb1]">门锁</span>}
+                              {r.hasSmartElec && <span className="rounded bg-[#edf8f2] px-1.5 py-0.5 text-[#216c54]">电表</span>}
+                              {r.hasSmartWater && <span className="rounded bg-[#fef7ec] px-1.5 py-0.5 text-[#9a5b10]">水表</span>}
+                              {!r.hasSmartLock && !r.hasSmartElec && !r.hasSmartWater && <span className="text-[#8b8fa3]">—</span>}
+                            </div>
+                          );
+                        case 'activeContractEnd':
+                          return <span className="font-mono text-[#4f5368]">{r.activeContractEnd || '—'}</span>;
+                        case 'salesmanName':
+                          return (
+                            <span className="text-[#4f5368]">
+                              {r.salesmanName || '—'} / {r.butlerName || '—'}
+                            </span>
+                          );
+                        case 'houseTags':
+                          return (r.houseTags?.length ?? 0) > 0 ? (
+                            <div className="flex flex-wrap gap-1">
+                              {r.houseTags!.slice(0, 2).map((t) => (
+                                <span key={t} className="rounded bg-[#f1f5f9] px-1.5 py-0.5 text-[10.5px] text-[#475569]">
+                                  {t}
+                                </span>
+                              ))}
+                            </div>
+                          ) : (
+                            <span className="text-[#8b8fa3]">—</span>
+                          );
+                        default:
+                          return '—';
+                      }
+                    };
                     return (
                       <tr key={r.id} className="hover:bg-[#f8fbff]">
-                        <td className="px-2.5 py-2.5">
+                        <td
+                          className={`w-[36px] min-w-[36px] px-2.5 ${rowPadClass} ${
+                            frozenColCount > 0 ? 'sticky left-0 z-10 bg-white' : ''
+                          }`}
+                        >
                           <input
                             type="checkbox"
                             aria-label={`选择 ${r.houseCode}-${r.roomNumber}`}
@@ -2373,87 +2754,15 @@ function PropertyContent() {
                             }}
                           />
                         </td>
-                        {colVisible('address') && (
-                        <td className="px-2.5 py-2.5">
-                          <div className="font-medium text-[#191b2e]">
-                            {r.communityName} · {r.doorNumber} · {r.roomNumber}
-                          </div>
-                          <div className="text-[11px] text-[#8b8fa3]">
-                            {r.storeName} · {r.houseCode}
-                          </div>
-                        </td>
-                      )}
-                      {colVisible('businessType') && (
-                        <td className="whitespace-nowrap px-2.5 py-2.5 text-[12px] text-[#4f5368]">
-                          {BUSINESS_TYPE_LABELS[r.businessType] || r.businessType}
-                        </td>
-                      )}
-                      {colVisible('leaseState') && (
-                        <td className="whitespace-nowrap px-2.5 py-2.5">
-                          <span className={badge.className}>{badge.label}</span>
-                        </td>
-                      )}
-                      {colVisible('pricingAmount') && (
-                        <td className="whitespace-nowrap px-2.5 py-2.5 font-mono font-medium text-[#191b2e] tabular-nums">
-                          ¥{r.pricingAmount}
-                        </td>
-                      )}
-                      {colVisible('ownerFloorPrice') && (
-                        <td className="whitespace-nowrap px-2.5 py-2.5">
-                          {r.ownerFloorPrice !== null ? (
-                            <span className="font-mono text-[#4f5368] tabular-nums">¥{r.ownerFloorPrice}</span>
-                          ) : (
-                            <span className="inline-flex items-center gap-1 whitespace-nowrap rounded-full border border-[#dce4ec] bg-[#f3f6fa] px-2 py-0.5 text-[11px] text-[#647189]">
-                              <EyeOff className="h-3 w-3" /> 无权查看
-                            </span>
-                          )}
-                        </td>
-                      )}
-                      {colVisible('tenant') && (
-                        <td className="whitespace-nowrap px-2.5 py-2.5 text-[12px] text-[#4f5368]">
-                          {r.activeTenantNameMasked ? (
-                            <span>
-                              {r.activeTenantNameMasked} · {r.activeTenantPhoneMasked}
-                            </span>
-                          ) : (
-                            <span className="text-[#8b8fa3]">—</span>
-                          )}
-                        </td>
-                      )}
-                      {colVisible('flags') && (
-                        <td className="whitespace-nowrap px-2.5 py-2.5">
-                          <div className="flex flex-nowrap gap-1">
-                            <button
-                              type="button"
-                              onClick={() => void toggleFlag(r, 'isDirty')}
-                              className={`inline-flex items-center gap-1 whitespace-nowrap rounded-md border px-1.5 py-0.5 text-[11px] ${
-                                r.isDirty ? 'border-[#f3d9a8] bg-[#fef7ec] text-[#9a5b10]' : 'border-[#dce4ec] text-[#8b8fa3]'
-                              }`}
-                            >
-                              <Sparkles className="h-3 w-3" /> {r.isDirty ? '脏房' : '洁净'}
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => void toggleFlag(r, 'isConfiguring')}
-                              className={`inline-flex items-center gap-1 whitespace-nowrap rounded-md border px-1.5 py-0.5 text-[11px] ${
-                                r.isConfiguring ? 'border-[#bfd6ff] bg-[#e4eeff] text-[#185bb1]' : 'border-[#dce4ec] text-[#8b8fa3]'
-                              }`}
-                            >
-                              <Wrench className="h-3 w-3" /> {r.isConfiguring ? '配置中' : '已配'}
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => void toggleFlag(r, 'isFrozen')}
-                              className={`inline-flex items-center gap-1 whitespace-nowrap rounded-md border px-1.5 py-0.5 text-[11px] ${
-                                r.isFrozen ? 'border-[#f3c9cb] bg-[#fff6f5] text-[#a43e42]' : 'border-[#dce4ec] text-[#8b8fa3]'
-                              }`}
-                            >
-                              <Lock className="h-3 w-3" /> {r.isFrozen ? '冻结' : '正常'}
-                            </button>
-                          </div>
-                        </td>
-                      )}
-                      <td className="whitespace-nowrap px-2.5 py-2.5">
+                        {visibleColumns.map((col) => {
+                          const cp = getStickyCellProps(col.key);
+                          return (
+                            <td key={col.key} className={cp.className} style={cp.style}>
+                              {renderColCell(col.key)}
+                            </td>
+                          );
+                        })}
+                        <td className={`whitespace-nowrap px-2.5 ${rowPadClass}`}>
                         <div className="flex items-center gap-1">
                           <button
                             type="button"
@@ -2670,14 +2979,49 @@ function PropertyContent() {
           </div>
         )}
 
-        {/* Column Config Modal (UserViewPreference) */}
+        {/* Column Config Modal (UserViewPreference + Freeze + Density) */}
         {columnModalOpen && (
           <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#191b2e]/30 p-4">
-            <div className="w-full max-w-sm space-y-4 rounded-[18px] bg-white p-5 shadow-xl">
-              <h3 className="text-[15px] font-semibold text-[#191b2e]">列表自定义列显示 ({viewCode})</h3>
-              <div className="space-y-2">
+            <div className="w-full max-w-lg space-y-4 rounded-[18px] bg-white p-5 shadow-xl">
+              <div className="flex items-center justify-between">
+                <h3 className="text-[15px] font-semibold text-[#191b2e]">列表自定义列、冻结与行高 ({viewCode})</h3>
+                <button type="button" onClick={() => setColumns(DEFAULT_COLUMNS)} className="text-[11.5px] text-[#245ce5] hover:underline">
+                  恢复默认 16 列
+                </button>
+              </div>
+              <div className="grid grid-cols-2 gap-3 rounded-[10px] border border-[#dce4ec] bg-[#f8fbff] p-3 text-[12px]">
+                <label className="space-y-1">
+                  <span className="text-[#526077]">左侧列冻结数量 (0~5 列)</span>
+                  <MwSelect
+                    size="sm"
+                    value={String(frozenColCount)}
+                    onChange={(e) => setFrozenColCount(Number(e.target.value))}
+                    className="w-full"
+                  >
+                    {[0, 1, 2, 3, 4, 5].map((n) => (
+                      <option key={n} value={String(n)}>
+                        {n === 0 ? '不冻结' : `冻结前 ${n} 列`}
+                      </option>
+                    ))}
+                  </MwSelect>
+                </label>
+                <label className="space-y-1">
+                  <span className="text-[#526077]">表格行高密度</span>
+                  <MwSelect
+                    size="sm"
+                    value={rowDensity}
+                    onChange={(e) => setRowDensity(e.target.value as 'COMPACT' | 'DEFAULT' | 'RELAXED')}
+                    className="w-full"
+                  >
+                    <option value="COMPACT">紧凑型 (Compact)</option>
+                    <option value="DEFAULT">标准型 (Default)</option>
+                    <option value="RELAXED">宽松型 (Relaxed)</option>
+                  </MwSelect>
+                </label>
+              </div>
+              <div className="grid max-h-64 grid-cols-2 gap-2 overflow-y-auto pr-1">
                 {columns.map((col, idx) => (
-                  <label key={col.key} className="flex items-center justify-between rounded-lg border border-[#dce4ec] px-3 py-2 text-[13px]">
+                  <label key={col.key} className="flex cursor-pointer items-center justify-between rounded-lg border border-[#dce4ec] px-3 py-2 text-[12.5px]">
                     <span>{col.label}</span>
                     <input
                       type="checkbox"
@@ -2696,7 +3040,7 @@ function PropertyContent() {
                   取消
                 </button>
                 <button type="button" onClick={() => void saveColumnsPreference()} className="mw-btn-primary px-3.5 py-1.5 text-[12px]">
-                  保存列配置
+                  保存列与冻结配置
                 </button>
               </div>
             </div>
@@ -3794,6 +4138,52 @@ function PropertyContent() {
           onCancel={() => {
             setModalError(null);
             setDeleteRoomTarget(null);
+          }}
+        />
+
+        <MoreFiltersDrawer
+          open={moreFiltersOpen}
+          filters={{
+            ...extFilters,
+            businessType,
+            leaseState,
+            subState: opFilter,
+            storeId: storeFilter,
+            keyword,
+          }}
+          stores={stores ?? []}
+          members={orgMembers ?? []}
+          onChange={(next) => {
+            if (next.businessType !== businessType) setBusinessType(next.businessType);
+            if (next.leaseState !== leaseState) setLeaseState(next.leaseState);
+            if (next.subState !== opFilter) {
+              setOpFilter(next.subState as typeof opFilter);
+            }
+            if (next.storeId !== storeFilter) setStoreFilter(next.storeId);
+            if (next.keyword !== keyword) setKeyword(next.keyword);
+            setExtFilters(next);
+          }}
+          onReset={resetAllFilters}
+          onClose={() => setMoreFiltersOpen(false)}
+        />
+
+        <PreferenceSettingsModal
+          open={prefModalOpen}
+          companyId={profile?.companyId}
+          onClose={() => setPrefModalOpen(false)}
+          onApplied={(cfg) => {
+            setFrozenColCount(cfg.defaultFrozenCols);
+            setRowDensity(cfg.defaultRowDensity);
+            setStatusNotice('已保存并应用企业 14 专题偏好设置');
+          }}
+        />
+
+        <RoomImportModal
+          open={importModalOpen}
+          onClose={() => setImportModalOpen(false)}
+          onImported={async (res) => {
+            setStatusNotice(`已成功导入 ${res.importedCount} 间房源并同步扣减企业 ROOM_COUNT 配额`);
+            await refreshRooms();
           }}
         />
       </div>

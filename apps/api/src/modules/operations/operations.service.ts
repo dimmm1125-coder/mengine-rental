@@ -357,6 +357,42 @@ export class OperationsService {
     });
   }
 
+  async batchDeleteWorkOrders(tenant: TenantContext, orderIds: string[]) {
+    return this.prisma.withTenant(tenant.companyId, async (tx) => {
+      const orders = await tx.repairWorkOrder.findMany({
+        where: { id: { in: orderIds }, deletedAt: null },
+      });
+      const deletableIds = orders.filter((o) => o.creditPostStatus !== 'POSTED').map((o) => o.id);
+      const skippedPostedCount = orders.filter((o) => o.creditPostStatus === 'POSTED').length;
+
+      if (deletableIds.length > 0) {
+        await tx.repairWorkOrder.updateMany({
+          where: { id: { in: deletableIds } },
+          data: { deletedAt: new Date(), orderStatus: 'CANCELLED', version: { increment: 1 } },
+        });
+        await tx.approvalInstance.updateMany({
+          where: {
+            bizEntityType: 'RepairWorkOrder',
+            bizEntityId: { in: deletableIds },
+            auditStatus: { in: ['PENDING', 'IN_REVIEW'] },
+          },
+          data: { auditStatus: 'CANCELLED', decidedAt: new Date(), version: { increment: 1 } },
+        });
+        await appendAuditLog(tx, {
+          companyId: tenant.companyId,
+          entityType: 'RepairWorkOrder',
+          entityId: deletableIds[0],
+          actionCode: 'WORK_ORDER_BATCH_DELETED',
+          actorMemberId: tenant.memberId,
+          requestId: tenant.requestId,
+          afterState: { deletedCount: deletableIds.length, skippedPostedCount },
+        });
+      }
+
+      return { deletedCount: deletableIds.length, skippedPostedCount };
+    });
+  }
+
   async transitionWorkOrder(
     tenant: TenantContext,
     orderId: string,
