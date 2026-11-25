@@ -6,7 +6,7 @@ export interface BadgeStyle {
 const BADGE_BASE = 'inline-flex items-center whitespace-nowrap rounded-full border px-2.5 py-0.5 text-[11px] font-medium';
 
 export const BUSINESS_TYPE_LABELS: Record<string, string> = {
-  CENTRALIZED: '集中式',
+  CENTRALIZED: '集中',
   WHOLE: '整租',
   JOINT: '合租',
 };
@@ -68,19 +68,19 @@ export const PAYOUT_STATUS_BADGES: Record<string, BadgeStyle> = {
 };
 
 export const APPROVAL_SCENE_LABELS: Record<string, string> = {
-  TENANT_BEFORE_SIGN: '租客租前审',
-  TENANT_AFTER_SIGN: '租客租后审',
-  LANDLORD_BEFORE_SIGN: '房东租前审',
-  LANDLORD_AFTER_SIGN: '房东租后审',
-  TENANT_CHECKOUT: '租客退房审',
-  LANDLORD_CHECKOUT: '房东退房审',
+  TENANT_BEFORE_SIGN: '租客租前审核',
+  TENANT_AFTER_SIGN: '租客租后审核',
+  LANDLORD_BEFORE_SIGN: '房东租前审核',
+  LANDLORD_AFTER_SIGN: '房东租后审核',
+  TENANT_CHECKOUT: '租客退房审批',
+  LANDLORD_CHECKOUT: '房东退房审批',
   DELIVERY_ORDER: '交割单审批',
   COUPON_GRANT: '代金券审批',
-  EARNEST_REFUND: '定金退款审',
-  EARNEST_REGISTER: '定金登记审',
-  RESERVE_HOUSING: '储备拿房审',
-  REPAIR_PRE_AUDIT: '报修前置审',
-  REPAIR_CREDIT_POST: '维修入账审',
+  EARNEST_REFUND: '定金退款审批',
+  EARNEST_REGISTER: '定金登记审批',
+  RESERVE_HOUSING: '储备房源审批',
+  REPAIR_PRE_AUDIT: '报修前置审核',
+  REPAIR_CREDIT_POST: '维修入账审核',
 };
 
 export const APPROVAL_STATUS_BADGES: Record<string, BadgeStyle> = {
@@ -147,13 +147,13 @@ export const SNAPSHOT_KEY_LABELS: Record<string, string> = {
 };
 
 export const FIELD_PERMISSION_LABELS: Array<{ key: string; label: string }> = [
-  { key: 'viewHouseJoePrice', label: '查看业主收房底价' },
-  { key: 'viewTenantsPhone', label: '查看签约人完整手机号' },
-  { key: 'viewTenantsName', label: '查看签约人完整姓名' },
-  { key: 'viewIdCard', label: '查看证件原件号' },
-  { key: 'viewLeasePrice', label: '查看出房成交价' },
-  { key: 'viewTenantsDepositMoney', label: '查看租客押金金额' },
-  { key: 'viewHouseDepositMoney', label: '查看业主押金金额' },
+  { key: 'viewHouseJoePrice', label: '查看收房价格' },
+  { key: 'viewTenantsPhone', label: '查看租客手机号' },
+  { key: 'viewTenantsName', label: '查看租客姓名' },
+  { key: 'viewIdCard', label: '查看证件号码' },
+  { key: 'viewLeasePrice', label: '查看出房价格' },
+  { key: 'viewTenantsDepositMoney', label: '查看租客押金' },
+  { key: 'viewHouseDepositMoney', label: '查看房东押金' },
 ];
 
 export const INVOICE_STATUS_LABELS: Record<string, string> = {

@@ -1228,3 +1228,161 @@ export const FaceVerifyConfigSchema = z.object({
   mode: z.enum(['TEMP_1H', 'PERMANENT']).default('PERMANENT'),
 });
 
+// ============================================================================
+// WAVE 1: 申请管理 (Admin Applications) + 人事 3 项 + 微信 3 项
+// ============================================================================
+
+export const AdminAppCategorySchema = z.enum(['ATTENDANCE', 'REIMBURSE', 'PURCHASE', 'OTHER']);
+export const LeaveCategorySchema = z.enum(['PERSONAL', 'SICK', 'ANNUAL', 'COMP', 'MARRIAGE_MATERNITY']);
+
+export const CreateAdminApplicationSchema = z.object({
+  category: AdminAppCategorySchema,
+  subType: z.string().min(1).max(40).default('GENERAL'),
+  title: z.string().min(1).max(160),
+  reason: z.string().min(1).max(2000),
+  storeId: uuidSchema.nullable().optional(),
+  leaveCategory: LeaveCategorySchema.nullable().optional(),
+  startAt: z.string().nullable().optional(),
+  endAt: z.string().nullable().optional(),
+  durationHours: z.number().min(0).max(720).default(0),
+  deductAmount: decimalMoneySchema.optional(),
+  amount: decimalMoneySchema.optional(),
+  detailItems: z
+    .array(
+      z.object({
+        itemName: z.string().min(1).max(120),
+        qty: z.number().positive(),
+        unitPrice: decimalMoneySchema,
+        subtotal: decimalMoneySchema,
+        remark: z.string().max(200).optional(),
+      }),
+    )
+    .default([]),
+  ccMemberIds: z.array(uuidSchema).default([]),
+});
+
+export const DecideAdminApplicationSchema = z.object({
+  decision: z.enum(['APPROVE', 'REJECT', 'WITHDRAW']),
+  comment: z.string().max(300).optional(),
+  deductAmount: decimalMoneySchema.optional(),
+});
+
+export const UpsertHrDutySchema = z.object({
+  positionId: uuidSchema.nullable().optional(),
+  positionName: z.string().min(1).max(80),
+  dutyCategory: z.string().min(1).max(64),
+  dutyTitle: z.string().min(1).max(160),
+  assessmentStandard: z.string().min(1).max(2000),
+  frequency: z.enum(['DAILY', 'WEEKLY', 'MONTHLY', 'PER_EVENT']).default('DAILY'),
+  rewardAmount: decimalMoneySchema.default('0.00'),
+  penaltyAmount: decimalMoneySchema.default('0.00'),
+  isActive: z.boolean().default(true),
+  sortOrder: z.number().int().min(0).max(9999).default(0),
+});
+
+export const ExecuteHrDutySchema = z.object({
+  type: z.enum(['REWARD', 'PENALTY']),
+  memberName: z.string().min(1).max(80),
+  amount: decimalMoneySchema.optional(),
+  remark: z.string().max(300).optional(),
+});
+
+export const CreateHrOutingSchema = z.object({
+  memberId: uuidSchema.optional(),
+  storeId: uuidSchema.nullable().optional(),
+  outingType: z.string().min(1).max(48),
+  destination: z.string().min(1).max(200),
+  purpose: z.string().min(1).max(1000),
+  relatedRoomLabel: z.string().max(160).nullable().optional(),
+  departAt: z.string().optional(),
+  expectedReturnAt: z.string().nullable().optional(),
+});
+
+export const ReturnHrOutingSchema = z.object({
+  actualReturnAt: z.string().optional(),
+  returnRemark: z.string().max(300).optional(),
+});
+
+export const UpsertHrWarehouseSchema = z.object({
+  warehouseCode: z.string().min(1).max(48).optional(),
+  warehouseName: z.string().min(1).max(120),
+  storeId: uuidSchema.nullable().optional(),
+  managerName: z.string().max(80).nullable().optional(),
+  address: z.string().max(240).nullable().optional(),
+  isActive: z.boolean().default(true),
+});
+
+export const UpsertHrWarehouseItemSchema = z.object({
+  warehouseId: uuidSchema,
+  itemCode: z.string().min(1).max(48).optional(),
+  itemName: z.string().min(1).max(160),
+  goodsType: z.string().min(1).max(64),
+  goodsSource: z.string().min(1).max(64).default('集中采购'),
+  specModel: z.string().max(120).nullable().optional(),
+  unit: z.string().min(1).max(24).default('件'),
+  unitPrice: decimalMoneySchema.default('0.00'),
+  currentQty: z.number().int().min(0).default(0),
+  minAlertQty: z.number().int().min(0).default(5),
+  remark: z.string().max(300).nullable().optional(),
+});
+
+export const CreateHrWarehouseTxSchema = z.object({
+  itemId: uuidSchema,
+  txType: z.enum(['IN', 'OUT', 'TRANSFER', 'RETURN', 'DAMAGED', 'LOST']),
+  quantity: z.number().int().positive(),
+  targetWarehouseId: uuidSchema.nullable().optional(),
+  relatedRoomLabel: z.string().max(160).nullable().optional(),
+  handlerName: z.string().min(1).max(80),
+  remark: z.string().max(300).nullable().optional(),
+});
+
+export const UpsertWechatAnnouncementSchema = z.object({
+  title: z.string().min(1).max(160),
+  category: z.string().min(1).max(48).default('系统通知'),
+  audience: z.enum(['TENANT', 'LANDLORD', 'ALL']).default('ALL'),
+  content: z.string().min(1).max(5000),
+  isPinned: z.boolean().default(false),
+  status: z.enum(['DRAFT', 'PUBLISHED', 'OFFLINE']).default('PUBLISHED'),
+});
+
+export const CreateWechatLandlordJoinSchema = z.object({
+  landlordName: z.string().min(1).max(80),
+  phone: z.string().min(6).max(32),
+  cityName: z.string().max(64).nullable().optional(),
+  areaName: z.string().max(80).nullable().optional(),
+  communityName: z.string().min(1).max(160),
+  doorAddress: z.string().max(200).nullable().optional(),
+  layoutText: z.string().max(64).nullable().optional(),
+  areaSqm: z.number().positive().nullable().optional(),
+  expectedRent: decimalMoneySchema.nullable().optional(),
+  joinMethod: z.string().min(1).max(64).default('全权委托托管'),
+  storeId: uuidSchema.nullable().optional(),
+  remark: z.string().max(1000).nullable().optional(),
+});
+
+export const FollowWechatLandlordJoinSchema = z.object({
+  status: z.enum(['NEW', 'FOLLOWING', 'CONVERTED', 'INVALID']).optional(),
+  progressResult: z.string().min(1).max(64),
+  note: z.string().min(1).max(500),
+});
+
+export const CreateWechatReviewSchema = z.object({
+  roomId: uuidSchema.nullable().optional(),
+  roomAddress: z.string().min(1).max(200),
+  storeId: uuidSchema.nullable().optional(),
+  tenantName: z.string().min(1).max(80),
+  tenantPhoneMasked: z.string().min(4).max(32).default('138****0000'),
+  sceneType: z.enum(['SIGN', 'CHECKIN', 'REPAIR', 'CLEANING', 'CHECKOUT', 'BUTLER']).default('BUTLER'),
+  overallScore: z.number().int().min(1).max(5),
+  responseScore: z.number().int().min(1).max(5).default(5),
+  attitudeScore: z.number().int().min(1).max(5).default(5),
+  professionalScore: z.number().int().min(1).max(5).default(5),
+  tags: z.array(z.string().max(40)).default([]),
+  comment: z.string().min(1).max(1000),
+  butlerName: z.string().max(80).nullable().optional(),
+});
+
+export const FollowUpWechatReviewSchema = z.object({
+  followNote: z.string().min(1).max(1000),
+});
+

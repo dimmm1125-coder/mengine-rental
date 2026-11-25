@@ -11,13 +11,16 @@ import {
   Coins,
   Download,
   Edit3,
+  Handshake,
   History,
   KeyRound,
   LogOut,
+  Megaphone,
   MessageSquare,
   MessageSquareText,
   Plus,
   ShieldCheck,
+  Star,
   Trash2,
   Wrench,
 } from 'lucide-react';
@@ -25,6 +28,9 @@ import { AppShell } from '@/components/app-shell';
 import { useAuth } from '@/components/auth-provider';
 import { MwConfirmDialog } from '@/components/mw-confirm-dialog';
 import { MwSelect } from '@/components/mw-select';
+import { WechatAnnouncementsTab } from '@/components/wechat/wechat-announcements-tab';
+import { WechatLandlordJoinsTab } from '@/components/wechat/wechat-landlord-joins-tab';
+import { WechatReviewsTab } from '@/components/wechat/wechat-reviews-tab';
 import { apiRequest } from '@/lib/api';
 import { exportToCsv } from '@/lib/csv-export';
 import { normalizeMoneyInput } from '@/lib/format';
@@ -171,15 +177,28 @@ interface WechatListingsPayload {
   items: WechatListingRow[];
 }
 
-type WechatTab = 'repair' | 'complain' | 'viewing' | 'checkout' | 'payments' | 'landlord_feedback' | 'listings';
+type WechatTab =
+  | 'repair'
+  | 'complain'
+  | 'viewing'
+  | 'checkout'
+  | 'announcements'
+  | 'payments'
+  | 'landlord_feedback'
+  | 'landlord_join'
+  | 'reviews'
+  | 'listings';
 
 function normalizeWechatTab(raw: string | null): WechatTab {
   if (
     raw === 'complain' ||
     raw === 'viewing' ||
     raw === 'checkout' ||
+    raw === 'announcements' ||
     raw === 'payments' ||
     raw === 'landlord_feedback' ||
+    raw === 'landlord_join' ||
+    raw === 'reviews' ||
     raw === 'listings'
   ) {
     return raw;
@@ -624,8 +643,11 @@ function WeChatContent() {
               { id: 'complain', label: '微信投诉', icon: MessageSquare },
               { id: 'viewing', label: '预约看房', icon: CalendarClock },
               { id: 'checkout', label: '退房转租', icon: LogOut },
+              { id: 'announcements', label: '微信公告', icon: Megaphone },
               { id: 'payments', label: '微信收款', icon: Coins },
               { id: 'landlord_feedback', label: '房东反馈', icon: MessageSquareText },
+              { id: 'landlord_join', label: '房东加盟', icon: Handshake },
+              { id: 'reviews', label: '评价管理', icon: Star },
               { id: 'listings', label: '微信发房', icon: Building2 },
             ].map((t) => {
               const Icon = t.icon;
@@ -1147,6 +1169,10 @@ function WeChatContent() {
             </div>
           </div>
         )}
+
+        {tab === 'announcements' && <WechatAnnouncementsTab onNotify={(msg) => setStatusNotice(msg)} />}
+        {tab === 'landlord_join' && <WechatLandlordJoinsTab onNotify={(msg) => setStatusNotice(msg)} />}
+        {tab === 'reviews' && <WechatReviewsTab onNotify={(msg) => setStatusNotice(msg)} />}
 
         {/* Create Viewing Modal */}
         {viewingOpen && (

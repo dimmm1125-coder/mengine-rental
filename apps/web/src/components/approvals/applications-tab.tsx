@@ -1,0 +1,736 @@
+'use client';
+
+import React, { useState } from 'react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import {
+  Check,
+  ClipboardList,
+  Clock,
+  Eye,
+  Plus,
+  Search,
+  ShoppingCart,
+  Trash2,
+  Undo2,
+  Wallet,
+  X,
+} from 'lucide-react';
+import { apiRequest } from '@/lib/api';
+import { useAuth } from '@/components/auth-provider';
+import { MwConfirmDialog } from '@/components/mw-confirm-dialog';
+import { MwSelect } from '@/components/mw-select';
+
+interface AdminAppItem {
+  id: string;
+  applicationNo: string;
+  category: 'ATTENDANCE' | 'REIMBURSE' | 'PURCHASE' | 'OTHER';
+  subType: string;
+  title: string;
+  reason: string;
+  applicantMemberId: string;
+  applicantName: string;
+  storeName: string | null;
+  leaveCategory: string | null;
+  startAt: string | null;
+  endAt: string | null;
+  durationHours: string;
+  deductAmount: string;
+  amount: string;
+  detailItems: Array<{ itemName: string; qty: number; unitPrice: string; subtotal: string; remark?: string }>;
+  status: 'PENDING' | 'APPROVED' | 'REJECTED' | 'WITHDRAWN';
+  approverName: string | null;
+  decisionComment: string | null;
+  decidedAt: string | null;
+  stepLogs: Array<{ action: string; actorName: string; comment: string; at: string }>;
+  createdAt: string;
+}
+
+interface AdminAppListResponse {
+  summary: {
+    total: number;
+    pendingCount: number;
+    approvedCount: number;
+    rejectedCount: number;
+    monthLeaveHours: number;
+    monthReimburseAmount: string;
+    monthPurchaseAmount: string;
+  };
+  items: AdminAppItem[];
+}
+
+const CATEGORY_META: Record<string, { label: string; cls: string }> = {
+  ATTENDANCE: { label: '考勤申请', cls: 'border-[#bfd6ff] bg-[#e4eeff] text-[#185bb1]' },
+  REIMBURSE: { label: '报销申请', cls: 'border-[#f3d9a8] bg-[#fef7ec] text-[#9a5b10]' },
+  PURCHASE: { label: '采购申请', cls: 'border-[#d6ccf8] bg-[#f4f1fe] text-[#5b3cc4]' },
+  OTHER: { label: '其他申请', cls: 'border-[#dce4ec] bg-[#f3f6fa] text-[#526077]' },
+};
+
+const LEAVE_LABELS: Record<string, string> = {
+  PERSONAL: '事假',
+  SICK: '病假',
+  ANNUAL: '年假',
+  COMP: '调休假',
+  MARRIAGE_MATERNITY: '婚产丧假',
+};
+
+const STATUS_BADGES: Record<string, { label: string; cls: string }> = {
+  PENDING: { label: '待审批', cls: 'border-[#f3d9a8] bg-[#fef7ec] text-[#9a5b10]' },
+  APPROVED: { label: '已通过', cls: 'border-[#bfe5d2] bg-[#edf8f2] text-[#216c54]' },
+  REJECTED: { label: '已驳回', cls: 'border-[#f3c9cb] bg-[#fff6f5] text-[#a43e42]' },
+  WITHDRAWN: { label: '已撤回', cls: 'border-[#dce4ec] bg-[#f3f6fa] text-[#526077]' },
+};
+
+export function ApplicationsTab({ onNotify }: { onNotify: (msg: string) => void }) {
+  const { profile } = useAuth();
+  const queryClient = useQueryClient();
+
+  const [category, setCategory] = useState<string>('');
+  const [scope, setScope] = useState<'ALL' | 'TODO' | 'MINE' | 'CC'>('ALL');
+  const [statusFilter, setStatusFilter] = useState<string>('');
+  const [keyword, setKeyword] = useState('');
+
+  // Create Modal
+  const [createOpen, setCreateOpen] = useState(false);
+  const [creating, setCreating] = useState(false);
+  const [formErr, setFormErr] = useState<string | null>(null);
+  const [form, setForm] = useState({
+    category: 'ATTENDANCE' as 'ATTENDANCE' | 'REIMBURSE' | 'PURCHASE' | 'OTHER',
+    subType: 'LEAVE',
+    title: '',
+    reason: '',
+    leaveCategory: 'PERSONAL' as 'PERSONAL' | 'SICK' | 'ANNUAL' | 'COMP' | 'MARRIAGE_MATERNITY',
+    durationHours: '4',
+    deductAmount: '150.00',
+    amount: '0.00',
+  });
+  const [detailRows, setDetailRows] = useState<Array<{ itemName: string; qty: string; unitPrice: string; remark: string }>>([
+    { itemName: '', qty: '1', unitPrice: '0.00', remark: '' },
+  ]);
+
+  // Decide Modal & Detail Modal
+  const [decideTarget, setDecideTarget] = useState<{ item: AdminAppItem; decision: 'APPROVE' | 'REJECT' } | null>(null);
+  const [decideComment, setDecideComment] = useState('');
+  const [decideDeduct, setDecideDeduct] = useState('');
+  const [detailItem, setDetailItem] = useState<AdminAppItem | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<AdminAppItem | null>(null);
+
+  const qs = new URLSearchParams();
+  if (category) qs.set('category', category);
+  if (scope !== 'ALL') qs.set('scope', scope);
+  if (statusFilter) qs.set('status', statusFilter);
+  if (keyword.trim()) qs.set('keyword', keyword.trim());
+
+  const { data, isLoading } = useQuery({
+    queryKey: ['approvals-applications', profile?.companyId, category, scope, statusFilter, keyword],
+    enabled: Boolean(profile),
+    queryFn: async () =>
+      (await apiRequest<AdminAppListResponse>(`/api/v1/approvals/applications?${qs.toString()}`)).data,
+  });
+
+  const refreshApps = async () => {
+    await queryClient.invalidateQueries({ queryKey: ['approvals-applications'] });
+  };
+
+  const handleCreateSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setFormErr(null);
+    setCreating(true);
+    try {
+      const validDetails =
+        form.category === 'REIMBURSE' || form.category === 'PURCHASE'
+          ? detailRows
+              .filter((r) => r.itemName.trim())
+              .map((r) => {
+                const q = Math.max(1, Number(r.qty) || 1);
+                const p = Math.max(0, Number(r.unitPrice) || 0);
+                return {
+                  itemName: r.itemName.trim(),
+                  qty: q,
+                  unitPrice: p.toFixed(2),
+                  subtotal: (q * p).toFixed(2),
+                  remark: r.remark.trim() || undefined,
+                };
+              })
+          : [];
+      const totalAmt =
+        validDetails.length > 0
+          ? validDetails.reduce((acc, it) => acc + Number(it.subtotal), 0).toFixed(2)
+          : (Number(form.amount) || 0).toFixed(2);
+
+      await apiRequest('/api/v1/approvals/applications', {
+        method: 'POST',
+        body: {
+          category: form.category,
+          subType:
+            form.category === 'ATTENDANCE'
+              ? form.subType
+              : form.category === 'REIMBURSE'
+                ? 'OFFICE_EXPENSE'
+                : form.category === 'PURCHASE'
+                  ? 'ASSET_PURCHASE'
+                  : 'GENERAL',
+          title: form.title.trim(),
+          reason: form.reason.trim(),
+          leaveCategory: form.category === 'ATTENDANCE' && form.subType === 'LEAVE' ? form.leaveCategory : null,
+          durationHours: form.category === 'ATTENDANCE' ? Math.max(0, Number(form.durationHours) || 0) : 0,
+          deductAmount:
+            form.category === 'ATTENDANCE' && form.subType === 'LEAVE'
+              ? (Number(form.deductAmount) || 0).toFixed(2)
+              : '0.00',
+          amount: totalAmt,
+          detailItems: validDetails,
+        },
+      });
+      setCreateOpen(false);
+      setForm({
+        category: 'ATTENDANCE',
+        subType: 'LEAVE',
+        title: '',
+        reason: '',
+        leaveCategory: 'PERSONAL',
+        durationHours: '4',
+        deductAmount: '150.00',
+        amount: '0.00',
+      });
+      setDetailRows([{ itemName: '', qty: '1', unitPrice: '0.00', remark: '' }]);
+      onNotify('已提交行政申请单并流转至审批队列');
+      await refreshApps();
+    } catch (err) {
+      setFormErr(err instanceof Error ? err.message : '提交申请失败');
+    } finally {
+      setCreating(false);
+    }
+  };
+
+  const handleDecideSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!decideTarget) return;
+    await apiRequest(`/api/v1/approvals/applications/${decideTarget.item.id}/decide`, {
+      method: 'POST',
+      body: {
+        decision: decideTarget.decision,
+        comment: decideComment.trim() || undefined,
+        ...(decideTarget.item.category === 'ATTENDANCE' && decideTarget.item.subType === 'LEAVE'
+          ? { deductAmount: (Number(decideDeduct) || 0).toFixed(2) }
+          : {}),
+      },
+    });
+    setDecideTarget(null);
+    onNotify(decideTarget.decision === 'APPROVE' ? '申请单已审批通过并核定考勤/费用明细' : '已驳回该申请单');
+    await refreshApps();
+  };
+
+  const handleWithdraw = async (item: AdminAppItem) => {
+    await apiRequest(`/api/v1/approvals/applications/${item.id}/decide`, {
+      method: 'POST',
+      body: { decision: 'WITHDRAW', comment: '申请人主动撤回' },
+    });
+    onNotify(`已撤回申请单 ${item.applicationNo}`);
+    await refreshApps();
+  };
+
+  const summary = data?.summary;
+
+  return (
+    <div className="space-y-3">
+      {/* KPI Summary Strip */}
+      <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
+        <div className="mw-card flex items-center justify-between p-3.5">
+          <div>
+            <div className="text-[11px] text-[#647189]">待审批申请</div>
+            <div className="mt-1 text-[20px] font-bold text-[#9a5b10] tabular-nums">{summary?.pendingCount ?? 0}</div>
+          </div>
+          <ClipboardList className="h-6 w-6 text-[#9a5b10]/70" />
+        </div>
+        <div className="mw-card flex items-center justify-between p-3.5">
+          <div>
+            <div className="text-[11px] text-[#647189]">本月累计请假</div>
+            <div className="mt-1 text-[20px] font-bold text-[#245ce5] tabular-nums">{summary?.monthLeaveHours ?? 0} 小时</div>
+          </div>
+          <Clock className="h-6 w-6 text-[#245ce5]/70" />
+        </div>
+        <div className="mw-card flex items-center justify-between p-3.5">
+          <div>
+            <div className="text-[11px] text-[#647189]">本月报销申请额</div>
+            <div className="mt-1 text-[20px] font-bold text-[#191b2e] tabular-nums">¥{summary?.monthReimburseAmount ?? '0.00'}</div>
+          </div>
+          <Wallet className="h-6 w-6 text-[#216c54]/70" />
+        </div>
+        <div className="mw-card flex items-center justify-between p-3.5">
+          <div>
+            <div className="text-[11px] text-[#647189]">本月采购申购额</div>
+            <div className="mt-1 text-[20px] font-bold text-[#5b3cc4] tabular-nums">¥{summary?.monthPurchaseAmount ?? '0.00'}</div>
+          </div>
+          <ShoppingCart className="h-6 w-6 text-[#5b3cc4]/70" />
+        </div>
+      </div>
+
+      {/* Filter & Actions Bar */}
+      <div className="mw-card flex flex-wrap items-center justify-between gap-2.5 p-3">
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="flex rounded-[8px] border border-[#dce4ec] bg-[#f8fbff] p-0.5 text-[11.5px]">
+            {[
+              { id: '', label: '全部申请' },
+              { id: 'ATTENDANCE', label: '考勤申请' },
+              { id: 'REIMBURSE', label: '报销申请' },
+              { id: 'PURCHASE', label: '采购申请' },
+              { id: 'OTHER', label: '其他申请' },
+            ].map((c) => (
+              <button
+                key={c.id}
+                type="button"
+                onClick={() => setCategory(c.id)}
+                className={`rounded-[6px] px-2.5 py-1 transition ${
+                  category === c.id ? 'bg-white font-semibold text-[#245ce5] shadow-xs' : 'text-[#526077] hover:text-[#191b2e]'
+                }`}
+              >
+                {c.label}
+              </button>
+            ))}
+          </div>
+
+          <MwSelect size="sm" value={scope} onChange={(e) => setScope(e.target.value as typeof scope)} className="w-[120px]">
+            <option value="ALL">全部范围</option>
+            <option value="TODO">待我审批</option>
+            <option value="MINE">我发起的</option>
+            <option value="CC">抄送我的</option>
+          </MwSelect>
+
+          <MwSelect size="sm" value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)} className="w-[116px]">
+            <option value="">全部状态</option>
+            <option value="PENDING">待审批</option>
+            <option value="APPROVED">已通过</option>
+            <option value="REJECTED">已驳回</option>
+            <option value="WITHDRAWN">已撤回</option>
+          </MwSelect>
+
+          <div className="relative">
+            <Search className="absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#8b8fa3]" />
+            <input
+              value={keyword}
+              onChange={(e) => setKeyword(e.target.value)}
+              placeholder="搜单号 / 申请人 / 标题"
+              className="h-[32px] w-48 rounded-[8px] border border-[#dce4ec] pl-8 pr-2.5 text-[12px]"
+            />
+          </div>
+        </div>
+
+        <button
+          type="button"
+          onClick={() => {
+            setFormErr(null);
+            setCreateOpen(true);
+          }}
+          className="mw-btn-primary inline-flex h-[32px] items-center gap-1.5 px-3 text-[12px] font-medium"
+        >
+          <Plus className="h-3.5 w-3.5" />
+          发起新申请
+        </button>
+      </div>
+
+      {/* Applications Table */}
+      <div className="mw-card overflow-x-auto">
+        <table className="w-full text-left text-[12px]">
+          <thead className="border-b border-[#dce4ec] bg-[#f8fbff] font-semibold text-[#596b7d]">
+            <tr>
+              <th className="px-3 py-2.5">申请单号 / 分类</th>
+              <th className="px-3 py-2.5">申请人 / 门店</th>
+              <th className="px-3 py-2.5">申请事由与摘要</th>
+              <th className="px-3 py-2.5">金额 / 时长与请假扣款</th>
+              <th className="px-3 py-2.5">审批状态</th>
+              <th className="px-3 py-2.5">操作</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-[#f3f6fa]">
+            {!isLoading && (data?.items.length ?? 0) === 0 && (
+              <tr>
+                <td colSpan={6} className="px-4 py-8 text-center text-[#8b8fa3]">
+                  暂无符合条件的申请单记录
+                </td>
+              </tr>
+            )}
+            {data?.items.map((item) => {
+              const catMeta = CATEGORY_META[item.category] || CATEGORY_META.OTHER;
+              const stMeta = STATUS_BADGES[item.status] || STATUS_BADGES.PENDING;
+              return (
+                <tr key={item.id} className="hover:bg-[#f8fbff]">
+                  <td className="whitespace-nowrap px-3 py-2.5">
+                    <div className="font-mono font-semibold text-[#245ce5]">{item.applicationNo}</div>
+                    <span className={`mt-1 inline-flex rounded-full border px-2 py-0.5 text-[10px] font-medium ${catMeta.cls}`}>
+                      {catMeta.label}
+                    </span>
+                  </td>
+                  <td className="whitespace-nowrap px-3 py-2.5">
+                    <div className="font-medium text-[#191b2e]">{item.applicantName}</div>
+                    <div className="text-[11px] text-[#647189]">{item.storeName || '-'}</div>
+                  </td>
+                  <td className="max-w-xs px-3 py-2.5">
+                    <div className="font-medium text-[#191b2e]">{item.title}</div>
+                    <div className="mt-0.5 line-clamp-2 text-[11px] text-[#647189]">{item.reason}</div>
+                  </td>
+                  <td className="whitespace-nowrap px-3 py-2.5 tabular-nums">
+                    {item.category === 'ATTENDANCE' ? (
+                      <div>
+                        <div className="text-[#191b2e]">
+                          {item.leaveCategory ? `${LEAVE_LABELS[item.leaveCategory] || item.leaveCategory} · ` : ''}
+                          {item.durationHours} 小时
+                        </div>
+                        {Number(item.deductAmount) > 0 && (
+                          <div className="text-[11px] text-[#a43e42]">定性扣款：¥{item.deductAmount}</div>
+                        )}
+                      </div>
+                    ) : (
+                      <div className="font-semibold text-[#191b2e]">¥{item.amount}</div>
+                    )}
+                  </td>
+                  <td className="whitespace-nowrap px-3 py-2.5">
+                    <span className={`inline-flex rounded-full border px-2 py-0.5 text-[10.5px] font-medium ${stMeta.cls}`}>
+                      {stMeta.label}
+                    </span>
+                    {item.approverName && (
+                      <div className="mt-0.5 text-[10.5px] text-[#8b8fa3]">审批人：{item.approverName}</div>
+                    )}
+                  </td>
+                  <td className="whitespace-nowrap px-3 py-2.5">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setDetailItem(item)}
+                        className="inline-flex items-center gap-1 rounded-[7px] border border-[#dce4ec] bg-white px-2 py-1 text-[11px] text-[#4f5368] hover:bg-[#f3f6fa]"
+                      >
+                        <Eye className="h-3 w-3" /> 详情
+                      </button>
+                      {item.status === 'PENDING' && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setDecideTarget({ item, decision: 'APPROVE' });
+                              setDecideComment('同意通过');
+                              setDecideDeduct(item.deductAmount);
+                            }}
+                            className="inline-flex items-center gap-1 rounded-[7px] bg-[#216c54] px-2 py-1 text-[11px] font-medium text-white hover:bg-[#195340]"
+                          >
+                            <Check className="h-3 w-3" /> 通过
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setDecideTarget({ item, decision: 'REJECT' });
+                              setDecideComment('情况需补充说明，暂予驳回');
+                              setDecideDeduct(item.deductAmount);
+                            }}
+                            className="inline-flex items-center gap-1 rounded-[7px] bg-[#a43e42] px-2 py-1 text-[11px] font-medium text-white hover:bg-[#893135]"
+                          >
+                            <X className="h-3 w-3" /> 驳回
+                          </button>
+                          {item.applicantMemberId === profile?.memberId && (
+                            <button
+                              type="button"
+                              onClick={() => void handleWithdraw(item)}
+                              className="inline-flex items-center gap-1 rounded-[7px] border border-[#dce4ec] bg-white px-2 py-1 text-[11px] text-[#526077]"
+                            >
+                              <Undo2 className="h-3 w-3" /> 撤回
+                            </button>
+                          )}
+                        </>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => setDeleteTarget(item)}
+                        className="inline-flex items-center gap-1 rounded-[7px] border border-[#f3c9cb] bg-[#fff6f5] px-2 py-1 text-[11px] text-[#a43e42]"
+                      >
+                        <Trash2 className="h-3 w-3" /> 删除
+                      </button>
+                    </div>
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+
+      {/* Create Modal */}
+      {createOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#191b2e]/35 p-4">
+          <form onSubmit={(e) => void handleCreateSubmit(e)} className="max-h-[90vh] w-full max-w-lg space-y-3 overflow-y-auto rounded-[20px] bg-white p-6 shadow-2xl">
+            <div className="flex items-center justify-between border-b border-[#f0f4f9] pb-2.5">
+              <h3 className="text-[15px] font-semibold text-[#191b2e]">发起员工行政申请</h3>
+              <button type="button" onClick={() => setCreateOpen(false)} className="rounded p-1 text-[#8b8fa3] hover:bg-[#f3f6fa]">
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            {formErr && <div className="rounded-[8px] border border-[#f3c9cb] bg-[#fff6f5] px-3 py-2 text-[12px] text-[#a43e42]">{formErr}</div>}
+
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="text-[12px] text-[#526077]">申请大类</label>
+                <MwSelect
+                  size="md"
+                  value={form.category}
+                  onChange={(e) => {
+                    const cat = e.target.value as typeof form.category;
+                    setForm({ ...form, category: cat, subType: cat === 'ATTENDANCE' ? 'LEAVE' : 'GENERAL' });
+                  }}
+                  className="mt-1 w-full"
+                >
+                  <option value="ATTENDANCE">考勤申请（请假/补卡/加班）</option>
+                  <option value="REIMBURSE">报销申请</option>
+                  <option value="PURCHASE">采购申请</option>
+                  <option value="OTHER">其他申请</option>
+                </MwSelect>
+              </div>
+              {form.category === 'ATTENDANCE' ? (
+                <div>
+                  <label className="text-[12px] text-[#526077]">考勤子类</label>
+                  <MwSelect
+                    size="md"
+                    value={form.subType}
+                    onChange={(e) => setForm({ ...form, subType: e.target.value })}
+                    className="mt-1 w-full"
+                  >
+                    <option value="LEAVE">员工请假</option>
+                    <option value="MAKEUP_CLOCK">缺卡补卡</option>
+                    <option value="OVERTIME">加班申报</option>
+                    <option value="COMP_OFF">调休申请</option>
+                  </MwSelect>
+                </div>
+              ) : (
+                <div>
+                  <label className="text-[12px] text-[#526077]">申请金额 (元)</label>
+                  <input
+                    value={form.amount}
+                    onChange={(e) => setForm({ ...form, amount: e.target.value })}
+                    className="mt-1 h-[36px] w-full rounded-[8px] border border-[#dce4ec] px-2.5 text-[13px]"
+                  />
+                </div>
+              )}
+            </div>
+
+            {form.category === 'ATTENDANCE' && form.subType === 'LEAVE' && (
+              <div className="grid grid-cols-3 gap-2 rounded-[10px] border border-[#dce4ec] bg-[#f8fbff] p-3">
+                <div>
+                  <label className="text-[11px] text-[#526077]">请假性质</label>
+                  <MwSelect
+                    size="sm"
+                    value={form.leaveCategory}
+                    onChange={(e) => setForm({ ...form, leaveCategory: e.target.value as typeof form.leaveCategory })}
+                    className="mt-1 w-full"
+                  >
+                    <option value="PERSONAL">事假</option>
+                    <option value="SICK">病假</option>
+                    <option value="ANNUAL">年假</option>
+                    <option value="COMP">调休</option>
+                    <option value="MARRIAGE_MATERNITY">婚产丧假</option>
+                  </MwSelect>
+                </div>
+                <div>
+                  <label className="text-[11px] text-[#526077]">请假时长 (小时)</label>
+                  <input
+                    value={form.durationHours}
+                    onChange={(e) => setForm({ ...form, durationHours: e.target.value })}
+                    className="mt-1 h-[32px] w-full rounded-[8px] border border-[#dce4ec] px-2 text-[12px]"
+                  />
+                </div>
+                <div>
+                  <label className="text-[11px] text-[#526077]">拟定性扣款 (元)</label>
+                  <input
+                    value={form.deductAmount}
+                    onChange={(e) => setForm({ ...form, deductAmount: e.target.value })}
+                    className="mt-1 h-[32px] w-full rounded-[8px] border border-[#dce4ec] px-2 text-[12px]"
+                  />
+                </div>
+              </div>
+            )}
+
+            <div>
+              <label className="text-[12px] text-[#526077]">申请标题</label>
+              <input
+                required
+                placeholder="如：张江门店配钥匙及保洁耗材采购报销"
+                value={form.title}
+                onChange={(e) => setForm({ ...form, title: e.target.value })}
+                className="mt-1 h-[36px] w-full rounded-[8px] border border-[#dce4ec] px-2.5 text-[13px]"
+              />
+            </div>
+
+            <div>
+              <label className="text-[12px] text-[#526077]">详细原因与说明</label>
+              <textarea
+                required
+                rows={3}
+                value={form.reason}
+                onChange={(e) => setForm({ ...form, reason: e.target.value })}
+                className="mt-1 w-full rounded-[8px] border border-[#dce4ec] p-2.5 text-[12px]"
+              />
+            </div>
+
+            {(form.category === 'REIMBURSE' || form.category === 'PURCHASE') && (
+              <div className="space-y-2 rounded-[10px] border border-[#dce4ec] bg-[#f8fbff] p-3">
+                <div className="flex items-center justify-between text-[11.5px] font-medium text-[#191b2e]">
+                  <span>报销 / 采购明细行（汇总金额自动覆写申请总额）</span>
+                  <button
+                    type="button"
+                    onClick={() => setDetailRows([...detailRows, { itemName: '', qty: '1', unitPrice: '0.00', remark: '' }])}
+                    className="text-[#245ce5] hover:underline"
+                  >
+                    + 加一行
+                  </button>
+                </div>
+                {detailRows.map((row, idx) => (
+                  <div key={idx} className="grid grid-cols-12 gap-1.5 text-[11.5px]">
+                    <input
+                      placeholder="品名/费用项目"
+                      value={row.itemName}
+                      onChange={(e) => {
+                        const next = [...detailRows];
+                        next[idx] = { ...next[idx]!, itemName: e.target.value };
+                        setDetailRows(next);
+                      }}
+                      className="col-span-5 h-[30px] rounded border border-[#dce4ec] px-2"
+                    />
+                    <input
+                      placeholder="数量"
+                      value={row.qty}
+                      onChange={(e) => {
+                        const next = [...detailRows];
+                        next[idx] = { ...next[idx]!, qty: e.target.value };
+                        setDetailRows(next);
+                      }}
+                      className="col-span-2 h-[30px] rounded border border-[#dce4ec] px-2"
+                    />
+                    <input
+                      placeholder="单价"
+                      value={row.unitPrice}
+                      onChange={(e) => {
+                        const next = [...detailRows];
+                        next[idx] = { ...next[idx]!, unitPrice: e.target.value };
+                        setDetailRows(next);
+                      }}
+                      className="col-span-3 h-[30px] rounded border border-[#dce4ec] px-2"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setDetailRows(detailRows.filter((_, i) => i !== idx))}
+                      className="col-span-2 rounded border border-[#dce4ec] bg-white text-[#a43e42]"
+                    >
+                      删
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            <div className="flex justify-end gap-2 pt-2">
+              <button type="button" onClick={() => setCreateOpen(false)} className="mw-btn-secondary px-3.5 py-2 text-[12px]">
+                取消
+              </button>
+              <button type="submit" disabled={creating} className="mw-btn-primary px-4 py-2 text-[12px] font-medium">
+                {creating ? '提交中...' : '提交审批'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Decide Modal */}
+      {decideTarget && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#191b2e]/35 p-4">
+          <form onSubmit={(e) => void handleDecideSubmit(e)} className="w-full max-w-md space-y-3 rounded-[20px] bg-white p-6 shadow-2xl">
+            <h3 className="text-[15px] font-semibold text-[#191b2e]">
+              {decideTarget.decision === 'APPROVE' ? '审批通过申请单' : '驳回申请单'} — {decideTarget.item.applicationNo}
+            </h3>
+            {decideTarget.item.category === 'ATTENDANCE' && decideTarget.item.subType === 'LEAVE' && (
+              <div>
+                <label className="text-[12px] text-[#526077]">最终核定请假扣款金额 (元，将同步考勤薪资核扣)</label>
+                <input
+                  value={decideDeduct}
+                  onChange={(e) => setDecideDeduct(e.target.value)}
+                  className="mt-1 h-[36px] w-full rounded-[8px] border border-[#dce4ec] px-2.5 text-[13px]"
+                />
+              </div>
+            )}
+            <div>
+              <label className="text-[12px] text-[#526077]">审批批注</label>
+              <textarea
+                rows={3}
+                value={decideComment}
+                onChange={(e) => setDecideComment(e.target.value)}
+                className="mt-1 w-full rounded-[8px] border border-[#dce4ec] p-2.5 text-[12px]"
+              />
+            </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <button type="button" onClick={() => setDecideTarget(null)} className="mw-btn-secondary px-3.5 py-2 text-[12px]">
+                取消
+              </button>
+              <button
+                type="submit"
+                className={`rounded-[10px] px-4 py-2 text-[12px] font-medium text-white ${
+                  decideTarget.decision === 'APPROVE' ? 'bg-[#216c54]' : 'bg-[#a43e42]'
+                }`}
+              >
+                确认提交
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Detail Modal */}
+      {detailItem && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#191b2e]/35 p-4">
+          <div className="w-full max-w-lg space-y-3 rounded-[20px] bg-white p-6 shadow-2xl text-[12px]">
+            <div className="flex items-center justify-between border-b border-[#f0f4f9] pb-2">
+              <h3 className="text-[15px] font-semibold text-[#191b2e]">申请单详情 — {detailItem.applicationNo}</h3>
+              <button type="button" onClick={() => setDetailItem(null)} className="rounded p-1 text-[#8b8fa3]">
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="space-y-1.5 text-[#4f5368]">
+              <div><strong>标题：</strong>{detailItem.title}</div>
+              <div><strong>申请人：</strong>{detailItem.applicantName}（{detailItem.storeName || '总部'}）</div>
+              <div><strong>原因说明：</strong>{detailItem.reason}</div>
+              {detailItem.detailItems?.length > 0 && (
+                <div className="mt-2 rounded-[10px] border border-[#dce4ec] p-2.5">
+                  <div className="mb-1 font-semibold text-[#191b2e]">报销/采购明细</div>
+                  {detailItem.detailItems.map((d, i) => (
+                    <div key={i} className="flex justify-between py-0.5 border-b border-[#f3f6fa] last:border-none">
+                      <span>{d.itemName} × {d.qty} (单价 ¥{d.unitPrice})</span>
+                      <span className="font-semibold">¥{d.subtotal}</span>
+                    </div>
+                  ))}
+                </div>
+              )}
+              <div className="mt-2 rounded-[10px] bg-[#f8fbff] p-2.5">
+                <div className="mb-1 font-semibold text-[#191b2e]">审批流轨迹</div>
+                {(detailItem.stepLogs || []).map((log, i) => (
+                  <div key={i} className="flex justify-between text-[11px] py-0.5">
+                    <span>{log.actorName} · {log.comment}</span>
+                    <span className="text-[#8b8fa3]">{log.at.slice(0, 16).replace('T', ' ')}</span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      <MwConfirmDialog
+        open={Boolean(deleteTarget)}
+        title="确认删除该申请单？"
+        description={`将物理移除申请单「${deleteTarget?.applicationNo || ''}」，不可恢复。`}
+        confirmText="确认删除"
+        tone="danger"
+        onCancel={() => setDeleteTarget(null)}
+        onConfirm={async () => {
+          if (!deleteTarget) return;
+          await apiRequest(`/api/v1/approvals/applications/${deleteTarget.id}`, { method: 'DELETE' });
+          setDeleteTarget(null);
+          onNotify('已删除申请单');
+          await refreshApps();
+        }}
+      />
+    </div>
+  );
+}

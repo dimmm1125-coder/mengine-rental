@@ -389,10 +389,19 @@ model Company {
   wechatHouseListings      WechatHouseListing[]
   iotMeterRecords          IotMeterRecord[]
   roomMediaAssets          RoomMediaAsset[]
-  roomFollowUpRecords      RoomFollowUpRecord[]
-  roomMemoReminders        RoomMemoReminder[]
-  systemAnnouncements      SystemAnnouncement[]
-  financialAuditLogs       FinancialAuditLog[]
+  roomFollowUpRecords       RoomFollowUpRecord[]
+  roomMemoReminders         RoomMemoReminder[]
+  systemAnnouncements       SystemAnnouncement[]
+  adminApprovalApps         AdminApprovalApplication[]
+  hrJobDuties               HrJobDuty[]
+  hrOutingRecords           HrOutingRecord[]
+  hrWarehouses              HrWarehouse[]
+  hrWarehouseItems          HrWarehouseItem[]
+  hrWarehouseTxs            HrWarehouseTx[]
+  wechatAnnouncements       WechatAnnouncement[]
+  wechatLandlordJoins       WechatLandlordJoin[]
+  wechatSatisfactionReviews WechatSatisfactionReview[]
+  financialAuditLogs        FinancialAuditLog[]
   auditTodoAlerts          AuditTodoAlert[]
   domainOutboxEvents       DomainOutboxEvent[]
 
@@ -579,6 +588,11 @@ model StoreFront {
   attendanceRecords       HrAttendanceRecord[]
   landlordFeedbacks       WechatLandlordFeedback[]
   wechatHouseListings     WechatHouseListing[]
+  adminApplications       AdminApprovalApplication[]
+  outingRecords           HrOutingRecord[]
+  warehouses              HrWarehouse[]
+  landlordJoins           WechatLandlordJoin[]
+  satisfactionReviews     WechatSatisfactionReview[]
 
   @@unique([companyId, storeCode])
   @@index([companyId, cityId])
@@ -651,6 +665,7 @@ model PositionRole {
   permissions        PositionPermission[]
   visibleRangePolicy VisibleRangePolicy?
   members            CompanyMember[]
+  hrJobDuties        HrJobDuty[]
 
   @@unique([companyId, roleCode])
   @@index([companyId])
@@ -777,12 +792,15 @@ model CompanyMember {
   dispatchedWorkOrders   RepairWorkOrder[]        @relation("WorkOrderDispatcher")
   assignedWorkOrders     RepairWorkOrder[]        @relation("WorkOrderAssignee")
   confirmedWorkOrders    RepairWorkOrder[]        @relation("WorkOrderConfirmer")
-  payrollBatches         HrPayrollBatch[]         @relation("PayrollMember")
-  attendanceRecords      HrAttendanceRecord[]     @relation("AttendanceMember")
-  handledFeedbacks       WechatLandlordFeedback[] @relation("FeedbackHandler")
-  iotMeterRecords        IotMeterRecord[]         @relation("MeterRecordOperator")
-  auditAlertTargets      AuditTodoAlert[]         @relation("AuditAlertTarget")
-  auditAlertAcks         AuditTodoAlert[]         @relation("AuditAlertAcker")
+  payrollBatches         HrPayrollBatch[]           @relation("PayrollMember")
+  attendanceRecords      HrAttendanceRecord[]       @relation("AttendanceMember")
+  handledFeedbacks       WechatLandlordFeedback[]   @relation("FeedbackHandler")
+  iotMeterRecords        IotMeterRecord[]           @relation("MeterRecordOperator")
+  auditAlertTargets      AuditTodoAlert[]           @relation("AuditAlertTarget")
+  auditAlertAcks         AuditTodoAlert[]           @relation("AuditAlertAcker")
+  adminApplications      AdminApprovalApplication[] @relation("AdminAppApplicant")
+  outingRecords          HrOutingRecord[]           @relation("OutingMember")
+  assignedLandlordJoins  WechatLandlordJoin[]       @relation("LandlordJoinAssignee")
 
   @@unique([companyId, userId])
   @@unique([companyId, userNumber])
@@ -1033,6 +1051,7 @@ model Room {
   mediaAssets              RoomMediaAsset[]
   followUpRecords          RoomFollowUpRecord[]
   memoReminders            RoomMemoReminder[]
+  satisfactionReviews      WechatSatisfactionReview[]
 
   @@index([companyId, storeId, businessType, leaseState])
   @@index([companyId, housingId])
@@ -2249,4 +2268,267 @@ model SystemAnnouncement {
 
   @@index([companyId, deletedAt, isPinned, publishedAt])
   @@map("system_announcements")
+}
+
+// ============================================================================
+// DOMAIN 12: QFT ADMIN APPLICATIONS, HR DUTIES/OUTING/WAREHOUSE & WECHAT 9-TABS
+// ============================================================================
+
+model AdminApprovalApplication {
+  id                String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  companyId         String    @map("company_id") @db.Uuid
+  applicationNo     String    @map("application_no") @db.VarChar(48)
+  category          String    @db.VarChar(24)
+  subType           String    @map("sub_type") @db.VarChar(40)
+  title             String    @db.VarChar(160)
+  reason            String    @db.Text
+  applicantMemberId String    @map("applicant_member_id") @db.Uuid
+  applicantName     String    @map("applicant_name") @db.VarChar(80)
+  storeId           String?   @map("store_id") @db.Uuid
+  storeName         String?   @map("store_name") @db.VarChar(120)
+  leaveCategory     String?   @map("leave_category") @db.VarChar(24)
+  startAt           DateTime? @map("start_at") @db.Timestamptz(6)
+  endAt             DateTime? @map("end_at") @db.Timestamptz(6)
+  durationHours     Decimal   @default(0) @map("duration_hours") @db.Decimal(8, 2)
+  deductAmount      Decimal   @default(0) @map("deduct_amount") @db.Decimal(14, 2)
+  amount            Decimal   @default(0) @db.Decimal(14, 2)
+  detailItems       Json      @default("[]") @map("detail_items")
+  status            String    @default("PENDING") @db.VarChar(24)
+  approverMemberId  String?   @map("approver_member_id") @db.Uuid
+  approverName      String?   @map("approver_name") @db.VarChar(80)
+  ccMemberIds       Json      @default("[]") @map("cc_member_ids")
+  decisionComment   String?   @map("decision_comment") @db.VarChar(300)
+  decidedAt         DateTime? @map("decided_at") @db.Timestamptz(6)
+  stepLogs          Json      @default("[]") @map("step_logs")
+  createdAt         DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt         DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  company   Company       @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  applicant CompanyMember @relation("AdminAppApplicant", fields: [applicantMemberId], references: [id])
+  store     StoreFront?   @relation(fields: [storeId], references: [id], onDelete: SetNull)
+
+  @@unique([companyId, applicationNo])
+  @@index([companyId, category, status, createdAt])
+  @@map("admin_approval_applications")
+}
+
+model HrJobDuty {
+  id                 String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  companyId          String   @map("company_id") @db.Uuid
+  positionId         String?  @map("position_id") @db.Uuid
+  positionName       String   @map("position_name") @db.VarChar(80)
+  dutyCategory       String   @map("duty_category") @db.VarChar(64)
+  dutyTitle          String   @map("duty_title") @db.VarChar(160)
+  assessmentStandard String   @map("assessment_standard") @db.Text
+  frequency          String   @default("DAILY") @db.VarChar(32)
+  rewardAmount       Decimal  @default(0) @map("reward_amount") @db.Decimal(14, 2)
+  penaltyAmount      Decimal  @default(0) @map("penalty_amount") @db.Decimal(14, 2)
+  rewardCount        Int      @default(0) @map("reward_count")
+  penaltyCount       Int      @default(0) @map("penalty_count")
+  isActive           Boolean  @default(true) @map("is_active")
+  sortOrder          Int      @default(0) @map("sort_order")
+  execLogs           Json     @default("[]") @map("exec_logs")
+  createdAt          DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt          DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  company  Company       @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  position PositionRole? @relation(fields: [positionId], references: [id], onDelete: SetNull)
+
+  @@index([companyId, positionId, isActive])
+  @@map("hr_job_duties")
+}
+
+model HrOutingRecord {
+  id               String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  companyId        String    @map("company_id") @db.Uuid
+  memberId         String    @map("member_id") @db.Uuid
+  memberName       String    @map("member_name") @db.VarChar(80)
+  storeId          String?   @map("store_id") @db.Uuid
+  storeName        String?   @map("store_name") @db.VarChar(120)
+  outingType       String    @map("outing_type") @db.VarChar(48)
+  destination      String    @db.VarChar(200)
+  purpose          String    @db.Text
+  relatedRoomLabel String?   @map("related_room_label") @db.VarChar(160)
+  departAt         DateTime  @map("depart_at") @db.Timestamptz(6)
+  expectedReturnAt DateTime? @map("expected_return_at") @db.Timestamptz(6)
+  actualReturnAt   DateTime? @map("actual_return_at") @db.Timestamptz(6)
+  durationMinutes  Int       @default(0) @map("duration_minutes")
+  status           String    @default("OUT") @db.VarChar(24)
+  returnRemark     String?   @map("return_remark") @db.VarChar(300)
+  approverName     String?   @map("approver_name") @db.VarChar(80)
+  createdAt        DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt        DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  company Company       @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  member  CompanyMember @relation("OutingMember", fields: [memberId], references: [id])
+  store   StoreFront?   @relation(fields: [storeId], references: [id], onDelete: SetNull)
+
+  @@index([companyId, status, departAt])
+  @@map("hr_outing_records")
+}
+
+model HrWarehouse {
+  id            String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  companyId     String   @map("company_id") @db.Uuid
+  warehouseCode String   @map("warehouse_code") @db.VarChar(48)
+  warehouseName String   @map("warehouse_name") @db.VarChar(120)
+  storeId       String?  @map("store_id") @db.Uuid
+  storeName     String?  @map("store_name") @db.VarChar(120)
+  managerName   String?  @map("manager_name") @db.VarChar(80)
+  address       String?  @db.VarChar(240)
+  isActive      Boolean  @default(true) @map("is_active")
+  createdAt     DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt     DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  company     Company           @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  store       StoreFront?       @relation(fields: [storeId], references: [id], onDelete: SetNull)
+  items       HrWarehouseItem[]
+  txs         HrWarehouseTx[]   @relation("WarehouseSource")
+  incomingTxs HrWarehouseTx[]   @relation("WarehouseTarget")
+
+  @@unique([companyId, warehouseCode])
+  @@index([companyId, isActive])
+  @@map("hr_warehouses")
+}
+
+model HrWarehouseItem {
+  id          String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  companyId   String   @map("company_id") @db.Uuid
+  warehouseId String   @map("warehouse_id") @db.Uuid
+  itemCode    String   @map("item_code") @db.VarChar(48)
+  itemName    String   @map("item_name") @db.VarChar(160)
+  goodsType   String   @map("goods_type") @db.VarChar(64)
+  goodsSource String   @map("goods_source") @db.VarChar(64)
+  specModel   String?  @map("spec_model") @db.VarChar(120)
+  unit        String   @default("件") @db.VarChar(24)
+  unitPrice   Decimal  @default(0) @map("unit_price") @db.Decimal(14, 2)
+  currentQty  Int      @default(0) @map("current_qty")
+  minAlertQty Int      @default(5) @map("min_alert_qty")
+  remark      String?  @db.VarChar(300)
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt   DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  company   Company         @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  warehouse HrWarehouse     @relation(fields: [warehouseId], references: [id], onDelete: Cascade)
+  txs       HrWarehouseTx[]
+
+  @@unique([companyId, itemCode])
+  @@index([companyId, warehouseId, goodsType])
+  @@map("hr_warehouse_items")
+}
+
+model HrWarehouseTx {
+  id                String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  companyId         String   @map("company_id") @db.Uuid
+  warehouseId       String   @map("warehouse_id") @db.Uuid
+  itemId            String   @map("item_id") @db.Uuid
+  targetWarehouseId String?  @map("target_warehouse_id") @db.Uuid
+  txType            String   @map("tx_type") @db.VarChar(24)
+  quantity          Int
+  beforeQty         Int      @map("before_qty")
+  afterQty          Int      @map("after_qty")
+  unitPrice         Decimal  @default(0) @map("unit_price") @db.Decimal(14, 2)
+  totalAmount       Decimal  @default(0) @map("total_amount") @db.Decimal(14, 2)
+  relatedRoomLabel  String?  @map("related_room_label") @db.VarChar(160)
+  handlerName       String   @map("handler_name") @db.VarChar(80)
+  operatorMemberId  String?  @map("operator_member_id") @db.Uuid
+  operatorName      String   @map("operator_name") @db.VarChar(80)
+  remark            String?  @db.VarChar(300)
+  createdAt         DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  company         Company         @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  warehouse       HrWarehouse     @relation("WarehouseSource", fields: [warehouseId], references: [id], onDelete: Cascade)
+  item            HrWarehouseItem @relation(fields: [itemId], references: [id], onDelete: Cascade)
+  targetWarehouse HrWarehouse?    @relation("WarehouseTarget", fields: [targetWarehouseId], references: [id], onDelete: SetNull)
+
+  @@index([companyId, warehouseId, createdAt])
+  @@map("hr_warehouse_transactions")
+}
+
+model WechatAnnouncement {
+  id                String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  companyId         String    @map("company_id") @db.Uuid
+  title             String    @db.VarChar(160)
+  category          String    @default("系统通知") @db.VarChar(48)
+  audience          String    @default("ALL") @db.VarChar(24)
+  content           String    @db.Text
+  isPinned          Boolean   @default(false) @map("is_pinned")
+  status            String    @default("PUBLISHED") @db.VarChar(24)
+  readCount         Int       @default(0) @map("read_count")
+  publisherMemberId String?   @map("publisher_member_id") @db.Uuid
+  publisherName     String    @map("publisher_name") @db.VarChar(80)
+  publishedAt       DateTime? @map("published_at") @db.Timestamptz(6)
+  createdAt         DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt         DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  company Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
+
+  @@index([companyId, audience, status, isPinned])
+  @@map("wechat_announcements")
+}
+
+model WechatLandlordJoin {
+  id                        String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  companyId                 String   @map("company_id") @db.Uuid
+  landlordName              String   @map("landlord_name") @db.VarChar(80)
+  phoneEncrypted            String   @map("phone_encrypted") @db.Text
+  phoneMasked               String   @map("phone_masked") @db.VarChar(32)
+  cityName                  String?  @map("city_name") @db.VarChar(64)
+  areaName                  String?  @map("area_name") @db.VarChar(80)
+  communityName             String   @map("community_name") @db.VarChar(160)
+  doorAddress               String?  @map("door_address") @db.VarChar(200)
+  layoutText                String?  @map("layout_text") @db.VarChar(64)
+  areaSqm                   Decimal? @map("area_sqm") @db.Decimal(8, 2)
+  expectedRent              Decimal? @map("expected_rent") @db.Decimal(14, 2)
+  joinMethod                String   @map("join_method") @db.VarChar(64)
+  status                    String   @default("NEW") @db.VarChar(24)
+  progressResult            String?  @map("progress_result") @db.VarChar(64)
+  storeId                   String?  @map("store_id") @db.Uuid
+  assigneeMemberId          String?  @map("assignee_member_id") @db.Uuid
+  assigneeName              String?  @map("assignee_name") @db.VarChar(80)
+  convertedReserveHousingId String?  @map("converted_reserve_housing_id") @db.Uuid
+  remark                    String?  @db.Text
+  followLogs                Json     @default("[]") @map("follow_logs")
+  createdAt                 DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt                 DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  company  Company        @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  store    StoreFront?    @relation(fields: [storeId], references: [id], onDelete: SetNull)
+  assignee CompanyMember? @relation("LandlordJoinAssignee", fields: [assigneeMemberId], references: [id], onDelete: SetNull)
+
+  @@index([companyId, status, createdAt])
+  @@map("wechat_landlord_joins")
+}
+
+model WechatSatisfactionReview {
+  id                String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  companyId         String    @map("company_id") @db.Uuid
+  roomId            String?   @map("room_id") @db.Uuid
+  roomAddress       String    @map("room_address") @db.VarChar(200)
+  storeId           String?   @map("store_id") @db.Uuid
+  storeName         String?   @map("store_name") @db.VarChar(120)
+  tenantName        String    @map("tenant_name") @db.VarChar(80)
+  tenantPhoneMasked String    @map("tenant_phone_masked") @db.VarChar(32)
+  sceneType         String    @map("scene_type") @db.VarChar(32)
+  overallScore      Int       @map("overall_score")
+  responseScore     Int       @default(5) @map("response_score")
+  attitudeScore     Int       @default(5) @map("attitude_score")
+  professionalScore Int       @default(5) @map("professional_score")
+  tags              Json      @default("[]")
+  comment           String    @db.Text
+  isLowScore        Boolean   @default(false) @map("is_low_score")
+  butlerName        String?   @map("butler_name") @db.VarChar(80)
+  followStatus      String    @default("NONE") @map("follow_status") @db.VarChar(24)
+  followNote        String?   @map("follow_note") @db.Text
+  followByName      String?   @map("follow_by_name") @db.VarChar(80)
+  followedAt        DateTime? @map("followed_at") @db.Timestamptz(6)
+  createdAt         DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt         DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  company Company     @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  room    Room?       @relation(fields: [roomId], references: [id], onDelete: SetNull)
+  store   StoreFront? @relation(fields: [storeId], references: [id], onDelete: SetNull)
+
+  @@index([companyId, sceneType, isLowScore, followStatus])
+  @@map("wechat_satisfaction_reviews")
 }

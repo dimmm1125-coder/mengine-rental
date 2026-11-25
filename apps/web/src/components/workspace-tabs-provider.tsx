@@ -14,7 +14,7 @@ export interface WorkspaceTab {
 
 const HOME_TAB: WorkspaceTab = {
   key: '/dashboard',
-  title: '首页',
+  title: '工作台',
   href: '/dashboard',
   system: true,
   pinned: true,
@@ -34,7 +34,7 @@ export function resolveTabForRoute(pathname: string, sp: URLSearchParams): Works
     if (mode === 'JOINT') return { key: '/property?mode=JOINT', title: '合租管理', href: '/property?mode=JOINT' };
     if (mode === 'WHOLE') return { key: '/property?mode=WHOLE', title: '整租管理', href: '/property?mode=WHOLE' };
     if (mode === 'CENTRALIZED') {
-      return { key: '/property?mode=CENTRALIZED', title: '集中式公寓', href: '/property?mode=CENTRALIZED' };
+      return { key: '/property?mode=CENTRALIZED', title: '集中管理', href: '/property?mode=CENTRALIZED' };
     }
     return { key: '/property', title: '全部房态', href: '/property' };
   }
@@ -52,17 +52,17 @@ export function resolveTabForRoute(pathname: string, sp: URLSearchParams): Works
   if (pathname.startsWith('/finance')) {
     const tab = sp.get('tab');
     const map: Record<string, string> = {
-      bills: '日常账目',
+      bills: '流水账',
       flows: '实收付流水',
       arrears: '欠款统计',
       plan: '收支计划',
       payouts: '代付管理',
-      wallets: '开票与钱包',
+      wallets: '开票管理',
     };
     const resolved = tab && map[tab] ? tab : 'bills';
     return {
       key: `/finance?tab=${resolved}`,
-      title: map[resolved] || '日常账目',
+      title: map[resolved] || '流水账',
       href: `/finance?tab=${resolved}`,
     };
   }
@@ -71,6 +71,7 @@ export function resolveTabForRoute(pathname: string, sp: URLSearchParams): Works
     const map: Record<string, string> = {
       business: '业务审批',
       reserve: '储备审批',
+      applications: '申请管理',
       todos: '我的待办',
     };
     const resolved = tab && map[tab] ? tab : 'business';
@@ -85,8 +86,8 @@ export function resolveTabForRoute(pathname: string, sp: URLSearchParams): Works
     const map: Record<string, string> = {
       tenant: '租客合同',
       landlord: '房东合同',
-      enterprise: '企业包租',
-      templates: '合同模板',
+      enterprise: '企业合同',
+      templates: '电子合同模板',
     };
     const resolved = tab && map[tab] ? tab : 'tenant';
     return {
@@ -97,9 +98,20 @@ export function resolveTabForRoute(pathname: string, sp: URLSearchParams): Works
   }
   if (pathname.startsWith('/hr')) {
     const tab = sp.get('tab');
-    if (tab === 'attendance') return { key: '/hr?tab=attendance', title: '考勤管理', href: '/hr?tab=attendance' };
-    if (tab === 'payroll') return { key: '/hr?tab=payroll', title: '薪资管理', href: '/hr?tab=payroll' };
-    return { key: '/hr?tab=staff', title: '人事管理', href: '/hr?tab=staff' };
+    const map: Record<string, string> = {
+      staff: '人事管理',
+      payroll: '薪资管理',
+      attendance: '考勤管理',
+      duties: '工作职责',
+      outings: '出门管理',
+      warehouse: '库房管理',
+    };
+    const resolved = tab && map[tab] ? tab : 'staff';
+    return {
+      key: `/hr?tab=${resolved}`,
+      title: map[resolved] || '人事管理',
+      href: `/hr?tab=${resolved}`,
+    };
   }
   if (pathname.startsWith('/wechat')) {
     const tab = sp.get('tab');
@@ -108,8 +120,11 @@ export function resolveTabForRoute(pathname: string, sp: URLSearchParams): Works
       complain: '微信投诉',
       viewing: '预约看房',
       checkout: '退房转租',
+      announcements: '微信公告',
       payments: '微信收款',
       landlord_feedback: '房东反馈',
+      landlord_join: '房东加盟',
+      reviews: '评价管理',
       listings: '微信发房',
     };
     const resolved = tab && map[tab] ? tab : 'repair';
@@ -143,11 +158,11 @@ export function resolveTabForRoute(pathname: string, sp: URLSearchParams): Works
       dict: '字典设置',
       contract: '合同设置',
       sms: '短信设置',
-      payment: '支付设置',
       wechat: '微信设置',
+      payment: '支付设置',
+      recycle: '回收站',
+      blacklist: '黑名单',
       rules: '业态默认规则',
-      blacklist: '租客黑名单',
-      recycle: '房源回收站',
       quotas: '账号配额',
     };
     const resolved = tab && map[tab] ? tab : 'stores';

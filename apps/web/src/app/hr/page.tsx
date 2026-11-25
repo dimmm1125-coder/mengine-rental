@@ -3,9 +3,12 @@
 import React, { Suspense, useEffect, useState } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { CalendarCheck2, Check, Clock, Download, Edit3, Plus, Settings2, UserMinus, Users, Wallet } from 'lucide-react';
+import { Award, Boxes, CalendarCheck2, Check, Clock, Download, Edit3, MapPin, Plus, Settings2, UserMinus, Users, Wallet } from 'lucide-react';
 import { AppShell } from '@/components/app-shell';
 import { useAuth } from '@/components/auth-provider';
+import { HrDutiesTab } from '@/components/hr/hr-duties-tab';
+import { HrOutingsTab } from '@/components/hr/hr-outings-tab';
+import { HrWarehouseTab } from '@/components/hr/hr-warehouse-tab';
 import { MwSelect } from '@/components/mw-select';
 import { apiRequest } from '@/lib/api';
 import { exportToCsv } from '@/lib/csv-export';
@@ -114,10 +117,13 @@ function HrContent() {
   const searchParams = useSearchParams();
   const queryClient = useQueryClient();
 
+  type HrTab = 'staff' | 'payroll' | 'attendance' | 'duties' | 'outings' | 'warehouse';
   const rawTab = searchParams.get('tab');
-  const urlTab: 'staff' | 'attendance' | 'payroll' =
-    rawTab === 'payroll' ? 'payroll' : rawTab === 'attendance' ? 'attendance' : 'staff';
-  const [tab, setTab] = useState<'staff' | 'attendance' | 'payroll'>(urlTab);
+  const urlTab: HrTab =
+    rawTab === 'payroll' || rawTab === 'attendance' || rawTab === 'duties' || rawTab === 'outings' || rawTab === 'warehouse'
+      ? rawTab
+      : 'staff';
+  const [tab, setTab] = useState<HrTab>(urlTab);
   useEffect(() => {
     setTab(urlTab);
   }, [urlTab]);
@@ -198,7 +204,7 @@ function HrContent() {
     ]);
   };
 
-  const switchTab = (next: 'staff' | 'attendance' | 'payroll') => {
+  const switchTab = (next: 'staff' | 'payroll' | 'attendance' | 'duties' | 'outings' | 'warehouse') => {
     setActionError(null);
     setModalError(null);
     setTab(next);
@@ -403,27 +409,48 @@ function HrContent() {
         <h1 className="sr-only">人事、考勤与薪资</h1>
 
         <div className="mw-qft-toolbar mw-page-header">
-          <div className="flex rounded-[10px] border border-[#dce4ec] bg-[#f2f5fb] p-0.5 text-[12px] font-medium">
+          <div className="flex flex-wrap gap-0.5 rounded-[10px] border border-[#dce4ec] bg-[#f2f5fb] p-0.5 text-[12px] font-medium">
             <button
               type="button"
               onClick={() => switchTab('staff')}
-              className={`inline-flex items-center gap-1.5 rounded-[8px] px-3.5 py-1.5 transition ${tab === 'staff' ? 'bg-white font-semibold text-[#245ce5] shadow-xs' : 'text-[#526077]'}`}
+              className={`inline-flex items-center gap-1.5 rounded-[8px] px-3 py-1.5 transition ${tab === 'staff' ? 'bg-white font-semibold text-[#245ce5] shadow-xs' : 'text-[#526077]'}`}
             >
-              <Users className="h-3.5 w-3.5" /> 人事档案管理
+              <Users className="h-3.5 w-3.5" /> 人事管理
+            </button>
+            <button
+              type="button"
+              onClick={() => switchTab('payroll')}
+              className={`inline-flex items-center gap-1.5 rounded-[8px] px-3 py-1.5 transition ${tab === 'payroll' ? 'bg-white font-semibold text-[#245ce5] shadow-xs' : 'text-[#526077]'}`}
+            >
+              <Wallet className="h-3.5 w-3.5" /> 薪资管理
             </button>
             <button
               type="button"
               onClick={() => switchTab('attendance')}
-              className={`inline-flex items-center gap-1.5 rounded-[8px] px-3.5 py-1.5 transition ${tab === 'attendance' ? 'bg-white font-semibold text-[#245ce5] shadow-xs' : 'text-[#526077]'}`}
+              className={`inline-flex items-center gap-1.5 rounded-[8px] px-3 py-1.5 transition ${tab === 'attendance' ? 'bg-white font-semibold text-[#245ce5] shadow-xs' : 'text-[#526077]'}`}
             >
               <CalendarCheck2 className="h-3.5 w-3.5" /> 考勤管理
             </button>
             <button
               type="button"
-              onClick={() => switchTab('payroll')}
-              className={`inline-flex items-center gap-1.5 rounded-[8px] px-3.5 py-1.5 transition ${tab === 'payroll' ? 'bg-white font-semibold text-[#245ce5] shadow-xs' : 'text-[#526077]'}`}
+              onClick={() => switchTab('duties')}
+              className={`inline-flex items-center gap-1.5 rounded-[8px] px-3 py-1.5 transition ${tab === 'duties' ? 'bg-white font-semibold text-[#245ce5] shadow-xs' : 'text-[#526077]'}`}
             >
-              <Wallet className="h-3.5 w-3.5" /> 薪资分段结算
+              <Award className="h-3.5 w-3.5" /> 工作职责
+            </button>
+            <button
+              type="button"
+              onClick={() => switchTab('outings')}
+              className={`inline-flex items-center gap-1.5 rounded-[8px] px-3 py-1.5 transition ${tab === 'outings' ? 'bg-white font-semibold text-[#245ce5] shadow-xs' : 'text-[#526077]'}`}
+            >
+              <MapPin className="h-3.5 w-3.5" /> 出门管理
+            </button>
+            <button
+              type="button"
+              onClick={() => switchTab('warehouse')}
+              className={`inline-flex items-center gap-1.5 rounded-[8px] px-3 py-1.5 transition ${tab === 'warehouse' ? 'bg-white font-semibold text-[#245ce5] shadow-xs' : 'text-[#526077]'}`}
+            >
+              <Boxes className="h-3.5 w-3.5" /> 库房管理
             </button>
           </div>
 
@@ -753,6 +780,10 @@ function HrContent() {
             })}
           </div>
         )}
+
+        {tab === 'duties' && <HrDutiesTab onNotify={(msg) => setStatusNotice(msg)} />}
+        {tab === 'outings' && <HrOutingsTab onNotify={(msg) => setStatusNotice(msg)} />}
+        {tab === 'warehouse' && <HrWarehouseTab onNotify={(msg) => setStatusNotice(msg)} />}
 
         {/* Resign Modal */}
         {resignMember && (

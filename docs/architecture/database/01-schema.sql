@@ -1540,6 +1540,226 @@ CREATE TABLE "system_announcements" (
     CONSTRAINT "system_announcements_pkey" PRIMARY KEY ("id")
 );
 
+-- CreateTable
+CREATE TABLE "admin_approval_applications" (
+    "id" UUID NOT NULL DEFAULT gen_random_uuid(),
+    "company_id" UUID NOT NULL,
+    "application_no" VARCHAR(48) NOT NULL,
+    "category" VARCHAR(24) NOT NULL,
+    "sub_type" VARCHAR(40) NOT NULL,
+    "title" VARCHAR(160) NOT NULL,
+    "reason" TEXT NOT NULL,
+    "applicant_member_id" UUID NOT NULL,
+    "applicant_name" VARCHAR(80) NOT NULL,
+    "store_id" UUID,
+    "store_name" VARCHAR(120),
+    "leave_category" VARCHAR(24),
+    "start_at" TIMESTAMPTZ(6),
+    "end_at" TIMESTAMPTZ(6),
+    "duration_hours" DECIMAL(8,2) NOT NULL DEFAULT 0,
+    "deduct_amount" DECIMAL(14,2) NOT NULL DEFAULT 0,
+    "amount" DECIMAL(14,2) NOT NULL DEFAULT 0,
+    "detail_items" JSONB NOT NULL DEFAULT '[]',
+    "status" VARCHAR(24) NOT NULL DEFAULT 'PENDING',
+    "approver_member_id" UUID,
+    "approver_name" VARCHAR(80),
+    "cc_member_ids" JSONB NOT NULL DEFAULT '[]',
+    "decision_comment" VARCHAR(300),
+    "decided_at" TIMESTAMPTZ(6),
+    "step_logs" JSONB NOT NULL DEFAULT '[]',
+    "created_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updated_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+    CONSTRAINT "admin_approval_applications_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "hr_job_duties" (
+    "id" UUID NOT NULL DEFAULT gen_random_uuid(),
+    "company_id" UUID NOT NULL,
+    "position_id" UUID,
+    "position_name" VARCHAR(80) NOT NULL,
+    "duty_category" VARCHAR(64) NOT NULL,
+    "duty_title" VARCHAR(160) NOT NULL,
+    "assessment_standard" TEXT NOT NULL,
+    "frequency" VARCHAR(32) NOT NULL DEFAULT 'DAILY',
+    "reward_amount" DECIMAL(14,2) NOT NULL DEFAULT 0,
+    "penalty_amount" DECIMAL(14,2) NOT NULL DEFAULT 0,
+    "reward_count" INTEGER NOT NULL DEFAULT 0,
+    "penalty_count" INTEGER NOT NULL DEFAULT 0,
+    "is_active" BOOLEAN NOT NULL DEFAULT true,
+    "sort_order" INTEGER NOT NULL DEFAULT 0,
+    "exec_logs" JSONB NOT NULL DEFAULT '[]',
+    "created_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updated_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+    CONSTRAINT "hr_job_duties_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "hr_outing_records" (
+    "id" UUID NOT NULL DEFAULT gen_random_uuid(),
+    "company_id" UUID NOT NULL,
+    "member_id" UUID NOT NULL,
+    "member_name" VARCHAR(80) NOT NULL,
+    "store_id" UUID,
+    "store_name" VARCHAR(120),
+    "outing_type" VARCHAR(48) NOT NULL,
+    "destination" VARCHAR(200) NOT NULL,
+    "purpose" TEXT NOT NULL,
+    "related_room_label" VARCHAR(160),
+    "depart_at" TIMESTAMPTZ(6) NOT NULL,
+    "expected_return_at" TIMESTAMPTZ(6),
+    "actual_return_at" TIMESTAMPTZ(6),
+    "duration_minutes" INTEGER NOT NULL DEFAULT 0,
+    "status" VARCHAR(24) NOT NULL DEFAULT 'OUT',
+    "return_remark" VARCHAR(300),
+    "approver_name" VARCHAR(80),
+    "created_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updated_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+    CONSTRAINT "hr_outing_records_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "hr_warehouses" (
+    "id" UUID NOT NULL DEFAULT gen_random_uuid(),
+    "company_id" UUID NOT NULL,
+    "warehouse_code" VARCHAR(48) NOT NULL,
+    "warehouse_name" VARCHAR(120) NOT NULL,
+    "store_id" UUID,
+    "store_name" VARCHAR(120),
+    "manager_name" VARCHAR(80),
+    "address" VARCHAR(240),
+    "is_active" BOOLEAN NOT NULL DEFAULT true,
+    "created_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updated_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+    CONSTRAINT "hr_warehouses_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "hr_warehouse_items" (
+    "id" UUID NOT NULL DEFAULT gen_random_uuid(),
+    "company_id" UUID NOT NULL,
+    "warehouse_id" UUID NOT NULL,
+    "item_code" VARCHAR(48) NOT NULL,
+    "item_name" VARCHAR(160) NOT NULL,
+    "goods_type" VARCHAR(64) NOT NULL,
+    "goods_source" VARCHAR(64) NOT NULL,
+    "spec_model" VARCHAR(120),
+    "unit" VARCHAR(24) NOT NULL DEFAULT '件',
+    "unit_price" DECIMAL(14,2) NOT NULL DEFAULT 0,
+    "current_qty" INTEGER NOT NULL DEFAULT 0,
+    "min_alert_qty" INTEGER NOT NULL DEFAULT 5,
+    "remark" VARCHAR(300),
+    "created_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updated_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+    CONSTRAINT "hr_warehouse_items_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "hr_warehouse_transactions" (
+    "id" UUID NOT NULL DEFAULT gen_random_uuid(),
+    "company_id" UUID NOT NULL,
+    "warehouse_id" UUID NOT NULL,
+    "item_id" UUID NOT NULL,
+    "target_warehouse_id" UUID,
+    "tx_type" VARCHAR(24) NOT NULL,
+    "quantity" INTEGER NOT NULL,
+    "before_qty" INTEGER NOT NULL,
+    "after_qty" INTEGER NOT NULL,
+    "unit_price" DECIMAL(14,2) NOT NULL DEFAULT 0,
+    "total_amount" DECIMAL(14,2) NOT NULL DEFAULT 0,
+    "related_room_label" VARCHAR(160),
+    "handler_name" VARCHAR(80) NOT NULL,
+    "operator_member_id" UUID,
+    "operator_name" VARCHAR(80) NOT NULL,
+    "remark" VARCHAR(300),
+    "created_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+    CONSTRAINT "hr_warehouse_transactions_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "wechat_announcements" (
+    "id" UUID NOT NULL DEFAULT gen_random_uuid(),
+    "company_id" UUID NOT NULL,
+    "title" VARCHAR(160) NOT NULL,
+    "category" VARCHAR(48) NOT NULL DEFAULT '系统通知',
+    "audience" VARCHAR(24) NOT NULL DEFAULT 'ALL',
+    "content" TEXT NOT NULL,
+    "is_pinned" BOOLEAN NOT NULL DEFAULT false,
+    "status" VARCHAR(24) NOT NULL DEFAULT 'PUBLISHED',
+    "read_count" INTEGER NOT NULL DEFAULT 0,
+    "publisher_member_id" UUID,
+    "publisher_name" VARCHAR(80) NOT NULL,
+    "published_at" TIMESTAMPTZ(6),
+    "created_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updated_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+    CONSTRAINT "wechat_announcements_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "wechat_landlord_joins" (
+    "id" UUID NOT NULL DEFAULT gen_random_uuid(),
+    "company_id" UUID NOT NULL,
+    "landlord_name" VARCHAR(80) NOT NULL,
+    "phone_encrypted" TEXT NOT NULL,
+    "phone_masked" VARCHAR(32) NOT NULL,
+    "city_name" VARCHAR(64),
+    "area_name" VARCHAR(80),
+    "community_name" VARCHAR(160) NOT NULL,
+    "door_address" VARCHAR(200),
+    "layout_text" VARCHAR(64),
+    "area_sqm" DECIMAL(8,2),
+    "expected_rent" DECIMAL(14,2),
+    "join_method" VARCHAR(64) NOT NULL,
+    "status" VARCHAR(24) NOT NULL DEFAULT 'NEW',
+    "progress_result" VARCHAR(64),
+    "store_id" UUID,
+    "assignee_member_id" UUID,
+    "assignee_name" VARCHAR(80),
+    "converted_reserve_housing_id" UUID,
+    "remark" TEXT,
+    "follow_logs" JSONB NOT NULL DEFAULT '[]',
+    "created_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updated_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+    CONSTRAINT "wechat_landlord_joins_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "wechat_satisfaction_reviews" (
+    "id" UUID NOT NULL DEFAULT gen_random_uuid(),
+    "company_id" UUID NOT NULL,
+    "room_id" UUID,
+    "room_address" VARCHAR(200) NOT NULL,
+    "store_id" UUID,
+    "store_name" VARCHAR(120),
+    "tenant_name" VARCHAR(80) NOT NULL,
+    "tenant_phone_masked" VARCHAR(32) NOT NULL,
+    "scene_type" VARCHAR(32) NOT NULL,
+    "overall_score" INTEGER NOT NULL,
+    "response_score" INTEGER NOT NULL DEFAULT 5,
+    "attitude_score" INTEGER NOT NULL DEFAULT 5,
+    "professional_score" INTEGER NOT NULL DEFAULT 5,
+    "tags" JSONB NOT NULL DEFAULT '[]',
+    "comment" TEXT NOT NULL,
+    "is_low_score" BOOLEAN NOT NULL DEFAULT false,
+    "butler_name" VARCHAR(80),
+    "follow_status" VARCHAR(24) NOT NULL DEFAULT 'NONE',
+    "follow_note" TEXT,
+    "follow_by_name" VARCHAR(80),
+    "followed_at" TIMESTAMPTZ(6),
+    "created_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updated_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+    CONSTRAINT "wechat_satisfaction_reviews_pkey" PRIMARY KEY ("id")
+);
+
 -- CreateIndex
 CREATE UNIQUE INDEX "companies_company_code_key" ON "companies"("company_code");
 
@@ -1875,6 +2095,42 @@ CREATE INDEX "room_memo_reminders_company_id_room_id_is_completed_remind__idx" O
 
 -- CreateIndex
 CREATE INDEX "system_announcements_company_id_deleted_at_is_pinned_publis_idx" ON "system_announcements"("company_id", "deleted_at", "is_pinned", "published_at");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "admin_approval_applications_company_id_application_no_key" ON "admin_approval_applications"("company_id", "application_no");
+
+-- CreateIndex
+CREATE INDEX "admin_approval_applications_company_id_category_status_creat_idx" ON "admin_approval_applications"("company_id", "category", "status", "created_at");
+
+-- CreateIndex
+CREATE INDEX "hr_job_duties_company_id_position_id_is_active_idx" ON "hr_job_duties"("company_id", "position_id", "is_active");
+
+-- CreateIndex
+CREATE INDEX "hr_outing_records_company_id_status_depart_at_idx" ON "hr_outing_records"("company_id", "status", "depart_at");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "hr_warehouses_company_id_warehouse_code_key" ON "hr_warehouses"("company_id", "warehouse_code");
+
+-- CreateIndex
+CREATE INDEX "hr_warehouses_company_id_is_active_idx" ON "hr_warehouses"("company_id", "is_active");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "hr_warehouse_items_company_id_item_code_key" ON "hr_warehouse_items"("company_id", "item_code");
+
+-- CreateIndex
+CREATE INDEX "hr_warehouse_items_company_id_warehouse_id_goods_type_idx" ON "hr_warehouse_items"("company_id", "warehouse_id", "goods_type");
+
+-- CreateIndex
+CREATE INDEX "hr_warehouse_transactions_company_id_warehouse_id_created_at_idx" ON "hr_warehouse_transactions"("company_id", "warehouse_id", "created_at");
+
+-- CreateIndex
+CREATE INDEX "wechat_announcements_company_id_audience_status_is_pinned_idx" ON "wechat_announcements"("company_id", "audience", "status", "is_pinned");
+
+-- CreateIndex
+CREATE INDEX "wechat_landlord_joins_company_id_status_created_at_idx" ON "wechat_landlord_joins"("company_id", "status", "created_at");
+
+-- CreateIndex
+CREATE INDEX "wechat_satisfaction_reviews_company_id_scene_type_is_low_sc_idx" ON "wechat_satisfaction_reviews"("company_id", "scene_type", "is_low_score", "follow_status");
 
 -- AddForeignKey
 ALTER TABLE "company_feature_flags" ADD CONSTRAINT "company_feature_flags_company_id_fkey" FOREIGN KEY ("company_id") REFERENCES "companies"("id") ON DELETE CASCADE ON UPDATE CASCADE;
@@ -2385,4 +2641,73 @@ ALTER TABLE "room_memo_reminders" ADD CONSTRAINT "room_memo_reminders_room_id_fk
 
 -- AddForeignKey
 ALTER TABLE "system_announcements" ADD CONSTRAINT "system_announcements_company_id_fkey" FOREIGN KEY ("company_id") REFERENCES "companies"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "admin_approval_applications" ADD CONSTRAINT "admin_approval_applications_company_id_fkey" FOREIGN KEY ("company_id") REFERENCES "companies"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "admin_approval_applications" ADD CONSTRAINT "admin_approval_applications_applicant_member_id_fkey" FOREIGN KEY ("applicant_member_id") REFERENCES "company_members"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "admin_approval_applications" ADD CONSTRAINT "admin_approval_applications_store_id_fkey" FOREIGN KEY ("store_id") REFERENCES "store_fronts"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "hr_job_duties" ADD CONSTRAINT "hr_job_duties_company_id_fkey" FOREIGN KEY ("company_id") REFERENCES "companies"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "hr_job_duties" ADD CONSTRAINT "hr_job_duties_position_id_fkey" FOREIGN KEY ("position_id") REFERENCES "position_roles"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "hr_outing_records" ADD CONSTRAINT "hr_outing_records_company_id_fkey" FOREIGN KEY ("company_id") REFERENCES "companies"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "hr_outing_records" ADD CONSTRAINT "hr_outing_records_member_id_fkey" FOREIGN KEY ("member_id") REFERENCES "company_members"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "hr_outing_records" ADD CONSTRAINT "hr_outing_records_store_id_fkey" FOREIGN KEY ("store_id") REFERENCES "store_fronts"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "hr_warehouses" ADD CONSTRAINT "hr_warehouses_company_id_fkey" FOREIGN KEY ("company_id") REFERENCES "companies"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "hr_warehouses" ADD CONSTRAINT "hr_warehouses_store_id_fkey" FOREIGN KEY ("store_id") REFERENCES "store_fronts"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "hr_warehouse_items" ADD CONSTRAINT "hr_warehouse_items_company_id_fkey" FOREIGN KEY ("company_id") REFERENCES "companies"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "hr_warehouse_items" ADD CONSTRAINT "hr_warehouse_items_warehouse_id_fkey" FOREIGN KEY ("warehouse_id") REFERENCES "hr_warehouses"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "hr_warehouse_transactions" ADD CONSTRAINT "hr_warehouse_transactions_company_id_fkey" FOREIGN KEY ("company_id") REFERENCES "companies"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "hr_warehouse_transactions" ADD CONSTRAINT "hr_warehouse_transactions_warehouse_id_fkey" FOREIGN KEY ("warehouse_id") REFERENCES "hr_warehouses"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "hr_warehouse_transactions" ADD CONSTRAINT "hr_warehouse_transactions_item_id_fkey" FOREIGN KEY ("item_id") REFERENCES "hr_warehouse_items"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "hr_warehouse_transactions" ADD CONSTRAINT "hr_warehouse_transactions_target_warehouse_id_fkey" FOREIGN KEY ("target_warehouse_id") REFERENCES "hr_warehouses"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "wechat_announcements" ADD CONSTRAINT "wechat_announcements_company_id_fkey" FOREIGN KEY ("company_id") REFERENCES "companies"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "wechat_landlord_joins" ADD CONSTRAINT "wechat_landlord_joins_company_id_fkey" FOREIGN KEY ("company_id") REFERENCES "companies"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "wechat_landlord_joins" ADD CONSTRAINT "wechat_landlord_joins_store_id_fkey" FOREIGN KEY ("store_id") REFERENCES "store_fronts"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "wechat_landlord_joins" ADD CONSTRAINT "wechat_landlord_joins_assignee_member_id_fkey" FOREIGN KEY ("assignee_member_id") REFERENCES "company_members"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "wechat_satisfaction_reviews" ADD CONSTRAINT "wechat_satisfaction_reviews_company_id_fkey" FOREIGN KEY ("company_id") REFERENCES "companies"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "wechat_satisfaction_reviews" ADD CONSTRAINT "wechat_satisfaction_reviews_room_id_fkey" FOREIGN KEY ("room_id") REFERENCES "rooms"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "wechat_satisfaction_reviews" ADD CONSTRAINT "wechat_satisfaction_reviews_store_id_fkey" FOREIGN KEY ("store_id") REFERENCES "store_fronts"("id") ON DELETE SET NULL ON UPDATE CASCADE;
 

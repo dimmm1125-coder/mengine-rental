@@ -2289,4 +2289,232 @@ describe('mengine-rental Core 5-Domain NestJS Fastify E2E (Live PostgreSQL 16 FO
       expect(Array.isArray(logRes.json.data.items)).toBe(true);
     }
   });
+
+  it('supports Wave 1 QFT parity modules: 申请管理, 工作职责, 出门管理, 库房管理(含调拨与库存守恒), 微信公告, 房东加盟转储备, 评价管理与差评回访', async () => {
+    const suffix = Date.now().toString().slice(-5);
+
+    // 1. 审批中心 · 申请管理 (请假扣款定性 + 审批流)
+    const appCreate = await req('POST', '/api/v1/approvals/applications', {
+      token: adminAlphaToken,
+      body: {
+        category: 'ATTENDANCE',
+        subType: 'LEAVE',
+        title: `E2E事假申请_${suffix}`,
+        reason: 'E2E事假扣款与审批流程联调',
+        leaveCategory: 'PERSONAL',
+        durationHours: 8,
+        deductAmount: '300.00',
+      },
+    });
+    expect(appCreate.status).toBe(201);
+    const appId = appCreate.json.data.id as string;
+
+    const appDecide = await req('POST', `/api/v1/approvals/applications/${appId}/decide`, {
+      token: adminAlphaToken,
+      body: { decision: 'APPROVE', comment: '同意请假', deductAmount: '280.00' },
+    });
+    expect(appDecide.status).toBe(200);
+    expect(appDecide.json.data.status).toBe('APPROVED');
+    expect(appDecide.json.data.deductAmount).toBe('280.00');
+    expect((await req('DELETE', `/api/v1/approvals/applications/${appId}`, { token: adminAlphaToken })).status).toBe(200);
+
+    // 2. 人事行政 · 工作职责 (CRUD + 奖惩执行)
+    const dutyCreate = await req('POST', '/api/v1/hr/duties', {
+      token: adminAlphaToken,
+      body: {
+        positionName: '门店业务管家',
+        dutyCategory: '租后管家',
+        dutyTitle: `E2E带看响应_${suffix}`,
+        assessmentStandard: '15分钟内响应带看预约',
+        frequency: 'PER_EVENT',
+        rewardAmount: '25.00',
+        penaltyAmount: '50.00',
+      },
+    });
+    expect(dutyCreate.status).toBe(201);
+    const dutyId = dutyCreate.json.data.id as string;
+
+    const dutyExec = await req('POST', `/api/v1/hr/duties/${dutyId}/execute`, {
+      token: adminAlphaToken,
+      body: { type: 'REWARD', memberName: '浦东示例管家', amount: '25.00', remark: '及时响应' },
+    });
+    expect(dutyExec.status).toBe(200);
+    expect(dutyExec.json.data.rewardCount).toBe(1);
+    expect((await req('DELETE', `/api/v1/hr/duties/${dutyId}`, { token: adminAlphaToken })).status).toBe(200);
+
+    // 3. 人事行政 · 出门管理 (登记 + 返程自动耗时 + Excel 导出)
+    const outCreate = await req('POST', '/api/v1/hr/outings', {
+      token: adminAlphaToken,
+      body: {
+        outingType: '带看房源',
+        destination: `E2E广兰路小区_${suffix}`,
+        purpose: '实地带看两居室',
+        departAt: new Date(Date.now() - 45 * 60_000).toISOString(),
+      },
+    });
+    expect(outCreate.status).toBe(201);
+    const outId = outCreate.json.data.id as string;
+
+    const outReturn = await req('POST', `/api/v1/hr/outings/${outId}/return`, {
+      token: adminAlphaToken,
+      body: { returnRemark: '租客有意向签约' },
+    });
+    expect(outReturn.status).toBe(200);
+    expect(outReturn.json.data.status).toBe('RETURNED');
+    expect(outReturn.json.data.durationMinutes).toBeGreaterThanOrEqual(40);
+
+    const outXlsx = await reqBinary('/api/v1/hr/outings/export', adminAlphaToken);
+    expect(outXlsx.status).toBe(200);
+    expect(outXlsx.buffer.length).toBeGreaterThan(500);
+    expect((await req('DELETE', `/api/v1/hr/outings/${outId}`, { token: adminAlphaToken })).status).toBe(200);
+
+    // 4. 人事行政 · 库房管理 (建库 + 建项 + 入库 + 出库 + 越界拦截 + 调拨 + Excel)
+    const wh1Res = await req('POST', '/api/v1/hr/warehouses', {
+      token: adminAlphaToken,
+      body: { warehouseName: `E2E源库房_${suffix}`, managerName: '管理员' },
+    });
+    const wh2Res = await req('POST', '/api/v1/hr/warehouses', {
+      token: adminAlphaToken,
+      body: { warehouseName: `E2E目标库房_${suffix}`, managerName: '店长' },
+    });
+    expect(wh1Res.status).toBe(201);
+    expect(wh2Res.status).toBe(201);
+    const wh1Id = wh1Res.json.data.id as string;
+    const wh2Id = wh2Res.json.data.id as string;
+
+    const itemRes = await req('POST', '/api/v1/hr/warehouse-items', {
+      token: adminAlphaToken,
+      body: {
+        warehouseId: wh1Id,
+        itemName: `E2E测试门锁_${suffix}`,
+        goodsType: '智能硬件',
+        goodsSource: '集中采购',
+        unit: '把',
+        unitPrice: '300.00',
+        currentQty: 10,
+        minAlertQty: 2,
+      },
+    });
+    expect(itemRes.status).toBe(201);
+    const itemId = itemRes.json.data.id as string;
+
+    // 出库 4 -> 余 6
+    const txOut = await req('POST', '/api/v1/hr/warehouse-txs', {
+      token: adminAlphaToken,
+      body: { itemId, txType: 'OUT', quantity: 4, handlerName: '管家', remark: '装门测试' },
+    });
+    expect(txOut.status).toBe(201);
+    expect(txOut.json.data.afterQty).toBe(6);
+
+    // 越界出库 10 -> 必须被拦截 400
+    const txOver = await req('POST', '/api/v1/hr/warehouse-txs', {
+      token: adminAlphaToken,
+      body: { itemId, txType: 'OUT', quantity: 10, handlerName: '管家' },
+    });
+    expect(txOver.status).toBe(400);
+
+    // 调拨 2 到 wh2 -> wh1 余 4，wh2 新增对应物资且余 2
+    const txTransfer = await req('POST', '/api/v1/hr/warehouse-txs', {
+      token: adminAlphaToken,
+      body: { itemId, txType: 'TRANSFER', quantity: 2, targetWarehouseId: wh2Id, handlerName: '管理员' },
+    });
+    expect(txTransfer.status).toBe(201);
+    expect(txTransfer.json.data.afterQty).toBe(4);
+
+    const wh2ItemsRes = await req('GET', `/api/v1/hr/warehouse-items?warehouseId=${wh2Id}`, { token: adminAlphaToken });
+    expect(wh2ItemsRes.status).toBe(200);
+    const wh2Item = (wh2ItemsRes.json.data.items as Array<{ id: string; itemName: string; currentQty: number }>).find(
+      (it) => it.itemName === `E2E测试门锁_${suffix}`,
+    );
+    expect(wh2Item).toBeDefined();
+    expect(wh2Item?.currentQty).toBe(2);
+
+    // 清零 wh1 余 4 与 wh2 余 2 -> 删除两库房物资与两库房
+    await req('POST', '/api/v1/hr/warehouse-txs', {
+      token: adminAlphaToken,
+      body: { itemId, txType: 'DAMAGED', quantity: 4, handlerName: '管理员', remark: 'E2E清理核销' },
+    });
+    if (wh2Item) {
+      await req('POST', '/api/v1/hr/warehouse-txs', {
+        token: adminAlphaToken,
+        body: { itemId: wh2Item.id, txType: 'DAMAGED', quantity: 2, handlerName: '管理员', remark: 'E2E清理目标库房核销' },
+      });
+    }
+    const whXlsx = await reqBinary('/api/v1/hr/warehouse-items/export', adminAlphaToken);
+    expect(whXlsx.status).toBe(200);
+    expect(whXlsx.buffer.length).toBeGreaterThan(500);
+
+    expect((await req('DELETE', `/api/v1/hr/warehouse-items/${itemId}`, { token: adminAlphaToken })).status).toBe(200);
+    expect((await req('DELETE', `/api/v1/hr/warehouses/${wh1Id}`, { token: adminAlphaToken })).status).toBe(200);
+    if (wh2Item) {
+      expect((await req('DELETE', `/api/v1/hr/warehouse-items/${wh2Item.id}`, { token: adminAlphaToken })).status).toBe(200);
+    }
+    expect((await req('DELETE', `/api/v1/hr/warehouses/${wh2Id}`, { token: adminAlphaToken })).status).toBe(200);
+
+    // 5. 微信管理 · 微信公告 / 房东加盟(一键转储备房源) / 评价管理(差评回访闭环)
+    const wxAnn = await req('POST', '/api/v1/wechat/announcements', {
+      token: adminAlphaToken,
+      body: {
+        title: `E2E微信公告_${suffix}`,
+        category: '系统通知',
+        audience: 'TENANT',
+        content: '春节安全注意事项',
+        isPinned: true,
+        status: 'PUBLISHED',
+      },
+    });
+    expect(wxAnn.status).toBe(201);
+    expect((await req('DELETE', `/api/v1/wechat/announcements/${wxAnn.json.data.id}`, { token: adminAlphaToken })).status).toBe(200);
+
+    const joinRes = await req('POST', '/api/v1/wechat/landlord-joins', {
+      token: adminAlphaToken,
+      body: {
+        landlordName: `E2E张业主_${suffix}`,
+        phone: '13988886666',
+        communityName: `E2E云锦小区_${suffix}`,
+        joinMethod: '全权委托托管',
+        expectedRent: '6200.00',
+      },
+    });
+    expect(joinRes.status).toBe(201);
+    const joinId = joinRes.json.data.id as string;
+
+    const followRes = await req('POST', `/api/v1/wechat/landlord-joins/${joinId}/follow`, {
+      token: adminAlphaToken,
+      body: { status: 'FOLLOWING', progressResult: '已约上门勘房', note: '本周六上午勘房' },
+    });
+    expect(followRes.status).toBe(200);
+
+    const convRes = await req('POST', `/api/v1/wechat/landlord-joins/${joinId}/convert-reserve`, {
+      token: adminAlphaToken,
+    });
+    expect(convRes.status).toBe(200);
+    expect(convRes.json.data.reserveHousingId).toBeTruthy();
+
+    // 清理转入的储备房源和加盟线索
+    await req('DELETE', `/api/v1/reserve-housings/${convRes.json.data.reserveHousingId}`, { token: adminAlphaToken });
+    expect((await req('DELETE', `/api/v1/wechat/landlord-joins/${joinId}`, { token: adminAlphaToken })).status).toBe(200);
+
+    const revCreate = await req('POST', '/api/v1/wechat/reviews', {
+      token: adminAlphaToken,
+      body: {
+        roomAddress: `E2E张江小区 302室_${suffix}`,
+        tenantName: 'E2E评价租客',
+        sceneType: 'REPAIR',
+        overallScore: 2,
+        comment: '维修响应偏慢',
+      },
+    });
+    expect(revCreate.status).toBe(201);
+    expect(revCreate.json.data.isLowScore).toBe(true);
+    expect(revCreate.json.data.followStatus).toBe('PENDING_VISIT');
+
+    const revVisit = await req('POST', `/api/v1/wechat/reviews/${revCreate.json.data.id}/follow-up`, {
+      token: adminAlphaToken,
+      body: { followNote: '已电话致歉并免除本次辅材费用，客户认可' },
+    });
+    expect(revVisit.status).toBe(200);
+    expect(revVisit.json.data.followStatus).toBe('VISITED');
+    expect((await req('DELETE', `/api/v1/wechat/reviews/${revCreate.json.data.id}`, { token: adminAlphaToken })).status).toBe(200);
+  });
 });

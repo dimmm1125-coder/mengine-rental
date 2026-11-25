@@ -1,20 +1,31 @@
-import { Body, Controller, Delete, Get, HttpCode, HttpStatus, Param, ParseUUIDPipe, Patch, Post, Put, Query } from '@nestjs/common';
+import { Body, Controller, Delete, Get, HttpCode, HttpStatus, Param, ParseUUIDPipe, Patch, Post, Put, Query, Res } from '@nestjs/common';
+import type { FastifyReply } from 'fastify';
 import {
   AuditPayrollBatchRequestSchema,
   AUTH_CODES,
   ClockAttendanceRequestSchema,
   CloseWeChatComplainRequestSchema,
+  CreateAdminApplicationSchema,
   CreateCheckoutSubleaseRequestSchema,
+  CreateHrOutingSchema,
+  CreateHrWarehouseTxSchema,
   CreateLandlordFeedbackRequestSchema,
   CreatePayrollBatchRequestSchema,
   CreateSystemAnnouncementSchema,
   CreateViewingRequestSchema,
   CreateWeChatComplainRequestSchema,
+  CreateWechatLandlordJoinSchema,
   CreateWechatListingRequestSchema,
+  CreateWechatReviewSchema,
   CreateWorkOrderRequestSchema,
+  DecideAdminApplicationSchema,
+  ExecuteHrDutySchema,
+  FollowUpWechatReviewSchema,
+  FollowWechatLandlordJoinSchema,
   PostWorkOrderToFinanceRequestSchema,
   ProcessCheckoutSubleaseRequestSchema,
   ReplyLandlordFeedbackRequestSchema,
+  ReturnHrOutingSchema,
   SaveHomepageSettingsSchema,
   SaveWorkbenchViewSchema,
   TransitionWorkOrderRequestSchema,
@@ -23,11 +34,26 @@ import {
   UpdateWechatListingRequestSchema,
   UpdateWorkOrderRequestSchema,
   UpsertAttendanceRuleRequestSchema,
+  UpsertHrDutySchema,
+  UpsertHrWarehouseItemSchema,
+  UpsertHrWarehouseSchema,
+  UpsertWechatAnnouncementSchema,
 } from '@mengine/contracts';
+import { EXCEL_MIME_XLSX } from '../../common/excel.util';
 import { paginated } from '../../common/http-envelope';
 import { CurrentTenant, RequirePermission, type TenantContext } from '../../common/tenant.context';
 import { ZodValidationPipe } from '../../common/zod-validation.pipe';
 import { OperationsService } from './operations.service';
+import {
+  type AdminAppListResult,
+  type HrDutiesListResult,
+  type HrOutingsListResult,
+  type HrWarehouseItemsResult,
+  QftAdminWechatService,
+  type WechatAnnouncementsListResult,
+  type WechatLandlordJoinsResult,
+  type WechatReviewsListResult,
+} from './qft-admin-wechat.service';
 import { WorkbenchService } from './workbench.service';
 
 @Controller('api/v1')
@@ -35,6 +61,7 @@ export class OperationsController {
   constructor(
     private readonly operationsService: OperationsService,
     private readonly workbenchService: WorkbenchService,
+    private readonly qftAdminWechatService: QftAdminWechatService,
   ) {}
 
   // ============================================================================
@@ -523,5 +550,415 @@ export class OperationsController {
     @Query('source') source?: string,
   ) {
     return this.workbenchService.deleteTodo(tenant, id, source);
+  }
+
+  // ==========================================================================
+  // WAVE 1: 审批中心 · 申请管理 (考勤/报销/采购/其他)
+  // ==========================================================================
+  @Get('approvals/applications')
+  @RequirePermission(AUTH_CODES.APPROVAL_BUSINESS_VIEW)
+  listAdminApplications(
+    @CurrentTenant() tenant: TenantContext,
+    @Query('category') category?: string,
+    @Query('status') status?: string,
+    @Query('scope') scope?: string,
+    @Query('keyword') keyword?: string,
+  ): Promise<AdminAppListResult> {
+    return this.qftAdminWechatService.listAdminApplications(tenant, { category, status, scope, keyword });
+  }
+
+  @Post('approvals/applications')
+  createAdminApplication(
+    @CurrentTenant() tenant: TenantContext,
+    @Body(new ZodValidationPipe(CreateAdminApplicationSchema))
+    body: ReturnType<typeof CreateAdminApplicationSchema.parse>,
+  ) {
+    return this.qftAdminWechatService.createAdminApplication(tenant, body);
+  }
+
+  @Post('approvals/applications/:id/decide')
+  @HttpCode(HttpStatus.OK)
+  @RequirePermission(AUTH_CODES.APPROVAL_BUSINESS_DECIDE)
+  decideAdminApplication(
+    @CurrentTenant() tenant: TenantContext,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body(new ZodValidationPipe(DecideAdminApplicationSchema))
+    body: ReturnType<typeof DecideAdminApplicationSchema.parse>,
+  ) {
+    return this.qftAdminWechatService.decideAdminApplication(tenant, id, body);
+  }
+
+  @Delete('approvals/applications/:id')
+  @RequirePermission(AUTH_CODES.APPROVAL_BUSINESS_DECIDE)
+  deleteAdminApplication(@CurrentTenant() tenant: TenantContext, @Param('id', ParseUUIDPipe) id: string) {
+    return this.qftAdminWechatService.deleteAdminApplication(tenant, id);
+  }
+
+  // ==========================================================================
+  // WAVE 1: 人事行政 · 工作职责
+  // ==========================================================================
+  @Get('hr/duties')
+  @RequirePermission(AUTH_CODES.SYSTEM_ORG_MANAGE)
+  listHrDuties(
+    @CurrentTenant() tenant: TenantContext,
+    @Query('positionId') positionId?: string,
+    @Query('dutyCategory') dutyCategory?: string,
+    @Query('keyword') keyword?: string,
+  ): Promise<HrDutiesListResult> {
+    return this.qftAdminWechatService.listHrDuties(tenant.companyId, { positionId, dutyCategory, keyword });
+  }
+
+  @Post('hr/duties')
+  @RequirePermission(AUTH_CODES.SYSTEM_ORG_MANAGE)
+  createHrDuty(
+    @CurrentTenant() tenant: TenantContext,
+    @Body(new ZodValidationPipe(UpsertHrDutySchema))
+    body: ReturnType<typeof UpsertHrDutySchema.parse>,
+  ) {
+    return this.qftAdminWechatService.upsertHrDuty(tenant, null, body);
+  }
+
+  @Patch('hr/duties/:id')
+  @RequirePermission(AUTH_CODES.SYSTEM_ORG_MANAGE)
+  updateHrDuty(
+    @CurrentTenant() tenant: TenantContext,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body(new ZodValidationPipe(UpsertHrDutySchema))
+    body: ReturnType<typeof UpsertHrDutySchema.parse>,
+  ) {
+    return this.qftAdminWechatService.upsertHrDuty(tenant, id, body);
+  }
+
+  @Post('hr/duties/:id/execute')
+  @HttpCode(HttpStatus.OK)
+  @RequirePermission(AUTH_CODES.SYSTEM_ORG_MANAGE)
+  executeHrDuty(
+    @CurrentTenant() tenant: TenantContext,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body(new ZodValidationPipe(ExecuteHrDutySchema))
+    body: ReturnType<typeof ExecuteHrDutySchema.parse>,
+  ) {
+    return this.qftAdminWechatService.executeHrDuty(tenant, id, body);
+  }
+
+  @Delete('hr/duties/:id')
+  @RequirePermission(AUTH_CODES.SYSTEM_ORG_MANAGE)
+  deleteHrDuty(@CurrentTenant() tenant: TenantContext, @Param('id', ParseUUIDPipe) id: string) {
+    return this.qftAdminWechatService.deleteHrDuty(tenant.companyId, id);
+  }
+
+  // ==========================================================================
+  // WAVE 1: 人事行政 · 出门管理
+  // ==========================================================================
+  @Get('hr/outings/export')
+  @RequirePermission(AUTH_CODES.SYSTEM_ORG_MANAGE)
+  async exportHrOutings(
+    @CurrentTenant() tenant: TenantContext,
+    @Res() reply: FastifyReply,
+    @Query('status') status?: string,
+    @Query('outingType') outingType?: string,
+    @Query('storeId') storeId?: string,
+    @Query('keyword') keyword?: string,
+  ) {
+    const buffer = await this.qftAdminWechatService.exportHrOutingsXlsx(tenant.companyId, {
+      status,
+      outingType,
+      storeId,
+      keyword,
+    });
+    const fileName = encodeURIComponent(`出门外勤台账_${new Date().toISOString().slice(0, 10)}.xlsx`);
+    reply
+      .header('Content-Type', EXCEL_MIME_XLSX)
+      .header('Content-Disposition', `attachment; filename*=UTF-8''${fileName}`)
+      .send(buffer);
+  }
+
+  @Get('hr/outings')
+  @RequirePermission(AUTH_CODES.SYSTEM_ORG_MANAGE)
+  listHrOutings(
+    @CurrentTenant() tenant: TenantContext,
+    @Query('status') status?: string,
+    @Query('outingType') outingType?: string,
+    @Query('storeId') storeId?: string,
+    @Query('keyword') keyword?: string,
+  ): Promise<HrOutingsListResult> {
+    return this.qftAdminWechatService.listHrOutings(tenant.companyId, { status, outingType, storeId, keyword });
+  }
+
+  @Post('hr/outings')
+  createHrOuting(
+    @CurrentTenant() tenant: TenantContext,
+    @Body(new ZodValidationPipe(CreateHrOutingSchema))
+    body: ReturnType<typeof CreateHrOutingSchema.parse>,
+  ) {
+    return this.qftAdminWechatService.createHrOuting(tenant, body);
+  }
+
+  @Post('hr/outings/:id/return')
+  @HttpCode(HttpStatus.OK)
+  returnHrOuting(
+    @CurrentTenant() tenant: TenantContext,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body(new ZodValidationPipe(ReturnHrOutingSchema))
+    body: ReturnType<typeof ReturnHrOutingSchema.parse>,
+  ) {
+    return this.qftAdminWechatService.returnHrOuting(tenant.companyId, id, body);
+  }
+
+  @Delete('hr/outings/:id')
+  @RequirePermission(AUTH_CODES.SYSTEM_ORG_MANAGE)
+  deleteHrOuting(@CurrentTenant() tenant: TenantContext, @Param('id', ParseUUIDPipe) id: string) {
+    return this.qftAdminWechatService.deleteHrOuting(tenant.companyId, id);
+  }
+
+  // ==========================================================================
+  // WAVE 1: 人事行政 · 库房管理
+  // ==========================================================================
+  @Get('hr/warehouses')
+  @RequirePermission(AUTH_CODES.SYSTEM_ORG_MANAGE)
+  listWarehouses(@CurrentTenant() tenant: TenantContext) {
+    return this.qftAdminWechatService.listWarehouses(tenant.companyId);
+  }
+
+  @Post('hr/warehouses')
+  @RequirePermission(AUTH_CODES.SYSTEM_ORG_MANAGE)
+  createWarehouse(
+    @CurrentTenant() tenant: TenantContext,
+    @Body(new ZodValidationPipe(UpsertHrWarehouseSchema))
+    body: ReturnType<typeof UpsertHrWarehouseSchema.parse>,
+  ) {
+    return this.qftAdminWechatService.upsertWarehouse(tenant, null, body);
+  }
+
+  @Patch('hr/warehouses/:id')
+  @RequirePermission(AUTH_CODES.SYSTEM_ORG_MANAGE)
+  updateWarehouse(
+    @CurrentTenant() tenant: TenantContext,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body(new ZodValidationPipe(UpsertHrWarehouseSchema))
+    body: ReturnType<typeof UpsertHrWarehouseSchema.parse>,
+  ) {
+    return this.qftAdminWechatService.upsertWarehouse(tenant, id, body);
+  }
+
+  @Delete('hr/warehouses/:id')
+  @RequirePermission(AUTH_CODES.SYSTEM_ORG_MANAGE)
+  deleteWarehouse(@CurrentTenant() tenant: TenantContext, @Param('id', ParseUUIDPipe) id: string) {
+    return this.qftAdminWechatService.deleteWarehouse(tenant.companyId, id);
+  }
+
+  @Get('hr/warehouse-items/export')
+  @RequirePermission(AUTH_CODES.SYSTEM_ORG_MANAGE)
+  async exportWarehouseItems(
+    @CurrentTenant() tenant: TenantContext,
+    @Res() reply: FastifyReply,
+    @Query('warehouseId') warehouseId?: string,
+    @Query('goodsType') goodsType?: string,
+    @Query('lowStockOnly') lowStockOnly?: string,
+    @Query('keyword') keyword?: string,
+  ) {
+    const buffer = await this.qftAdminWechatService.exportWarehouseItemsXlsx(tenant.companyId, {
+      warehouseId,
+      goodsType,
+      lowStockOnly: lowStockOnly === 'true',
+      keyword,
+    });
+    const fileName = encodeURIComponent(`库房物资库存台账_${new Date().toISOString().slice(0, 10)}.xlsx`);
+    reply
+      .header('Content-Type', EXCEL_MIME_XLSX)
+      .header('Content-Disposition', `attachment; filename*=UTF-8''${fileName}`)
+      .send(buffer);
+  }
+
+  @Get('hr/warehouse-items')
+  @RequirePermission(AUTH_CODES.SYSTEM_ORG_MANAGE)
+  listWarehouseItems(
+    @CurrentTenant() tenant: TenantContext,
+    @Query('warehouseId') warehouseId?: string,
+    @Query('goodsType') goodsType?: string,
+    @Query('lowStockOnly') lowStockOnly?: string,
+    @Query('keyword') keyword?: string,
+  ): Promise<HrWarehouseItemsResult> {
+    return this.qftAdminWechatService.listWarehouseItems(tenant.companyId, {
+      warehouseId,
+      goodsType,
+      lowStockOnly: lowStockOnly === 'true',
+      keyword,
+    });
+  }
+
+  @Post('hr/warehouse-items')
+  @RequirePermission(AUTH_CODES.SYSTEM_ORG_MANAGE)
+  createWarehouseItem(
+    @CurrentTenant() tenant: TenantContext,
+    @Body(new ZodValidationPipe(UpsertHrWarehouseItemSchema))
+    body: ReturnType<typeof UpsertHrWarehouseItemSchema.parse>,
+  ) {
+    return this.qftAdminWechatService.upsertWarehouseItem(tenant, null, body);
+  }
+
+  @Patch('hr/warehouse-items/:id')
+  @RequirePermission(AUTH_CODES.SYSTEM_ORG_MANAGE)
+  updateWarehouseItem(
+    @CurrentTenant() tenant: TenantContext,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body(new ZodValidationPipe(UpsertHrWarehouseItemSchema))
+    body: ReturnType<typeof UpsertHrWarehouseItemSchema.parse>,
+  ) {
+    return this.qftAdminWechatService.upsertWarehouseItem(tenant, id, body);
+  }
+
+  @Delete('hr/warehouse-items/:id')
+  @RequirePermission(AUTH_CODES.SYSTEM_ORG_MANAGE)
+  deleteWarehouseItem(@CurrentTenant() tenant: TenantContext, @Param('id', ParseUUIDPipe) id: string) {
+    return this.qftAdminWechatService.deleteWarehouseItem(tenant.companyId, id);
+  }
+
+  @Get('hr/warehouse-txs')
+  @RequirePermission(AUTH_CODES.SYSTEM_ORG_MANAGE)
+  listWarehouseTxs(@CurrentTenant() tenant: TenantContext, @Query('warehouseId') warehouseId?: string) {
+    return this.qftAdminWechatService.listWarehouseTxs(tenant.companyId, warehouseId);
+  }
+
+  @Post('hr/warehouse-txs')
+  @RequirePermission(AUTH_CODES.SYSTEM_ORG_MANAGE)
+  createWarehouseTx(
+    @CurrentTenant() tenant: TenantContext,
+    @Body(new ZodValidationPipe(CreateHrWarehouseTxSchema))
+    body: ReturnType<typeof CreateHrWarehouseTxSchema.parse>,
+  ) {
+    return this.qftAdminWechatService.createWarehouseTx(tenant, body);
+  }
+
+  // ==========================================================================
+  // WAVE 1: 微信管理 · 微信公告 / 房东加盟 / 评价管理
+  // ==========================================================================
+  @Get('wechat/announcements')
+  @RequirePermission(AUTH_CODES.LEASE_HOUSING_VIEW)
+  listWechatAnnouncements(
+    @CurrentTenant() tenant: TenantContext,
+    @Query('audience') audience?: string,
+    @Query('status') status?: string,
+    @Query('keyword') keyword?: string,
+  ): Promise<WechatAnnouncementsListResult> {
+    return this.qftAdminWechatService.listWechatAnnouncements(tenant.companyId, { audience, status, keyword });
+  }
+
+  @Post('wechat/announcements')
+  @RequirePermission(AUTH_CODES.LEASE_HOUSING_VIEW)
+  createWechatAnnouncement(
+    @CurrentTenant() tenant: TenantContext,
+    @Body(new ZodValidationPipe(UpsertWechatAnnouncementSchema))
+    body: ReturnType<typeof UpsertWechatAnnouncementSchema.parse>,
+  ) {
+    return this.qftAdminWechatService.upsertWechatAnnouncement(tenant, null, body);
+  }
+
+  @Patch('wechat/announcements/:id')
+  @RequirePermission(AUTH_CODES.LEASE_HOUSING_VIEW)
+  updateWechatAnnouncement(
+    @CurrentTenant() tenant: TenantContext,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body(new ZodValidationPipe(UpsertWechatAnnouncementSchema))
+    body: ReturnType<typeof UpsertWechatAnnouncementSchema.parse>,
+  ) {
+    return this.qftAdminWechatService.upsertWechatAnnouncement(tenant, id, body);
+  }
+
+  @Delete('wechat/announcements/:id')
+  @RequirePermission(AUTH_CODES.LEASE_HOUSING_VIEW)
+  deleteWechatAnnouncement(@CurrentTenant() tenant: TenantContext, @Param('id', ParseUUIDPipe) id: string) {
+    return this.qftAdminWechatService.deleteWechatAnnouncement(tenant.companyId, id);
+  }
+
+  @Get('wechat/landlord-joins')
+  @RequirePermission(AUTH_CODES.LEASE_HOUSING_VIEW)
+  listWechatLandlordJoins(
+    @CurrentTenant() tenant: TenantContext,
+    @Query('status') status?: string,
+    @Query('joinMethod') joinMethod?: string,
+    @Query('keyword') keyword?: string,
+  ): Promise<WechatLandlordJoinsResult> {
+    return this.qftAdminWechatService.listWechatLandlordJoins(tenant.companyId, { status, joinMethod, keyword });
+  }
+
+  @Post('wechat/landlord-joins')
+  @RequirePermission(AUTH_CODES.LEASE_HOUSING_VIEW)
+  createWechatLandlordJoin(
+    @CurrentTenant() tenant: TenantContext,
+    @Body(new ZodValidationPipe(CreateWechatLandlordJoinSchema))
+    body: ReturnType<typeof CreateWechatLandlordJoinSchema.parse>,
+  ) {
+    return this.qftAdminWechatService.createWechatLandlordJoin(tenant, body);
+  }
+
+  @Post('wechat/landlord-joins/:id/follow')
+  @HttpCode(HttpStatus.OK)
+  @RequirePermission(AUTH_CODES.LEASE_HOUSING_VIEW)
+  followWechatLandlordJoin(
+    @CurrentTenant() tenant: TenantContext,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body(new ZodValidationPipe(FollowWechatLandlordJoinSchema))
+    body: ReturnType<typeof FollowWechatLandlordJoinSchema.parse>,
+  ) {
+    return this.qftAdminWechatService.followWechatLandlordJoin(tenant, id, body);
+  }
+
+  @Post('wechat/landlord-joins/:id/convert-reserve')
+  @HttpCode(HttpStatus.OK)
+  @RequirePermission(AUTH_CODES.LEASE_HOUSING_VIEW)
+  convertLandlordJoinToReserve(@CurrentTenant() tenant: TenantContext, @Param('id', ParseUUIDPipe) id: string) {
+    return this.qftAdminWechatService.convertLandlordJoinToReserve(tenant, id);
+  }
+
+  @Delete('wechat/landlord-joins/:id')
+  @RequirePermission(AUTH_CODES.LEASE_HOUSING_VIEW)
+  deleteWechatLandlordJoin(@CurrentTenant() tenant: TenantContext, @Param('id', ParseUUIDPipe) id: string) {
+    return this.qftAdminWechatService.deleteWechatLandlordJoin(tenant.companyId, id);
+  }
+
+  @Get('wechat/reviews')
+  @RequirePermission(AUTH_CODES.LEASE_HOUSING_VIEW)
+  listWechatReviews(
+    @CurrentTenant() tenant: TenantContext,
+    @Query('sceneType') sceneType?: string,
+    @Query('lowScoreOnly') lowScoreOnly?: string,
+    @Query('followStatus') followStatus?: string,
+    @Query('keyword') keyword?: string,
+  ): Promise<WechatReviewsListResult> {
+    return this.qftAdminWechatService.listWechatReviews(tenant.companyId, {
+      sceneType,
+      lowScoreOnly: lowScoreOnly === 'true',
+      followStatus,
+      keyword,
+    });
+  }
+
+  @Post('wechat/reviews')
+  @RequirePermission(AUTH_CODES.LEASE_HOUSING_VIEW)
+  createWechatReview(
+    @CurrentTenant() tenant: TenantContext,
+    @Body(new ZodValidationPipe(CreateWechatReviewSchema))
+    body: ReturnType<typeof CreateWechatReviewSchema.parse>,
+  ) {
+    return this.qftAdminWechatService.createWechatReview(tenant, body);
+  }
+
+  @Post('wechat/reviews/:id/follow-up')
+  @HttpCode(HttpStatus.OK)
+  @RequirePermission(AUTH_CODES.LEASE_HOUSING_VIEW)
+  followUpWechatReview(
+    @CurrentTenant() tenant: TenantContext,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body(new ZodValidationPipe(FollowUpWechatReviewSchema))
+    body: ReturnType<typeof FollowUpWechatReviewSchema.parse>,
+  ) {
+    return this.qftAdminWechatService.followUpWechatReview(tenant, id, body.followNote);
+  }
+
+  @Delete('wechat/reviews/:id')
+  @RequirePermission(AUTH_CODES.LEASE_HOUSING_VIEW)
+  deleteWechatReview(@CurrentTenant() tenant: TenantContext, @Param('id', ParseUUIDPipe) id: string) {
+    return this.qftAdminWechatService.deleteWechatReview(tenant.companyId, id);
   }
 }

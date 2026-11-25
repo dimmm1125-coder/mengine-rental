@@ -33,6 +33,15 @@ describe('PostgreSQL 16+ FORCE ROW LEVEL SECURITY Isolation Proof (mengine_app N
     const followUps = await runtimePrisma.roomFollowUpRecord.findMany();
     const memos = await runtimePrisma.roomMemoReminder.findMany();
     const depts = await runtimePrisma.orgDepartment.findMany();
+    const adminApps = await runtimePrisma.adminApprovalApplication.findMany();
+    const jobDuties = await runtimePrisma.hrJobDuty.findMany();
+    const outings = await runtimePrisma.hrOutingRecord.findMany();
+    const warehouses = await runtimePrisma.hrWarehouse.findMany();
+    const whItems = await runtimePrisma.hrWarehouseItem.findMany();
+    const whTxs = await runtimePrisma.hrWarehouseTx.findMany();
+    const wxAnnouncements = await runtimePrisma.wechatAnnouncement.findMany();
+    const wxJoins = await runtimePrisma.wechatLandlordJoin.findMany();
+    const wxReviews = await runtimePrisma.wechatSatisfactionReview.findMany();
     expect(rooms).toEqual([]);
     expect(contracts).toEqual([]);
     expect(bills).toEqual([]);
@@ -44,6 +53,15 @@ describe('PostgreSQL 16+ FORCE ROW LEVEL SECURITY Isolation Proof (mengine_app N
     expect(followUps).toEqual([]);
     expect(memos).toEqual([]);
     expect(depts).toEqual([]);
+    expect(adminApps).toEqual([]);
+    expect(jobDuties).toEqual([]);
+    expect(outings).toEqual([]);
+    expect(warehouses).toEqual([]);
+    expect(whItems).toEqual([]);
+    expect(whTxs).toEqual([]);
+    expect(wxAnnouncements).toEqual([]);
+    expect(wxJoins).toEqual([]);
+    expect(wxReviews).toEqual([]);
   });
 
   it('isolates Demo Alpha from Demo Beta strictly inside transaction-local RLS context', async () => {
@@ -63,6 +81,15 @@ describe('PostgreSQL 16+ FORCE ROW LEVEL SECURITY Isolation Proof (mengine_app N
         mediaAssets: await tx.roomMediaAsset.count(),
         followUps: await tx.roomFollowUpRecord.count(),
         memos: await tx.roomMemoReminder.count(),
+        adminApps: await tx.adminApprovalApplication.count(),
+        jobDuties: await tx.hrJobDuty.count(),
+        outings: await tx.hrOutingRecord.count(),
+        warehouses: await tx.hrWarehouse.count(),
+        whItems: await tx.hrWarehouseItem.count(),
+        whTxs: await tx.hrWarehouseTx.count(),
+        wxAnnouncements: await tx.wechatAnnouncement.count(),
+        wxJoins: await tx.wechatLandlordJoin.count(),
+        wxReviews: await tx.wechatSatisfactionReview.count(),
       })),
       runInTenantTx(runtimePrisma, DEMO_IDS.companyBeta, async (tx) => ({
         attendance: await tx.hrAttendanceRecord.count(),
@@ -72,6 +99,15 @@ describe('PostgreSQL 16+ FORCE ROW LEVEL SECURITY Isolation Proof (mengine_app N
         mediaAssets: await tx.roomMediaAsset.count(),
         followUps: await tx.roomFollowUpRecord.count(),
         memos: await tx.roomMemoReminder.count(),
+        adminApps: await tx.adminApprovalApplication.count(),
+        jobDuties: await tx.hrJobDuty.count(),
+        outings: await tx.hrOutingRecord.count(),
+        warehouses: await tx.hrWarehouse.count(),
+        whItems: await tx.hrWarehouseItem.count(),
+        whTxs: await tx.hrWarehouseTx.count(),
+        wxAnnouncements: await tx.wechatAnnouncement.count(),
+        wxJoins: await tx.wechatLandlordJoin.count(),
+        wxReviews: await tx.wechatSatisfactionReview.count(),
       })),
     ]);
     expect(alphaExt.attendance).toBeGreaterThanOrEqual(1);
@@ -81,6 +117,15 @@ describe('PostgreSQL 16+ FORCE ROW LEVEL SECURITY Isolation Proof (mengine_app N
     expect(alphaExt.mediaAssets).toBeGreaterThanOrEqual(1);
     expect(alphaExt.followUps).toBeGreaterThanOrEqual(1);
     expect(alphaExt.memos).toBeGreaterThanOrEqual(1);
+    expect(alphaExt.adminApps).toBeGreaterThanOrEqual(3);
+    expect(alphaExt.jobDuties).toBeGreaterThanOrEqual(3);
+    expect(alphaExt.outings).toBeGreaterThanOrEqual(2);
+    expect(alphaExt.warehouses).toBeGreaterThanOrEqual(2);
+    expect(alphaExt.whItems).toBeGreaterThanOrEqual(3);
+    expect(alphaExt.whTxs).toBeGreaterThanOrEqual(2);
+    expect(alphaExt.wxAnnouncements).toBeGreaterThanOrEqual(2);
+    expect(alphaExt.wxJoins).toBeGreaterThanOrEqual(2);
+    expect(alphaExt.wxReviews).toBeGreaterThanOrEqual(3);
     expect(betaExt).toEqual({
       attendance: 0,
       feedbacks: 0,
@@ -89,6 +134,15 @@ describe('PostgreSQL 16+ FORCE ROW LEVEL SECURITY Isolation Proof (mengine_app N
       mediaAssets: 0,
       followUps: 0,
       memos: 0,
+      adminApps: 0,
+      jobDuties: 0,
+      outings: 0,
+      warehouses: 0,
+      whItems: 0,
+      whTxs: 0,
+      wxAnnouncements: 0,
+      wxJoins: 0,
+      wxReviews: 0,
     });
 
     // Querying Demo Beta's room & dept UUID inside Demo Alpha's transaction MUST return null

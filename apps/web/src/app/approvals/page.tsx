@@ -8,6 +8,7 @@ import { AUTH_CODES } from '@mengine/contracts';
 import { AppShell } from '@/components/app-shell';
 import { useAuth } from '@/components/auth-provider';
 import { MwSelect } from '@/components/mw-select';
+import { ApplicationsTab } from '@/components/approvals/applications-tab';
 import { apiRequest } from '@/lib/api';
 import {
   APPROVAL_SCENE_LABELS,
@@ -98,9 +99,9 @@ function ApprovalsContent() {
   const searchParams = useSearchParams();
   const queryClient = useQueryClient();
 
-  const tabParam = (searchParams.get('tab') as 'business' | 'reserve' | 'todos') || 'business';
-  const tab: 'business' | 'reserve' | 'todos' =
-    tabParam === 'reserve' || tabParam === 'todos' ? tabParam : 'business';
+  const tabParam = searchParams.get('tab');
+  const tab: 'business' | 'reserve' | 'applications' | 'todos' =
+    tabParam === 'reserve' || tabParam === 'applications' || tabParam === 'todos' ? tabParam : 'business';
 
   const [statusFilter, setStatusFilter] = useState<string>('PENDING');
   const [sceneFilter, setSceneFilter] = useState<string>('');
@@ -117,7 +118,7 @@ function ApprovalsContent() {
 
   const { data: approvals, isLoading } = useQuery({
     queryKey: ['approvals', profile?.companyId, tab, statusFilter, effectiveScene],
-    enabled: Boolean(profile && tab !== 'todos'),
+    enabled: Boolean(profile && (tab === 'business' || tab === 'reserve')),
     queryFn: async () => (await apiRequest<ApprovalRow[]>(`/api/v1/approvals?${params.toString()}`)).data,
   });
 
@@ -180,7 +181,7 @@ function ApprovalsContent() {
     queryFn: async () => (await apiRequest<AuditAlertItem[]>('/api/v1/audit-alerts')).data,
   });
 
-  const switchTab = (next: 'business' | 'reserve' | 'todos') => {
+  const switchTab = (next: 'business' | 'reserve' | 'applications' | 'todos') => {
     router.replace(`/approvals?tab=${next}`);
   };
 
@@ -230,6 +231,7 @@ function ApprovalsContent() {
             {[
               { id: 'business', label: `业务审批 (${totalPendingCount})` },
               { id: 'reserve', label: `储备审批 (${sceneCounts?.RESERVE_HOUSING ?? 0})` },
+              { id: 'applications', label: '申请管理' },
               { id: 'todos', label: '我的待办' },
             ].map((t) => (
               <button
@@ -246,7 +248,7 @@ function ApprovalsContent() {
           </div>
 
           <div className="flex items-center gap-2">
-            {tab !== 'todos' && (
+            {(tab === 'business' || tab === 'reserve') && (
               <MwSelect
                 aria-label="审批状态筛选"
                 size="sm"
@@ -360,8 +362,11 @@ function ApprovalsContent() {
           </div>
         )}
 
+        {/* TAB: 申请管理 (QFT 考勤/报销/采购/其他行政申请) */}
+        {tab === 'applications' && <ApplicationsTab onNotify={(msg) => setStatusNotice(msg)} />}
+
         {/* TAB 1 & TAB 2: APPROVAL QUEUES */}
-        {tab !== 'todos' && (
+        {(tab === 'business' || tab === 'reserve') && (
           <div className="space-y-3">
             {isLoading && <div className="mw-card p-8 text-center text-[13px] text-[#8b8fa3]">正在加载审批队列...</div>}
             {!isLoading && (!approvals || approvals.length === 0) && (

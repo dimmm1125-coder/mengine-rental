@@ -112,7 +112,10 @@ DECLARE
     'utility_rule_configs', 'repair_work_orders', 'wechat_complains',
     'checkout_sublease_requests', 'hr_payroll_batches',
     'hr_attendance_records', 'wechat_landlord_feedbacks', 'wechat_house_listings',
-    'room_media_assets', 'room_memo_reminders', 'system_announcements'
+    'room_media_assets', 'room_memo_reminders', 'system_announcements',
+    'admin_approval_applications', 'hr_job_duties', 'hr_outing_records',
+    'hr_warehouses', 'hr_warehouse_items', 'wechat_announcements',
+    'wechat_landlord_joins', 'wechat_satisfaction_reviews'
   ];
 BEGIN
   FOREACH t IN ARRAY mutable_tables LOOP
@@ -199,7 +202,16 @@ DECLARE
     'room_media_assets',
     'room_follow_up_records',
     'room_memo_reminders',
-    'system_announcements'
+    'system_announcements',
+    'admin_approval_applications',
+    'hr_job_duties',
+    'hr_outing_records',
+    'hr_warehouses',
+    'hr_warehouse_items',
+    'hr_warehouse_transactions',
+    'wechat_announcements',
+    'wechat_landlord_joins',
+    'wechat_satisfaction_reviews'
   ];
 BEGIN
   FOREACH t IN ARRAY tenant_tables LOOP
@@ -362,6 +374,50 @@ ALTER TABLE "repair_work_orders"
     "collect_cost" >= 0
     AND "parts_cost" >= 0
     AND ("tenant_comment_rating" IS NULL OR "tenant_comment_rating" BETWEEN 1 AND 5)
+  );
+
+ALTER TABLE "admin_approval_applications"
+  ADD CONSTRAINT "chk_admin_app_amounts"
+  CHECK (
+    "duration_hours" >= 0
+    AND "deduct_amount" >= 0
+    AND "amount" >= 0
+  );
+
+ALTER TABLE "hr_job_duties"
+  ADD CONSTRAINT "chk_hr_duty_amounts"
+  CHECK (
+    "reward_amount" >= 0
+    AND "penalty_amount" >= 0
+    AND "reward_count" >= 0
+    AND "penalty_count" >= 0
+  );
+
+ALTER TABLE "hr_warehouse_items"
+  ADD CONSTRAINT "chk_warehouse_item_bounds"
+  CHECK (
+    "unit_price" >= 0
+    AND "current_qty" >= 0
+    AND "min_alert_qty" >= 0
+  );
+
+ALTER TABLE "hr_warehouse_transactions"
+  ADD CONSTRAINT "chk_warehouse_tx_bounds"
+  CHECK (
+    "quantity" > 0
+    AND "before_qty" >= 0
+    AND "after_qty" >= 0
+    AND "unit_price" >= 0
+    AND "total_amount" >= 0
+  );
+
+ALTER TABLE "wechat_satisfaction_reviews"
+  ADD CONSTRAINT "chk_wechat_review_scores"
+  CHECK (
+    "overall_score" BETWEEN 1 AND 5
+    AND "response_score" BETWEEN 1 AND 5
+    AND "attitude_score" BETWEEN 1 AND 5
+    AND "professional_score" BETWEEN 1 AND 5
   );
 
 -- ============================================================================

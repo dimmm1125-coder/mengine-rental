@@ -13,9 +13,11 @@ import {
   ChevronRight,
   ClipboardCheck,
   FileText,
+  HelpCircle,
   Home,
   LayoutDashboard,
   LogOut,
+  MapPin,
   MessageSquare,
   PanelLeftClose,
   PanelLeftOpen,
@@ -83,6 +85,8 @@ function AppShellInner({ children }: { children: React.ReactNode }) {
 
   const [alertDrawerOpen, setAlertDrawerOpen] = useState(false);
   const [qrModalOpen, setQrModalOpen] = useState(false);
+  const [helpModalOpen, setHelpModalOpen] = useState(false);
+  const [selectedCityId, setSelectedCityId] = useState<string>('');
   const [tabActionsOpen, setTabActionsOpen] = useState(false);
   const [userMenuOpen, setUserMenuOpen] = useState(false);
   const [contextMenu, setContextMenu] = useState<{ key: string; x: number; y: number } | null>(null);
@@ -128,6 +132,21 @@ function AppShellInner({ children }: { children: React.ReactNode }) {
     queryFn: async () => (await apiRequest<AuditAlertItem[]>('/api/v1/audit-alerts?isAcknowledged=false')).data,
   });
 
+  const { data: citiesList } = useQuery({
+    queryKey: ['org-cities-shell', profile?.companyId],
+    enabled: Boolean(profile),
+    queryFn: async () => (await apiRequest<Array<{ id: string; cityCode: string; cityName: string }>>('/api/v1/org/cities')).data,
+  });
+
+  useEffect(() => {
+    try {
+      const savedCity = window.localStorage.getItem(`mw_city_${profile?.companyId || ''}`);
+      if (savedCity !== null) setSelectedCityId(savedCity);
+    } catch {
+      // ignore storage read error
+    }
+  }, [profile?.companyId]);
+
   const rawModules: PrimaryModule[] = [
     {
       key: 'dashboard',
@@ -137,7 +156,7 @@ function AppShellInner({ children }: { children: React.ReactNode }) {
       defaultHref: '/dashboard',
       show: true,
       matchPath: (p) => p === '/dashboard',
-      subItems: [{ label: '经营数据看板', href: '/dashboard', match: (p) => p === '/dashboard' }],
+      subItems: [{ label: '工作台总览', href: '/dashboard', match: (p) => p === '/dashboard' }],
     },
     {
       key: 'lease',
@@ -160,12 +179,12 @@ function AppShellInner({ children }: { children: React.ReactNode }) {
           match: (p, sp) => p.startsWith('/property') && sp.get('mode') === 'WHOLE',
         },
         {
-          label: '集中式公寓',
+          label: '集中管理',
           href: '/property?mode=CENTRALIZED',
           match: (p, sp) => p.startsWith('/property') && sp.get('mode') === 'CENTRALIZED',
         },
         {
-          label: '全部房态总览',
+          label: '全部房态',
           href: '/property',
           match: (p, sp) => p.startsWith('/property') && !sp.get('mode'),
         },
@@ -201,7 +220,7 @@ function AppShellInner({ children }: { children: React.ReactNode }) {
       matchPath: (p) => p.startsWith('/finance'),
       subItems: [
         {
-          label: '日常账目',
+          label: '流水账',
           href: '/finance?tab=bills',
           match: (p, sp) => p.startsWith('/finance') && (!sp.get('tab') || sp.get('tab') === 'bills'),
         },
@@ -226,7 +245,7 @@ function AppShellInner({ children }: { children: React.ReactNode }) {
           match: (p, sp) => p.startsWith('/finance') && sp.get('tab') === 'payouts',
         },
         {
-          label: '开票与钱包',
+          label: '开票管理',
           href: '/finance?tab=wallets',
           match: (p, sp) => p.startsWith('/finance') && sp.get('tab') === 'wallets',
         },
@@ -250,6 +269,11 @@ function AppShellInner({ children }: { children: React.ReactNode }) {
           label: '储备审批',
           href: '/approvals?tab=reserve',
           match: (p, sp) => p.startsWith('/approvals') && sp.get('tab') === 'reserve',
+        },
+        {
+          label: '申请管理',
+          href: '/approvals?tab=applications',
+          match: (p, sp) => p.startsWith('/approvals') && sp.get('tab') === 'applications',
         },
         {
           label: '我的待办',
@@ -278,7 +302,7 @@ function AppShellInner({ children }: { children: React.ReactNode }) {
           match: (p, sp) => p.startsWith('/contracts') && sp.get('tab') === 'landlord',
         },
         {
-          label: '企业包租合同',
+          label: '企业合同',
           href: '/contracts?tab=enterprise',
           match: (p, sp) => p.startsWith('/contracts') && sp.get('tab') === 'enterprise',
         },
@@ -304,14 +328,29 @@ function AppShellInner({ children }: { children: React.ReactNode }) {
           match: (p, sp) => p.startsWith('/hr') && (!sp.get('tab') || sp.get('tab') === 'staff'),
         },
         {
+          label: '薪资管理',
+          href: '/hr?tab=payroll',
+          match: (p, sp) => p.startsWith('/hr') && sp.get('tab') === 'payroll',
+        },
+        {
           label: '考勤管理',
           href: '/hr?tab=attendance',
           match: (p, sp) => p.startsWith('/hr') && sp.get('tab') === 'attendance',
         },
         {
-          label: '薪资管理',
-          href: '/hr?tab=payroll',
-          match: (p, sp) => p.startsWith('/hr') && sp.get('tab') === 'payroll',
+          label: '工作职责',
+          href: '/hr?tab=duties',
+          match: (p, sp) => p.startsWith('/hr') && sp.get('tab') === 'duties',
+        },
+        {
+          label: '出门管理',
+          href: '/hr?tab=outings',
+          match: (p, sp) => p.startsWith('/hr') && sp.get('tab') === 'outings',
+        },
+        {
+          label: '库房管理',
+          href: '/hr?tab=warehouse',
+          match: (p, sp) => p.startsWith('/hr') && sp.get('tab') === 'warehouse',
         },
       ],
     },
@@ -345,6 +384,11 @@ function AppShellInner({ children }: { children: React.ReactNode }) {
           match: (p, sp) => p.startsWith('/wechat') && sp.get('tab') === 'checkout',
         },
         {
+          label: '微信公告',
+          href: '/wechat?tab=announcements',
+          match: (p, sp) => p.startsWith('/wechat') && sp.get('tab') === 'announcements',
+        },
+        {
           label: '微信收款',
           href: '/wechat?tab=payments',
           match: (p, sp) => p.startsWith('/wechat') && sp.get('tab') === 'payments',
@@ -353,6 +397,16 @@ function AppShellInner({ children }: { children: React.ReactNode }) {
           label: '房东反馈',
           href: '/wechat?tab=landlord_feedback',
           match: (p, sp) => p.startsWith('/wechat') && sp.get('tab') === 'landlord_feedback',
+        },
+        {
+          label: '房东加盟',
+          href: '/wechat?tab=landlord_join',
+          match: (p, sp) => p.startsWith('/wechat') && sp.get('tab') === 'landlord_join',
+        },
+        {
+          label: '评价管理',
+          href: '/wechat?tab=reviews',
+          match: (p, sp) => p.startsWith('/wechat') && sp.get('tab') === 'reviews',
         },
         {
           label: '微信发房',
@@ -371,11 +425,6 @@ function AppShellInner({ children }: { children: React.ReactNode }) {
       matchPath: (p) => p.startsWith('/reports'),
       subItems: [
         {
-          label: '运营统计',
-          href: '/reports?tab=operation',
-          match: (p, sp) => p.startsWith('/reports') && (!sp.get('tab') || sp.get('tab') === 'operation'),
-        },
-        {
           label: '业绩报表',
           href: '/reports?tab=performance',
           match: (p, sp) => p.startsWith('/reports') && sp.get('tab') === 'performance',
@@ -389,6 +438,11 @@ function AppShellInner({ children }: { children: React.ReactNode }) {
           label: '退房报表',
           href: '/reports?tab=checkout',
           match: (p, sp) => p.startsWith('/reports') && sp.get('tab') === 'checkout',
+        },
+        {
+          label: '运营统计',
+          href: '/reports?tab=operation',
+          match: (p, sp) => p.startsWith('/reports') && (!sp.get('tab') || sp.get('tab') === 'operation'),
         },
       ],
     },
@@ -431,29 +485,29 @@ function AppShellInner({ children }: { children: React.ReactNode }) {
           match: (p, sp) => p.startsWith('/settings') && sp.get('tab') === 'sms',
         },
         {
-          label: '支付设置',
-          href: '/settings?tab=payment',
-          match: (p, sp) => p.startsWith('/settings') && sp.get('tab') === 'payment',
-        },
-        {
           label: '微信设置',
           href: '/settings?tab=wechat',
           match: (p, sp) => p.startsWith('/settings') && sp.get('tab') === 'wechat',
         },
         {
-          label: '业态默认规则',
-          href: '/settings?tab=rules',
-          match: (p, sp) => p.startsWith('/settings') && sp.get('tab') === 'rules',
+          label: '支付设置',
+          href: '/settings?tab=payment',
+          match: (p, sp) => p.startsWith('/settings') && sp.get('tab') === 'payment',
         },
         {
-          label: '租客黑名单',
+          label: '回收站',
+          href: '/settings?tab=recycle',
+          match: (p, sp) => p.startsWith('/settings') && sp.get('tab') === 'recycle',
+        },
+        {
+          label: '黑名单',
           href: '/settings?tab=blacklist',
           match: (p, sp) => p.startsWith('/settings') && sp.get('tab') === 'blacklist',
         },
         {
-          label: '房源回收站',
-          href: '/settings?tab=recycle',
-          match: (p, sp) => p.startsWith('/settings') && sp.get('tab') === 'recycle',
+          label: '业态默认规则',
+          href: '/settings?tab=rules',
+          match: (p, sp) => p.startsWith('/settings') && sp.get('tab') === 'rules',
         },
         {
           label: '账号配额',
@@ -677,7 +731,7 @@ function AppShellInner({ children }: { children: React.ReactNode }) {
               className="hidden h-[32px] items-center gap-1 rounded-[9px] border border-[#dce4ec]/80 bg-white/80 px-2.5 text-[12px] font-medium text-[#293746] transition hover:bg-white md:inline-flex"
             >
               <Wallet className="h-3.5 w-3.5 text-[#245ce5]" />
-              <span>钱包</span>
+              <span>我的钱包</span>
             </Link>
           )}
 
@@ -689,6 +743,15 @@ function AppShellInner({ children }: { children: React.ReactNode }) {
             <span>首页设置</span>
           </Link>
 
+          <button
+            type="button"
+            onClick={() => setHelpModalOpen(true)}
+            className="hidden h-[32px] items-center gap-1 rounded-[9px] border border-[#dce4ec]/80 bg-white/80 px-2.5 text-[12px] font-medium text-[#293746] transition hover:bg-white xl:inline-flex"
+          >
+            <HelpCircle className="h-3.5 w-3.5 text-[#245ce5]" />
+            <span>帮助中心</span>
+          </button>
+
           {canAckAlerts && (
             <button
               type="button"
@@ -696,7 +759,7 @@ function AppShellInner({ children }: { children: React.ReactNode }) {
               className="inline-flex h-[32px] items-center gap-1 rounded-[9px] border border-[#dce4ec]/80 bg-white/80 px-2.5 text-[12px] font-medium text-[#293746] transition hover:bg-white"
             >
               <Bell className="h-3.5 w-3.5 text-[#9a5b10]" />
-              <span className="hidden sm:inline">待办</span>
+              <span className="hidden sm:inline">消息</span>
               {unackedCount > 0 && (
                 <span className="rounded-full bg-[#a43e42] px-1.5 py-0 text-[10px] font-semibold text-white tabular-nums">
                   {unackedCount > 99 ? '99+' : unackedCount}
@@ -704,6 +767,31 @@ function AppShellInner({ children }: { children: React.ReactNode }) {
               )}
             </button>
           )}
+
+          {/* City Switcher */}
+          <MwSelect
+            aria-label="城市切换"
+            size="sm"
+            leadingIcon={<MapPin className="h-3.5 w-3.5 text-[#245ce5]" />}
+            value={selectedCityId}
+            onChange={(e) => {
+              const val = e.target.value;
+              setSelectedCityId(val);
+              try {
+                window.localStorage.setItem(`mw_city_${profile.companyId}`, val);
+              } catch {
+                // ignore storage write failure
+              }
+            }}
+            className="hidden w-[112px] xl:block"
+          >
+            <option value="">全部城市</option>
+            {(citiesList || []).map((c) => (
+              <option key={c.id} value={c.id}>
+                {c.cityName}
+              </option>
+            ))}
+          </MwSelect>
 
           {/* Compact Company Switcher */}
           <MwSelect
@@ -1081,6 +1169,46 @@ function AppShellInner({ children }: { children: React.ReactNode }) {
                   </div>
                 </div>
               ))}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Help Center Modal */}
+      {helpModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#191b2e]/35 p-4">
+          <div className="w-full max-w-lg rounded-[20px] border border-[#dce4ec] bg-white p-6 shadow-2xl">
+            <div className="flex items-center justify-between border-b border-[#f0f4f9] pb-3">
+              <div>
+                <h3 className="text-[15px] font-semibold text-[#191b2e]">帮助中心与口径指南</h3>
+                <p className="text-[11px] text-[#647189]">全房通对齐工作台 · 高频操作与口径说明</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setHelpModalOpen(false)}
+                className="rounded-lg p-1 text-[#8b8fa3] hover:bg-[#f3f6fa]"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="mt-4 space-y-3 text-[12px] leading-relaxed text-[#4f5368]">
+              <div className="rounded-[10px] bg-[#f8fbff] p-3">
+                <div className="font-semibold text-[#191b2e]">1. 房源价格四口径</div>
+                <p className="mt-1">收房价格（业主底价）、底价（最低可租底线）、定价（对外挂牌标准价）、出房价格（实际签约成交月租）。</p>
+              </div>
+              <div className="rounded-[10px] bg-[#f8fbff] p-3">
+                <div className="font-semibold text-[#191b2e]">2. 权限与核心字段隔离</div>
+                <p className="mt-1">可在「系统设置 → 员工授权 → 核心字段设置 / 职位权限」配置不同岗位与业务模式下敏感字段脱敏与跨店可见范围。</p>
+              </div>
+              <div className="rounded-[10px] bg-[#f8fbff] p-3">
+                <div className="font-semibold text-[#191b2e]">3. 多页签工作区快捷操作</div>
+                <p className="mt-1">右键点击顶部任意页签可固定、关闭当前、关闭其他或关闭右侧页签；点击左下角「收起导航」切换窄边栏模式。</p>
+              </div>
+            </div>
+            <div className="mt-5 flex justify-end">
+              <button type="button" onClick={() => setHelpModalOpen(false)} className="mw-btn-primary px-4 py-1.5 text-[12px] font-medium">
+                我知道了
+              </button>
             </div>
           </div>
         </div>
