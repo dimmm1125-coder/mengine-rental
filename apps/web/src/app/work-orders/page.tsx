@@ -20,6 +20,7 @@ import { AppShell } from '@/components/app-shell';
 import { useAuth } from '@/components/auth-provider';
 import { MwConfirmDialog } from '@/components/mw-confirm-dialog';
 import { MwSelect } from '@/components/mw-select';
+import { QftDetailModal } from '@/components/qft-detail-modal';
 import { QftPagination } from '@/components/qft-pagination';
 import { apiRequest } from '@/lib/api';
 import { normalizeMoneyInput } from '@/lib/format';
@@ -115,6 +116,8 @@ export default function WorkOrdersPage() {
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [modalError, setModalError] = useState<string | null>(null);
+  const [detailOrder, setDetailOrder] = useState<WorkOrderRow | null>(null);
+  const [detailTab, setDetailTab] = useState<'info' | 'progress' | 'finance'>('info');
 
   const [form, setForm] = useState({
     storeId: '',
@@ -551,10 +554,10 @@ export default function WorkOrdersPage() {
 
           {/* Dense QFT WorkOrder Table */}
           <div className="mw-saas-sheet-body max-h-[calc(100vh-300px)] overflow-auto">
-            <table className="w-full text-left text-[12px]">
-              <thead className="sticky top-0 z-10 border-b border-[#e2e8f0] bg-[#f8fafc] font-semibold text-[#475569]">
+            <table className="mw-qft-table">
+              <thead>
                 <tr>
-                  <th className="w-9 px-3 py-2.5">
+                  <th className="w-9 px-3">
                     <input
                       type="checkbox"
                       aria-label="全选当前页工单"
@@ -564,28 +567,26 @@ export default function WorkOrdersPage() {
                       }
                     />
                   </th>
-                  <th className="whitespace-nowrap px-3 py-2.5">工单编号</th>
-                  <th className="whitespace-nowrap px-3 py-2.5">房源编号</th>
-                  <th className="whitespace-nowrap px-3 py-2.5">店面</th>
-                  <th className="whitespace-nowrap px-3 py-2.5">工单类型</th>
-                  <th className="whitespace-nowrap px-3 py-2.5">来源渠道</th>
-                  <th className="whitespace-nowrap px-3 py-2.5">物业地址 / 房号</th>
-                  <th className="whitespace-nowrap px-3 py-2.5">报修 / 保洁描述</th>
-                  <th className="whitespace-nowrap px-3 py-2.5">责任归属</th>
-                  <th className="whitespace-nowrap px-3 py-2.5">允许直进</th>
-                  <th className="whitespace-nowrap px-3 py-2.5">派单人</th>
-                  <th className="whitespace-nowrap px-3 py-2.5">维修 / 保洁员</th>
-                  <th className="whitespace-nowrap px-3 py-2.5">收租客费</th>
-                  <th className="whitespace-nowrap px-3 py-2.5">配件花费</th>
-                  <th className="whitespace-nowrap px-3 py-2.5">工单状态</th>
-                  <th className="whitespace-nowrap px-3 py-2.5">审核入账</th>
-                  <th className="whitespace-nowrap px-3 py-2.5">登记时间</th>
-                  <th className="sticky right-0 whitespace-nowrap bg-[#f8fafc] px-3 py-2.5 shadow-[-6px_0_10px_-6px_rgba(15,23,42,0.08)]">
-                    操作
-                  </th>
+                  <th>工单编号</th>
+                  <th>房源编号</th>
+                  <th>店面</th>
+                  <th>工单类型</th>
+                  <th>来源渠道</th>
+                  <th>物业地址 / 房号</th>
+                  <th>报修 / 保洁描述</th>
+                  <th>责任归属</th>
+                  <th>允许直进</th>
+                  <th>派单人</th>
+                  <th>维修 / 保洁员</th>
+                  <th>收租客费</th>
+                  <th>配件花费</th>
+                  <th>工单状态</th>
+                  <th>审核入账</th>
+                  <th>登记时间</th>
+                  <th className="mw-qft-sticky-right">操作</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-[#f1f5f9]">
+              <tbody>
                 {pagedOrders.length === 0 ? (
                   <tr>
                     <td colSpan={18} className="px-4 py-12 text-center text-[#8b8fa3]">
@@ -597,8 +598,8 @@ export default function WorkOrdersPage() {
                     const stBadge = WORK_ORDER_STATUS_BADGES[wo.orderStatus] || WORK_ORDER_STATUS_BADGES.SUBMITTED;
                     const postBadge = CREDIT_POST_LABELS[wo.creditPostStatus] || CREDIT_POST_LABELS.UNPOSTED;
                     return (
-                      <tr key={wo.id} className="hover:bg-[#f8fbff]">
-                        <td className="px-3 py-2">
+                      <tr key={wo.id}>
+                        <td className="px-3">
                           <input
                             type="checkbox"
                             aria-label={`选择工单 ${wo.orderNo}`}
@@ -610,7 +611,18 @@ export default function WorkOrdersPage() {
                             }
                           />
                         </td>
-                        <td className="whitespace-nowrap px-3 py-2 font-mono font-semibold text-[#245ce5]">{wo.orderNo}</td>
+                        <td className="font-mono font-semibold text-[#245ce5]">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setDetailTab('info');
+                              setDetailOrder(wo);
+                            }}
+                            className="hover:underline"
+                          >
+                            {wo.orderNo}
+                          </button>
+                        </td>
                         <td className="whitespace-nowrap px-3 py-2 font-mono text-[#4f5368]">{wo.houseCode || '—'}</td>
                         <td className="whitespace-nowrap px-3 py-2 text-[#4f5368]">{wo.storeName}</td>
                         <td className="whitespace-nowrap px-3 py-2 text-[#191b2e]">
@@ -648,13 +660,23 @@ export default function WorkOrdersPage() {
                         <td className="whitespace-nowrap px-3 py-2 font-mono text-[#647189]">
                           {wo.createdAt.slice(0, 16).replace('T', ' ')}
                         </td>
-                        <td className="sticky right-0 whitespace-nowrap bg-white px-3 py-2 shadow-[-6px_0_10px_-6px_rgba(15,23,42,0.06)]">
-                          <div className="flex items-center gap-1">
+                        <td className="mw-qft-sticky-right">
+                          <div className="flex items-center justify-end gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setDetailTab('info');
+                                setDetailOrder(wo);
+                              }}
+                              className="mw-qft-btn-view"
+                            >
+                              查看
+                            </button>
                             {wo.orderStatus === 'PRE_AUDIT_PENDING' && (
                               <button
                                 type="button"
                                 onClick={() => void handleTransition(wo, 'SUBMITTED')}
-                                className="mw-btn-primary inline-flex items-center gap-0.5 px-2 py-1 text-[11px]"
+                                className="mw-qft-btn-more inline-flex items-center gap-0.5"
                               >
                                 <ShieldCheck className="h-3 w-3" /> 审核
                               </button>
@@ -667,7 +689,7 @@ export default function WorkOrdersPage() {
                                   setAssigneeId('');
                                   setDispatchTarget(wo);
                                 }}
-                                className="mw-btn-primary inline-flex items-center gap-0.5 px-2 py-1 text-[11px]"
+                                className="mw-qft-btn-more inline-flex items-center gap-0.5"
                               >
                                 <Wrench className="h-3 w-3" /> 派单
                               </button>
@@ -686,7 +708,7 @@ export default function WorkOrdersPage() {
                                   });
                                   setCompleteTarget(wo);
                                 }}
-                                className="mw-btn-secondary inline-flex items-center gap-0.5 px-2 py-1 text-[11px]"
+                                className="mw-qft-btn-view inline-flex items-center gap-0.5"
                               >
                                 <ClipboardCheck className="h-3 w-3" /> 交差
                               </button>
@@ -696,7 +718,7 @@ export default function WorkOrdersPage() {
                                 <button
                                   type="button"
                                   onClick={() => void handlePostToFinance(wo)}
-                                  className="mw-btn-primary inline-flex items-center gap-0.5 px-2 py-1 text-[11px]"
+                                  className="mw-qft-btn-more inline-flex items-center gap-0.5"
                                 >
                                   <Receipt className="h-3 w-3" /> 入账
                                 </button>
@@ -712,7 +734,7 @@ export default function WorkOrdersPage() {
                                   y: Math.min(rect.bottom + 6, window.innerHeight - 150),
                                 });
                               }}
-                              className="mw-btn-secondary inline-flex items-center gap-0.5 px-2 py-1 text-[11px]"
+                              className="mw-qft-btn-more"
                             >
                               更多
                               <ChevronDown className="h-3 w-3" />
@@ -1062,6 +1084,207 @@ export default function WorkOrdersPage() {
           onConfirm={() => void handleBatchDelete()}
           onCancel={() => setBatchDeleteOpen(false)}
         />
+        <QftDetailModal
+          open={Boolean(detailOrder)}
+          title={`工单详情 · ${detailOrder?.orderNo || ''}`}
+          subtitle={`${detailOrder?.roomLabel || ''}${detailOrder?.storeName ? ` · ${detailOrder.storeName}` : ''}`}
+          badges={
+            detailOrder
+              ? (() => {
+                  const st = WORK_ORDER_STATUS_BADGES[detailOrder.orderStatus] || WORK_ORDER_STATUS_BADGES.SUBMITTED;
+                  const post = CREDIT_POST_LABELS[detailOrder.creditPostStatus] || CREDIT_POST_LABELS.UNPOSTED;
+                  return [
+                    { label: WORK_ORDER_KIND_LABELS[detailOrder.kind] || detailOrder.kind, className: 'rounded-full border border-[#bfd6ff] bg-[#e4eeff] px-2.5 py-0.5 text-[11px] font-medium text-[#185bb1]' },
+                    { label: st.label, className: st.className },
+                    { label: post.label, className: post.className },
+                  ];
+                })()
+              : []
+          }
+          headerActions={
+            detailOrder && (
+              <>
+                {detailOrder.orderStatus === 'PRE_AUDIT_PENDING' && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const wo = detailOrder;
+                      setDetailOrder(null);
+                      void handleTransition(wo, 'SUBMITTED');
+                    }}
+                    className="mw-btn-primary px-3 py-1.5 text-[12px] font-medium"
+                  >
+                    审核通过
+                  </button>
+                )}
+                {detailOrder.orderStatus === 'SUBMITTED' && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setModalError(null);
+                      setAssigneeId('');
+                      setDispatchTarget(detailOrder);
+                    }}
+                    className="mw-btn-primary px-3 py-1.5 text-[12px] font-medium"
+                  >
+                    立即派单
+                  </button>
+                )}
+                {(detailOrder.orderStatus === 'DISPATCHED' || detailOrder.orderStatus === 'IN_PROGRESS') && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setModalError(null);
+                      setCompleteForm({
+                        responsibility: detailOrder.responsibility as typeof completeForm.responsibility,
+                        collectCost: detailOrder.collectCost,
+                        partsCost: detailOrder.partsCost,
+                        tenantCommentRating: '5',
+                        tenantCommentText: '',
+                      });
+                      setCompleteTarget(detailOrder);
+                    }}
+                    className="mw-btn-secondary px-3 py-1.5 text-[12px]"
+                  >
+                    完工交差
+                  </button>
+                )}
+                {detailOrder.creditPostStatus === 'UNPOSTED' &&
+                  (Number(detailOrder.collectCost) > 0 || Number(detailOrder.partsCost) > 0) && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const wo = detailOrder;
+                        setDetailOrder(null);
+                        void handlePostToFinance(wo);
+                      }}
+                      className="mw-btn-primary px-3 py-1.5 text-[12px] font-medium"
+                    >
+                      财务入账
+                    </button>
+                  )}
+              </>
+            )
+          }
+          tabs={[
+            { key: 'info', label: '报修/保洁详情' },
+            { key: 'progress', label: '派工与完工回访' },
+            { key: 'finance', label: '费用与入账记录' },
+          ]}
+          activeTab={detailTab}
+          onTabChange={(k) => setDetailTab(k as typeof detailTab)}
+          rightRail={
+            detailOrder && (
+              <div className="space-y-3 text-[12px]">
+                <div className="rounded-lg border border-[#e2e8f0] bg-white p-3">
+                  <div className="mb-2 font-semibold text-[#191b2e]">费用与责任概要</div>
+                  <div className="space-y-1.5 text-[#475569]">
+                    <div className="flex justify-between">
+                      <span>责任归属</span>
+                      <span className="font-medium text-[#191b2e]">{WORK_ORDER_RESPONSIBILITY_LABELS[detailOrder.responsibility] || detailOrder.responsibility}</span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span>收租客费</span>
+                      <span className="font-mono font-semibold text-[#216c54]">¥{detailOrder.collectCost}</span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span>配件花费</span>
+                      <span className="font-mono font-semibold text-[#191b2e]">¥{detailOrder.partsCost}</span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span>登记时间</span>
+                      <span className="font-mono text-[#191b2e]">{detailOrder.createdAt.slice(0, 16).replace('T', ' ')}</span>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            )
+          }
+          onClose={() => setDetailOrder(null)}
+        >
+          {detailOrder && detailTab === 'info' && (
+            <div className="grid grid-cols-2 gap-3 rounded-lg border border-[#e2e8f0] bg-[#f8fafc] p-4 text-[12.5px]">
+              <div>
+                <span className="text-[#647189]">工单来源：</span>
+                <strong className="text-[#191b2e]">{WORK_ORDER_SOURCE_LABELS[detailOrder.source] || detailOrder.source}</strong>
+              </div>
+              <div>
+                <span className="text-[#647189]">房源编号：</span>
+                <span className="font-mono text-[#191b2e]">{detailOrder.houseCode || '—'}</span>
+              </div>
+              <div>
+                <span className="text-[#647189]">允许直进维修：</span>
+                <span className="text-[#191b2e]">{detailOrder.directEnterRepair ? '允许直接进房' : '需提前预约租客'}</span>
+              </div>
+              <div>
+                <span className="text-[#647189]">工单前置审：</span>
+                <span className="text-[#191b2e]">{detailOrder.preAuditStatus === 'APPROVED' ? '已审核通过' : '待前置审批'}</span>
+              </div>
+              <div className="col-span-2">
+                <span className="text-[#647189]">报修 / 保洁说明：</span>
+                <div className="mt-1 rounded border border-[#e2e8f0] bg-white p-2.5 text-[#191b2e]">
+                  {detailOrder.description || '—'}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {detailOrder && detailTab === 'progress' && (
+            <div className="grid grid-cols-2 gap-3 rounded-lg border border-[#e2e8f0] bg-[#f8fafc] p-4 text-[12.5px]">
+              <div>
+                <span className="text-[#647189]">派单人：</span>
+                <span className="text-[#191b2e]">{detailOrder.dispatcherName || '—'}</span>
+              </div>
+              <div>
+                <span className="text-[#647189]">维修 / 保洁员：</span>
+                <strong className="text-[#191b2e]">{detailOrder.assigneeName || '待指派'}</strong>
+              </div>
+              <div>
+                <span className="text-[#647189]">验收确认人：</span>
+                <span className="text-[#191b2e]">{detailOrder.confirmerName || '—'}</span>
+              </div>
+              <div>
+                <span className="text-[#647189]">是否完工交差：</span>
+                <span className="text-[#191b2e]">{detailOrder.intersectionDone ? '已交差确认' : '未交差'}</span>
+              </div>
+              <div>
+                <span className="text-[#647189]">AI 自动回访：</span>
+                <span className="text-[#191b2e]">{detailOrder.aiReturnVisitFlag ? '已触发回访' : '未触发'}</span>
+              </div>
+              <div>
+                <span className="text-[#647189]">租客满意度评分：</span>
+                <span className="text-[#9a5b10]">{detailOrder.tenantCommentRating ? `${detailOrder.tenantCommentRating} 星` : '暂无评分'}</span>
+              </div>
+              <div className="col-span-2">
+                <span className="text-[#647189]">客户回访评语：</span>
+                <span className="text-[#475569]">{detailOrder.tenantCommentText || '—'}</span>
+              </div>
+            </div>
+          )}
+
+          {detailOrder && detailTab === 'finance' && (
+            <div className="grid grid-cols-2 gap-3 rounded-lg border border-[#e2e8f0] bg-[#f8fafc] p-4 text-[12.5px]">
+              <div>
+                <span className="text-[#647189]">收租客费用：</span>
+                <strong className="font-mono text-[#216c54]">¥{detailOrder.collectCost}</strong>
+              </div>
+              <div>
+                <span className="text-[#647189]">配件成本支出：</span>
+                <strong className="font-mono text-[#191b2e]">¥{detailOrder.partsCost}</strong>
+              </div>
+              <div>
+                <span className="text-[#647189]">财务入账状态：</span>
+                <span className="text-[#191b2e]">
+                  {(CREDIT_POST_LABELS[detailOrder.creditPostStatus] || CREDIT_POST_LABELS.UNPOSTED).label}
+                </span>
+              </div>
+              <div>
+                <span className="text-[#647189]">关联财务账单 ID：</span>
+                <span className="font-mono text-[#245ce5]">{detailOrder.financeBillId || '尚未生成账单'}</span>
+              </div>
+            </div>
+          )}
+        </QftDetailModal>
       </div>
     </AppShell>
   );

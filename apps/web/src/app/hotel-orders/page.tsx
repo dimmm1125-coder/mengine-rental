@@ -7,6 +7,7 @@ import { AUTH_CODES } from '@mengine/contracts';
 import { AppShell } from '@/components/app-shell';
 import { useAuth } from '@/components/auth-provider';
 import { MwSelect } from '@/components/mw-select';
+import { QftDetailModal } from '@/components/qft-detail-modal';
 import { QftPagination } from '@/components/qft-pagination';
 import { apiDownloadFile, apiRequest } from '@/lib/api';
 
@@ -69,6 +70,7 @@ export default function HotelOrdersPage() {
   const [pageSize, setPageSize] = useState(20);
   const [notice, setNotice] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [detailOrder, setDetailOrder] = useState<HotelOrderRow | null>(null);
 
   const [createOpen, setCreateOpen] = useState(false);
   const todayStr = new Date().toISOString().slice(0, 10);
@@ -293,27 +295,25 @@ export default function HotelOrdersPage() {
           {notice && <div className="mx-4 mt-2.5 rounded-[10px] border border-[#bfe5d2] bg-[#edf8f2] px-4 py-2 text-[12px] text-[#216c54]">{notice}</div>}
 
           <div className="mw-saas-sheet-body max-h-[calc(100vh-300px)] overflow-auto">
-            <table className="w-full text-left text-[12px]">
-              <thead className="sticky top-0 z-10 border-b border-[#e2e8f0] bg-[#f8fafc] font-semibold text-[#475569]">
+            <table className="mw-qft-table">
+              <thead>
                 <tr>
-                  <th className="whitespace-nowrap px-3 py-2.5">订单编号</th>
-                  <th className="whitespace-nowrap px-3 py-2.5">预订渠道</th>
-                  <th className="whitespace-nowrap px-3 py-2.5">店面</th>
-                  <th className="whitespace-nowrap px-3 py-2.5">房间地址</th>
-                  <th className="whitespace-nowrap px-3 py-2.5">住客姓名</th>
-                  <th className="whitespace-nowrap px-3 py-2.5">联系电话</th>
-                  <th className="whitespace-nowrap px-3 py-2.5">入离日期</th>
-                  <th className="whitespace-nowrap px-3 py-2.5">晚数 / 单价</th>
-                  <th className="whitespace-nowrap px-3 py-2.5">房费总额</th>
-                  <th className="whitespace-nowrap px-3 py-2.5">已付金额</th>
-                  <th className="whitespace-nowrap px-3 py-2.5">门锁密码 / 入账</th>
-                  <th className="whitespace-nowrap px-3 py-2.5">订单状态</th>
-                  <th className="sticky right-0 whitespace-nowrap bg-[#f8fafc] px-3 py-2.5 shadow-[-6px_0_10px_-6px_rgba(15,23,42,0.08)]">
-                    操作
-                  </th>
+                  <th>订单编号</th>
+                  <th>预订渠道</th>
+                  <th>店面</th>
+                  <th>房间地址</th>
+                  <th>住客姓名</th>
+                  <th>联系电话</th>
+                  <th>入离日期</th>
+                  <th>晚数 / 单价</th>
+                  <th>房费总额</th>
+                  <th>已付金额</th>
+                  <th>门锁密码 / 入账</th>
+                  <th>订单状态</th>
+                  <th className="mw-qft-sticky-right">操作</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-[#f1f5f9]">
+              <tbody>
                 {pagedItems.length === 0 ? (
                   <tr>
                     <td colSpan={13} className="px-4 py-12 text-center text-[#8b8fa3]">
@@ -324,8 +324,12 @@ export default function HotelOrdersPage() {
                   pagedItems.map((o) => {
                     const badge = ORDER_STATUS_BADGES[o.orderStatus] || ORDER_STATUS_BADGES.RESERVED;
                     return (
-                      <tr key={o.id} className="hover:bg-[#f8fbff]">
-                        <td className="whitespace-nowrap px-3 py-2 font-mono font-semibold text-[#245ce5]">{o.orderNo}</td>
+                      <tr key={o.id}>
+                        <td className="font-mono font-semibold text-[#245ce5]">
+                          <button type="button" onClick={() => setDetailOrder(o)} className="hover:underline">
+                            {o.orderNo}
+                          </button>
+                        </td>
                         <td className="whitespace-nowrap px-3 py-2 text-[#4f5368]">{CHANNEL_LABELS[o.channelSource] || o.channelSource}</td>
                         <td className="whitespace-nowrap px-3 py-2 text-[#4f5368]">{o.storeName || '—'}</td>
                         <td className="max-w-[180px] truncate px-3 py-2 font-medium text-[#191b2e]" title={o.roomAddress}>
@@ -360,21 +364,28 @@ export default function HotelOrdersPage() {
                         <td className="whitespace-nowrap px-3 py-2">
                           <span className={badge.cls}>{badge.label}</span>
                         </td>
-                        <td className="sticky right-0 whitespace-nowrap bg-white px-3 py-2 shadow-[-6px_0_10px_-6px_rgba(15,23,42,0.06)]">
-                          <div className="inline-flex items-center gap-1">
+                        <td className="mw-qft-sticky-right">
+                          <div className="inline-flex items-center justify-end gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => setDetailOrder(o)}
+                              className="mw-qft-btn-view"
+                            >
+                              查看
+                            </button>
                             {o.orderStatus === 'RESERVED' && canWrite && (
                               <>
                                 <button
                                   type="button"
                                   onClick={() => void handleTransition(o, 'CHECK_IN', false)}
-                                  className="mw-btn-primary inline-flex items-center gap-0.5 px-2 py-1 text-[11px]"
+                                  className="mw-qft-btn-more inline-flex items-center gap-0.5"
                                 >
                                   <KeyRound className="h-3 w-3" /> 入住
                                 </button>
                                 <button
                                   type="button"
                                   onClick={() => void handleTransition(o, 'CANCEL', false)}
-                                  className="mw-btn-secondary inline-flex items-center gap-0.5 px-2 py-1 text-[11px]"
+                                  className="mw-qft-btn-view inline-flex items-center gap-0.5"
                                 >
                                   <XCircle className="h-3 w-3" /> 取消
                                 </button>
@@ -384,7 +395,7 @@ export default function HotelOrdersPage() {
                               <button
                                 type="button"
                                 onClick={() => void handleTransition(o, 'CHECK_OUT', true)}
-                                className="inline-flex items-center gap-0.5 rounded-[6px] border border-[#bfe5d2] bg-[#edf8f2] px-2 py-1 text-[11px] font-medium text-[#216c54] hover:bg-[#daf2e5]"
+                                className="mw-qft-btn-more inline-flex items-center gap-0.5"
                               >
                                 <LogOut className="h-3 w-3" /> 退房入账
                               </button>
@@ -393,7 +404,7 @@ export default function HotelOrdersPage() {
                               <button
                                 type="button"
                                 onClick={() => void handleDelete(o)}
-                                className="mw-btn-secondary inline-flex items-center gap-1 px-2 py-1 text-[11px] text-[#a43e42]"
+                                className="inline-flex items-center gap-1 rounded-[4px] border border-[#f3c9cb] bg-[#fff6f5] px-2 py-0.5 text-[11.5px] text-[#a43e42] hover:bg-[#fee2e2]"
                               >
                                 <Trash2 className="h-3 w-3" />
                               </button>
@@ -537,6 +548,148 @@ export default function HotelOrdersPage() {
             </form>
           </div>
         )}
+        <QftDetailModal
+          open={Boolean(detailOrder)}
+          title={`日租/酒店订单详情 · ${detailOrder?.orderNo || ''}`}
+          subtitle={`${detailOrder?.roomAddress || ''}${detailOrder?.storeName ? ` · ${detailOrder.storeName}` : ''}`}
+          badges={
+            detailOrder
+              ? [
+                  {
+                    label: CHANNEL_LABELS[detailOrder.channelSource] || detailOrder.channelSource,
+                    className: 'rounded-full border border-[#bfd6ff] bg-[#e4eeff] px-2.5 py-0.5 text-[11px] font-medium text-[#185bb1]',
+                  },
+                  {
+                    label: (ORDER_STATUS_BADGES[detailOrder.orderStatus] || ORDER_STATUS_BADGES.RESERVED).label,
+                    className: (ORDER_STATUS_BADGES[detailOrder.orderStatus] || ORDER_STATUS_BADGES.RESERVED).cls,
+                  },
+                ]
+              : []
+          }
+          headerActions={
+            detailOrder && canWrite && (
+              <>
+                {detailOrder.orderStatus === 'RESERVED' && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const target = detailOrder;
+                        setDetailOrder(null);
+                        void handleTransition(target, 'CHECK_IN', false);
+                      }}
+                      className="mw-btn-primary px-3 py-1.5 text-[12px] font-medium"
+                    >
+                      办理入住
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const target = detailOrder;
+                        setDetailOrder(null);
+                        void handleTransition(target, 'CANCEL', false);
+                      }}
+                      className="mw-btn-secondary px-3 py-1.5 text-[12px]"
+                    >
+                      取消订单
+                    </button>
+                  </>
+                )}
+                {(detailOrder.orderStatus === 'RESERVED' || detailOrder.orderStatus === 'CHECKED_IN') && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const target = detailOrder;
+                      setDetailOrder(null);
+                      void handleTransition(target, 'CHECK_OUT', true);
+                    }}
+                    className="mw-btn-primary px-3 py-1.5 text-[12px] font-medium"
+                  >
+                    退房入账
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    const target = detailOrder;
+                    setDetailOrder(null);
+                    void handleDelete(target);
+                  }}
+                  className="rounded-[8px] border border-[#f3c9cb] bg-[#fff6f5] px-3 py-1.5 text-[12px] text-[#a43e42]"
+                >
+                  删除订单
+                </button>
+              </>
+            )
+          }
+          rightRail={
+            detailOrder && (
+              <div className="space-y-3 text-[12px]">
+                <div className="rounded-lg border border-[#e2e8f0] bg-white p-3">
+                  <div className="mb-2 font-semibold text-[#191b2e]">费用与门锁汇总</div>
+                  <div className="space-y-1.5 text-[#475569]">
+                    <div className="flex justify-between">
+                      <span>房费总额</span>
+                      <span className="font-mono font-semibold text-[#191b2e]">¥{detailOrder.totalAmount}</span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span>押金金额</span>
+                      <span className="font-mono text-[#191b2e]">¥{detailOrder.depositAmount}</span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span>已预付/实收</span>
+                      <span className="font-mono font-semibold text-[#216c54]">¥{detailOrder.paidAmount}</span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span>临时门锁密码</span>
+                      <span className="font-mono text-[#185bb1]">{detailOrder.doorPasswordCode || '未下发'}</span>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            )
+          }
+          onClose={() => setDetailOrder(null)}
+        >
+          {detailOrder && (
+            <div className="grid grid-cols-2 gap-3 rounded-lg border border-[#e2e8f0] bg-[#f8fafc] p-4 text-[12.5px]">
+              <div>
+                <span className="text-[#647189]">住客姓名：</span>
+                <strong className="text-[#191b2e]">{detailOrder.guestName}</strong>
+              </div>
+              <div>
+                <span className="text-[#647189]">联系电话：</span>
+                <span className="font-mono text-[#191b2e]">{detailOrder.guestPhoneMasked}</span>
+              </div>
+              <div>
+                <span className="text-[#647189]">入住 / 离店：</span>
+                <span className="font-mono text-[#191b2e]">
+                  {detailOrder.checkInDate} ~ {detailOrder.checkOutDate}
+                </span>
+              </div>
+              <div>
+                <span className="text-[#647189]">入住晚数 / 日租单价：</span>
+                <span className="font-mono text-[#191b2e]">
+                  {detailOrder.nights} 晚 · ¥{detailOrder.nightlyRate}/晚
+                </span>
+              </div>
+              <div>
+                <span className="text-[#647189]">预订渠道：</span>
+                <span className="text-[#191b2e]">{CHANNEL_LABELS[detailOrder.channelSource] || detailOrder.channelSource}</span>
+              </div>
+              <div>
+                <span className="text-[#647189]">财务入账状态：</span>
+                <span className="text-[#191b2e]">
+                  {detailOrder.financeBillId ? `已入账（${detailOrder.financeBillId}）` : '尚未入账'}
+                </span>
+              </div>
+              <div className="col-span-2">
+                <span className="text-[#647189]">订单备注：</span>
+                <span className="text-[#475569]">{detailOrder.remark || '—'}</span>
+              </div>
+            </div>
+          )}
+        </QftDetailModal>
       </div>
     </AppShell>
   );

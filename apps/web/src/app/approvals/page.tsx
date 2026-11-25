@@ -8,6 +8,7 @@ import { AUTH_CODES } from '@mengine/contracts';
 import { AppShell } from '@/components/app-shell';
 import { useAuth } from '@/components/auth-provider';
 import { MwSelect } from '@/components/mw-select';
+import { QftDetailModal } from '@/components/qft-detail-modal';
 import { QftPagination } from '@/components/qft-pagination';
 import { ApplicationsTab } from '@/components/approvals/applications-tab';
 import { apiRequest } from '@/lib/api';
@@ -212,6 +213,7 @@ function ApprovalsContent() {
   const [gateModalOpen, setGateModalOpen] = useState(false);
   const [gateConfig, setGateConfig] = useState<Record<string, boolean>>({});
   const [detailId, setDetailId] = useState<string | null>(null);
+  const [detailTab, setDetailTab] = useState<'snapshot' | 'steps'>('snapshot');
 
   const effectiveScene = tab === 'reserve' ? 'RESERVE_HOUSING' : sceneFilter;
   const params = new URLSearchParams({ pageSize: '100' });
@@ -491,24 +493,22 @@ function ApprovalsContent() {
                 </div>
 
                 <div className="mw-saas-sheet-body max-h-[calc(100vh-300px)] overflow-auto">
-                  <table className="w-full text-left text-[12px]">
-                    <thead className="sticky top-0 z-10 border-b border-[#e2e8f0] bg-[#f8fafc] font-semibold text-[#475569]">
+                  <table className="mw-qft-table">
+                    <thead>
                       <tr>
-                        <th className="whitespace-nowrap px-3 py-2.5">审批单号</th>
-                        <th className="whitespace-nowrap px-3 py-2.5">业务场景</th>
-                        <th className="whitespace-nowrap px-3 py-2.5">房源 / 物业地址</th>
-                        <th className="whitespace-nowrap px-3 py-2.5">关联对象</th>
-                        <th className="whitespace-nowrap px-3 py-2.5">关键业务摘要</th>
-                        <th className="whitespace-nowrap px-3 py-2.5">涉及金额</th>
-                        <th className="whitespace-nowrap px-3 py-2.5">当前节点</th>
-                        <th className="whitespace-nowrap px-3 py-2.5">提交时间</th>
-                        <th className="whitespace-nowrap px-3 py-2.5">审批状态</th>
-                        <th className="sticky right-0 whitespace-nowrap bg-[#f8fafc] px-3 py-2.5 shadow-[-6px_0_10px_-6px_rgba(15,23,42,0.08)]">
-                          操作
-                        </th>
+                        <th>审批单号</th>
+                        <th>业务场景</th>
+                        <th>房源 / 物业地址</th>
+                        <th>关联对象</th>
+                        <th>关键业务摘要</th>
+                        <th>涉及金额</th>
+                        <th>当前节点</th>
+                        <th>提交时间</th>
+                        <th>审批状态</th>
+                        <th className="mw-qft-sticky-right">操作</th>
                       </tr>
                     </thead>
-                    <tbody className="divide-y divide-[#f1f5f9]">
+                    <tbody>
                       {isLoading ? (
                         <tr>
                           <td colSpan={10} className="px-4 py-10 text-center text-[#8b8fa3]">
@@ -526,11 +526,14 @@ function ApprovalsContent() {
                           const statusBadge = APPROVAL_STATUS_BADGES[a.auditStatus] || APPROVAL_STATUS_BADGES.PENDING;
                           const info = extractSnapshotSummary(a);
                           return (
-                            <tr key={a.id} className="hover:bg-[#f8fbff]">
-                              <td className="whitespace-nowrap px-3 py-2">
+                            <tr key={a.id}>
+                              <td>
                                 <button
                                   type="button"
-                                  onClick={() => setDetailId(a.id)}
+                                  onClick={() => {
+                                    setDetailTab('snapshot');
+                                    setDetailId(a.id);
+                                  }}
                                   className="font-mono font-semibold text-[#245ce5] hover:underline"
                                 >
                                   {a.approvalNo}
@@ -562,14 +565,17 @@ function ApprovalsContent() {
                               <td className="whitespace-nowrap px-3 py-2">
                                 <span className={statusBadge.className}>{statusBadge.label}</span>
                               </td>
-                              <td className="sticky right-0 whitespace-nowrap bg-white px-3 py-2 shadow-[-6px_0_10px_-6px_rgba(15,23,42,0.06)]">
-                                <div className="flex items-center gap-1">
+                              <td className="mw-qft-sticky-right">
+                                <div className="flex items-center justify-end gap-1.5">
                                   <button
                                     type="button"
-                                    onClick={() => setDetailId(a.id)}
-                                    className="mw-btn-secondary px-2 py-1 text-[11px]"
+                                    onClick={() => {
+                                      setDetailTab('snapshot');
+                                      setDetailId(a.id);
+                                    }}
+                                    className="mw-qft-btn-view"
                                   >
-                                    轨迹
+                                    查看
                                   </button>
                                   {(a.auditStatus === 'PENDING' || a.auditStatus === 'IN_REVIEW') &&
                                     hasPermission(AUTH_CODES.APPROVAL_BUSINESS_DECIDE) && (
@@ -577,7 +583,7 @@ function ApprovalsContent() {
                                         <button
                                           type="button"
                                           onClick={() => void handleDecision(a, 'APPROVE')}
-                                          className="mw-btn-primary inline-flex items-center gap-0.5 px-2 py-1 text-[11px] font-medium"
+                                          className="mw-qft-btn-more inline-flex items-center gap-0.5"
                                         >
                                           <Check className="h-3 w-3" />
                                           通过
@@ -585,7 +591,7 @@ function ApprovalsContent() {
                                         <button
                                           type="button"
                                           onClick={() => void handleDecision(a, 'RETURN_FOR_REVISION')}
-                                          className="mw-btn-secondary inline-flex items-center gap-0.5 px-2 py-1 text-[11px]"
+                                          className="mw-qft-btn-view inline-flex items-center gap-0.5"
                                         >
                                           <RotateCcw className="h-3 w-3" />
                                           退回
@@ -593,7 +599,7 @@ function ApprovalsContent() {
                                         <button
                                           type="button"
                                           onClick={() => void handleDecision(a, 'REJECT')}
-                                          className="inline-flex items-center gap-0.5 rounded-[6px] border border-[#f3c9cb] bg-[#fff6f5] px-2 py-1 text-[11px] text-[#a43e42]"
+                                          className="inline-flex items-center gap-0.5 rounded-[4px] border border-[#f3c9cb] bg-[#fff6f5] px-2 py-0.5 text-[11.5px] text-[#a43e42] hover:bg-[#fee2e2]"
                                         >
                                           <X className="h-3 w-3" />
                                           驳回
@@ -675,22 +681,20 @@ function ApprovalsContent() {
               </div>
 
               <div className="mw-saas-sheet-body max-h-[calc(100vh-300px)] overflow-auto">
-                <table className="w-full text-left text-[12px]">
-                  <thead className="sticky top-0 z-10 border-b border-[#e2e8f0] bg-[#f8fafc] font-semibold text-[#475569]">
+                <table className="mw-qft-table">
+                  <thead>
                     <tr>
-                      <th className="whitespace-nowrap px-4 py-2.5">审批单号</th>
-                      <th className="whitespace-nowrap px-4 py-2.5">拟收物业地址</th>
-                      <th className="whitespace-nowrap px-4 py-2.5">租赁业态</th>
-                      <th className="whitespace-nowrap px-4 py-2.5">业主信息</th>
-                      <th className="whitespace-nowrap px-4 py-2.5">预期拿房价</th>
-                      <th className="whitespace-nowrap px-4 py-2.5">提交时间</th>
-                      <th className="whitespace-nowrap px-4 py-2.5">审批状态</th>
-                      <th className="sticky right-0 whitespace-nowrap bg-[#f8fafc] px-4 py-2.5 shadow-[-6px_0_10px_-6px_rgba(15,23,42,0.08)]">
-                        操作
-                      </th>
+                      <th>审批单号</th>
+                      <th>拟收物业地址</th>
+                      <th>租赁业态</th>
+                      <th>业主信息</th>
+                      <th>预期拿房价</th>
+                      <th>提交时间</th>
+                      <th>审批状态</th>
+                      <th className="mw-qft-sticky-right">操作</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-[#f1f5f9]">
+                  <tbody>
                     {isLoading ? (
                       <tr>
                         <td colSpan={8} className="px-4 py-10 text-center text-[#8b8fa3]">
@@ -708,11 +712,14 @@ function ApprovalsContent() {
                         const statusBadge = APPROVAL_STATUS_BADGES[a.auditStatus] || APPROVAL_STATUS_BADGES.PENDING;
                         const info = extractSnapshotSummary(a);
                         return (
-                          <tr key={a.id} className="hover:bg-[#f8fbff]">
-                            <td className="whitespace-nowrap px-4 py-2.5">
+                          <tr key={a.id}>
+                            <td>
                               <button
                                 type="button"
-                                onClick={() => setDetailId(a.id)}
+                                onClick={() => {
+                                  setDetailTab('snapshot');
+                                  setDetailId(a.id);
+                                }}
                                 className="font-mono font-semibold text-[#245ce5] hover:underline"
                               >
                                 {a.approvalNo}
@@ -732,14 +739,17 @@ function ApprovalsContent() {
                             <td className="whitespace-nowrap px-4 py-2.5">
                               <span className={statusBadge.className}>{statusBadge.label}</span>
                             </td>
-                            <td className="sticky right-0 whitespace-nowrap bg-white px-4 py-2.5 shadow-[-6px_0_10px_-6px_rgba(15,23,42,0.06)]">
-                              <div className="flex items-center gap-1">
+                            <td className="mw-qft-sticky-right">
+                              <div className="flex items-center justify-end gap-1.5">
                                 <button
                                   type="button"
-                                  onClick={() => setDetailId(a.id)}
-                                  className="mw-btn-secondary px-2 py-1 text-[11px]"
+                                  onClick={() => {
+                                    setDetailTab('snapshot');
+                                    setDetailId(a.id);
+                                  }}
+                                  className="mw-qft-btn-view"
                                 >
-                                  轨迹
+                                  查看
                                 </button>
                                 {(a.auditStatus === 'PENDING' || a.auditStatus === 'IN_REVIEW') &&
                                   hasPermission(AUTH_CODES.APPROVAL_BUSINESS_DECIDE) && (
@@ -747,7 +757,7 @@ function ApprovalsContent() {
                                       <button
                                         type="button"
                                         onClick={() => void handleDecision(a, 'APPROVE')}
-                                        className="mw-btn-primary inline-flex items-center gap-0.5 px-2 py-1 text-[11px] font-medium"
+                                        className="mw-qft-btn-more inline-flex items-center gap-0.5"
                                       >
                                         <Check className="h-3 w-3" />
                                         通过
@@ -755,7 +765,7 @@ function ApprovalsContent() {
                                       <button
                                         type="button"
                                         onClick={() => void handleDecision(a, 'REJECT')}
-                                        className="inline-flex items-center gap-0.5 rounded-[6px] border border-[#f3c9cb] bg-[#fff6f5] px-2 py-1 text-[11px] text-[#a43e42]"
+                                        className="inline-flex items-center gap-0.5 rounded-[4px] border border-[#f3c9cb] bg-[#fff6f5] px-2 py-0.5 text-[11.5px] text-[#a43e42] hover:bg-[#fee2e2]"
                                       >
                                         <X className="h-3 w-3" />
                                         驳回
@@ -792,20 +802,18 @@ function ApprovalsContent() {
           {tab === 'todos' && (
             <div className="flex flex-1 flex-col">
               <div className="mw-saas-sheet-body max-h-[calc(100vh-260px)] overflow-auto">
-                <table className="w-full text-left text-[12px]">
-                  <thead className="sticky top-0 z-10 border-b border-[#e2e8f0] bg-[#f8fafc] font-semibold text-[#475569]">
+                <table className="mw-qft-table">
+                  <thead>
                     <tr>
-                      <th className="whitespace-nowrap px-4 py-2.5">提醒类型</th>
-                      <th className="whitespace-nowrap px-4 py-2.5">高敏操作摘要</th>
-                      <th className="whitespace-nowrap px-4 py-2.5">涉及金额</th>
-                      <th className="whitespace-nowrap px-4 py-2.5">触发时间</th>
-                      <th className="whitespace-nowrap px-4 py-2.5">确认状态</th>
-                      <th className="sticky right-0 whitespace-nowrap bg-[#f8fafc] px-4 py-2.5 shadow-[-6px_0_10px_-6px_rgba(15,23,42,0.08)]">
-                        操作
-                      </th>
+                      <th>提醒类型</th>
+                      <th>高敏操作摘要</th>
+                      <th>涉及金额</th>
+                      <th>触发时间</th>
+                      <th>确认状态</th>
+                      <th className="mw-qft-sticky-right">操作</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-[#f1f5f9]">
+                  <tbody>
                     {pagedAlerts.length === 0 ? (
                       <tr>
                         <td colSpan={6} className="px-4 py-12 text-center text-[#8b8fa3]">
@@ -837,12 +845,12 @@ function ApprovalsContent() {
                               {al.isAcknowledged ? '已确认已读' : '待强制确认'}
                             </span>
                           </td>
-                          <td className="sticky right-0 whitespace-nowrap bg-white px-4 py-2.5 shadow-[-6px_0_10px_-6px_rgba(15,23,42,0.06)]">
+                          <td className="mw-qft-sticky-right">
                             {!al.isAcknowledged && hasPermission(AUTH_CODES.APPROVAL_AUDIT_ALERT_ACK) ? (
                               <button
                                 type="button"
                                 onClick={() => void handleAckAlert(al.id)}
-                                className="mw-btn-primary inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium"
+                                className="mw-qft-btn-more inline-flex items-center gap-1"
                               >
                                 <CheckCircle2 className="h-3 w-3" />
                                 确认已知晓
@@ -900,35 +908,146 @@ function ApprovalsContent() {
           </div>
         )}
 
-        {/* Approval Steps Detail Modal */}
-        {detailId && approvalDetail && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#191b2e]/35 p-4">
-            <div className="w-full max-w-md space-y-3 rounded-[20px] bg-white p-6 shadow-2xl">
-              <div className="flex items-center justify-between">
-                <h3 className="font-mono text-[15px] font-semibold text-[#191b2e]">审批节点轨迹 — {approvalDetail.approvalNo}</h3>
-                <button type="button" onClick={() => setDetailId(null)} className="rounded p-1 text-[#8b8fa3] hover:bg-[#f3f6fa]">
-                  <X className="h-4 w-4" />
-                </button>
-              </div>
-              <div className="space-y-2 text-[12px]">
-                {approvalDetail.steps.length === 0 ? (
-                  <div className="rounded-[10px] border border-dashed border-[#dce4ec] p-4 text-center text-[#8b8fa3]">暂无已流转审批节点记录（等待首签审定）</div>
-                ) : (
-                  approvalDetail.steps.map((s) => (
-                    <div key={s.id} className="rounded-[10px] border border-[#dce4ec] bg-[#f8fbff] p-3">
-                      <div className="flex justify-between font-medium text-[#191b2e]">
-                        <span>第 {s.stepNo} 步 · {s.actorName}</span>
-                        <span className="text-[#245ce5]">{DECISION_LABELS[s.decision] || s.decision}</span>
+        {/* Centered 2-Tab Approval Detail Modal */}
+        {(() => {
+          const currentApproval = (approvals || []).find((a) => a.id === detailId) || null;
+          const stBadge = currentApproval
+            ? APPROVAL_STATUS_BADGES[currentApproval.auditStatus] || APPROVAL_STATUS_BADGES.PENDING
+            : null;
+          const snapInfo = currentApproval ? extractSnapshotSummary(currentApproval) : null;
+          const snapshotEntries = currentApproval ? Object.entries(currentApproval.payloadSnapshot || {}) : [];
+          return (
+            <QftDetailModal
+              open={Boolean(detailId && approvalDetail)}
+              title={`审批单详情 · ${approvalDetail?.approvalNo || ''}`}
+              subtitle={
+                currentApproval
+                  ? `${APPROVAL_SCENE_LABELS[currentApproval.bizScene] || currentApproval.bizScene}${snapInfo ? ` · ${snapInfo.property}` : ''}`
+                  : ''
+              }
+              badges={stBadge ? [{ label: stBadge.label, className: stBadge.className }] : []}
+              headerActions={
+                currentApproval &&
+                (currentApproval.auditStatus === 'PENDING' || currentApproval.auditStatus === 'IN_REVIEW') &&
+                hasPermission(AUTH_CODES.APPROVAL_BUSINESS_DECIDE) && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setDetailId(null);
+                        void handleDecision(currentApproval, 'APPROVE');
+                      }}
+                      className="mw-btn-primary px-3 py-1.5 text-[12px] font-medium"
+                    >
+                      审批通过
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setDetailId(null);
+                        void handleDecision(currentApproval, 'RETURN_FOR_REVISION');
+                      }}
+                      className="mw-btn-secondary px-3 py-1.5 text-[12px]"
+                    >
+                      退回修改
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setDetailId(null);
+                        void handleDecision(currentApproval, 'REJECT');
+                      }}
+                      className="rounded-[8px] border border-[#f3c9cb] bg-[#fff6f5] px-3 py-1.5 text-[12px] text-[#a43e42]"
+                    >
+                      驳回申请
+                    </button>
+                  </>
+                )
+              }
+              tabs={[
+                { key: 'snapshot', label: '业务快照', count: snapshotEntries.length },
+                { key: 'steps', label: '审批节点轨迹', count: approvalDetail?.steps.length ?? 0 },
+              ]}
+              activeTab={detailTab}
+              onTabChange={(k) => setDetailTab(k as typeof detailTab)}
+              rightRail={
+                currentApproval && snapInfo && (
+                  <div className="space-y-3 text-[12px]">
+                    <div className="rounded-lg border border-[#e2e8f0] bg-white p-3 space-y-1.5 text-[#475569]">
+                      <div className="font-semibold text-[#191b2e]">审批要素摘要</div>
+                      <div className="flex justify-between">
+                        <span>关联对象</span>
+                        <span className="font-medium text-[#191b2e]">{snapInfo.counterparty}</span>
                       </div>
-                      {s.comment && <div className="mt-1 text-[#526077]">意见：{s.comment}</div>}
-                      <div className="mt-1 text-[11px] text-[#8b8fa3]">{s.decidedAt.slice(0, 19).replace('T', ' ')}</div>
+                      <div className="flex justify-between">
+                        <span>涉及金额</span>
+                        <span className="font-mono font-semibold text-[#191b2e]">{snapInfo.amount}</span>
+                      </div>
+                      <div className="flex justify-between">
+                        <span>当前节点</span>
+                        <span className="font-mono text-[#191b2e]">第 {currentApproval.currentStepNo} 级</span>
+                      </div>
+                      <div className="flex justify-between">
+                        <span>提交时间</span>
+                        <span className="font-mono text-[#191b2e]">{currentApproval.submittedAt.slice(0, 16).replace('T', ' ')}</span>
+                      </div>
                     </div>
-                  ))
-                )}
-              </div>
-            </div>
-          </div>
-        )}
+                  </div>
+                )
+              }
+              onClose={() => setDetailId(null)}
+            >
+              {detailTab === 'snapshot' && (
+                <table className="mw-qft-table">
+                  <thead>
+                    <tr>
+                      <th className="w-44">字段名称</th>
+                      <th>快照内容</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {snapshotEntries.length === 0 ? (
+                      <tr>
+                        <td colSpan={2} className="px-4 py-8 text-center text-[#8b8fa3]">
+                          暂无提交快照字段
+                        </td>
+                      </tr>
+                    ) : (
+                      snapshotEntries.map(([k, v]) => (
+                        <tr key={k}>
+                          <td className="font-medium text-[#475569]">{EXTRA_KEYS[k] || k}</td>
+                          <td className="text-[#191b2e]">{formatSnapshotVal(v)}</td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              )}
+              {detailTab === 'steps' && (
+                <div className="space-y-2 text-[12px]">
+                  {!approvalDetail || approvalDetail.steps.length === 0 ? (
+                    <div className="rounded-[10px] border border-dashed border-[#dce4ec] p-6 text-center text-[#8b8fa3]">
+                      暂无已流转审批节点记录（等待首签审定）
+                    </div>
+                  ) : (
+                    approvalDetail.steps.map((s) => (
+                      <div key={s.id} className="rounded-[10px] border border-[#dce4ec] bg-[#f8fbff] p-3">
+                        <div className="flex justify-between font-medium text-[#191b2e]">
+                          <span>
+                            第 {s.stepNo} 步 · {s.actorName}
+                          </span>
+                          <span className="text-[#245ce5]">{DECISION_LABELS[s.decision] || s.decision}</span>
+                        </div>
+                        {s.comment && <div className="mt-1 text-[#526077]">意见：{s.comment}</div>}
+                        <div className="mt-1 text-[11px] text-[#8b8fa3]">{s.decidedAt.slice(0, 19).replace('T', ' ')}</div>
+                      </div>
+                    ))
+                  )}
+                </div>
+              )}
+            </QftDetailModal>
+          );
+        })()}
       </div>
     </AppShell>
   );

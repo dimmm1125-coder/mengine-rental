@@ -6,6 +6,7 @@ import { CheckSquare, Download, FileCheck2, RotateCcw, Search, Trash2 } from 'lu
 import { AUTH_CODES } from '@mengine/contracts';
 import { AppShell } from '@/components/app-shell';
 import { useAuth } from '@/components/auth-provider';
+import { QftDetailModal } from '@/components/qft-detail-modal';
 import { QftPagination } from '@/components/qft-pagination';
 import { apiDownloadFile, apiRequest } from '@/lib/api';
 
@@ -52,6 +53,7 @@ export default function PropertyVerifyPage() {
   const [pageSize, setPageSize] = useState(20);
   const [notice, setNotice] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [detailItem, setDetailItem] = useState<VerifyItem | null>(null);
 
   const [batchOpen, setBatchOpen] = useState(false);
   const [selectedRoomIds, setSelectedRoomIds] = useState<string[]>([]);
@@ -230,25 +232,23 @@ export default function PropertyVerifyPage() {
           {notice && <div className="mx-4 mt-2.5 rounded-[10px] border border-[#bfe5d2] bg-[#edf8f2] px-4 py-2 text-[12px] text-[#216c54]">{notice}</div>}
 
           <div className="mw-saas-sheet-body max-h-[calc(100vh-300px)] overflow-auto">
-            <table className="w-full text-left text-[12px]">
-              <thead className="sticky top-0 z-10 border-b border-[#e2e8f0] bg-[#f8fafc] font-semibold text-[#475569]">
+            <table className="mw-qft-table">
+              <thead>
                 <tr>
-                  <th className="whitespace-nowrap px-3 py-2.5">核验流水号</th>
-                  <th className="whitespace-nowrap px-3 py-2.5">房源编号</th>
-                  <th className="whitespace-nowrap px-3 py-2.5">房源地址</th>
-                  <th className="whitespace-nowrap px-3 py-2.5">城市</th>
-                  <th className="whitespace-nowrap px-3 py-2.5">监管核验渠道</th>
-                  <th className="whitespace-nowrap px-3 py-2.5">产权证号</th>
-                  <th className="whitespace-nowrap px-3 py-2.5">官方核验码</th>
-                  <th className="whitespace-nowrap px-3 py-2.5">网签备案号</th>
-                  <th className="whitespace-nowrap px-3 py-2.5">状态 / 有效期</th>
-                  <th className="whitespace-nowrap px-3 py-2.5">经办人</th>
-                  <th className="sticky right-0 whitespace-nowrap bg-[#f8fafc] px-3 py-2.5 shadow-[-6px_0_10px_-6px_rgba(15,23,42,0.08)]">
-                    操作
-                  </th>
+                  <th>核验流水号</th>
+                  <th>房源编号</th>
+                  <th>房源地址</th>
+                  <th>城市</th>
+                  <th>监管核验渠道</th>
+                  <th>产权证号</th>
+                  <th>官方核验码</th>
+                  <th>网签备案号</th>
+                  <th>状态 / 有效期</th>
+                  <th>经办人</th>
+                  <th className="mw-qft-sticky-right">操作</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-[#f1f5f9]">
+              <tbody>
                 {pagedItems.length === 0 ? (
                   <tr>
                     <td colSpan={11} className="px-4 py-12 text-center text-[#8b8fa3]">
@@ -259,8 +259,12 @@ export default function PropertyVerifyPage() {
                   pagedItems.map((item) => {
                     const badge = VERIFY_BADGES[item.verifyStatus] || VERIFY_BADGES.UNVERIFIED;
                     return (
-                      <tr key={item.id} className="hover:bg-[#f8fbff]">
-                        <td className="whitespace-nowrap px-3 py-2 font-mono font-semibold text-[#245ce5]">{item.verifyNo}</td>
+                      <tr key={item.id}>
+                        <td className="font-mono font-semibold text-[#245ce5]">
+                          <button type="button" onClick={() => setDetailItem(item)} className="hover:underline">
+                            {item.verifyNo}
+                          </button>
+                        </td>
                         <td className="whitespace-nowrap px-3 py-2 font-mono text-[#4f5368]">{item.houseCode}</td>
                         <td className="max-w-[180px] truncate px-3 py-2 font-medium text-[#191b2e]" title={item.roomAddress}>
                           {item.roomAddress}
@@ -281,13 +285,20 @@ export default function PropertyVerifyPage() {
                           )}
                         </td>
                         <td className="whitespace-nowrap px-3 py-2 text-[#4f5368]">{item.operatorName}</td>
-                        <td className="sticky right-0 whitespace-nowrap bg-white px-3 py-2 shadow-[-6px_0_10px_-6px_rgba(15,23,42,0.06)]">
-                          <div className="inline-flex items-center gap-1">
+                        <td className="mw-qft-sticky-right">
+                          <div className="inline-flex items-center justify-end gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => setDetailItem(item)}
+                              className="mw-qft-btn-view"
+                            >
+                              查看
+                            </button>
                             {item.verifyStatus !== 'FILED' && canWrite && (
                               <button
                                 type="button"
                                 onClick={() => void handleFiling(item)}
-                                className="mw-btn-primary inline-flex items-center gap-1 px-2 py-1 text-[11px]"
+                                className="mw-qft-btn-more inline-flex items-center gap-1"
                               >
                                 <FileCheck2 className="h-3 w-3" /> 网签备案
                               </button>
@@ -296,7 +307,7 @@ export default function PropertyVerifyPage() {
                               <button
                                 type="button"
                                 onClick={() => void handleDelete(item)}
-                                className="mw-btn-secondary inline-flex items-center gap-1 px-2 py-1 text-[11px] text-[#a43e42]"
+                                className="inline-flex items-center gap-1 rounded-[4px] border border-[#f3c9cb] bg-[#fff6f5] px-2 py-0.5 text-[11.5px] text-[#a43e42] hover:bg-[#fee2e2]"
                               >
                                 <Trash2 className="h-3 w-3" />
                               </button>
@@ -382,6 +393,95 @@ export default function PropertyVerifyPage() {
             </form>
           </div>
         )}
+        <QftDetailModal
+          open={Boolean(detailItem)}
+          title={`核验与网签详情 · ${detailItem?.verifyNo || ''}`}
+          subtitle={`${detailItem?.roomAddress || ''}${detailItem?.cityName ? ` · ${detailItem.cityName}` : ''}`}
+          badges={
+            detailItem
+              ? [
+                  {
+                    label: (VERIFY_BADGES[detailItem.verifyStatus] || VERIFY_BADGES.UNVERIFIED).label,
+                    className: (VERIFY_BADGES[detailItem.verifyStatus] || VERIFY_BADGES.UNVERIFIED).cls,
+                  },
+                ]
+              : []
+          }
+          headerActions={
+            detailItem && canWrite && (
+              <>
+                {detailItem.verifyStatus !== 'FILED' && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const target = detailItem;
+                      setDetailItem(null);
+                      void handleFiling(target);
+                    }}
+                    className="mw-btn-primary px-3 py-1.5 text-[12px] font-medium"
+                  >
+                    提交网签备案
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    const target = detailItem;
+                    setDetailItem(null);
+                    void handleDelete(target);
+                  }}
+                  className="rounded-[8px] border border-[#f3c9cb] bg-[#fff6f5] px-3 py-1.5 text-[12px] text-[#a43e42]"
+                >
+                  删除核验记录
+                </button>
+              </>
+            )
+          }
+          onClose={() => setDetailItem(null)}
+        >
+          {detailItem && (
+            <div className="grid grid-cols-2 gap-3 rounded-lg border border-[#e2e8f0] bg-[#f8fafc] p-4 text-[12.5px]">
+              <div>
+                <span className="text-[#647189]">核验流水号：</span>
+                <strong className="font-mono text-[#191b2e]">{detailItem.verifyNo}</strong>
+              </div>
+              <div>
+                <span className="text-[#647189]">房源编号：</span>
+                <span className="font-mono text-[#191b2e]">{detailItem.houseCode}</span>
+              </div>
+              <div>
+                <span className="text-[#647189]">监管核验渠道：</span>
+                <span className="text-[#191b2e]">{detailItem.verifyChannel}</span>
+              </div>
+              <div>
+                <span className="text-[#647189]">产权证号：</span>
+                <span className="font-mono text-[#191b2e]">{detailItem.certNo || '待补齐'}</span>
+              </div>
+              <div>
+                <span className="text-[#647189]">官方核验码：</span>
+                <span className="font-mono text-[#185bb1]">{detailItem.verifyCode || '—'}</span>
+              </div>
+              <div>
+                <span className="text-[#647189]">网签备案号：</span>
+                <span className="font-mono text-[#216c54]">{detailItem.filingNo || '未网签'}</span>
+              </div>
+              <div>
+                <span className="text-[#647189]">核验时间：</span>
+                <span className="font-mono text-[#191b2e]">
+                  {detailItem.verifiedAt ? detailItem.verifiedAt.slice(0, 16).replace('T', ' ') : '—'}
+                </span>
+              </div>
+              <div>
+                <span className="text-[#647189]">有效期至：</span>
+                <span className="font-mono text-[#191b2e]">{detailItem.expiresAt ? detailItem.expiresAt.slice(0, 10) : '—'}</span>
+              </div>
+              <div className="col-span-2">
+                <span className="text-[#647189]">经办人：</span>
+                <span className="text-[#191b2e]">{detailItem.operatorName}</span>
+              </div>
+            </div>
+          )}
+        </QftDetailModal>
       </div>
     </AppShell>
   );

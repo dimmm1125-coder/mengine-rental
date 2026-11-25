@@ -27,6 +27,7 @@ import { AppShell } from '@/components/app-shell';
 import { useAuth } from '@/components/auth-provider';
 import { MwConfirmDialog } from '@/components/mw-confirm-dialog';
 import { MwSelect } from '@/components/mw-select';
+import { QftDetailModal } from '@/components/qft-detail-modal';
 import { QftPagination } from '@/components/qft-pagination';
 import { apiRequest } from '@/lib/api';
 import { normalizeMoneyInput } from '@/lib/format';
@@ -191,6 +192,11 @@ function CrmContent() {
   const [followNextState, setFollowNextState] = useState<'FOLLOWING' | 'BOOKED' | 'SIGNED' | 'LOST'>('FOLLOWING');
   const [deleteCustomerTarget, setDeleteCustomerTarget] = useState<ReserveCustomerRow | null>(null);
   const [deleting, setDeleting] = useState(false);
+  const [detailHousing, setDetailHousing] = useState<ReserveHousingRow | null>(null);
+  const [detailCustomer, setDetailCustomer] = useState<ReserveCustomerRow | null>(null);
+  const [crmDetailTab, setCrmDetailTab] = useState<'info' | 'followups'>('info');
+  const [inlineFollowText, setInlineFollowText] = useState('');
+  const [inlineFollowSaving, setInlineFollowSaving] = useState(false);
 
   useEffect(() => {
     if (!openRowMenu) return;
@@ -954,25 +960,23 @@ function CrmContent() {
         {tab === 'housings' && (
           <div className="flex flex-1 flex-col">
             <div className="mw-saas-sheet-body max-h-[calc(100vh-310px)] overflow-auto">
-              <table className="w-full text-left text-[12px]">
-                <thead className="sticky top-0 z-10 border-b border-[#e2e8f0] bg-[#f8fafc] font-semibold text-[#475569]">
+              <table className="mw-qft-table">
+                <thead>
                   <tr>
-                    <th className="whitespace-nowrap px-3 py-2.5">店面</th>
-                    <th className="whitespace-nowrap px-3 py-2.5">业务类型</th>
-                    <th className="whitespace-nowrap px-3 py-2.5">拟收物业地址 (私盘脱敏)</th>
-                    <th className="whitespace-nowrap px-3 py-2.5">业主姓氏</th>
-                    <th className="whitespace-nowrap px-3 py-2.5">业主电话</th>
-                    <th className="whitespace-nowrap px-3 py-2.5">装修状况</th>
-                    <th className="whitespace-nowrap px-3 py-2.5">预期拿房价</th>
-                    <th className="whitespace-nowrap px-3 py-2.5">公私盘</th>
-                    <th className="whitespace-nowrap px-3 py-2.5">拿房审核</th>
-                    <th className="whitespace-nowrap px-3 py-2.5">最新跟进</th>
-                    <th className="sticky right-0 whitespace-nowrap bg-[#f8fafc] px-3 py-2.5 shadow-[-6px_0_10px_-6px_rgba(15,23,42,0.08)]">
-                      操作
-                    </th>
+                    <th>店面</th>
+                    <th>业务类型</th>
+                    <th>拟收物业地址 (私盘脱敏)</th>
+                    <th>业主姓氏</th>
+                    <th>业主电话</th>
+                    <th>装修状况</th>
+                    <th>预期拿房价</th>
+                    <th>公私盘</th>
+                    <th>拿房审核</th>
+                    <th>最新跟进</th>
+                    <th className="mw-qft-sticky-right">操作</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-[#f1f5f9]">
+                <tbody>
                   {pagedHousings.length === 0 ? (
                     <tr>
                       <td colSpan={11} className="px-4 py-12 text-center text-[12.5px] text-[#8b8fa3]">
@@ -983,8 +987,8 @@ function CrmContent() {
                     pagedHousings.map((rh) => {
                       const plate = RESERVE_PLATE_BADGES[rh.plateType] || RESERVE_PLATE_BADGES.PRIVATE;
                       return (
-                        <tr key={rh.id} className="hover:bg-[#f8fbff]">
-                          <td className="whitespace-nowrap px-3 py-2 font-medium text-[#191b2e]">{rh.storeName}</td>
+                        <tr key={rh.id}>
+                          <td className="font-medium text-[#191b2e]">{rh.storeName}</td>
                           <td className="whitespace-nowrap px-3 py-2 text-[#4f5368]">
                             {BUSINESS_TYPE_LABELS[rh.businessType] || rh.businessType}
                           </td>
@@ -1008,13 +1012,24 @@ function CrmContent() {
                           <td className="max-w-[200px] truncate px-3 py-2 text-[#647189]" title={rh.followUpLogs?.[0]?.content || ''}>
                             {rh.followUpLogs?.[0]?.content || '—'}
                           </td>
-                          <td className="sticky right-0 whitespace-nowrap bg-white px-3 py-2 shadow-[-6px_0_10px_-6px_rgba(15,23,42,0.06)]">
-                            <div className="inline-flex items-center gap-1">
+                          <td className="mw-qft-sticky-right">
+                            <div className="inline-flex items-center justify-end gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setCrmDetailTab('info');
+                                  setInlineFollowText('');
+                                  setDetailHousing(rh);
+                                }}
+                                className="mw-qft-btn-view"
+                              >
+                                查看
+                              </button>
                               {rh.auditStatus === 'PENDING' && (
                                 <button
                                   type="button"
                                   onClick={() => void handleSubmitApproval(rh)}
-                                  className="inline-flex items-center gap-1 rounded-[6px] border border-[#bfd6ff] bg-[#eef4ff] px-2 py-1 text-[11px] font-medium text-[#185bb1] hover:bg-[#e0ecff]"
+                                  className="mw-qft-btn-view inline-flex items-center gap-1"
                                 >
                                   <Send className="h-3 w-3" />
                                   审批
@@ -1034,7 +1049,7 @@ function CrmContent() {
                                     });
                                     setConvertTarget(rh);
                                   }}
-                                  className="inline-flex items-center gap-1 rounded-[6px] border border-[#bfd6ff] bg-[#eef4ff] px-2 py-1 text-[11px] font-medium text-[#185bb1] hover:bg-[#e0ecff]"
+                                  className="mw-qft-btn-view inline-flex items-center gap-1"
                                 >
                                   <CheckCircle2 className="h-3 w-3" />
                                   转正式
@@ -1047,7 +1062,7 @@ function CrmContent() {
                                   setFollowNote('');
                                   setFollowHousingTarget(rh);
                                 }}
-                                className="mw-btn-secondary inline-flex items-center gap-1 px-2 py-1 text-[11px]"
+                                className="mw-qft-btn-view inline-flex items-center gap-1"
                               >
                                 <MessageSquarePlus className="h-3 w-3" />
                                 跟进
@@ -1069,7 +1084,7 @@ function CrmContent() {
                                     y: Math.min(rect.bottom + 6, window.innerHeight - 170),
                                   });
                                 }}
-                                className="mw-btn-secondary inline-flex items-center gap-0.5 px-2 py-1 text-[11px]"
+                                className="mw-qft-btn-more"
                               >
                                 更多
                                 <ChevronDown className="h-3 w-3" />
@@ -1110,26 +1125,24 @@ function CrmContent() {
         {tab === 'customers' && (
           <div className="flex flex-1 flex-col">
             <div className="mw-saas-sheet-body max-h-[calc(100vh-330px)] overflow-auto">
-              <table className="w-full text-left text-[12px]">
-                <thead className="sticky top-0 z-10 border-b border-[#e2e8f0] bg-[#f8fafc] font-semibold text-[#475569]">
+              <table className="mw-qft-table">
+                <thead>
                   <tr>
-                    <th className="whitespace-nowrap px-3 py-2.5">店面</th>
-                    <th className="whitespace-nowrap px-3 py-2.5">客户称谓</th>
-                    <th className="whitespace-nowrap px-3 py-2.5">联系电话</th>
-                    <th className="whitespace-nowrap px-3 py-2.5">需求类型</th>
-                    <th className="whitespace-nowrap px-3 py-2.5">意向商圈 / 区域</th>
-                    <th className="whitespace-nowrap px-3 py-2.5">业务类型</th>
-                    <th className="whitespace-nowrap px-3 py-2.5">预算区间（元）</th>
-                    <th className="whitespace-nowrap px-3 py-2.5">着急程度</th>
-                    <th className="whitespace-nowrap px-3 py-2.5">公私客池</th>
-                    <th className="whitespace-nowrap px-3 py-2.5">客户状态</th>
-                    <th className="whitespace-nowrap px-3 py-2.5">最新跟进</th>
-                    <th className="sticky right-0 whitespace-nowrap bg-[#f8fafc] px-3 py-2.5 shadow-[-6px_0_10px_-6px_rgba(15,23,42,0.08)]">
-                      操作
-                    </th>
+                    <th>店面</th>
+                    <th>客户称谓</th>
+                    <th>联系电话</th>
+                    <th>需求类型</th>
+                    <th>意向商圈 / 区域</th>
+                    <th>业务类型</th>
+                    <th>预算区间（元）</th>
+                    <th>着急程度</th>
+                    <th>公私客池</th>
+                    <th>客户状态</th>
+                    <th>最新跟进</th>
+                    <th className="mw-qft-sticky-right">操作</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-[#f1f5f9]">
+                <tbody>
                   {pagedCustomers.length === 0 ? (
                     <tr>
                       <td colSpan={12} className="px-4 py-12 text-center text-[12.5px] text-[#8b8fa3]">
@@ -1141,8 +1154,8 @@ function CrmContent() {
                       const stBadge = CLIENT_STATE_BADGES[rc.clientState] || CLIENT_STATE_BADGES.FOLLOWING;
                       const urgencyLabel = rc.urgencyLevel ? URGENCY_LABELS[rc.urgencyLevel] || rc.urgencyLevel : '一般';
                       return (
-                        <tr key={rc.id} className="hover:bg-[#f8fbff]">
-                          <td className="whitespace-nowrap px-3 py-2 text-[#4f5368]">{rc.storeName}</td>
+                        <tr key={rc.id}>
+                          <td className="text-[#4f5368]">{rc.storeName}</td>
                           <td className="whitespace-nowrap px-3 py-2 font-semibold text-[#191b2e]">
                             {rc.clientSurname}
                             {rc.salutation ? ` ${rc.salutation}` : ''}
@@ -1188,11 +1201,22 @@ function CrmContent() {
                           <td className="max-w-[200px] truncate px-3 py-2 text-[#647189]" title={rc.followUpLogs?.[0]?.content || ''}>
                             {rc.followUpLogs?.[0]?.content || '—'}
                           </td>
-                          <td className="sticky right-0 whitespace-nowrap bg-white px-3 py-2 shadow-[-6px_0_10px_-6px_rgba(15,23,42,0.06)]">
-                            <div className="inline-flex items-center gap-1">
+                          <td className="mw-qft-sticky-right">
+                            <div className="inline-flex items-center justify-end gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setCrmDetailTab('info');
+                                  setInlineFollowText('');
+                                  setDetailCustomer(rc);
+                                }}
+                                className="mw-qft-btn-view"
+                              >
+                                查看
+                              </button>
                               <Link
                                 href={`/property?prefillName=${encodeURIComponent(rc.clientSurname + (rc.salutation || ''))}`}
-                                className="rounded-[6px] border border-[#bfd6ff] bg-[#eef4ff] px-2 py-1 text-[11px] font-medium text-[#185bb1] hover:bg-[#e0ecff]"
+                                className="mw-qft-btn-view"
                               >
                                 选房签约
                               </Link>
@@ -1204,7 +1228,7 @@ function CrmContent() {
                                   setFollowNextState((rc.clientState as 'FOLLOWING' | 'BOOKED' | 'SIGNED' | 'LOST') || 'FOLLOWING');
                                   setFollowCustomerTarget(rc);
                                 }}
-                                className="mw-btn-secondary inline-flex items-center gap-1 px-2 py-1 text-[11px]"
+                                className="mw-qft-btn-view inline-flex items-center gap-1"
                               >
                                 <PhoneCall className="h-3 w-3" />
                                 跟进
@@ -1226,7 +1250,7 @@ function CrmContent() {
                                     y: Math.min(rect.bottom + 6, window.innerHeight - 190),
                                   });
                                 }}
-                                className="mw-btn-secondary inline-flex items-center gap-0.5 px-2 py-1 text-[11px]"
+                                className="mw-qft-btn-more"
                               >
                                 更多
                                 <ChevronDown className="h-3 w-3" />
@@ -1846,6 +1870,320 @@ function CrmContent() {
           </div>
         </div>
       )}
+      {/* 储备房源线索 QftDetailModal */}
+      <QftDetailModal
+        open={Boolean(detailHousing)}
+        title={`储备收房线索 · ${detailHousing?.propertyAddress || ''}`}
+        subtitle={`${detailHousing?.storeName || ''} · ${detailHousing?.ownerSurname || '业主'}`}
+        badges={
+          detailHousing
+            ? [
+                {
+                  label: (RESERVE_PLATE_BADGES[detailHousing.plateType] || RESERVE_PLATE_BADGES.PRIVATE).label,
+                  className: (RESERVE_PLATE_BADGES[detailHousing.plateType] || RESERVE_PLATE_BADGES.PRIVATE).className,
+                },
+                {
+                  label: AUDIT_GATE_LABELS[detailHousing.auditStatus] || detailHousing.auditStatus,
+                  className: 'rounded-full border border-[#dce4ec] bg-[#f8fbff] px-2.5 py-0.5 text-[11px] text-[#526077]',
+                },
+              ]
+            : []
+        }
+        tabs={[
+          { key: 'info', label: '房源线索档案' },
+          { key: 'followups', label: '跟进记录', count: detailHousing?.followUpLogs?.length ?? 0 },
+        ]}
+        activeTab={crmDetailTab}
+        onTabChange={(k) => setCrmDetailTab(k as typeof crmDetailTab)}
+        rightRail={
+          detailHousing && (
+            <div className="space-y-3 text-[12px]">
+              <div className="rounded-lg border border-[#e2e8f0] bg-white p-3 space-y-1.5 text-[#475569]">
+                <div className="font-semibold text-[#191b2e]">收房评估概要</div>
+                <div className="flex justify-between">
+                  <span>业务类型</span>
+                  <span className="text-[#191b2e]">{BUSINESS_TYPE_LABELS[detailHousing.businessType] || detailHousing.businessType}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span>预期拿房价</span>
+                  <span className="font-mono font-semibold text-[#191b2e]">
+                    {detailHousing.expectedPrice ? `¥${detailHousing.expectedPrice}` : '—'}
+                  </span>
+                </div>
+                <div className="flex justify-between">
+                  <span>装修状况</span>
+                  <span className="text-[#191b2e]">{detailHousing.renovationState || '未填'}</span>
+                </div>
+              </div>
+            </div>
+          )
+        }
+        onClose={() => setDetailHousing(null)}
+      >
+        {detailHousing && crmDetailTab === 'info' && (
+          <div className="grid grid-cols-2 gap-3 rounded-lg border border-[#e2e8f0] bg-[#f8fafc] p-4 text-[12.5px]">
+            <div>
+              <span className="text-[#647189]">归属门店：</span>
+              <strong className="text-[#191b2e]">{detailHousing.storeName}</strong>
+            </div>
+            <div>
+              <span className="text-[#647189]">拟收物业地址：</span>
+              <strong className="text-[#191b2e]">{detailHousing.propertyAddress}</strong>
+            </div>
+            <div>
+              <span className="text-[#647189]">业主姓氏：</span>
+              <span className="text-[#191b2e]">{detailHousing.ownerSurname || '—'}</span>
+            </div>
+            <div>
+              <span className="text-[#647189]">联系电话：</span>
+              <span className="font-mono text-[#191b2e]">{detailHousing.ownerPhoneMasked || '—'}</span>
+            </div>
+            <div>
+              <span className="text-[#647189]">来源渠道：</span>
+              <span className="text-[#191b2e]">{detailHousing.sourceChannelCode || '线下开发'}</span>
+            </div>
+            <div>
+              <span className="text-[#647189]">最近跟进时间：</span>
+              <span className="font-mono text-[#191b2e]">
+                {detailHousing.followUpAt ? detailHousing.followUpAt.slice(0, 16).replace('T', ' ') : '—'}
+              </span>
+            </div>
+          </div>
+        )}
+        {detailHousing && crmDetailTab === 'followups' && (
+          <div className="space-y-4">
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                if (!inlineFollowText.trim()) return;
+                setInlineFollowSaving(true);
+                try {
+                  await apiRequest(`/api/v1/crm/reserve-housings/${detailHousing.id}`, {
+                    method: 'PATCH',
+                    body: { followUpNow: true, followUpNote: inlineFollowText.trim() },
+                  });
+                  const newEntry: FollowUpLogEntry = {
+                    id: String(Date.now()),
+                    content: inlineFollowText.trim(),
+                    actorName: profile?.displayName || '我',
+                    createdAt: new Date().toISOString(),
+                  };
+                  setDetailHousing((prev) =>
+                    prev ? { ...prev, followUpLogs: [newEntry, ...(prev.followUpLogs || [])] } : null,
+                  );
+                  setInlineFollowText('');
+                  setStatusNotice('已追加储备房源跟进记录');
+                  await refreshCrm();
+                } catch (err) {
+                  setErrorMsg((err as Error).message);
+                } finally {
+                  setInlineFollowSaving(false);
+                }
+              }}
+              className="flex gap-2"
+            >
+              <input
+                type="text"
+                value={inlineFollowText}
+                onChange={(e) => setInlineFollowText(e.target.value)}
+                placeholder="输入新的收房跟进纪要..."
+                className="flex-1 rounded-[8px] border border-[#dce4ec] px-3 py-1.5 text-[12px] focus:border-[#245ce5] focus:outline-none"
+              />
+              <button type="submit" disabled={inlineFollowSaving} className="mw-btn-primary px-3 py-1.5 text-[12px] font-medium">
+                {inlineFollowSaving ? '提交中...' : '新增跟进'}
+              </button>
+            </form>
+            <div className="space-y-2">
+              {(!detailHousing.followUpLogs || detailHousing.followUpLogs.length === 0) ? (
+                <div className="rounded-lg border border-dashed border-[#dce4ec] p-6 text-center text-[12px] text-[#8b8fa3]">
+                  暂无历史跟进记录
+                </div>
+              ) : (
+                detailHousing.followUpLogs.map((log) => (
+                  <div key={log.id} className="rounded-lg border border-[#e2e8f0] bg-[#f8fafc] px-3.5 py-2.5 text-[12px]">
+                    <div className="flex justify-between text-[#647189]">
+                      <strong className="text-[#191b2e]">{log.actorName}</strong>
+                      <span className="font-mono">{log.createdAt.slice(0, 16).replace('T', ' ')}</span>
+                    </div>
+                    <div className="mt-1 text-[#334155]">{log.content}</div>
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+        )}
+      </QftDetailModal>
+
+      {/* 储备客源线索 QftDetailModal */}
+      <QftDetailModal
+        open={Boolean(detailCustomer)}
+        title={`储备客源档案 · ${detailCustomer?.clientSurname || ''}${detailCustomer?.salutation || ''}`}
+        subtitle={`${detailCustomer?.storeName || ''} · ${detailCustomer?.seekRentAddress || '不限意向商圈'}`}
+        badges={
+          detailCustomer
+            ? [
+                {
+                  label: detailCustomer.publicOrPrivate === 1 ? '私客' : '公客',
+                  className: 'rounded-full border border-[#dce4ec] bg-[#f8fafc] px-2.5 py-0.5 text-[11px] text-[#475569]',
+                },
+                {
+                  label: (CLIENT_STATE_BADGES[detailCustomer.clientState] || CLIENT_STATE_BADGES.FOLLOWING).label,
+                  className: (CLIENT_STATE_BADGES[detailCustomer.clientState] || CLIENT_STATE_BADGES.FOLLOWING).className,
+                },
+              ]
+            : []
+        }
+        headerActions={
+          detailCustomer && (
+            <Link
+              href={`/property?prefillName=${encodeURIComponent(detailCustomer.clientSurname + (detailCustomer.salutation || ''))}`}
+              className="mw-btn-primary px-3 py-1.5 text-[12px] font-medium"
+            >
+              带客选房签约
+            </Link>
+          )
+        }
+        tabs={[
+          { key: 'info', label: '客源意向档案' },
+          { key: 'followups', label: '跟进记录', count: detailCustomer?.followUpLogs?.length ?? 0 },
+        ]}
+        activeTab={crmDetailTab}
+        onTabChange={(k) => setCrmDetailTab(k as typeof crmDetailTab)}
+        rightRail={
+          detailCustomer && (
+            <div className="space-y-3 text-[12px]">
+              <div className="rounded-lg border border-[#e2e8f0] bg-white p-3 space-y-1.5 text-[#475569]">
+                <div className="font-semibold text-[#191b2e]">客户需求概况</div>
+                <div className="flex justify-between">
+                  <span>预算范围</span>
+                  <span className="font-mono font-semibold text-[#191b2e]">
+                    ¥{detailCustomer.minMoney || '0'} ~ ¥{detailCustomer.maxMoney || '不限'}
+                  </span>
+                </div>
+                <div className="flex justify-between">
+                  <span>着急程度</span>
+                  <span className="text-[#a43e42]">
+                    {detailCustomer.urgencyLevel ? URGENCY_LABELS[detailCustomer.urgencyLevel] || detailCustomer.urgencyLevel : '一般'}
+                  </span>
+                </div>
+                <div className="flex justify-between">
+                  <span>业务业态</span>
+                  <span className="text-[#191b2e]">
+                    {detailCustomer.businessType ? BUSINESS_TYPE_LABELS[detailCustomer.businessType] || detailCustomer.businessType : '全业态'}
+                  </span>
+                </div>
+              </div>
+            </div>
+          )
+        }
+        onClose={() => setDetailCustomer(null)}
+      >
+        {detailCustomer && crmDetailTab === 'info' && (
+          <div className="grid grid-cols-2 gap-3 rounded-lg border border-[#e2e8f0] bg-[#f8fafc] p-4 text-[12.5px]">
+            <div>
+              <span className="text-[#647189]">客户称谓：</span>
+              <strong className="text-[#191b2e]">
+                {detailCustomer.clientSurname}
+                {detailCustomer.salutation ? ` ${detailCustomer.salutation}` : ''}
+              </strong>
+            </div>
+            <div>
+              <span className="text-[#647189]">联系电话：</span>
+              <span className="font-mono text-[#191b2e]">{detailCustomer.phoneMasked || '—'}</span>
+            </div>
+            <div>
+              <span className="text-[#647189]">需求类型：</span>
+              <span className="text-[#191b2e]">
+                {detailCustomer.demandTypeCode === 'buy_demand'
+                  ? '买房求购'
+                  : detailCustomer.demandTypeCode === 'whole_demand'
+                    ? '整租求租'
+                    : '合租求租'}
+              </span>
+            </div>
+            <div>
+              <span className="text-[#647189]">意向区域/商圈：</span>
+              <span className="text-[#191b2e]">{detailCustomer.seekRentAddress || '不限商圈'}</span>
+            </div>
+            <div>
+              <span className="text-[#647189]">归属门店：</span>
+              <span className="text-[#191b2e]">{detailCustomer.storeName}</span>
+            </div>
+            <div>
+              <span className="text-[#647189]">最近跟进时间：</span>
+              <span className="font-mono text-[#191b2e]">
+                {detailCustomer.followUpAt ? detailCustomer.followUpAt.slice(0, 16).replace('T', ' ') : '—'}
+              </span>
+            </div>
+          </div>
+        )}
+        {detailCustomer && crmDetailTab === 'followups' && (
+          <div className="space-y-4">
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                if (!inlineFollowText.trim()) return;
+                setInlineFollowSaving(true);
+                try {
+                  await apiRequest(`/api/v1/crm/reserve-customers/${detailCustomer.id}`, {
+                    method: 'PATCH',
+                    body: {
+                      clientState: detailCustomer.clientState,
+                      followUpNow: true,
+                      followUpNote: inlineFollowText.trim(),
+                    },
+                  });
+                  const newEntry: FollowUpLogEntry = {
+                    id: String(Date.now()),
+                    content: inlineFollowText.trim(),
+                    actorName: profile?.displayName || '我',
+                    createdAt: new Date().toISOString(),
+                  };
+                  setDetailCustomer((prev) =>
+                    prev ? { ...prev, followUpLogs: [newEntry, ...(prev.followUpLogs || [])] } : null,
+                  );
+                  setInlineFollowText('');
+                  setStatusNotice('已追加客源跟进记录');
+                  await refreshCrm();
+                } catch (err) {
+                  setErrorMsg((err as Error).message);
+                } finally {
+                  setInlineFollowSaving(false);
+                }
+              }}
+              className="flex gap-2"
+            >
+              <input
+                type="text"
+                value={inlineFollowText}
+                onChange={(e) => setInlineFollowText(e.target.value)}
+                placeholder="输入带看/意向跟进纪要..."
+                className="flex-1 rounded-[8px] border border-[#dce4ec] px-3 py-1.5 text-[12px] focus:border-[#245ce5] focus:outline-none"
+              />
+              <button type="submit" disabled={inlineFollowSaving} className="mw-btn-primary px-3 py-1.5 text-[12px] font-medium">
+                {inlineFollowSaving ? '提交中...' : '新增跟进'}
+              </button>
+            </form>
+            <div className="space-y-2">
+              {(!detailCustomer.followUpLogs || detailCustomer.followUpLogs.length === 0) ? (
+                <div className="rounded-lg border border-dashed border-[#dce4ec] p-6 text-center text-[12px] text-[#8b8fa3]">
+                  暂无历史跟进记录
+                </div>
+              ) : (
+                detailCustomer.followUpLogs.map((log) => (
+                  <div key={log.id} className="rounded-lg border border-[#e2e8f0] bg-[#f8fafc] px-3.5 py-2.5 text-[12px]">
+                    <div className="flex justify-between text-[#647189]">
+                      <strong className="text-[#191b2e]">{log.actorName}</strong>
+                      <span className="font-mono">{log.createdAt.slice(0, 16).replace('T', ' ')}</span>
+                    </div>
+                    <div className="mt-1 text-[#334155]">{log.content}</div>
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+        )}
+      </QftDetailModal>
       </div>
     </AppShell>
   );

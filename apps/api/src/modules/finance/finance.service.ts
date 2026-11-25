@@ -342,7 +342,20 @@ export class FinanceService {
     return this.prisma.withTenant(companyId, async (tx) => {
       const bill = await tx.financeBill.findFirst({
         where: { id: billId, deletedAt: null },
-        include: { items: true },
+        include: {
+          store: { select: { storeName: true } },
+          housing: {
+            select: {
+              houseCode: true,
+              businessType: true,
+              community: { select: { areaName: true } },
+            },
+          },
+          salesman: { select: { displayName: true } },
+          butler: { select: { displayName: true } },
+          items: { include: { feeSubject: { select: { subjectName: true } } } },
+          flowAllocations: { include: { flow: true } },
+        },
       });
       if (!bill) {
         throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, 'Finance bill not found');
@@ -353,6 +366,8 @@ export class FinanceService {
           id: it.id,
           billItemCode: it.billItemCode,
           feeSubjectId: it.feeSubjectId,
+          subjectName: it.feeSubject?.subjectName ?? it.remark ?? it.level2Code,
+          remark: it.remark ?? null,
           level1Code: it.level1Code,
           level2Code: it.level2Code,
           level3Code: it.level3Code,
@@ -364,6 +379,16 @@ export class FinanceService {
           rentFreeMoney: toMoneyStr(it.rentFreeMoney),
           lateMoney: toMoneyStr(it.lateMoney),
           costBearingParty: it.costBearingParty,
+        })),
+        flows: bill.flowAllocations.map((al) => ({
+          id: al.flow.id,
+          serialNumber: al.flow.serialNumber,
+          tradeDirection: al.flow.tradeDirection,
+          paymentMethodCode: al.flow.paymentMethodCode,
+          allocatedAmount: toMoneyStr(al.allocatedAmount),
+          finalAuditStatus: al.flow.finalAuditStatus,
+          isReversed: al.flow.isReversed,
+          transactionAt: al.flow.transactionAt.toISOString(),
         })),
       };
     });

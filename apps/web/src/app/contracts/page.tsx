@@ -21,7 +21,6 @@ import {
   ShieldAlert,
   Trash2,
   Unlock,
-  X,
 } from 'lucide-react';
 import { AUTH_CODES } from '@mengine/contracts';
 import { AppShell } from '@/components/app-shell';
@@ -34,6 +33,7 @@ import {
   type ContractMeterReadingsDraft,
 } from '@/components/contract-bill-preview-panel';
 import { MwSelect } from '@/components/mw-select';
+import { QftDetailModal } from '@/components/qft-detail-modal';
 import { QftPagination } from '@/components/qft-pagination';
 import { apiDownloadFile, apiRequest } from '@/lib/api';
 import { normalizeMoneyInput } from '@/lib/format';
@@ -196,6 +196,7 @@ function ContractsContent() {
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
   const [detailId, setDetailId] = useState<string | null>(null);
+  const [contractDetailTab, setContractDetailTab] = useState<'clauses' | 'stages' | 'cohabitants' | 'attachments'>('clauses');
   const [createOpen, setCreateOpen] = useState(false);
 
   useEffect(() => {
@@ -1171,50 +1172,46 @@ function ContractsContent() {
           {(tab === 'tenant' || tab === 'landlord') && (
             <div className="flex flex-1 flex-col">
               <div className="mw-saas-sheet-body max-h-[calc(100vh-330px)] overflow-auto">
-                <table className="w-full text-left text-[12px]">
-                  <thead className="sticky top-0 z-10 border-b border-[#e2e8f0] bg-[#f8fafc] font-semibold text-[#475569]">
+                <table className="mw-qft-table">
+                  <thead>
                     {tab === 'tenant' ? (
                       <tr>
-                        <th className="whitespace-nowrap px-3 py-2.5">合同状态</th>
-                        <th className="whitespace-nowrap px-3 py-2.5">签字状态</th>
-                        <th className="whitespace-nowrap px-3 py-2.5">店面</th>
-                        <th className="whitespace-nowrap px-3 py-2.5">业务类型</th>
-                        <th className="whitespace-nowrap px-3 py-2.5">房源编号</th>
-                        <th className="whitespace-nowrap px-3 py-2.5">物业地址</th>
-                        <th className="whitespace-nowrap px-3 py-2.5">房号</th>
-                        <th className="whitespace-nowrap px-3 py-2.5">租客姓名 / 电话</th>
-                        <th className="whitespace-nowrap px-3 py-2.5">合同起止</th>
-                        <th className="whitespace-nowrap px-3 py-2.5">月租金</th>
-                        <th className="whitespace-nowrap px-3 py-2.5">押金</th>
-                        <th className="whitespace-nowrap px-3 py-2.5">合同类型</th>
-                        <th className="whitespace-nowrap px-3 py-2.5">合同性质</th>
-                        <th className="whitespace-nowrap px-3 py-2.5">申报状态</th>
-                        <th className="sticky right-0 whitespace-nowrap bg-[#f8fafc] px-3 py-2.5 shadow-[-6px_0_10px_-6px_rgba(15,23,42,0.08)]">
-                          操作
-                        </th>
+                        <th>合同状态</th>
+                        <th>签字状态</th>
+                        <th>店面</th>
+                        <th>业务类型</th>
+                        <th>房源编号</th>
+                        <th>物业地址</th>
+                        <th>房号</th>
+                        <th>租客姓名 / 电话</th>
+                        <th>合同起止</th>
+                        <th>月租金</th>
+                        <th>押金</th>
+                        <th>合同类型</th>
+                        <th>合同性质</th>
+                        <th>申报状态</th>
+                        <th className="mw-qft-sticky-right">操作</th>
                       </tr>
                     ) : (
                       <tr>
-                        <th className="whitespace-nowrap px-3 py-2.5">合同状态</th>
-                        <th className="whitespace-nowrap px-3 py-2.5">签字状态</th>
-                        <th className="whitespace-nowrap px-3 py-2.5">店面</th>
-                        <th className="whitespace-nowrap px-3 py-2.5">业务类型</th>
-                        <th className="whitespace-nowrap px-3 py-2.5">房源编号</th>
-                        <th className="whitespace-nowrap px-3 py-2.5">物业地址</th>
-                        <th className="whitespace-nowrap px-3 py-2.5">房东姓名 / 电话</th>
-                        <th className="whitespace-nowrap px-3 py-2.5">合同起止</th>
-                        <th className="whitespace-nowrap px-3 py-2.5">月租金</th>
-                        <th className="whitespace-nowrap px-3 py-2.5">押金</th>
-                        <th className="whitespace-nowrap px-3 py-2.5">合同类型</th>
-                        <th className="whitespace-nowrap px-3 py-2.5">合同性质</th>
-                        <th className="whitespace-nowrap px-3 py-2.5">业务员 / 签约日</th>
-                        <th className="sticky right-0 whitespace-nowrap bg-[#f8fafc] px-3 py-2.5 shadow-[-6px_0_10px_-6px_rgba(15,23,42,0.08)]">
-                          操作
-                        </th>
+                        <th>合同状态</th>
+                        <th>签字状态</th>
+                        <th>店面</th>
+                        <th>业务类型</th>
+                        <th>房源编号</th>
+                        <th>物业地址</th>
+                        <th>房东姓名 / 电话</th>
+                        <th>合同起止</th>
+                        <th>月租金</th>
+                        <th>押金</th>
+                        <th>合同类型</th>
+                        <th>合同性质</th>
+                        <th>业务员 / 签约日</th>
+                        <th className="mw-qft-sticky-right">操作</th>
                       </tr>
                     )}
                   </thead>
-                  <tbody className="divide-y divide-[#f1f5f9]">
+                  <tbody>
                     {isLoading ? (
                       <tr>
                         <td colSpan={tab === 'tenant' ? 15 : 14} className="px-4 py-10 text-center text-[#8b8fa3]">
@@ -1308,12 +1305,15 @@ function ContractsContent() {
                                 <div className="font-mono text-[11px] text-[#8b8fa3]">{c.signedAt || c.createdAt || '—'}</div>
                               </td>
                             )}
-                            <td className="sticky right-0 whitespace-nowrap bg-white px-3 py-2 shadow-[-6px_0_10px_-6px_rgba(15,23,42,0.06)]">
-                              <div className="flex items-center gap-1">
+                            <td className="mw-qft-sticky-right">
+                              <div className="flex items-center justify-end gap-1.5">
                                 <button
                                   type="button"
-                                  onClick={() => setDetailId(c.id)}
-                                  className="mw-btn-secondary px-2 py-1 text-[11px]"
+                                  onClick={() => {
+                                    setContractDetailTab('clauses');
+                                    setDetailId(c.id);
+                                  }}
+                                  className="mw-qft-btn-view"
                                 >
                                   查看
                                 </button>
@@ -1321,7 +1321,7 @@ function ContractsContent() {
                                   <button
                                     type="button"
                                     onClick={() => void handleSign(c, 'ELECTRONIC_CA')}
-                                    className="mw-btn-primary inline-flex items-center gap-0.5 px-2 py-1 text-[11px] font-medium"
+                                    className="mw-qft-btn-more inline-flex items-center gap-0.5"
                                   >
                                     <FileSignature className="h-3 w-3" />
                                     签字
@@ -1331,7 +1331,7 @@ function ContractsContent() {
                                   <button
                                     type="button"
                                     onClick={() => openRenewModal(c)}
-                                    className="mw-btn-secondary inline-flex items-center gap-0.5 px-2 py-1 text-[11px]"
+                                    className="mw-qft-btn-view inline-flex items-center gap-0.5"
                                   >
                                     <RefreshCw className="h-3 w-3" />
                                     续约
@@ -1348,7 +1348,7 @@ function ContractsContent() {
                                       y: Math.min(rect.bottom + 6, window.innerHeight - 210),
                                     });
                                   }}
-                                  className="mw-btn-secondary inline-flex items-center gap-0.5 px-2 py-1 text-[11px]"
+                                  className="mw-qft-btn-more"
                                 >
                                   更多
                                   <ChevronDown className="h-3 w-3" />
@@ -1392,23 +1392,21 @@ function ContractsContent() {
           {tab === 'enterprise' && (
             <div className="flex flex-1 flex-col">
               <div className="mw-saas-sheet-body max-h-[calc(100vh-280px)] overflow-auto">
-                <table className="w-full text-left text-[12px]">
-                  <thead className="sticky top-0 z-10 border-b border-[#e2e8f0] bg-[#f8fafc] font-semibold text-[#475569]">
+                <table className="mw-qft-table">
+                  <thead>
                     <tr>
-                      <th className="whitespace-nowrap px-4 py-2.5">合同编号</th>
-                      <th className="whitespace-nowrap px-4 py-2.5">企业名称</th>
-                      <th className="whitespace-nowrap px-4 py-2.5">包租间数</th>
-                      <th className="whitespace-nowrap px-4 py-2.5">每期租金</th>
-                      <th className="whitespace-nowrap px-4 py-2.5">押金</th>
-                      <th className="whitespace-nowrap px-4 py-2.5">合同起止</th>
-                      <th className="whitespace-nowrap px-4 py-2.5">联系人</th>
-                      <th className="whitespace-nowrap px-4 py-2.5">状态</th>
-                      <th className="sticky right-0 whitespace-nowrap bg-[#f8fafc] px-4 py-2.5 shadow-[-6px_0_10px_-6px_rgba(15,23,42,0.08)]">
-                        操作
-                      </th>
+                      <th>合同编号</th>
+                      <th>企业名称</th>
+                      <th>包租间数</th>
+                      <th>每期租金</th>
+                      <th>押金</th>
+                      <th>合同起止</th>
+                      <th>联系人</th>
+                      <th>状态</th>
+                      <th className="mw-qft-sticky-right">操作</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-[#f1f5f9]">
+                  <tbody>
                     {!enterpriseList || enterpriseList.length === 0 ? (
                       <tr>
                         <td colSpan={9} className="px-4 py-12 text-center text-[12.5px] text-[#8b8fa3]">
@@ -1440,20 +1438,20 @@ function ContractsContent() {
                               {ENTERPRISE_STATE_LABELS[e.customerState] || e.customerState}
                             </span>
                           </td>
-                          <td className="sticky right-0 whitespace-nowrap bg-white px-4 py-2.5 shadow-[-6px_0_10px_-6px_rgba(15,23,42,0.06)]">
+                          <td className="mw-qft-sticky-right">
                             {e.customerState === 'IN_CONTRACT' ? (
-                              <div className="flex items-center gap-1.5">
+                              <div className="flex items-center justify-end gap-1.5">
                                 <button
                                   type="button"
                                   onClick={() => void handleUpdateEnterpriseStatus(e.id, 'CHECKED_OUT')}
-                                  className="mw-btn-secondary px-2 py-1 text-[11px]"
+                                  className="mw-qft-btn-view"
                                 >
                                   办理退租
                                 </button>
                                 <button
                                   type="button"
                                   onClick={() => void handleUpdateEnterpriseStatus(e.id, 'VOIDED')}
-                                  className="rounded-[6px] border border-[#f3c9cb] bg-[#fff6f5] px-2 py-1 text-[11px] text-[#a43e42]"
+                                  className="rounded-[4px] border border-[#f3c9cb] bg-[#fff6f5] px-2 py-0.5 text-[11.5px] font-medium text-[#a43e42] hover:bg-[#fee2e2]"
                                 >
                                   作废
                                 </button>
@@ -1485,16 +1483,16 @@ function ContractsContent() {
           {tab === 'templates' && (
             <div className="flex flex-1 flex-col">
               <div className="mw-saas-sheet-body max-h-[calc(100vh-280px)] overflow-auto">
-                <table className="w-full text-left text-[12px]">
-                  <thead className="sticky top-0 z-10 border-b border-[#e2e8f0] bg-[#f8fafc] font-semibold text-[#475569]">
+                <table className="mw-qft-table">
+                  <thead>
                     <tr>
-                      <th className="whitespace-nowrap px-4 py-2.5">模板名称</th>
-                      <th className="whitespace-nowrap px-4 py-2.5">业务类型</th>
-                      <th className="whitespace-nowrap px-4 py-2.5">收付方向</th>
-                      <th className="whitespace-nowrap px-4 py-2.5">启用状态</th>
+                      <th>模板名称</th>
+                      <th>业务类型</th>
+                      <th>收付方向</th>
+                      <th>启用状态</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-[#f1f5f9]">
+                  <tbody>
                     {!templatesList || templatesList.length === 0 ? (
                       <tr>
                         <td colSpan={4} className="px-4 py-12 text-center text-[12.5px] text-[#8b8fa3]">
@@ -1663,194 +1661,316 @@ function ContractsContent() {
           </div>
         )}
 
-        {/* Contract Detail Drawer (Snapshots & RentStages + Strict QFT Toolbar) */}
-        {contractDetail && (
-          <div className="fixed inset-0 z-40 flex justify-end bg-[#191b2e]/20 backdrop-blur-[1px]">
-            <div className="flex h-full w-full max-w-lg flex-col border-l border-[#dce4ec] bg-white shadow-2xl">
-              <div className="flex items-center justify-between border-b border-[#dce4ec] px-5 py-4">
-                <div>
-                  <h3 className="text-[16px] font-semibold text-[#191b2e]">合同详情 — {contractDetail.contractNo}</h3>
-                  <div className="text-[12px] text-[#647189]">{contractDetail.propertyAddressSnapshot}</div>
+        {/* Centered QFT 4-Tab Contract Detail Modal */}
+        <QftDetailModal
+          open={Boolean(contractDetail)}
+          title={`合同详情 · ${contractDetail?.contractNo || ''}`}
+          subtitle={`${contractDetail?.propertyAddressSnapshot || ''}${contractDetail?.roomNumberSnapshot ? ` · ${contractDetail.roomNumberSnapshot}` : ''}`}
+          badges={
+            contractDetail
+              ? (() => {
+                  const sb = CONTRACT_STATUS_BADGES[contractDetail.contractStatus] || CONTRACT_STATUS_BADGES.DRAFT;
+                  return [
+                    { label: sb.label, className: sb.className },
+                    {
+                      label: SIGN_STATUS_LABELS[contractDetail.signStatus] || contractDetail.signStatus,
+                      className: 'rounded-full border border-[#bfd6ff] bg-[#e4eeff] px-2.5 py-0.5 text-[11px] font-medium text-[#185bb1]',
+                    },
+                    ...(contractDetail.isFrozen
+                      ? [{ label: '已冻结', className: 'rounded-full border border-[#f3c9cb] bg-[#fff6f5] px-2 py-0.5 text-[11px] text-[#a43e42]' }]
+                      : []),
+                  ];
+                })()
+              : []
+          }
+          headerActions={
+            contractDetail && (
+              <>
+                {contractDetail.contractStatus === 'TO_BE_SIGNED' && hasPermission(AUTH_CODES.CONTRACT_TREATY_SIGN) && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => void handleSign(contractDetail, 'ELECTRONIC_CA')}
+                      className="mw-btn-primary inline-flex items-center gap-1 px-2.5 py-1.5 text-[12px] font-medium"
+                    >
+                      <FileSignature className="h-3.5 w-3.5" />
+                      电子 CA 签约
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setModalError(null);
+                        setPaperSignTarget(contractDetail);
+                      }}
+                      className="mw-btn-secondary inline-flex items-center gap-1 px-2.5 py-1.5 text-[12px]"
+                    >
+                      <FileUp className="h-3.5 w-3.5" />
+                      纸质归档签约
+                    </button>
+                  </>
+                )}
+                {contractDetail.contractStatus === 'ACTIVE' && hasPermission(AUTH_CODES.CONTRACT_TREATY_CREATE) && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => openRenewModal(contractDetail)}
+                      className="mw-btn-secondary inline-flex items-center gap-1 px-2.5 py-1.5 text-[12px]"
+                    >
+                      <RefreshCw className="h-3.5 w-3.5" />
+                      续约重签
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => openExtendModal(contractDetail)}
+                      className="mw-btn-secondary inline-flex items-center gap-1 px-2.5 py-1.5 text-[12px]"
+                    >
+                      <CalendarPlus className="h-3.5 w-3.5" />
+                      合同延期
+                    </button>
+                  </>
+                )}
+                {(contractDetail.contractStatus === 'ACTIVE' || contractDetail.contractStatus === 'PENDING_AFTER_AUDIT') &&
+                  hasPermission(AUTH_CODES.CONTRACT_TREATY_CHECKOUT) && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setModalError(null);
+                        setCheckoutStep(1);
+                        setCheckoutAdjustments([]);
+                        setCheckoutTypeCode('normal_expire');
+                        setCheckoutTarget(contractDetail);
+                      }}
+                      className="inline-flex items-center gap-1 rounded-[8px] border border-[#f3c9cb] bg-[#fff6f5] px-2.5 py-1.5 text-[12px] text-[#a43e42]"
+                    >
+                      <LogOut className="h-3.5 w-3.5" />
+                      退房结算
+                    </button>
+                  )}
+                {contractDetail.contractStatus !== 'SETTLED_CLOSED' &&
+                  contractDetail.contractStatus !== 'TERMINATED' &&
+                  hasPermission(AUTH_CODES.CONTRACT_TREATY_CHECKOUT) && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => void handleToggleFreeze(contractDetail)}
+                        className="mw-btn-secondary inline-flex items-center gap-1 px-2.5 py-1.5 text-[12px]"
+                      >
+                        {contractDetail.isFrozen ? <Unlock className="h-3.5 w-3.5" /> : <Lock className="h-3.5 w-3.5" />}
+                        {contractDetail.isFrozen ? '解冻合同' : '冻结锁定'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleTerminate(contractDetail)}
+                        className="inline-flex items-center gap-1 rounded-[8px] border border-[#f3c9cb] bg-white px-2.5 py-1.5 text-[12px] text-[#a43e42] hover:bg-[#fff6f5]"
+                      >
+                        <Ban className="h-3.5 w-3.5" />
+                        作废终止
+                      </button>
+                    </>
+                  )}
+              </>
+            )
+          }
+          tabs={[
+            { key: 'clauses', label: '合同条款' },
+            { key: 'stages', label: '分期账单与免租期', count: contractDetail?.rentStages.length ?? 0 },
+            { key: 'cohabitants', label: '同住人与交割抄表', count: contractDetail?.contractExtrasJson?.cohabitants?.length ?? 0 },
+            { key: 'attachments', label: '签章与归档状态' },
+          ]}
+          activeTab={contractDetailTab}
+          onTabChange={(k) => setContractDetailTab(k as typeof contractDetailTab)}
+          rightRail={
+            contractDetail && (
+              <div className="space-y-3 text-[12px]">
+                <div className="rounded-lg border border-[#e2e8f0] bg-white p-3">
+                  <div className="mb-2 font-semibold text-[#191b2e]">签约关键指标</div>
+                  <div className="space-y-1.5 text-[#475569]">
+                    <div className="flex justify-between">
+                      <span>月租金</span>
+                      <span className="font-mono font-semibold text-[#191b2e]">¥{contractDetail.rentPrice}</span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span>押金金额</span>
+                      <span className="font-mono font-semibold text-[#191b2e]">¥{contractDetail.depositMoney}</span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span>合同起止</span>
+                      <span className="font-mono text-[#191b2e]">{contractDetail.contractStart} ~ {contractDetail.contractEnd}</span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span>所属门店</span>
+                      <span className="text-[#191b2e]">{contractDetail.storeName || '—'}</span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span>业务员</span>
+                      <span className="text-[#191b2e]">{contractDetail.salesmanName || '—'}</span>
+                    </div>
+                  </div>
                 </div>
-                <button type="button" onClick={() => setDetailId(null)} className="rounded-lg p-1.5 text-[#8b8fa3] hover:bg-[#f3f6fa]">
-                  <X className="h-4 w-4" />
-                </button>
               </div>
-              <div className="flex-1 space-y-4 overflow-y-auto p-5 text-[13px]">
-                {/* Full QFT Drawer Toolbar */}
-                <div className="flex flex-wrap gap-1.5 rounded-[12px] border border-[#dce4ec] bg-[#f8fbff] p-3">
-                  {contractDetail.contractStatus === 'TO_BE_SIGNED' && hasPermission(AUTH_CODES.CONTRACT_TREATY_SIGN) && (
-                    <>
-                      <button
-                        type="button"
-                        onClick={() => void handleSign(contractDetail, 'ELECTRONIC_CA')}
-                        className="mw-btn-primary inline-flex items-center gap-1 px-2.5 py-1.5 text-[12px] font-medium"
-                      >
-                        <FileSignature className="h-3.5 w-3.5" />
-                        电子 CA 签约
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setModalError(null);
-                          setPaperSignTarget(contractDetail);
-                        }}
-                        className="mw-btn-secondary inline-flex items-center gap-1 px-2.5 py-1.5 text-[12px]"
-                      >
-                        <FileUp className="h-3.5 w-3.5" />
-                        纸质归档签约
-                      </button>
-                    </>
-                  )}
-                  {contractDetail.contractStatus === 'ACTIVE' && hasPermission(AUTH_CODES.CONTRACT_TREATY_CREATE) && (
-                    <>
-                      <button
-                        type="button"
-                        onClick={() => openRenewModal(contractDetail)}
-                        className="mw-btn-secondary inline-flex items-center gap-1 px-2.5 py-1.5 text-[12px]"
-                      >
-                        <RefreshCw className="h-3.5 w-3.5" />
-                        续约重签
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => openExtendModal(contractDetail)}
-                        className="mw-btn-secondary inline-flex items-center gap-1 px-2.5 py-1.5 text-[12px]"
-                      >
-                        <CalendarPlus className="h-3.5 w-3.5" />
-                        合同延期
-                      </button>
-                    </>
-                  )}
-                  {(contractDetail.contractStatus === 'ACTIVE' || contractDetail.contractStatus === 'PENDING_AFTER_AUDIT') &&
-                    hasPermission(AUTH_CODES.CONTRACT_TREATY_CHECKOUT) && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setModalError(null);
-                          setCheckoutStep(1);
-                          setCheckoutAdjustments([]);
-                          setCheckoutTypeCode('normal_expire');
-                          setCheckoutTarget(contractDetail);
-                        }}
-                        className="inline-flex items-center gap-1 rounded-[8px] border border-[#f3c9cb] bg-[#fff6f5] px-2.5 py-1.5 text-[12px] text-[#a43e42]"
-                      >
-                        <LogOut className="h-3.5 w-3.5" />
-                        退房结算
-                      </button>
-                    )}
-                  {contractDetail.contractStatus !== 'SETTLED_CLOSED' &&
-                    contractDetail.contractStatus !== 'TERMINATED' &&
-                    hasPermission(AUTH_CODES.CONTRACT_TREATY_CHECKOUT) && (
-                      <>
-                        <button
-                          type="button"
-                          onClick={() => void handleToggleFreeze(contractDetail)}
-                          className="mw-btn-secondary inline-flex items-center gap-1 px-2.5 py-1.5 text-[12px]"
-                        >
-                          {contractDetail.isFrozen ? <Unlock className="h-3.5 w-3.5" /> : <Lock className="h-3.5 w-3.5" />}
-                          {contractDetail.isFrozen ? '解冻合同' : '冻结锁定'}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => void handleTerminate(contractDetail)}
-                          className="inline-flex items-center gap-1 rounded-[8px] border border-[#f3c9cb] bg-white px-2.5 py-1.5 text-[12px] text-[#a43e42] hover:bg-[#fff6f5]"
-                        >
-                          <Ban className="h-3.5 w-3.5" />
-                          作废终止
-                        </button>
-                      </>
-                    )}
-                </div>
+            )
+          }
+          onClose={() => setDetailId(null)}
+        >
+          {contractDetail && contractDetailTab === 'clauses' && (
+            <div className="grid grid-cols-2 gap-3 rounded-lg border border-[#e2e8f0] bg-[#f8fafc] p-4 text-[12.5px]">
+              <div>
+                <span className="text-[#647189]">签约对象：</span>
+                <strong className="text-[#191b2e]">{contractDetail.counterpartyNameSnapshot}</strong>
+              </div>
+              <div>
+                <span className="text-[#647189]">联系电话：</span>
+                <span className="font-mono text-[#191b2e]">{contractDetail.counterpartyPhoneMasked}</span>
+              </div>
+              <div>
+                <span className="text-[#647189]">合同类型：</span>
+                <span className="text-[#191b2e]">
+                  {contractDetail.contractType ? CONTRACT_TYPE_LABELS[contractDetail.contractType] || contractDetail.contractType : '电子合同'}
+                </span>
+              </div>
+              <div>
+                <span className="text-[#647189]">合同性质：</span>
+                <span className="text-[#191b2e]">
+                  {contractDetail.contractNature ? CONTRACT_NATURE_LABELS[contractDetail.contractNature] || contractDetail.contractNature : '新签合同'}
+                </span>
+              </div>
+              <div>
+                <span className="text-[#647189]">业务类型：</span>
+                <span className="text-[#191b2e]">{BUSINESS_TYPE_LABELS[contractDetail.businessType] || contractDetail.businessType}</span>
+              </div>
+              <div>
+                <span className="text-[#647189]">租金年递增：</span>
+                <span className="font-mono text-[#191b2e]">{contractDetail.contractExtrasJson?.annualEscalationPct ?? 0}%</span>
+              </div>
+              <div>
+                <span className="text-[#647189]">签前审批：</span>
+                <span className="text-[#191b2e]">{AUDIT_GATE_LABELS[contractDetail.beforeAuditStatus] || contractDetail.beforeAuditStatus}</span>
+              </div>
+              <div>
+                <span className="text-[#647189]">退租/签后审批：</span>
+                <span className="text-[#191b2e]">{AUDIT_GATE_LABELS[contractDetail.afterAuditStatus] || contractDetail.afterAuditStatus}</span>
+              </div>
+              <div className="col-span-2">
+                <span className="text-[#647189]">合同备注：</span>
+                <span className="text-[#475569]">{contractDetail.contractExtrasJson?.remark || '—'}</span>
+              </div>
+            </div>
+          )}
 
-                <div className="grid grid-cols-2 gap-3 rounded-[12px] border border-[#dce4ec] bg-[#f8fbff] p-4">
-                  <div>
-                    <div className="text-[11px] text-[#8b8fa3]">签约对象</div>
-                    <div className="font-medium text-[#191b2e]">{contractDetail.counterpartyNameSnapshot}</div>
-                  </div>
-                  <div>
-                    <div className="text-[11px] text-[#8b8fa3]">联系电话</div>
-                    <div className="text-[#191b2e]">{contractDetail.counterpartyPhoneMasked}</div>
-                  </div>
-                  <div>
-                    <div className="text-[11px] text-[#8b8fa3]">月租金 / 押金</div>
-                    <div className="font-mono font-semibold text-[#191b2e]">
-                      ¥{contractDetail.rentPrice} / ¥{contractDetail.depositMoney}
-                    </div>
-                  </div>
-                  <div>
-                    <div className="text-[11px] text-[#8b8fa3]">当前状态</div>
-                    <div className="mt-0.5 flex items-center gap-1.5">
-                      <span className={(CONTRACT_STATUS_BADGES[contractDetail.contractStatus] || CONTRACT_STATUS_BADGES.DRAFT).className}>
-                        {(CONTRACT_STATUS_BADGES[contractDetail.contractStatus] || CONTRACT_STATUS_BADGES.DRAFT).label}
-                      </span>
-                      {contractDetail.isFrozen && (
-                        <span className="rounded bg-[#fff6f5] px-1.5 py-0.5 text-[10px] text-[#a43e42]">已冻结</span>
-                      )}
-                    </div>
-                  </div>
-                  <div>
-                    <div className="text-[11px] text-[#8b8fa3]">合同形式 / 递增</div>
-                    <div className="text-[#191b2e]">
-                      {contractDetail.contractType === 'PAPER_ARCHIVE' ? '纸质合同' : '电子合同'} · 年递增 {contractDetail.contractExtrasJson?.annualEscalationPct ?? 0}%
-                    </div>
-                  </div>
-                  {contractDetail.contractExtrasJson?.cohabitants && contractDetail.contractExtrasJson.cohabitants.length > 0 && (
-                    <div className="col-span-2">
-                      <div className="text-[11px] text-[#8b8fa3]">同住人 ({contractDetail.contractExtrasJson.cohabitants.length} 人)</div>
-                      <div className="mt-0.5 flex flex-wrap gap-2 text-[12px] text-[#4f5368]">
-                        {contractDetail.contractExtrasJson.cohabitants.map((ch, idx) => (
-                          <span key={idx} className="rounded bg-white px-2 py-0.5 border border-[#dce4ec]">
-                            {ch.name}{ch.phoneMasked ? ` · ${ch.phoneMasked}` : ''}
+          {contractDetail && contractDetailTab === 'stages' && (
+            <table className="mw-qft-table">
+              <thead>
+                <tr>
+                  <th>期次</th>
+                  <th>账期起止</th>
+                  <th>应收日期</th>
+                  <th>免租天数</th>
+                  <th>当期租金</th>
+                </tr>
+              </thead>
+              <tbody>
+                {contractDetail.rentStages.length === 0 ? (
+                  <tr>
+                    <td colSpan={5} className="px-4 py-8 text-center text-[#8b8fa3]">
+                      按月度周期自动生成账单
+                    </td>
+                  </tr>
+                ) : (
+                  contractDetail.rentStages.map((s) => (
+                    <tr key={s.payCount}>
+                      <td className="font-semibold text-[#191b2e]">第 {s.payCount} 期</td>
+                      <td className="font-mono text-[#475569]">
+                        {s.startDate} ~ {s.endDate}
+                      </td>
+                      <td className="font-mono text-[#475569]">{s.dueDate}</td>
+                      <td>
+                        {s.freeRentDays > 0 ? (
+                          <span className="rounded bg-[#edf8f2] px-1.5 py-0.5 text-[11px] text-[#216c54]">
+                            免租 {s.freeRentDays} 天
                           </span>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-                  {contractDetail.contractExtrasJson?.meterReadings && (
-                    <div className="col-span-2">
-                      <div className="text-[11px] text-[#8b8fa3]">交割初始表底数</div>
-                      <div className="mt-0.5 font-mono text-[11.5px] text-[#4f5368]">
-                        冷水:{contractDetail.contractExtrasJson.meterReadings.coldWater || '—'} · 热水:{contractDetail.contractExtrasJson.meterReadings.hotWater || '—'} · 电:{contractDetail.contractExtrasJson.meterReadings.electricity || '—'} · 气:{contractDetail.contractExtrasJson.meterReadings.gas || '—'}
-                      </div>
-                    </div>
-                  )}
-                  {contractDetail.contractExtrasJson?.remark && (
-                    <div className="col-span-2">
-                      <div className="text-[11px] text-[#8b8fa3]">合同备注</div>
-                      <div className="mt-0.5 text-[12px] text-[#4f5368]">{contractDetail.contractExtrasJson.remark}</div>
-                    </div>
-                  )}
-                </div>
+                        ) : (
+                          '0 天'
+                        )}
+                      </td>
+                      <td className="font-mono font-semibold text-[#191b2e]">¥{s.stageAmount}</td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          )}
 
-                <div>
-                  <div className="mb-2 text-[12px] font-semibold text-[#4f5368]">合同分期账期与免租期拆解 ({contractDetail.rentStages.length} 期)</div>
-                  <div className="space-y-2">
-                    {contractDetail.rentStages.map((s) => (
-                      <div key={s.payCount} className="flex items-center justify-between rounded-lg border border-[#dce4ec] px-3 py-2 text-[12px]">
-                        <div>
-                          <span className="font-semibold text-[#191b2e]">第 {s.payCount} 期</span>
-                          <span className="ml-2 text-[#647189]">
-                            {s.startDate} ~ {s.endDate}
-                          </span>
-                          {s.freeRentDays > 0 && (
-                            <span className="ml-2 rounded bg-[#edf8f2] px-1.5 py-0.5 text-[10px] text-[#216c54]">
-                              免租 {s.freeRentDays} 天
-                            </span>
-                          )}
-                        </div>
-                        <span className="font-mono font-semibold text-[#191b2e]">¥{s.stageAmount}</span>
-                      </div>
-                    ))}
-                    {contractDetail.rentStages.length === 0 && (
-                      <div className="text-[12px] text-[#8b8fa3]">按月度周期自动生成账单</div>
+          {contractDetail && contractDetailTab === 'cohabitants' && (
+            <div className="space-y-4">
+              <div>
+                <div className="mb-2 text-[12px] font-semibold text-[#4f5368]">
+                  同住人信息 ({contractDetail.contractExtrasJson?.cohabitants?.length ?? 0} 人)
+                </div>
+                <table className="mw-qft-table">
+                  <thead>
+                    <tr>
+                      <th>姓名</th>
+                      <th>联系电话</th>
+                      <th>证件号（脱敏）</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {!contractDetail.contractExtrasJson?.cohabitants ||
+                    contractDetail.contractExtrasJson.cohabitants.length === 0 ? (
+                      <tr>
+                        <td colSpan={3} className="px-4 py-6 text-center text-[#8b8fa3]">
+                          暂无登记同住人
+                        </td>
+                      </tr>
+                    ) : (
+                      contractDetail.contractExtrasJson.cohabitants.map((ch, idx) => (
+                        <tr key={idx}>
+                          <td className="font-medium text-[#191b2e]">{ch.name}</td>
+                          <td className="font-mono text-[#475569]">{ch.phoneMasked || '—'}</td>
+                          <td className="font-mono text-[#647189]">{ch.idNumberMasked || '—'}</td>
+                        </tr>
+                      ))
                     )}
-                  </div>
+                  </tbody>
+                </table>
+              </div>
+              <div className="rounded-lg border border-[#e2e8f0] bg-[#f8fafc] p-3.5">
+                <div className="mb-2 text-[12px] font-semibold text-[#4f5368]">交割初始表底数</div>
+                <div className="grid grid-cols-4 gap-3 font-mono text-[12px] text-[#475569]">
+                  <div>冷水：{contractDetail.contractExtrasJson?.meterReadings?.coldWater || '—'}</div>
+                  <div>热水：{contractDetail.contractExtrasJson?.meterReadings?.hotWater || '—'}</div>
+                  <div>电表：{contractDetail.contractExtrasJson?.meterReadings?.electricity || '—'}</div>
+                  <div>燃气：{contractDetail.contractExtrasJson?.meterReadings?.gas || '—'}</div>
                 </div>
               </div>
             </div>
-          </div>
-        )}
+          )}
+
+          {contractDetail && contractDetailTab === 'attachments' && (
+            <div className="grid grid-cols-2 gap-3 rounded-lg border border-[#e2e8f0] bg-[#f8fafc] p-4 text-[12.5px]">
+              <div>
+                <span className="text-[#647189]">签字状态：</span>
+                <strong className="text-[#191b2e]">{SIGN_STATUS_LABELS[contractDetail.signStatus] || contractDetail.signStatus}</strong>
+              </div>
+              <div>
+                <span className="text-[#647189]">签约时间：</span>
+                <span className="font-mono text-[#191b2e]">{contractDetail.signedAt || '未签字归档'}</span>
+              </div>
+              <div>
+                <span className="text-[#647189]">居住证申报状态：</span>
+                <span className="text-[#191b2e]">
+                  {contractDetail.declaredStatus ? DECLARED_STATUS_LABELS[contractDetail.declaredStatus] || contractDetail.declaredStatus : '未申报'}
+                </span>
+              </div>
+              <div>
+                <span className="text-[#647189]">归档形式：</span>
+                <span className="text-[#191b2e]">
+                  {contractDetail.contractType ? CONTRACT_TYPE_LABELS[contractDetail.contractType] || contractDetail.contractType : '标准电子合同'}
+                </span>
+              </div>
+            </div>
+          )}
+        </QftDetailModal>
 
         {/* Create Contract Modal (2-Step: Clauses -> Preview Bills) */}
         {createOpen && (

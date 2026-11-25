@@ -301,7 +301,7 @@ interface RoomProfileData {
   }>;
 }
 
-type DetailTabKey =
+export type DetailTabKey =
   | 'info'
   | 'tenant_bills'
   | 'other_plans'
@@ -382,7 +382,7 @@ function BillRecordsTable({
   if (items.length === 0) return <EmptyTabNotice text={emptyText} />;
   return (
     <div className="overflow-x-auto rounded-[14px] border border-[#e5ebf3] bg-white">
-      <table className="w-full text-left text-[12px]">
+      <table className="mw-qft-table">
         <thead className="border-b border-[#edf1f7] bg-[#f7f9fc] text-[#526077]">
           <tr>
             <th className="px-3 py-2.5 font-medium">账单编号</th>
@@ -439,7 +439,7 @@ function ContractRecordsTable({
   if (items.length === 0) return <EmptyTabNotice text={emptyText} />;
   return (
     <div className="overflow-x-auto rounded-[14px] border border-[#e5ebf3] bg-white">
-      <table className="w-full text-left text-[12px]">
+      <table className="mw-qft-table">
         <thead className="border-b border-[#edf1f7] bg-[#f7f9fc] text-[#526077]">
           <tr>
             <th className="px-3 py-2.5 font-medium">合同编号</th>
@@ -496,7 +496,7 @@ function ChangeEventsTable({
   if (items.length === 0) return <EmptyTabNotice text={emptyText} />;
   return (
     <div className="overflow-x-auto rounded-[14px] border border-[#e5ebf3] bg-white">
-      <table className="w-full text-left text-[12px]">
+      <table className="mw-qft-table">
         <thead className="border-b border-[#edf1f7] bg-[#f7f9fc] text-[#526077]">
           <tr>
             <th className="px-3 py-2.5 font-medium">业务类型</th>
@@ -531,9 +531,11 @@ function ChangeEventsTable({
 interface RoomDetailModalProps {
   room: RoomModalSummary;
   companyId: string;
+  initialTab?: DetailTabKey;
   canWrite: boolean;
   canStateChange: boolean;
   onClose: () => void;
+  onOpenLandlordDetail?: (housingId: string) => void;
   onRunRoomAction: (action: string) => void;
   onToggleFlag: (field: 'isDirty' | 'isConfiguring' | 'isFrozen') => Promise<void>;
   onOpenDelivery: () => void;
@@ -550,9 +552,11 @@ interface RoomDetailModalProps {
 export function RoomDetailModal({
   room,
   companyId,
+  initialTab,
   canWrite,
   canStateChange,
   onClose,
+  onOpenLandlordDetail,
   onRunRoomAction,
   onToggleFlag,
   onOpenDelivery,
@@ -562,7 +566,10 @@ export function RoomDetailModal({
 }: RoomDetailModalProps) {
   const queryClient = useQueryClient();
   const leftScrollRef = useRef<HTMLDivElement | null>(null);
-  const [activeTab, setActiveTab] = useState<DetailTabKey>('info');
+  const [activeTab, setActiveTab] = useState<DetailTabKey>(initialTab || 'info');
+  useEffect(() => {
+    if (initialTab) setActiveTab(initialTab);
+  }, [initialTab]);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [pendingHiddenTabs, setPendingHiddenTabs] = useState<string[]>([]);
   const [savingSettings, setSavingSettings] = useState(false);
@@ -908,21 +915,13 @@ export function RoomDetailModal({
                 已锁房
               </span>
             )}
-            {r.treatCheckOut && (
-              <span className="rounded-full bg-[#fef7ec] px-2 py-0.5 text-[11px] font-medium text-[#9a5b10]">
-                待退
-              </span>
-            )}
-            {r.treatSublease && (
-              <span className="rounded-full bg-[#eef4ff] px-2 py-0.5 text-[11px] font-medium text-[#245ce5]">
-                待转
-              </span>
-            )}
-            {r.treatBarter && (
-              <span className="rounded-full bg-[#f0f7f4] px-2 py-0.5 text-[11px] font-medium text-[#216c54]">
-                待换
-              </span>
-            )}
+            <div className="inline-flex items-center gap-1 rounded-[7px] border border-[#e5eaf2] bg-[#fafbfd] px-2 py-0.5 text-[11px]">
+              <span className="text-[#647189]">租客意向:</span>
+              <span className={r.treatCheckOut ? 'rounded bg-[#fef7ec] px-1.5 font-semibold text-[#9a5b10]' : 'text-[#8b8fa3]'}>待退</span>
+              <span className={r.treatSublease ? 'rounded bg-[#eef4ff] px-1.5 font-semibold text-[#245ce5]' : 'text-[#8b8fa3]'}>待转</span>
+              <span className={r.treatBarter ? 'rounded bg-[#f0f7f4] px-1.5 font-semibold text-[#216c54]' : 'text-[#8b8fa3]'}>待换</span>
+              <span className={(profileData?.renewalRecords.length ?? 0) > 0 ? 'rounded bg-[#eef4ff] px-1.5 font-semibold text-[#185bb1]' : 'text-[#8b8fa3]'}>待续</span>
+            </div>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
@@ -1521,7 +1520,7 @@ export function RoomDetailModal({
                       <EmptyTabNotice text="该房间暂无实收/实付财务流水" />
                     ) : (
                       <div className="overflow-x-auto rounded-[14px] border border-[#e5ebf3] bg-white">
-                        <table className="w-full text-left text-[12px]">
+                        <table className="mw-qft-table">
                           <thead className="border-b border-[#edf1f7] bg-[#f7f9fc] text-[#526077]">
                             <tr>
                               <th className="px-3 py-2.5 font-medium">流水号</th>
@@ -1901,7 +1900,7 @@ export function RoomDetailModal({
                       <EmptyTabNotice text="暂无维修工单记录" />
                     ) : (
                       <div className="overflow-x-auto rounded-[14px] border border-[#e5ebf3] bg-white">
-                        <table className="w-full text-left text-[12px]">
+                        <table className="mw-qft-table">
                           <thead className="border-b border-[#edf1f7] bg-[#f7f9fc] text-[#526077]">
                             <tr>
                               <th className="px-3 py-2.5 font-medium">工单号</th>
@@ -1959,7 +1958,7 @@ export function RoomDetailModal({
                       <EmptyTabNotice text="暂无保洁或巡房记录" />
                     ) : (
                       <div className="overflow-x-auto rounded-[14px] border border-[#e5ebf3] bg-white">
-                        <table className="w-full text-left text-[12px]">
+                        <table className="mw-qft-table">
                           <thead className="border-b border-[#edf1f7] bg-[#f7f9fc] text-[#526077]">
                             <tr>
                               <th className="px-3 py-2.5 font-medium">工单号</th>
@@ -2012,7 +2011,7 @@ export function RoomDetailModal({
                       <EmptyTabNotice text="暂未发放房间代金券/租金减免券" />
                     ) : (
                       <div className="overflow-x-auto rounded-[14px] border border-[#e5ebf3] bg-white">
-                        <table className="w-full text-left text-[12px]">
+                        <table className="mw-qft-table">
                           <thead className="border-b border-[#edf1f7] bg-[#f7f9fc] text-[#526077]">
                             <tr>
                               <th className="px-3 py-2.5 font-medium">审批单号</th>
@@ -2054,7 +2053,7 @@ export function RoomDetailModal({
                       <EmptyTabNotice text="暂无调价、打标或信息修改记录" />
                     ) : (
                       <div className="overflow-x-auto rounded-[14px] border border-[#e5ebf3] bg-white">
-                        <table className="w-full text-left text-[12px]">
+                        <table className="mw-qft-table">
                           <thead className="border-b border-[#edf1f7] bg-[#f7f9fc] text-[#526077]">
                             <tr>
                               <th className="px-3 py-2.5 font-medium">操作类型</th>
@@ -2126,7 +2125,7 @@ export function RoomDetailModal({
                       <EmptyTabNotice text="暂无客户预约看房/带看记录" />
                     ) : (
                       <div className="overflow-x-auto rounded-[14px] border border-[#e5ebf3] bg-white">
-                        <table className="w-full text-left text-[12px]">
+                        <table className="mw-qft-table">
                           <thead className="border-b border-[#edf1f7] bg-[#f7f9fc] text-[#526077]">
                             <tr>
                               <th className="px-3 py-2.5 font-medium">客户姓名</th>
@@ -2173,7 +2172,7 @@ export function RoomDetailModal({
                       <EmptyTabNotice text="暂无水电表计读数或充值变更记录" />
                     ) : (
                       <div className="overflow-x-auto rounded-[14px] border border-[#e5ebf3] bg-white">
-                        <table className="w-full text-left text-[12px]">
+                        <table className="mw-qft-table">
                           <thead className="border-b border-[#edf1f7] bg-[#f7f9fc] text-[#526077]">
                             <tr>
                               <th className="px-3 py-2.5 font-medium">设备名称/编号</th>
@@ -2226,6 +2225,9 @@ export function RoomDetailModal({
                 className="flex w-full items-center justify-between rounded-[9px] px-2.5 py-2 text-left text-[#191b2e] hover:bg-[#f2f5fb]"
               >
                 <span>房间图片 ({profileData?.media.photos.length ?? 0})</span>
+                {r.businessType === 'JOINT' && (
+                  <span className="rounded bg-[#eef4ff] px-1.5 py-0.5 text-[10px] font-medium text-[#185bb1]">含公区图</span>
+                )}
               </button>
               <button
                 type="button"
@@ -2320,7 +2322,13 @@ export function RoomDetailModal({
 
               <button
                 type="button"
-                onClick={() => jumpToInfoSection('section-room-landlord')}
+                onClick={() => {
+                  if (onOpenLandlordDetail && profileData?.landlordInfo?.housingId) {
+                    onOpenLandlordDetail(profileData.landlordInfo.housingId);
+                  } else {
+                    jumpToInfoSection('section-room-landlord');
+                  }
+                }}
                 className="flex w-full items-center justify-between rounded-[9px] px-2.5 py-2 text-left text-[#191b2e] hover:bg-[#f2f5fb]"
               >
                 <span>房东信息</span>

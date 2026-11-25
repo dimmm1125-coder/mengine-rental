@@ -4,7 +4,6 @@ import React, { useMemo, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Check,
-  Eye,
   Plus,
   RotateCcw,
   Search,
@@ -16,6 +15,7 @@ import { apiRequest } from '@/lib/api';
 import { useAuth } from '@/components/auth-provider';
 import { MwConfirmDialog } from '@/components/mw-confirm-dialog';
 import { MwSelect } from '@/components/mw-select';
+import { QftDetailModal } from '@/components/qft-detail-modal';
 import { QftPagination } from '@/components/qft-pagination';
 
 interface AdminAppItem {
@@ -113,6 +113,7 @@ export function ApplicationsTab({ onNotify }: { onNotify: (msg: string) => void 
   const [decideComment, setDecideComment] = useState('');
   const [decideDeduct, setDecideDeduct] = useState('');
   const [detailItem, setDetailItem] = useState<AdminAppItem | null>(null);
+  const [detailTab, setDetailTab] = useState<'info' | 'steps'>('info');
   const [deleteTarget, setDeleteTarget] = useState<AdminAppItem | null>(null);
 
   const qs = new URLSearchParams();
@@ -392,25 +393,23 @@ export function ApplicationsTab({ onNotify }: { onNotify: (msg: string) => void 
 
       {/* Applications 10-Col Flat Table + Sticky Action */}
       <div className="mw-saas-sheet-body max-h-[calc(100vh-320px)] overflow-auto">
-        <table className="w-full text-left text-[12px]">
-          <thead className="sticky top-0 z-10 border-b border-[#e2e8f0] bg-[#f8fafc] font-semibold text-[#475569]">
+        <table className="mw-qft-table">
+          <thead>
             <tr>
-              <th className="whitespace-nowrap px-3 py-2.5">申请单号</th>
-              <th className="whitespace-nowrap px-3 py-2.5">申请分类</th>
-              <th className="whitespace-nowrap px-3 py-2.5">店面</th>
-              <th className="whitespace-nowrap px-3 py-2.5">申请人</th>
-              <th className="whitespace-nowrap px-3 py-2.5">申请标题</th>
-              <th className="whitespace-nowrap px-3 py-2.5">事由说明</th>
-              <th className="whitespace-nowrap px-3 py-2.5">时长 / 金额</th>
-              <th className="whitespace-nowrap px-3 py-2.5">定性扣款</th>
-              <th className="whitespace-nowrap px-3 py-2.5">提交时间</th>
-              <th className="whitespace-nowrap px-3 py-2.5">审批状态 / 审批人</th>
-              <th className="sticky right-0 whitespace-nowrap bg-[#f8fafc] px-3 py-2.5 shadow-[-6px_0_10px_-6px_rgba(15,23,42,0.08)]">
-                操作
-              </th>
+              <th>申请单号</th>
+              <th>申请分类</th>
+              <th>店面</th>
+              <th>申请人</th>
+              <th>申请标题</th>
+              <th>事由说明</th>
+              <th>时长 / 金额</th>
+              <th>定性扣款</th>
+              <th>提交时间</th>
+              <th>审批状态 / 审批人</th>
+              <th className="mw-qft-sticky-right">操作</th>
             </tr>
           </thead>
-          <tbody className="divide-y divide-[#f1f5f9]">
+          <tbody>
             {!isLoading && pagedItems.length === 0 && (
               <tr>
                 <td colSpan={11} className="px-4 py-12 text-center text-[#8b8fa3]">
@@ -463,14 +462,17 @@ export function ApplicationsTab({ onNotify }: { onNotify: (msg: string) => void 
                       <span className="ml-1.5 text-[10.5px] text-[#8b8fa3]">{item.approverName}</span>
                     )}
                   </td>
-                  <td className="sticky right-0 whitespace-nowrap bg-white px-3 py-2 shadow-[-6px_0_10px_-6px_rgba(15,23,42,0.06)]">
-                    <div className="flex items-center gap-1">
+                  <td className="mw-qft-sticky-right">
+                    <div className="flex items-center justify-end gap-1.5">
                       <button
                         type="button"
-                        onClick={() => setDetailItem(item)}
-                        className="inline-flex items-center gap-1 rounded-[6px] border border-[#dce4ec] bg-white px-2 py-1 text-[11px] text-[#4f5368] hover:bg-[#f3f6fa]"
+                        onClick={() => {
+                          setDetailTab('info');
+                          setDetailItem(item);
+                        }}
+                        className="mw-qft-btn-view"
                       >
-                        <Eye className="h-3 w-3" /> 详情
+                        查看
                       </button>
                       {item.status === 'PENDING' && (
                         <>
@@ -481,7 +483,7 @@ export function ApplicationsTab({ onNotify }: { onNotify: (msg: string) => void 
                               setDecideComment('同意通过');
                               setDecideDeduct(item.deductAmount);
                             }}
-                            className="inline-flex items-center gap-0.5 rounded-[6px] bg-[#216c54] px-2 py-1 text-[11px] font-medium text-white hover:bg-[#195340]"
+                            className="mw-qft-btn-more inline-flex items-center gap-0.5"
                           >
                             <Check className="h-3 w-3" /> 通过
                           </button>
@@ -492,7 +494,7 @@ export function ApplicationsTab({ onNotify }: { onNotify: (msg: string) => void 
                               setDecideComment('情况需补充说明，暂予驳回');
                               setDecideDeduct(item.deductAmount);
                             }}
-                            className="inline-flex items-center gap-0.5 rounded-[6px] bg-[#a43e42] px-2 py-1 text-[11px] font-medium text-white hover:bg-[#893135]"
+                            className="inline-flex items-center gap-0.5 rounded-[4px] border border-[#f3c9cb] bg-[#fff6f5] px-2 py-0.5 text-[11.5px] text-[#a43e42] hover:bg-[#fee2e2]"
                           >
                             <X className="h-3 w-3" /> 驳回
                           </button>
@@ -500,7 +502,7 @@ export function ApplicationsTab({ onNotify }: { onNotify: (msg: string) => void 
                             <button
                               type="button"
                               onClick={() => void handleWithdraw(item)}
-                              className="inline-flex items-center gap-0.5 rounded-[6px] border border-[#dce4ec] bg-white px-2 py-1 text-[11px] text-[#526077]"
+                              className="mw-qft-btn-view inline-flex items-center gap-0.5"
                             >
                               <Undo2 className="h-3 w-3" /> 撤回
                             </button>
@@ -510,7 +512,7 @@ export function ApplicationsTab({ onNotify }: { onNotify: (msg: string) => void 
                       <button
                         type="button"
                         onClick={() => setDeleteTarget(item)}
-                        className="inline-flex items-center gap-0.5 rounded-[6px] border border-[#f3c9cb] bg-[#fff6f5] px-2 py-1 text-[11px] text-[#a43e42]"
+                        className="inline-flex items-center gap-0.5 rounded-[4px] border border-[#f3c9cb] bg-[#fff6f5] px-2 py-0.5 text-[11.5px] text-[#a43e42] hover:bg-[#fee2e2]"
                       >
                         <Trash2 className="h-3 w-3" /> 删除
                       </button>
@@ -768,44 +770,161 @@ export function ApplicationsTab({ onNotify }: { onNotify: (msg: string) => void 
         </div>
       )}
 
-      {/* Detail Modal */}
-      {detailItem && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#191b2e]/35 p-4">
-          <div className="w-full max-w-lg space-y-3 rounded-[20px] bg-white p-6 shadow-2xl text-[12px]">
-            <div className="flex items-center justify-between border-b border-[#f0f4f9] pb-2">
-              <h3 className="text-[15px] font-semibold text-[#191b2e]">申请单详情 — {detailItem.applicationNo}</h3>
-              <button type="button" onClick={() => setDetailItem(null)} className="rounded p-1 text-[#8b8fa3]">
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-            <div className="space-y-1.5 text-[#4f5368]">
-              <div><strong>标题：</strong>{detailItem.title}</div>
-              <div><strong>申请人：</strong>{detailItem.applicantName}（{detailItem.storeName || '总部'}）</div>
-              <div><strong>原因说明：</strong>{detailItem.reason}</div>
-              {detailItem.detailItems?.length > 0 && (
-                <div className="mt-2 rounded-[10px] border border-[#dce4ec] p-2.5">
-                  <div className="mb-1 font-semibold text-[#191b2e]">报销/采购明细</div>
-                  {detailItem.detailItems.map((d, i) => (
-                    <div key={i} className="flex justify-between py-0.5 border-b border-[#f3f6fa] last:border-none">
-                      <span>{d.itemName} × {d.qty} (单价 ¥{d.unitPrice})</span>
-                      <span className="font-semibold">¥{d.subtotal}</span>
-                    </div>
-                  ))}
-                </div>
+      {/* Centered 2-Tab Application Detail Modal */}
+      <QftDetailModal
+        open={Boolean(detailItem)}
+        title={`申请单详情 · ${detailItem?.applicationNo || ''}`}
+        subtitle={`${detailItem?.title || ''} · ${detailItem?.applicantName || ''}（${detailItem?.storeName || '总部'}）`}
+        badges={
+          detailItem
+            ? [
+                {
+                  label: (CATEGORY_META[detailItem.category] || CATEGORY_META.OTHER).label,
+                  className: `inline-flex rounded-full border px-2.5 py-0.5 text-[11px] font-medium ${(CATEGORY_META[detailItem.category] || CATEGORY_META.OTHER).cls}`,
+                },
+                {
+                  label: (STATUS_BADGES[detailItem.status] || STATUS_BADGES.PENDING).label,
+                  className: `inline-flex rounded-full border px-2.5 py-0.5 text-[11px] font-medium ${(STATUS_BADGES[detailItem.status] || STATUS_BADGES.PENDING).cls}`,
+                },
+              ]
+            : []
+        }
+        headerActions={
+          detailItem && (
+            <>
+              {detailItem.status === 'PENDING' && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDecideTarget({ item: detailItem, decision: 'APPROVE' });
+                      setDecideComment('同意通过');
+                      setDecideDeduct(detailItem.deductAmount);
+                    }}
+                    className="mw-btn-primary px-3 py-1.5 text-[12px] font-medium"
+                  >
+                    审批通过
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDecideTarget({ item: detailItem, decision: 'REJECT' });
+                      setDecideComment('情况需补充说明，暂予驳回');
+                      setDecideDeduct(detailItem.deductAmount);
+                    }}
+                    className="rounded-[8px] border border-[#f3c9cb] bg-[#fff6f5] px-3 py-1.5 text-[12px] text-[#a43e42]"
+                  >
+                    驳回申请
+                  </button>
+                  {detailItem.applicantMemberId === profile?.memberId && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const target = detailItem;
+                        setDetailItem(null);
+                        void handleWithdraw(target);
+                      }}
+                      className="mw-btn-secondary px-3 py-1.5 text-[12px]"
+                    >
+                      撤回申请
+                    </button>
+                  )}
+                </>
               )}
-              <div className="mt-2 rounded-[10px] bg-[#f8fbff] p-2.5">
-                <div className="mb-1 font-semibold text-[#191b2e]">审批流轨迹</div>
-                {(detailItem.stepLogs || []).map((log, i) => (
-                  <div key={i} className="flex justify-between text-[11px] py-0.5">
-                    <span>{log.actorName} · {log.comment}</span>
-                    <span className="text-[#8b8fa3]">{log.at.slice(0, 16).replace('T', ' ')}</span>
-                  </div>
-                ))}
+              <button
+                type="button"
+                onClick={() => setDeleteTarget(detailItem)}
+                className="rounded-[8px] border border-[#f3c9cb] bg-white px-3 py-1.5 text-[12px] text-[#a43e42]"
+              >
+                删除申请
+              </button>
+            </>
+          )
+        }
+        tabs={[
+          { key: 'info', label: '申请详情与明细' },
+          { key: 'steps', label: '审批流轨迹', count: detailItem?.stepLogs?.length ?? 0 },
+        ]}
+        activeTab={detailTab}
+        onTabChange={(k) => setDetailTab(k as typeof detailTab)}
+        onClose={() => setDetailItem(null)}
+      >
+        {detailItem && detailTab === 'info' && (
+          <div className="space-y-4">
+            <div className="grid grid-cols-2 gap-3 rounded-lg border border-[#e2e8f0] bg-[#f8fafc] p-4 text-[12.5px]">
+              <div>
+                <span className="text-[#647189]">申请标题：</span>
+                <strong className="text-[#191b2e]">{detailItem.title}</strong>
+              </div>
+              <div>
+                <span className="text-[#647189]">申请人 / 门店：</span>
+                <span className="text-[#191b2e]">{detailItem.applicantName}（{detailItem.storeName || '总部'}）</span>
+              </div>
+              <div>
+                <span className="text-[#647189]">时长 / 金额：</span>
+                <span className="font-mono font-semibold text-[#191b2e]">
+                  {detailItem.category === 'ATTENDANCE'
+                    ? `${detailItem.leaveCategory ? `${LEAVE_LABELS[detailItem.leaveCategory] || detailItem.leaveCategory} · ` : ''}${detailItem.durationHours} 小时`
+                    : `¥${detailItem.amount}`}
+                </span>
+              </div>
+              <div>
+                <span className="text-[#647189]">定性扣款：</span>
+                <span className="font-mono text-[#a43e42]">
+                  {detailItem.category === 'ATTENDANCE' && Number(detailItem.deductAmount) > 0 ? `¥${detailItem.deductAmount}` : '—'}
+                </span>
+              </div>
+              <div className="col-span-2">
+                <span className="text-[#647189]">事由说明：</span>
+                <span className="text-[#334155]">{detailItem.reason}</span>
               </div>
             </div>
+            {detailItem.detailItems?.length > 0 && (
+              <table className="mw-qft-table">
+                <thead>
+                  <tr>
+                    <th>物品 / 费用项目</th>
+                    <th>数量</th>
+                    <th>单价</th>
+                    <th>小计</th>
+                    <th>备注</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {detailItem.detailItems.map((d, i) => (
+                    <tr key={i}>
+                      <td className="font-medium text-[#191b2e]">{d.itemName}</td>
+                      <td className="font-mono">{d.qty}</td>
+                      <td className="font-mono">¥{d.unitPrice}</td>
+                      <td className="font-mono font-semibold text-[#191b2e]">¥{d.subtotal}</td>
+                      <td className="text-[#647189]">{d.remark || '—'}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
           </div>
-        </div>
-      )}
+        )}
+        {detailItem && detailTab === 'steps' && (
+          <div className="space-y-2 text-[12px]">
+            {(detailItem.stepLogs || []).length === 0 ? (
+              <div className="rounded-lg border border-dashed border-[#dce4ec] p-6 text-center text-[#8b8fa3]">
+                暂无审批流转日志
+              </div>
+            ) : (
+              (detailItem.stepLogs || []).map((log, i) => (
+                <div key={i} className="rounded-lg border border-[#e2e8f0] bg-[#f8fafc] px-3.5 py-2.5">
+                  <div className="flex justify-between font-medium text-[#191b2e]">
+                    <span>{log.actorName}</span>
+                    <span className="font-mono text-[11px] text-[#8b8fa3]">{log.at.slice(0, 16).replace('T', ' ')}</span>
+                  </div>
+                  <div className="mt-1 text-[#475569]">{log.comment}</div>
+                </div>
+              ))
+            )}
+          </div>
+        )}
+      </QftDetailModal>
 
       <MwConfirmDialog
         open={Boolean(deleteTarget)}

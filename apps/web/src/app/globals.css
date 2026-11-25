@@ -99,6 +99,98 @@ body {
   background: #ffffff;
 }
 
+/* Unified QFT 1:1 Data Table & Action Buttons */
+.mw-qft-table {
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+  font-size: 12px;
+  text-align: left;
+}
+.mw-qft-table thead th {
+  position: sticky;
+  top: 0;
+  z-index: 10;
+  background: #f8fafc;
+  color: #334155;
+  font-weight: 600;
+  white-space: nowrap;
+  padding: 9px 12px;
+  border-bottom: 1px solid #e2e8f0;
+  height: 38px;
+}
+.mw-qft-table tbody td {
+  padding: 7px 12px;
+  height: 40px;
+  vertical-align: middle;
+  border-bottom: 1px solid #f1f5f9;
+  color: #191b2e;
+  background: #ffffff;
+}
+.mw-qft-table tbody tr:hover td {
+  background: #f5f9ff;
+}
+.mw-qft-table th.mw-qft-sticky-right,
+.mw-qft-table td.mw-qft-sticky-right {
+  position: sticky;
+  right: 0;
+  box-shadow: -6px 0 10px -6px rgba(15, 23, 42, 0.08);
+}
+.mw-qft-table thead th.mw-qft-sticky-right {
+  z-index: 20;
+  background: #f8fafc;
+}
+.mw-qft-table tbody td.mw-qft-sticky-right {
+  z-index: 5;
+  background: #ffffff;
+}
+.mw-qft-table tbody tr:hover td.mw-qft-sticky-right {
+  background: #f5f9ff;
+}
+
+.mw-qft-btn-view {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  height: 26px;
+  padding: 0 10px;
+  border-radius: 5px;
+  border: 1px solid #3b70f6;
+  background: #ffffff;
+  font-size: 12px;
+  font-weight: 500;
+  color: #245ce5;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease;
+}
+.mw-qft-btn-view:hover {
+  background: #eef4ff;
+}
+
+.mw-qft-btn-more {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  height: 26px;
+  padding: 0 10px;
+  border-radius: 5px;
+  border: 1px solid #245ce5;
+  background: #245ce5;
+  font-size: 12px;
+  font-weight: 500;
+  color: #ffffff;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease;
+}
+.mw-qft-btn-more:hover {
+  background: #1d4ed8;
+  border-color: #1d4ed8;
+}
+
 .mw-saas-sheet-footer {
   margin-top: auto;
   display: flex;
