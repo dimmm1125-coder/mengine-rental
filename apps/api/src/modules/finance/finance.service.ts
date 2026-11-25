@@ -28,10 +28,12 @@ export class FinanceService {
     id: string;
     billCode: string;
     contractId: string | null;
+    storeId?: string;
     sourceType?: string;
     tradeDirection: string;
     counterpartyName: string;
     propertyAddressSnapshot: string | null;
+    houseCodeSnapshot?: string | null;
     tradeDate: Date;
     billPeriodStart?: Date | null;
     billPeriodEnd?: Date | null;
@@ -49,11 +51,26 @@ export class FinanceService {
     badDebtRemark?: string | null;
     isFrozen?: boolean;
     evidencePictures?: Prisma.JsonValue;
+    store?: { storeName: string } | null;
+    housing?: {
+      businessType: string;
+      houseCode: string;
+      community?: { areaName: string | null } | null;
+    } | null;
+    salesman?: { displayName: string } | null;
+    butler?: { displayName: string } | null;
   }) {
     return {
       id: b.id,
       billCode: b.billCode,
       contractId: b.contractId,
+      storeId: b.storeId ?? null,
+      storeName: b.store?.storeName ?? null,
+      houseCode: b.houseCodeSnapshot || b.housing?.houseCode || null,
+      areaName: b.housing?.community?.areaName ?? null,
+      businessType: b.housing?.businessType ?? null,
+      salesmanName: b.salesman?.displayName ?? null,
+      butlerName: b.butler?.displayName ?? null,
       sourceType: b.sourceType ?? 'MANUAL_ENTRY',
       tradeDirection: b.tradeDirection,
       counterpartyName: b.counterpartyName,
@@ -105,6 +122,8 @@ export class FinanceService {
       serialNumber: string;
       outTradeNo: string | null;
       storeId: string;
+      store?: { storeName: string } | null;
+      wallet?: { walletName: string; sonMerchantNo: string | null } | null;
       tradeDirection: string;
       paymentMethodCode: string;
       natureCode: string;
@@ -122,9 +141,25 @@ export class FinanceService {
       reverseReason: string | null;
       remark?: string | null;
       transactionAt: Date;
+      createdAt?: Date;
       version: number;
       allocations?: Array<{
-        bill: { id: string; billCode: string; counterpartyName: string; propertyAddressSnapshot: string | null };
+        allocatedAmount?: { toString(): string };
+        bill: {
+          id: string;
+          billCode: string;
+          houseCodeSnapshot?: string | null;
+          sourceType?: string;
+          counterpartyName: string;
+          propertyAddressSnapshot: string | null;
+          tradeDate?: Date;
+        };
+        billItem?: {
+          level1Code: string;
+          level2Code: string;
+          remark: string | null;
+          feeSubject?: { subjectName: string } | null;
+        } | null;
       }>;
     },
   ) {
@@ -132,13 +167,42 @@ export class FinanceService {
       string,
       { billId: string; billCode: string; counterpartyName: string; propertyAddressSnapshot: string | null }
     >();
+    const itemDetails: Array<{
+      subjectName: string;
+      level1Code: string;
+      level2Code: string;
+      remark: string | null;
+      allocatedAmount: string;
+    }> = [];
+    let houseCode: string | null = null;
+    let sourceType: string | null = null;
+    let counterpartyName: string | null = null;
+    let propertyAddress: string | null = null;
+    let billTradeDate: string | null = null;
+
     for (const a of f.allocations || []) {
-      if (a.bill && !linkedBillMap.has(a.bill.id)) {
-        linkedBillMap.set(a.bill.id, {
-          billId: a.bill.id,
-          billCode: a.bill.billCode,
-          counterpartyName: a.bill.counterpartyName,
-          propertyAddressSnapshot: a.bill.propertyAddressSnapshot,
+      if (a.bill) {
+        if (!houseCode && a.bill.houseCodeSnapshot) houseCode = a.bill.houseCodeSnapshot;
+        if (!sourceType && a.bill.sourceType) sourceType = a.bill.sourceType;
+        if (!counterpartyName) counterpartyName = a.bill.counterpartyName;
+        if (!propertyAddress && a.bill.propertyAddressSnapshot) propertyAddress = a.bill.propertyAddressSnapshot;
+        if (!billTradeDate && a.bill.tradeDate) billTradeDate = a.bill.tradeDate.toISOString().slice(0, 10);
+        if (!linkedBillMap.has(a.bill.id)) {
+          linkedBillMap.set(a.bill.id, {
+            billId: a.bill.id,
+            billCode: a.bill.billCode,
+            counterpartyName: a.bill.counterpartyName,
+            propertyAddressSnapshot: a.bill.propertyAddressSnapshot,
+          });
+        }
+      }
+      if (a.billItem) {
+        itemDetails.push({
+          subjectName: a.billItem.feeSubject?.subjectName || a.billItem.level2Code,
+          level1Code: a.billItem.level1Code,
+          level2Code: a.billItem.level2Code,
+          remark: a.billItem.remark,
+          allocatedAmount: a.allocatedAmount ? toMoneyStr(a.allocatedAmount) : toMoneyStr(f.tradeAmount),
         });
       }
     }
@@ -147,6 +211,13 @@ export class FinanceService {
       serialNumber: f.serialNumber,
       outTradeNo: f.outTradeNo,
       storeId: f.storeId,
+      storeName: f.store?.storeName ?? null,
+      walletName: f.wallet?.walletName ?? f.wallet?.sonMerchantNo ?? null,
+      houseCode,
+      sourceType,
+      counterpartyName,
+      propertyAddress,
+      billTradeDate,
       tradeDirection: f.tradeDirection,
       paymentMethodCode: f.paymentMethodCode,
       natureCode: f.natureCode,
@@ -164,7 +235,9 @@ export class FinanceService {
       reverseReason: f.reverseReason,
       remark: f.remark ?? null,
       transactionAt: f.transactionAt.toISOString(),
+      createdAt: f.createdAt ? f.createdAt.toISOString().slice(0, 10) : f.transactionAt.toISOString().slice(0, 10),
       linkedBills: Array.from(linkedBillMap.values()),
+      itemDetails,
       version: f.version,
     };
   }
@@ -177,6 +250,9 @@ export class FinanceService {
       quickFilter?: string;
       keyword?: string;
       storeId?: string;
+      sourceType?: string;
+      businessType?: string;
+      salesmanMemberId?: string;
       startDate?: string;
       endDate?: string;
     },
@@ -209,6 +285,9 @@ export class FinanceService {
         ...(filters.tradeDirection ? { tradeDirection: filters.tradeDirection as Prisma.EnumTradeDirectionFilter } : {}),
         ...(filters.billStatus ? { billStatus: filters.billStatus as Prisma.EnumBillStatusFilter } : {}),
         ...(filters.storeId ? { storeId: filters.storeId } : {}),
+        ...(filters.sourceType ? { sourceType: filters.sourceType as Prisma.EnumBillSourceTypeFilter } : {}),
+        ...(filters.salesmanMemberId ? { salesmanMemberId: filters.salesmanMemberId } : {}),
+        ...(filters.businessType ? { housing: { businessType: filters.businessType as Prisma.EnumBusinessTypeFilter } } : {}),
         ...(filters.keyword
           ? {
               AND: [
@@ -236,6 +315,18 @@ export class FinanceService {
       const [items, total] = await Promise.all([
         tx.financeBill.findMany({
           where,
+          include: {
+            store: { select: { storeName: true } },
+            housing: {
+              select: {
+                businessType: true,
+                houseCode: true,
+                community: { select: { areaName: true } },
+              },
+            },
+            salesman: { select: { displayName: true } },
+            butler: { select: { displayName: true } },
+          },
           orderBy: [{ tradeDate: 'desc' }, { createdAt: 'desc' }],
           skip: (page - 1) * pageSize,
           take: pageSize,
@@ -620,24 +711,92 @@ export class FinanceService {
 
   async listFlows(
     companyId: string,
-    filters: { finalAuditStatus?: string; storeId?: string },
+    filters: {
+      finalAuditStatus?: string;
+      storeId?: string;
+      tradeDirection?: string;
+      paymentMethodCode?: string;
+      natureCode?: string;
+      keyword?: string;
+      startDate?: string;
+      endDate?: string;
+    },
     page = 1,
     pageSize = 20,
   ) {
     return this.prisma.withTenant(companyId, async (tx) => {
+      const natureWhere: Prisma.FinanceFlowRecordWhereInput =
+        filters.natureCode === 'REVERSAL'
+          ? { OR: [{ isReversed: true }, { natureCode: 'REVERSAL' }] }
+          : filters.natureCode === 'NORMAL'
+            ? { isReversed: false, natureCode: 'NORMAL' }
+            : {};
+
       const where: Prisma.FinanceFlowRecordWhereInput = {
+        ...natureWhere,
         ...(filters.finalAuditStatus
           ? { finalAuditStatus: filters.finalAuditStatus as Prisma.EnumFlowAuditStageStatusFilter }
           : {}),
         ...(filters.storeId ? { storeId: filters.storeId } : {}),
+        ...(filters.tradeDirection ? { tradeDirection: filters.tradeDirection as Prisma.EnumTradeDirectionFilter } : {}),
+        ...(filters.paymentMethodCode ? { paymentMethodCode: filters.paymentMethodCode } : {}),
+        ...(filters.startDate || filters.endDate
+          ? {
+              transactionAt: {
+                ...(filters.startDate ? { gte: new Date(`${filters.startDate}T00:00:00Z`) } : {}),
+                ...(filters.endDate ? { lte: new Date(`${filters.endDate}T23:59:59Z`) } : {}),
+              },
+            }
+          : {}),
+        ...(filters.keyword
+          ? {
+              OR: [
+                { serialNumber: { contains: filters.keyword, mode: 'insensitive' } },
+                { remark: { contains: filters.keyword, mode: 'insensitive' } },
+                {
+                  allocations: {
+                    some: {
+                      bill: {
+                        OR: [
+                          { counterpartyName: { contains: filters.keyword, mode: 'insensitive' } },
+                          { propertyAddressSnapshot: { contains: filters.keyword, mode: 'insensitive' } },
+                          { houseCodeSnapshot: { contains: filters.keyword, mode: 'insensitive' } },
+                        ],
+                      },
+                    },
+                  },
+                },
+              ],
+            }
+          : {}),
       };
       const [items, total] = await Promise.all([
         tx.financeFlowRecord.findMany({
           where,
           include: {
+            store: { select: { storeName: true } },
+            wallet: { select: { walletName: true, sonMerchantNo: true } },
             allocations: {
               include: {
-                bill: { select: { id: true, billCode: true, counterpartyName: true, propertyAddressSnapshot: true } },
+                bill: {
+                  select: {
+                    id: true,
+                    billCode: true,
+                    houseCodeSnapshot: true,
+                    sourceType: true,
+                    counterpartyName: true,
+                    propertyAddressSnapshot: true,
+                    tradeDate: true,
+                  },
+                },
+                billItem: {
+                  select: {
+                    level1Code: true,
+                    level2Code: true,
+                    remark: true,
+                    feeSubject: { select: { subjectName: true } },
+                  },
+                },
               },
             },
           },
@@ -1044,6 +1203,10 @@ export class FinanceService {
       const [items, total] = await Promise.all([
         tx.entrustPayoutOrder.findMany({
           where,
+          include: {
+            store: { select: { storeName: true } },
+            wallet: { select: { walletName: true, sonMerchantNo: true, motherMerchantNo: true } },
+          },
           orderBy: { createdAt: 'desc' },
           skip: (page - 1) * pageSize,
           take: pageSize,
@@ -1056,6 +1219,9 @@ export class FinanceService {
           orderNo: p.orderNo,
           batchNo: p.batchNo,
           financeFlowId: p.financeFlowId,
+          storeName: p.store?.storeName ?? null,
+          publicTag: p.publicTag,
+          merchantNo: p.wallet?.sonMerchantNo || p.wallet?.motherMerchantNo || p.wallet?.walletName || null,
           shouldAmount: toMoneyStr(p.shouldAmount),
           platformFee: toMoneyStr(p.platformFee),
           channelFee: toMoneyStr(p.channelFee),
@@ -1065,6 +1231,8 @@ export class FinanceService {
           bankName: p.bankName,
           orderStatus: p.orderStatus,
           channelRetMsg: p.channelRetMsg,
+          actualPaidAt: p.actualPaidAt ? p.actualPaidAt.toISOString().slice(0, 16).replace('T', ' ') : null,
+          createdAt: p.createdAt.toISOString().slice(0, 16).replace('T', ' '),
         })),
         total,
       };
@@ -1263,10 +1431,14 @@ export class FinanceService {
         items: items.map((inv) => ({
           id: inv.id,
           invoiceNo: inv.invoiceNo,
+          invoiceType: inv.invoiceType,
+          businessType: inv.businessType,
           buyerTitle: inv.buyerTitle,
           buyerTaxNo: inv.buyerTaxNo,
           invoiceAmount: toMoneyStr(inv.invoiceAmount),
           invoiceStatus: inv.invoiceStatus,
+          createdAt: inv.createdAt.toISOString().slice(0, 16).replace('T', ' '),
+          issuedAt: inv.issuedAt ? inv.issuedAt.toISOString().slice(0, 16).replace('T', ' ') : null,
         })),
         total,
       };
@@ -1410,6 +1582,11 @@ export class FinanceService {
           deletedAt: null,
           billStatus: { in: ['PENDING', 'OVERDUE', 'PARTIAL'] },
           ...(filters.counterpartyType ? { counterpartyType: filters.counterpartyType } : {}),
+        },
+        include: {
+          store: { select: { storeName: true } },
+          housing: { select: { businessType: true, houseCode: true, community: { select: { areaName: true } } } },
+          salesman: { select: { displayName: true } },
         },
         orderBy: [{ overdueDays: 'desc' }, { tradeDate: 'asc' }],
       });

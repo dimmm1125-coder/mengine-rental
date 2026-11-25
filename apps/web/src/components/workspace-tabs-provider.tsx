@@ -61,7 +61,8 @@ export function resolveTabForRoute(pathname: string, sp: URLSearchParams): Works
     const tab = sp.get('tab');
     const map: Record<string, string> = {
       bills: '流水账',
-      flows: '实收付流水',
+      flows: '流水账',
+      reversals: '冲红流水',
       arrears: '欠款统计',
       plan: '收支计划',
       payouts: '代付管理',

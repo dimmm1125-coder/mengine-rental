@@ -33,10 +33,14 @@ export class ContractService {
     rentType: 'TENANT_RECEIVABLE' | 'LANDLORD_PAYABLE';
     businessType: 'CENTRALIZED' | 'WHOLE' | 'JOINT';
     contractType: string;
+    contractNature?: string;
     contractStatus: string;
     signStatus: string;
     beforeAuditStatus: string;
     afterAuditStatus: string;
+    storeId?: string;
+    store?: { storeName: string } | null;
+    houseCodeSnapshot?: string | null;
     propertyAddressSnapshot: string;
     roomNumberSnapshot: string | null;
     counterpartyNameSnapshot: string;
@@ -45,6 +49,10 @@ export class ContractService {
     contractEnd: Date;
     rentPrice: { toString(): string };
     depositMoney: { toString(): string };
+    salesman?: { displayName: string } | null;
+    declaredStatus?: string | null;
+    signedAt?: Date | null;
+    createdAt?: Date | null;
     isFrozen: boolean;
     isRenewed: boolean;
     version: number;
@@ -63,10 +71,14 @@ export class ContractService {
       rentType: c.rentType,
       businessType: c.businessType,
       contractType: c.contractType,
+      contractNature: c.contractNature ?? 'NEW_SIGN',
       contractStatus: c.contractStatus,
       signStatus: c.signStatus,
       beforeAuditStatus: c.beforeAuditStatus,
       afterAuditStatus: c.afterAuditStatus,
+      storeId: c.storeId ?? null,
+      storeName: c.store?.storeName ?? null,
+      houseCodeSnapshot: c.houseCodeSnapshot ?? null,
       propertyAddressSnapshot: c.propertyAddressSnapshot,
       roomNumberSnapshot: c.roomNumberSnapshot,
       counterpartyNameSnapshot: canSeeName ? c.counterpartyNameSnapshot : maskPersonName(c.counterpartyNameSnapshot),
@@ -75,6 +87,10 @@ export class ContractService {
       contractEnd: c.contractEnd.toISOString().slice(0, 10),
       rentPrice: toMoneyStr(c.rentPrice),
       depositMoney: toMoneyStr(c.depositMoney),
+      salesmanName: c.salesman?.displayName ?? null,
+      declaredStatus: c.declaredStatus ?? null,
+      signedAt: c.signedAt ? c.signedAt.toISOString().slice(0, 10) : null,
+      createdAt: c.createdAt ? c.createdAt.toISOString().slice(0, 10) : null,
       isFrozen: c.isFrozen,
       isRenewed: c.isRenewed,
       _fieldPermissions: fp,
@@ -90,6 +106,9 @@ export class ContractService {
       contractStatus?: string;
       contractType?: string;
       contractNature?: string;
+      storeId?: string;
+      startDate?: string;
+      endDate?: string;
       keyword?: string;
     },
     page = 1,
@@ -103,6 +122,9 @@ export class ContractService {
         ...(filters.contractStatus ? { contractStatus: filters.contractStatus as Prisma.EnumContractStatusFilter } : {}),
         ...(filters.contractType ? { contractType: filters.contractType as Prisma.EnumContractTypeFilter } : {}),
         ...(filters.contractNature ? { contractNature: filters.contractNature as Prisma.EnumContractNatureFilter } : {}),
+        ...(filters.storeId ? { storeId: filters.storeId } : {}),
+        ...(filters.startDate ? { contractEnd: { gte: new Date(`${filters.startDate}T00:00:00Z`) } } : {}),
+        ...(filters.endDate ? { contractStart: { lte: new Date(`${filters.endDate}T23:59:59Z`) } } : {}),
         ...(filters.keyword
           ? {
               OR: [
@@ -117,6 +139,10 @@ export class ContractService {
       const [items, total] = await Promise.all([
         tx.contractTreaty.findMany({
           where,
+          include: {
+            store: { select: { storeName: true } },
+            salesman: { select: { displayName: true } },
+          },
           orderBy: { createdAt: 'desc' },
           skip: (page - 1) * pageSize,
           take: pageSize,
@@ -295,6 +321,9 @@ export class ContractService {
 
       let toBeSignCount = 0;
       let signedCount = 0;
+      let activeCount = 0;
+      let checkingOutCount = 0;
+      let settledCount = 0;
       let willExpireCount = 0;
       let expiredCount = 0;
       let renewedCount = 0;
@@ -302,6 +331,9 @@ export class ContractService {
       for (const c of all) {
         if (c.signStatus === 'PENDING_SIGN' || c.contractStatus === 'TO_BE_SIGNED') toBeSignCount += 1;
         if (c.signStatus === 'SIGNED') signedCount += 1;
+        if (c.contractStatus === 'ACTIVE') activeCount += 1;
+        if (c.contractStatus === 'CHECKING_OUT') checkingOutCount += 1;
+        if (c.contractStatus === 'SETTLED_CLOSED' || c.contractStatus === 'TERMINATED') settledCount += 1;
         if (c.contractStatus === 'ACTIVE' && c.contractEnd <= in30Days && c.contractEnd >= now) willExpireCount += 1;
         if (c.contractStatus === 'ACTIVE' && c.contractEnd < now) expiredCount += 1;
         if (c.isRenewed) renewedCount += 1;
@@ -311,6 +343,9 @@ export class ContractService {
         allCount: all.length,
         toBeSignCount,
         signedCount,
+        activeCount,
+        checkingOutCount,
+        settledCount,
         willExpireCount,
         expiredCount,
         renewedCount,

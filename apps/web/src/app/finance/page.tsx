@@ -8,9 +8,10 @@ import {
   Banknote,
   CheckCircle2,
   ChevronDown,
+  ChevronUp,
+  Columns3,
   Download,
   Edit3,
-  FilePlus2,
   Layers,
   Plus,
   RotateCcw,
@@ -24,10 +25,12 @@ import { AUTH_CODES } from '@mengine/contracts';
 import { AppShell } from '@/components/app-shell';
 import { useAuth } from '@/components/auth-provider';
 import { MwSelect } from '@/components/mw-select';
+import { QftPagination } from '@/components/qft-pagination';
 import { apiDownloadFile, apiRequest } from '@/lib/api';
 import { normalizeMoneyInput } from '@/lib/format';
 import {
   BILL_STATUS_BADGES,
+  BUSINESS_TYPE_LABELS,
   FLOW_STAGE_BADGES,
   INVOICE_STATUS_LABELS,
   PAYMENT_METHOD_LABELS,
@@ -35,13 +38,40 @@ import {
   READ_SYNC_LABELS,
 } from '@/lib/labels';
 
+const BILL_SOURCE_LABELS: Record<string, string> = {
+  CONTRACT_CYCLE: '合同周期',
+  DEPOSIT_EARNEST: '定金',
+  CHECKOUT_SETTLEMENT: '退房结算',
+  WORK_ORDER: '工单维修',
+  UTILITY_METER: '水电抄表',
+  MANUAL_ENTRY: '手工记账',
+  OTHER_INCOME_EXPEND: '其他收支',
+};
+
+const COST_BEARING_LABELS: Record<string, string> = {
+  TENANT: '租客',
+  LANDLORD: '房东',
+  COMPANY: '公司',
+  SHARED: '分摊',
+};
+
 interface BillRow {
   id: string;
   billCode: string;
+  storeId?: string | null;
+  storeName?: string | null;
+  houseCode?: string | null;
+  areaName?: string | null;
+  businessType?: string | null;
+  salesmanName?: string | null;
+  butlerName?: string | null;
+  sourceType?: string;
   tradeDirection: 'RECEIVABLE' | 'PAYABLE';
   counterpartyName: string;
   propertyAddressSnapshot: string | null;
   billTerm: string | null;
+  billPeriodStart?: string | null;
+  billPeriodEnd?: string | null;
   tradeDate: string;
   receivableAmount: string;
   realAmount: string;
@@ -77,6 +107,14 @@ interface BillDetail extends BillRow {
 interface FlowRow {
   id: string;
   serialNumber: string;
+  storeId?: string;
+  storeName?: string | null;
+  walletName?: string | null;
+  houseCode?: string | null;
+  sourceType?: string | null;
+  counterpartyName?: string | null;
+  propertyAddress?: string | null;
+  billTradeDate?: string | null;
   tradeDirection: 'RECEIVABLE' | 'PAYABLE';
   paymentMethodCode: string;
   natureCode: string;
@@ -89,11 +127,19 @@ interface FlowRow {
   isReversed: boolean;
   remark?: string | null;
   transactionAt: string;
+  createdAt?: string;
   linkedBills?: Array<{
     billId: string;
     billCode: string;
     counterpartyName: string;
     propertyAddressSnapshot: string | null;
+  }>;
+  itemDetails?: Array<{
+    subjectName: string;
+    level1Code: string;
+    level2Code: string;
+    remark: string | null;
+    allocatedAmount: string;
   }>;
   version: number;
 }
@@ -103,16 +149,54 @@ interface PayoutRow {
   orderNo: string;
   batchNo: string | null;
   financeFlowId: string;
+  storeName?: string | null;
+  publicTag?: string;
+  merchantNo?: string | null;
   shouldAmount: string;
   platformFee: string;
   channelFee: string;
   finalNetAmount: string;
   payeeName: string;
   bankAccountMasked: string;
+  bankName?: string;
   orderStatus: string;
+  channelRetMsg?: string | null;
+  actualPaidAt?: string | null;
+  createdAt?: string;
 }
 
+interface InvoiceRow {
+  id: string;
+  invoiceNo: string | null;
+  invoiceType?: string;
+  businessType?: string | null;
+  buyerTitle: string;
+  buyerTaxNo: string;
+  invoiceAmount: string;
+  invoiceStatus: string;
+  createdAt?: string;
+  issuedAt?: string | null;
+}
+
+type FinanceTab = 'bills' | 'flows' | 'reversals' | 'arrears' | 'plan' | 'payouts' | 'wallets';
 type BillQuickFilter = 'ALL' | 'RECEIVABLE' | 'PAYABLE' | 'PENDING_RECV' | 'PENDING_PAY' | 'OVERDUE' | 'PAID_RECV' | 'PAID_PAY' | 'UNSETTLED';
+
+const DEFAULT_BILL_COLUMNS: Array<{ key: string; label: string; visible: boolean }> = [
+  { key: 'houseCode', label: '房源编号', visible: true },
+  { key: 'storeName', label: '店面', visible: true },
+  { key: 'areaName', label: '区域', visible: true },
+  { key: 'businessType', label: '业务类型', visible: true },
+  { key: 'propertyAddress', label: '物业地址', visible: true },
+  { key: 'sourceType', label: '账单来源', visible: true },
+  { key: 'counterpartyName', label: '收付款人', visible: true },
+  { key: 'tradeDate', label: '应收付日', visible: true },
+  { key: 'billTerm', label: '缴费次数', visible: true },
+  { key: 'billPeriod', label: '账单周期', visible: true },
+  { key: 'lateFeeAmount', label: '逾期费用', visible: true },
+  { key: 'receivableAmount', label: '应收付金额', visible: true },
+  { key: 'realAmount', label: '实收付金额', visible: true },
+  { key: 'billStatus', label: '收付状态', visible: true },
+];
 
 function FinanceContent() {
   const { profile, hasPermission } = useAuth();
@@ -120,17 +204,44 @@ function FinanceContent() {
   const searchParams = useSearchParams();
   const queryClient = useQueryClient();
 
-  const urlTab = (searchParams.get('tab') || 'bills') as 'bills' | 'flows' | 'arrears' | 'plan' | 'payouts' | 'wallets';
-  const [tab, setTab] = useState<'bills' | 'flows' | 'arrears' | 'plan' | 'payouts' | 'wallets'>(urlTab);
+  const urlTab = (searchParams.get('tab') || 'bills') as FinanceTab;
+  const [tab, setTab] = useState<FinanceTab>(urlTab);
   useEffect(() => {
     setTab(urlTab);
+    setPage(1);
   }, [urlTab]);
 
   const [quickFilter, setQuickFilter] = useState<BillQuickFilter>('ALL');
   const [keyword, setKeyword] = useState('');
+  const [storeFilter, setStoreFilter] = useState('');
+  const [businessTypeFilter, setBusinessTypeFilter] = useState('');
+  const [sourceTypeFilter, setSourceTypeFilter] = useState('');
+  const [salesmanFilter, setSalesmanFilter] = useState('');
+  const [startDate, setStartDate] = useState('');
+  const [endDate, setEndDate] = useState('');
   const [billViewMode, setBillViewMode] = useState<'summary' | 'items'>('summary');
+  const [flowViewMode, setFlowViewMode] = useState<'summary' | 'items'>('summary');
+  const [flowDirectionFilter, setFlowDirectionFilter] = useState<'' | 'RECEIVABLE' | 'PAYABLE'>('');
+  const [flowMethodFilter, setFlowMethodFilter] = useState('');
+  const [flowAuditFilter, setFlowAuditFilter] = useState('');
+  const [summaryExpanded, setSummaryExpanded] = useState(false);
+  const [billColumns, setBillColumns] = useState(DEFAULT_BILL_COLUMNS);
+  const [billColModalOpen, setBillColModalOpen] = useState(false);
+  const [selectedFlowIds, setSelectedFlowIds] = useState<string[]>([]);
+
+  const [arrearsSubTab, setArrearsSubTab] = useState<'OTHER_TO_US' | 'US_TO_OTHER' | 'INTER_BRANCH'>('OTHER_TO_US');
+  const [arrearsStatusFilter, setArrearsStatusFilter] = useState<'ALL' | 'UNPAID' | 'BAD_DEBT'>('ALL');
   const [arrearsCounterparty, setArrearsCounterparty] = useState<string>('');
-  const [planHousingFilter, setPlanHousingFilter] = useState<string>('');
+  const [planHousingFilter, setPlanHousingFilter] = useState<string>('true');
+  const [payoutSubTab, setPayoutSubTab] = useState<'BILL_BATCH' | 'FILE_BATCH' | 'ENTRUST'>('BILL_BATCH');
+  const [payoutStoreFilter, setPayoutStoreFilter] = useState('');
+  const [payoutPayeeFilter, setPayoutPayeeFilter] = useState('');
+  const [payoutBankFilter, setPayoutBankFilter] = useState('');
+  const [walletSubTab, setWalletSubTab] = useState<'invoices' | 'wallets'>('invoices');
+
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(20);
+
   const [selectedBillIds, setSelectedBillIds] = useState<string[]>([]);
   const [batchSettleOpen, setBatchSettleOpen] = useState(false);
   const [batchSettleForm, setBatchSettleForm] = useState({
@@ -229,10 +340,33 @@ function FinanceContent() {
     invoiceAmount: '2800.00',
   });
 
+  const { data: stores } = useQuery({
+    queryKey: ['finance-stores', profile?.companyId],
+    enabled: Boolean(profile),
+    queryFn: async () => (await apiRequest<{ id: string; storeName: string }[]>('/api/v1/org/stores')).data,
+  });
+
+  const { data: orgMembers } = useQuery({
+    queryKey: ['finance-members', profile?.companyId],
+    enabled: Boolean(profile),
+    queryFn: async () => (await apiRequest<{ id: string; displayName: string }[]>('/api/v1/org/members?pageSize=100')).data,
+  });
+
+  const billQueryString = useMemo(() => {
+    const qs = new URLSearchParams({ pageSize: '100' });
+    if (storeFilter) qs.set('storeId', storeFilter);
+    if (businessTypeFilter) qs.set('businessType', businessTypeFilter);
+    if (sourceTypeFilter) qs.set('sourceType', sourceTypeFilter);
+    if (salesmanFilter) qs.set('salesmanMemberId', salesmanFilter);
+    if (startDate) qs.set('startDate', startDate);
+    if (endDate) qs.set('endDate', endDate);
+    return qs.toString();
+  }, [storeFilter, businessTypeFilter, sourceTypeFilter, salesmanFilter, startDate, endDate]);
+
   const { data: billsRaw } = useQuery({
-    queryKey: ['finance-bills', profile?.companyId],
+    queryKey: ['finance-bills', profile?.companyId, billQueryString],
     enabled: Boolean(profile && tab === 'bills'),
-    queryFn: async () => (await apiRequest<BillRow[]>('/api/v1/finance/bills?pageSize=100')).data,
+    queryFn: async () => (await apiRequest<BillRow[]>(`/api/v1/finance/bills?${billQueryString}`)).data,
   });
 
   const bills = useMemo(() => {
@@ -242,6 +376,7 @@ function FinanceContent() {
       return (
         b.billCode.toLowerCase().includes(kw) ||
         b.counterpartyName.toLowerCase().includes(kw) ||
+        (b.houseCode || '').toLowerCase().includes(kw) ||
         (b.propertyAddressSnapshot || '').toLowerCase().includes(kw)
       );
     });
@@ -269,16 +404,31 @@ function FinanceContent() {
       (await apiRequest<{ id: string; groupCode: string; subjectCode: string; subjectName: string }[]>('/api/v1/finance/fee-subjects')).data,
   });
 
+  const flowQueryString = useMemo(() => {
+    const qs = new URLSearchParams({ pageSize: '100' });
+    if (tab === 'reversals') qs.set('natureCode', 'REVERSAL');
+    if (storeFilter) qs.set('storeId', storeFilter);
+    if (flowDirectionFilter) qs.set('tradeDirection', flowDirectionFilter);
+    if (flowMethodFilter) qs.set('paymentMethodCode', flowMethodFilter);
+    if (flowAuditFilter) qs.set('finalAuditStatus', flowAuditFilter);
+    if (keyword.trim()) qs.set('keyword', keyword.trim());
+    if (startDate) qs.set('startDate', startDate);
+    if (endDate) qs.set('endDate', endDate);
+    return qs.toString();
+  }, [tab, storeFilter, flowDirectionFilter, flowMethodFilter, flowAuditFilter, keyword, startDate, endDate]);
+
   const { data: flows } = useQuery({
-    queryKey: ['finance-flows', profile?.companyId],
-    enabled: Boolean(profile && (tab === 'flows' || payoutOpen) && hasPermission(AUTH_CODES.FINANCE_FLOW_VIEW)),
-    queryFn: async () => (await apiRequest<FlowRow[]>('/api/v1/finance/flows?pageSize=50')).data,
+    queryKey: ['finance-flows', profile?.companyId, flowQueryString],
+    enabled: Boolean(
+      profile && (tab === 'flows' || tab === 'reversals' || payoutOpen) && hasPermission(AUTH_CODES.FINANCE_FLOW_VIEW),
+    ),
+    queryFn: async () => (await apiRequest<FlowRow[]>(`/api/v1/finance/flows?${flowQueryString}`)).data,
   });
 
   const { data: payouts } = useQuery({
     queryKey: ['finance-payouts', profile?.companyId],
     enabled: Boolean(profile && tab === 'payouts' && hasPermission(AUTH_CODES.FINANCE_PAYOUT_MANAGE)),
-    queryFn: async () => (await apiRequest<PayoutRow[]>('/api/v1/finance/payouts?pageSize=50')).data,
+    queryFn: async () => (await apiRequest<PayoutRow[]>('/api/v1/finance/payouts?pageSize=100')).data,
   });
 
   const { data: payoutSummary } = useQuery({
@@ -318,12 +468,7 @@ function FinanceContent() {
   const { data: invoices } = useQuery({
     queryKey: ['finance-invoices', profile?.companyId],
     enabled: Boolean(profile && tab === 'wallets' && hasPermission(AUTH_CODES.FINANCE_INVOICE_MANAGE)),
-    queryFn: async () =>
-      (
-        await apiRequest<{ id: string; invoiceNo: string | null; buyerTitle: string; buyerTaxNo: string; invoiceAmount: string; invoiceStatus: string }[]>(
-          '/api/v1/finance/invoices',
-        )
-      ).data,
+    queryFn: async () => (await apiRequest<InvoiceRow[]>('/api/v1/finance/invoices?pageSize=100')).data,
   });
 
   const { data: legalSubjects } = useQuery({
@@ -354,6 +499,7 @@ function FinanceContent() {
             realAmount: string;
             billStatus: string;
             costBearingParty: string;
+            remark: string | null;
           }>
         >('/api/v1/finance/bill-items?pageSize=100')
       ).data,
@@ -411,6 +557,24 @@ function FinanceContent() {
     await queryClient.invalidateQueries({ queryKey: ['audit-alerts'] });
   };
 
+  const resetFilters = () => {
+    setKeyword('');
+    setStoreFilter('');
+    setBusinessTypeFilter('');
+    setSourceTypeFilter('');
+    setSalesmanFilter('');
+    setStartDate('');
+    setEndDate('');
+    setQuickFilter('ALL');
+    setFlowDirectionFilter('');
+    setFlowMethodFilter('');
+    setFlowAuditFilter('');
+    setPayoutStoreFilter('');
+    setPayoutPayeeFilter('');
+    setPayoutBankFilter('');
+    setPage(1);
+  };
+
   const handleBatchRemind = async () => {
     if (selectedBillIds.length === 0) return;
     setErrorMsg(null);
@@ -426,8 +590,38 @@ function FinanceContent() {
     }
   };
 
-  const switchTab = (next: typeof tab) => {
+  const handleBatchAdvanceFlows = async (targetStage: 'AUDIT' | 'REVIEW' | 'CASHIER') => {
+    const selected = (flows || []).filter((f) => selectedFlowIds.includes(f.id) && !f.isReversed && f.natureCode !== 'REVERSAL');
+    if (selected.length === 0) return;
+    setErrorMsg(null);
+    setStatusNotice(null);
+    let advancedCount = 0;
+    try {
+      for (const f of selected) {
+        const stagesToRun: Array<'AUDIT' | 'REVIEW' | 'CASHIER'> = [];
+        if (f.auditStatus === 'PENDING') stagesToRun.push('AUDIT');
+        if (targetStage !== 'AUDIT' && f.reviewStatus === 'PENDING') stagesToRun.push('REVIEW');
+        if (targetStage === 'CASHIER' && f.cashierStatus === 'PENDING') stagesToRun.push('CASHIER');
+        for (const st of stagesToRun) {
+          await apiRequest(`/api/v1/finance/flows/${f.id}/audit-transition`, {
+            method: 'POST',
+            body: { stage: st, decision: 'APPROVED', version: f.version },
+          });
+          f.version += 1;
+          advancedCount += 1;
+        }
+      }
+      setSelectedFlowIds([]);
+      setStatusNotice(`已完成批量财务${targetStage === 'AUDIT' ? '审核' : targetStage === 'REVIEW' ? '复核' : '出纳'}处理（共推进 ${advancedCount} 个节点）`);
+      await refreshFinance();
+    } catch (err) {
+      setErrorMsg((err as Error).message);
+    }
+  };
+
+  const switchTab = (next: FinanceTab) => {
     setTab(next);
+    setPage(1);
     router.replace(`/finance?tab=${next}`);
   };
 
@@ -587,11 +781,11 @@ function FinanceContent() {
         setStatusNotice(`已导出与全房通对齐的 Excel 报表：${fname}`);
         return;
       }
-      if (tab === 'flows') {
-        const vm = opts?.flowViewMode || 'summary';
+      if (tab === 'flows' || tab === 'reversals') {
+        const vm = opts?.flowViewMode || flowViewMode;
         const fname = await apiDownloadFile(
           `/api/v1/finance/flows/export?viewMode=${vm}`,
-          `流水账${vm === 'items' ? '明细' : '汇总'}列表_${today}.xlsx`,
+          `${tab === 'reversals' ? '冲红流水' : '流水账'}${vm === 'items' ? '明细' : '汇总'}列表_${today}.xlsx`,
         );
         setStatusNotice(`已导出实收付流水 Excel：${fname}`);
         return;
@@ -847,8 +1041,135 @@ function FinanceContent() {
     () => bills.filter((b) => Number(b.debtAmount) > 0 && b.billStatus !== 'CANCELLED'),
     [bills],
   );
+  const pagedBills = useMemo(() => {
+    const start = (page - 1) * pageSize;
+    return bills.slice(start, start + pageSize);
+  }, [bills, page, pageSize]);
+  const pagedBillItems = useMemo(() => {
+    const kw = keyword.trim().toLowerCase();
+    const list = (billItemsData || []).filter((it) => {
+      if (!kw) return true;
+      return (
+        it.billCode.toLowerCase().includes(kw) ||
+        it.counterpartyName.toLowerCase().includes(kw) ||
+        (it.propertyAddressSnapshot || '').toLowerCase().includes(kw) ||
+        it.subjectName.toLowerCase().includes(kw)
+      );
+    });
+    const start = (page - 1) * pageSize;
+    return { items: list.slice(start, start + pageSize), total: list.length };
+  }, [billItemsData, keyword, page, pageSize]);
+
   const allSettleableSelected =
     settleableBills.length > 0 && settleableBills.every((b) => selectedBillIds.includes(b.id));
+
+  const billTotals = useMemo(() => {
+    const recv = bills.reduce((s, b) => s + Number(b.receivableAmount || 0), 0);
+    const real = bills.reduce((s, b) => s + Number(b.realAmount || 0), 0);
+    const debt = bills.reduce((s, b) => s + Number(b.debtAmount || 0), 0);
+    const overdueCnt = bills.filter((b) => b.isOverdue && b.billStatus !== 'SETTLED').length;
+    return { recv, real, debt, overdueCnt };
+  }, [bills]);
+
+  const flowList = flows || [];
+  const pagedFlows = useMemo(() => {
+    const start = (page - 1) * pageSize;
+    return flowList.slice(start, start + pageSize);
+  }, [flowList, page, pageSize]);
+
+  const flattenedFlowItems = useMemo(() => {
+    const rows: Array<{
+      key: string;
+      flow: FlowRow;
+      subjectName: string;
+      level1Code: string;
+      remark: string | null;
+      allocatedAmount: string;
+    }> = [];
+    for (const f of flowList) {
+      if (f.itemDetails && f.itemDetails.length > 0) {
+        f.itemDetails.forEach((it, idx) => {
+          rows.push({
+            key: `${f.id}-${idx}`,
+            flow: f,
+            subjectName: it.subjectName,
+            level1Code: it.level1Code,
+            remark: it.remark,
+            allocatedAmount: it.allocatedAmount,
+          });
+        });
+      } else {
+        rows.push({
+          key: f.id,
+          flow: f,
+          subjectName: f.tradeDirection === 'PAYABLE' ? '应付核销' : '应收核销',
+          level1Code: f.sourceType ? BILL_SOURCE_LABELS[f.sourceType] || f.sourceType : '日常流水',
+          remark: f.remark || null,
+          allocatedAmount: f.tradeAmount,
+        });
+      }
+    }
+    const start = (page - 1) * pageSize;
+    return { items: rows.slice(start, start + pageSize), total: rows.length };
+  }, [flowList, page, pageSize]);
+
+  const flowTotals = useMemo(() => {
+    let income = 0;
+    let expense = 0;
+    for (const f of flowList) {
+      const amt = Number(f.tradeAmount || 0);
+      if (f.tradeDirection === 'PAYABLE') expense += amt;
+      else income += amt;
+    }
+    return { income, expense, net: income - expense };
+  }, [flowList]);
+
+  const filteredArrears = useMemo(() => {
+    const kw = keyword.trim().toLowerCase();
+    return (arrearsData?.items || []).filter((b) => {
+      if (arrearsSubTab === 'OTHER_TO_US' && b.tradeDirection !== 'RECEIVABLE') return false;
+      if (arrearsSubTab === 'US_TO_OTHER' && b.tradeDirection !== 'PAYABLE') return false;
+      if (arrearsSubTab === 'INTER_BRANCH' && b.counterpartyType !== 'OTHER') return false;
+      if (arrearsStatusFilter === 'UNPAID' && b.isBadDebt) return false;
+      if (arrearsStatusFilter === 'BAD_DEBT' && !b.isBadDebt) return false;
+      if (kw) {
+        const hit =
+          b.billCode.toLowerCase().includes(kw) ||
+          b.counterpartyName.toLowerCase().includes(kw) ||
+          (b.propertyAddressSnapshot || '').toLowerCase().includes(kw);
+        if (!hit) return false;
+      }
+      return true;
+    });
+  }, [arrearsData, arrearsSubTab, arrearsStatusFilter, keyword]);
+
+  const pagedArrears = useMemo(() => {
+    const start = (page - 1) * pageSize;
+    return filteredArrears.slice(start, start + pageSize);
+  }, [filteredArrears, page, pageSize]);
+
+  const filteredPayouts = useMemo(() => {
+    return (payouts || []).filter((p) => {
+      if (payoutStoreFilter && p.storeName !== payoutStoreFilter) return false;
+      if (payoutPayeeFilter.trim() && !p.payeeName.toLowerCase().includes(payoutPayeeFilter.trim().toLowerCase())) return false;
+      if (payoutBankFilter.trim() && !(p.bankName || '').toLowerCase().includes(payoutBankFilter.trim().toLowerCase())) return false;
+      return true;
+    });
+  }, [payouts, payoutStoreFilter, payoutPayeeFilter, payoutBankFilter]);
+
+  const pagedPayouts = useMemo(() => {
+    const start = (page - 1) * pageSize;
+    return filteredPayouts.slice(start, start + pageSize);
+  }, [filteredPayouts, page, pageSize]);
+
+  const pagedInvoices = useMemo(() => {
+    const list = invoices || [];
+    const start = (page - 1) * pageSize;
+    return list.slice(start, start + pageSize);
+  }, [invoices, page, pageSize]);
+
+  const visibleBillColumns = billColumns.filter((c) => c.visible);
+  const isFlowModule = tab === 'bills' || tab === 'flows' || tab === 'reversals';
 
   return (
     <AppShell>
@@ -856,341 +1177,801 @@ function FinanceContent() {
         <h1 className="sr-only">财务中心</h1>
 
         <div className="mw-saas-sheet">
-          {/* QFT VToolbar: Left Sub-Tabs | Right Summary/Item Switch + Batch + Create CTA */}
-          <div className="mw-saas-sheet-toolbar">
-          <div className="flex flex-wrap gap-1 rounded-[10px] border border-[#dce4ec] bg-[#f2f5fb] p-0.5 text-[12px] font-medium">
-            {[
-              { id: 'bills', label: '日常账目' },
-              { id: 'flows', label: '实收付流水' },
-              { id: 'arrears', label: '欠款统计' },
-              { id: 'plan', label: '收支计划' },
-              { id: 'payouts', label: '代付管理' },
-              { id: 'wallets', label: '开票与钱包' },
-            ].map((t) => (
-              <button
-                key={t.id}
-                type="button"
-                onClick={() => switchTab(t.id as typeof tab)}
-                className={`rounded-[8px] px-3 py-1.5 whitespace-nowrap transition ${
-                  tab === t.id ? 'bg-white text-[#245ce5] shadow-xs font-semibold' : 'text-[#526077] hover:text-[#191b2e]'
-                }`}
-              >
-                {t.label}
-              </button>
-            ))}
-          </div>
+          {/* QFT 1:1 Underline Module Tabs + Right Toolbar */}
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#e5eaf2] bg-white px-4">
+            <div className="flex items-center gap-6 overflow-x-auto">
+              {isFlowModule &&
+                [
+                  { id: 'bills' as const, label: '账单' },
+                  { id: 'flows' as const, label: '流水账' },
+                  { id: 'reversals' as const, label: '冲红流水' },
+                ].map((t) => (
+                  <button
+                    key={t.id}
+                    type="button"
+                    onClick={() => switchTab(t.id)}
+                    className={`relative whitespace-nowrap py-2.5 text-[13px] transition ${
+                      tab === t.id
+                        ? 'font-semibold text-[#245ce5] after:absolute after:inset-x-0 after:bottom-0 after:h-[2px] after:bg-[#245ce5]'
+                        : 'text-[#526077] hover:text-[#191b2e]'
+                    }`}
+                  >
+                    {t.label}
+                  </button>
+                ))}
 
-          <div className="flex flex-wrap items-center gap-2">
-            {tab === 'bills' && (
-              <div className="flex rounded-[8px] border border-[#dce4ec] bg-[#f2f5fb] p-0.5 text-[11.5px] font-medium">
-                <button
-                  type="button"
-                  onClick={() => setBillViewMode('summary')}
-                  className={`rounded-[6px] px-2.5 py-1 whitespace-nowrap ${
-                    billViewMode === 'summary' ? 'bg-white text-[#245ce5] font-semibold shadow-xs' : 'text-[#526077]'
-                  }`}
-                >
-                  汇总
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setBillViewMode('items')}
-                  className={`rounded-[6px] px-2.5 py-1 whitespace-nowrap ${
-                    billViewMode === 'items' ? 'bg-white text-[#245ce5] font-semibold shadow-xs' : 'text-[#526077]'
-                  }`}
-                >
-                  明细
-                </button>
-              </div>
-            )}
-            {tab === 'bills' && selectedBillIds.length > 0 && (
-              <button
-                type="button"
-                onClick={() => void handleBatchRemind()}
-                className="mw-btn-secondary inline-flex h-[34px] items-center gap-1 px-2.5 text-[12px] font-medium"
-              >
-                <Send className="h-3.5 w-3.5 text-[#245ce5]" />
-                批量催收 ({selectedBillIds.length})
-              </button>
-            )}
-            {tab === 'bills' && hasPermission(AUTH_CODES.FINANCE_BILL_CREATE) && (
-              <button
-                type="button"
-                onClick={() => {
-                  setModalError(null);
-                  setImportResult(null);
-                  setImportModalKind('bills');
-                }}
-                className="mw-btn-secondary inline-flex h-[34px] items-center gap-1 px-2.5 text-[12px] font-medium"
-              >
-                <Upload className="h-3.5 w-3.5 text-[#245ce5]" />
-                批量导入
-              </button>
-            )}
-            {tab === 'bills' && (
-              <button
-                type="button"
-                onClick={() => void handleDownloadExcel()}
-                className="mw-btn-secondary inline-flex h-[34px] items-center gap-1 px-2.5 text-[12px] font-medium"
-              >
-                <Download className="h-3.5 w-3.5 text-[#245ce5]" />
-                {billViewMode === 'items' ? '导出明细' : '导出汇总'}
-              </button>
-            )}
-            {tab === 'flows' && (
-              <>
+              {tab === 'arrears' &&
+                [
+                  { id: 'OTHER_TO_US' as const, label: '他人欠公司' },
+                  { id: 'US_TO_OTHER' as const, label: '公司欠他人' },
+                  { id: 'INTER_BRANCH' as const, label: '分公司之间借款' },
+                ].map((t) => (
+                  <button
+                    key={t.id}
+                    type="button"
+                    onClick={() => {
+                      setArrearsSubTab(t.id);
+                      setPage(1);
+                    }}
+                    className={`relative whitespace-nowrap py-2.5 text-[13px] transition ${
+                      arrearsSubTab === t.id
+                        ? 'font-semibold text-[#245ce5] after:absolute after:inset-x-0 after:bottom-0 after:h-[2px] after:bg-[#245ce5]'
+                        : 'text-[#526077] hover:text-[#191b2e]'
+                    }`}
+                  >
+                    {t.label}
+                  </button>
+                ))}
+
+              {tab === 'plan' &&
+                [
+                  { id: 'true', label: '与房源有关收支计划' },
+                  { id: 'false', label: '与房源无关收支计划' },
+                  { id: '', label: '全部计划' },
+                ].map((t) => (
+                  <button
+                    key={t.id || 'all'}
+                    type="button"
+                    onClick={() => {
+                      setPlanHousingFilter(t.id);
+                      setPage(1);
+                    }}
+                    className={`relative whitespace-nowrap py-2.5 text-[13px] transition ${
+                      planHousingFilter === t.id
+                        ? 'font-semibold text-[#245ce5] after:absolute after:inset-x-0 after:bottom-0 after:h-[2px] after:bg-[#245ce5]'
+                        : 'text-[#526077] hover:text-[#191b2e]'
+                    }`}
+                  >
+                    {t.label}
+                  </button>
+                ))}
+
+              {tab === 'payouts' &&
+                [
+                  { id: 'BILL_BATCH' as const, label: '账单批量代付' },
+                  { id: 'FILE_BATCH' as const, label: '文件批量代付' },
+                  { id: 'ENTRUST' as const, label: '轻托管代付' },
+                ].map((t) => (
+                  <button
+                    key={t.id}
+                    type="button"
+                    onClick={() => {
+                      setPayoutSubTab(t.id);
+                      setPage(1);
+                    }}
+                    className={`relative whitespace-nowrap py-2.5 text-[13px] transition ${
+                      payoutSubTab === t.id
+                        ? 'font-semibold text-[#245ce5] after:absolute after:inset-x-0 after:bottom-0 after:h-[2px] after:bg-[#245ce5]'
+                        : 'text-[#526077] hover:text-[#191b2e]'
+                    }`}
+                  >
+                    {t.label}
+                  </button>
+                ))}
+
+              {tab === 'wallets' &&
+                [
+                  { id: 'invoices' as const, label: '开票管理' },
+                  { id: 'wallets' as const, label: '企业商户钱包' },
+                ].map((t) => (
+                  <button
+                    key={t.id}
+                    type="button"
+                    onClick={() => {
+                      setWalletSubTab(t.id);
+                      setPage(1);
+                    }}
+                    className={`relative whitespace-nowrap py-2.5 text-[13px] transition ${
+                      walletSubTab === t.id
+                        ? 'font-semibold text-[#245ce5] after:absolute after:inset-x-0 after:bottom-0 after:h-[2px] after:bg-[#245ce5]'
+                        : 'text-[#526077] hover:text-[#191b2e]'
+                    }`}
+                  >
+                    {t.label}
+                  </button>
+                ))}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 py-1.5">
+              {isFlowModule && (
+                <div className="relative flex items-center">
+                  <Search className="pointer-events-none absolute left-2.5 h-3.5 w-3.5 text-[#8b8fa3]" />
+                  <input
+                    value={keyword}
+                    onChange={(e) => {
+                      setKeyword(e.target.value);
+                      setPage(1);
+                    }}
+                    placeholder="综合查询：物业地址/门牌号/房源编号/收付款人"
+                    className="h-[32px] w-64 rounded-[6px] border border-[#dce4ec] bg-white pl-8 pr-2.5 text-[12px] focus:border-[#245ce5] focus:outline-none"
+                  />
+                </div>
+              )}
+
+              {tab === 'bills' && hasPermission(AUTH_CODES.FINANCE_BILL_CREATE) && (
                 <button
                   type="button"
                   onClick={() => {
                     setModalError(null);
                     setImportResult(null);
-                    setImportModalKind('flowRemarks');
+                    setImportModalKind('bills');
                   }}
-                  className="mw-btn-secondary inline-flex h-[34px] items-center gap-1 px-2.5 text-[12px] font-medium"
+                  className="mw-btn-secondary inline-flex h-[32px] items-center gap-1 px-2.5 text-[12px]"
                 >
                   <Upload className="h-3.5 w-3.5 text-[#245ce5]" />
-                  导入备注
+                  <span>批量导入</span>
                 </button>
-                <button
-                  type="button"
-                  onClick={() => void handleDownloadExcel({ flowViewMode: 'summary' })}
-                  className="mw-btn-secondary inline-flex h-[34px] items-center gap-1 px-2.5 text-[12px] font-medium"
-                >
-                  <Download className="h-3.5 w-3.5 text-[#245ce5]" />
-                  导出汇总
-                </button>
-                <button
-                  type="button"
-                  onClick={() => void handleDownloadExcel({ flowViewMode: 'items' })}
-                  className="mw-btn-secondary inline-flex h-[34px] items-center gap-1 px-2.5 text-[12px] font-medium"
-                >
-                  <Download className="h-3.5 w-3.5 text-[#245ce5]" />
-                  导出明细
-                </button>
-              </>
-            )}
-            {tab === 'arrears' && (
-              <button
-                type="button"
-                onClick={() => void handleDownloadExcel()}
-                className="mw-btn-secondary inline-flex h-[34px] items-center gap-1 px-2.5 text-[12px] font-medium"
-              >
-                <Download className="h-3.5 w-3.5 text-[#245ce5]" />
-                导出欠款
-              </button>
-            )}
-            {tab === 'plan' && (
-              <button
-                type="button"
-                onClick={() => void handleDownloadExcel()}
-                className="mw-btn-secondary inline-flex h-[34px] items-center gap-1 px-2.5 text-[12px] font-medium"
-              >
-                <Download className="h-3.5 w-3.5 text-[#245ce5]" />
-                导出计划
-              </button>
-            )}
-            {tab === 'payouts' && hasPermission(AUTH_CODES.FINANCE_PAYOUT_MANAGE) && (
-              <>
+              )}
+
+              {isFlowModule && hasPermission(AUTH_CODES.FINANCE_BILL_CREATE) && (
                 <button
                   type="button"
                   onClick={() => {
                     setModalError(null);
-                    setImportResult(null);
-                    setImportModalKind('payouts');
+                    setCreateBillOpen(true);
                   }}
-                  className="mw-btn-secondary inline-flex h-[34px] items-center gap-1 px-2.5 text-[12px] font-medium"
+                  className="mw-btn-primary inline-flex h-[32px] items-center gap-1 px-3 text-[12px] font-medium"
                 >
-                  <Upload className="h-3.5 w-3.5 text-[#245ce5]" />
-                  批量代付导入
+                  <Plus className="h-3.5 w-3.5" />
+                  <span>记账</span>
                 </button>
+              )}
+
+              {tab === 'arrears' && (
                 <button
                   type="button"
                   onClick={() => void handleDownloadExcel()}
-                  className="mw-btn-secondary inline-flex h-[34px] items-center gap-1 px-2.5 text-[12px] font-medium"
+                  className="mw-btn-secondary inline-flex h-[32px] items-center gap-1 px-2.5 text-[12px]"
                 >
                   <Download className="h-3.5 w-3.5 text-[#245ce5]" />
-                  导出报表
+                  <span>导出欠款</span>
                 </button>
-              </>
-            )}
-            {tab === 'bills' && hasPermission(AUTH_CODES.FINANCE_BILL_SETTLE) && selectedBillIds.length > 0 && (
-              <button
-                type="button"
-                onClick={() => {
-                  setModalError(null);
-                  setBatchSettleOpen(true);
-                }}
-                className="mw-btn-secondary inline-flex h-[34px] items-center gap-1 border-[#245ce5]/40 bg-[#e4eeff] px-2.5 text-[12px] font-semibold text-[#185bb1]"
-              >
-                <Layers className="h-3.5 w-3.5" />
-                批量核销 ({selectedBillIds.length})
-              </button>
-            )}
-            {tab === 'bills' && hasPermission(AUTH_CODES.FINANCE_BILL_CREATE) && (
-              <button
-                type="button"
-                onClick={() => {
-                  setModalError(null);
-                  setCreateBillOpen(true);
-                }}
-                className="mw-btn-primary inline-flex h-[34px] items-center gap-1.5 px-3 text-[12px] font-medium"
-              >
-                <FilePlus2 className="h-3.5 w-3.5" />
-                记账
-              </button>
-            )}
-            {tab === 'payouts' && hasPermission(AUTH_CODES.FINANCE_PAYOUT_MANAGE) && (
-              <button
-                type="button"
-                onClick={() => {
-                  setModalError(null);
-                  setPayoutOpen(true);
-                }}
-                className="mw-btn-primary inline-flex h-[34px] items-center gap-1.5 px-3 text-[12px] font-medium"
-              >
-                <Plus className="h-3.5 w-3.5" />
-                发起代付出款单
-              </button>
-            )}
-            {tab === 'wallets' && hasPermission(AUTH_CODES.FINANCE_PAYOUT_MANAGE) && (
-              <button
-                type="button"
-                onClick={() => {
-                  setModalError(null);
-                  setWalletOpen(true);
-                }}
-                className="mw-btn-secondary inline-flex h-[34px] items-center gap-1.5 px-3 text-[12px] font-medium"
-              >
-                <Plus className="h-3.5 w-3.5" />
-                新增支付钱包
-              </button>
-            )}
-            {tab === 'wallets' && hasPermission(AUTH_CODES.FINANCE_INVOICE_MANAGE) && (
-              <button
-                type="button"
-                onClick={() => {
-                  setModalError(null);
-                  setInvoiceOpen(true);
-                }}
-                className="mw-btn-primary inline-flex h-[34px] items-center gap-1.5 px-3 text-[12px] font-medium"
-              >
-                <Plus className="h-3.5 w-3.5" />
-                申请开票
-              </button>
-            )}
-          </div>
-        </div>
+              )}
 
-        {/* QFT 9-State Bill Radio Strip + Search */}
-        {tab === 'bills' && (
-          <div className="mw-saas-sheet-filters">
-            <div className="flex flex-wrap items-center gap-1.5 text-[11.5px]">
-              {[
-                { key: 'ALL', label: '全部' },
-                { key: 'UNSETTLED', label: '待平账' },
-                { key: 'RECEIVABLE', label: '应收' },
-                { key: 'PAYABLE', label: '应付' },
-                { key: 'PENDING_RECV', label: '待收' },
-                { key: 'PENDING_PAY', label: '待付' },
-                { key: 'OVERDUE', label: '逾期' },
-                { key: 'PAID_RECV', label: '已收' },
-                { key: 'PAID_PAY', label: '已付' },
-              ].map((s) => (
-                <button
-                  key={s.key}
-                  type="button"
-                  onClick={() => setQuickFilter(s.key as BillQuickFilter)}
-                  className={`whitespace-nowrap rounded-full border px-2.5 py-1 transition ${
-                    quickFilter === s.key
-                      ? 'border-[#245ce5]/45 bg-[#e4eeff] font-semibold text-[#185bb1]'
-                      : 'border-[#dce4ec] bg-white text-[#526077] hover:border-[#c7d3e3]'
-                  }`}
-                >
-                  {s.label}
-                </button>
-              ))}
-            </div>
-            <div className="relative flex items-center">
-              <Search className="pointer-events-none absolute left-2.5 h-3.5 w-3.5 text-[#8b8fa3]" />
-              <input
-                value={keyword}
-                onChange={(e) => setKeyword(e.target.value)}
-                placeholder="搜账单号 / 房源 / 交易对象"
-                className="h-[30px] w-52 rounded-[8px] border border-[#dce4ec] bg-white pl-8 pr-2.5 text-[12px] focus:border-[#245ce5] focus:outline-none"
-              />
+              {tab === 'plan' && (
+                <>
+                  {hasPermission(AUTH_CODES.FINANCE_BILL_CREATE) && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setModalError(null);
+                        setCreateBillOpen(true);
+                      }}
+                      className="mw-btn-primary inline-flex h-[32px] items-center gap-1 px-3 text-[12px] font-medium"
+                    >
+                      <Plus className="h-3.5 w-3.5" />
+                      <span>添加计划</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => void handleDownloadExcel()}
+                    className="mw-btn-secondary inline-flex h-[32px] items-center gap-1 px-2.5 text-[12px]"
+                  >
+                    <Download className="h-3.5 w-3.5 text-[#245ce5]" />
+                    <span>导出计划</span>
+                  </button>
+                </>
+              )}
+
+              {tab === 'payouts' && hasPermission(AUTH_CODES.FINANCE_PAYOUT_MANAGE) && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setModalError(null);
+                      setImportResult(null);
+                      setImportModalKind('payouts');
+                    }}
+                    className="mw-btn-secondary inline-flex h-[32px] items-center gap-1 px-2.5 text-[12px]"
+                  >
+                    <Upload className="h-3.5 w-3.5 text-[#245ce5]" />
+                    <span>批量代付导入</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleDownloadExcel()}
+                    className="mw-btn-secondary inline-flex h-[32px] items-center gap-1 px-2.5 text-[12px]"
+                  >
+                    <Download className="h-3.5 w-3.5 text-[#245ce5]" />
+                    <span>导出报表</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setModalError(null);
+                      setPayoutOpen(true);
+                    }}
+                    className="mw-btn-primary inline-flex h-[32px] items-center gap-1 px-3 text-[12px] font-medium"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                    <span>发起代付出款单</span>
+                  </button>
+                </>
+              )}
+
+              {tab === 'wallets' && (
+                <>
+                  {hasPermission(AUTH_CODES.FINANCE_PAYOUT_MANAGE) && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setModalError(null);
+                        setWalletOpen(true);
+                      }}
+                      className="mw-btn-secondary inline-flex h-[32px] items-center gap-1 px-2.5 text-[12px]"
+                    >
+                      <Plus className="h-3.5 w-3.5" />
+                      <span>新增支付钱包</span>
+                    </button>
+                  )}
+                  {hasPermission(AUTH_CODES.FINANCE_INVOICE_MANAGE) && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setModalError(null);
+                        setInvoiceOpen(true);
+                      }}
+                      className="mw-btn-primary inline-flex h-[32px] items-center gap-1 px-3 text-[12px] font-medium"
+                    >
+                      <Plus className="h-3.5 w-3.5" />
+                      <span>申请开票</span>
+                    </button>
+                  )}
+                </>
+              )}
             </div>
           </div>
-        )}
 
-        {errorMsg && (
-          <div className="mx-4 mt-3 flex flex-wrap items-center justify-between gap-2 rounded-[10px] border border-[#f3c9cb] bg-[#fff6f5] px-4 py-2 text-[12px] text-[#a43e42]">
-            <span>{errorMsg}</span>
-            {(errorMsg.includes('风控规则') || errorMsg.includes('改价') || errorMsg.includes('删除账单')) && (
-              <Link href="/settings?tab=rules" className="font-semibold text-[#245ce5] hover:underline">
-                前往系统设置调整风控开关 →
-              </Link>
-            )}
-          </div>
-        )}
-        {statusNotice && (
-          <div className="mx-4 mt-3 rounded-[10px] border border-[#bfe5d2] bg-[#edf8f2] px-4 py-2 text-[12px] text-[#216c54]">
-            {statusNotice}
-          </div>
-        )}
-
-        {/* TAB 1: BILLS (SUMMARY VS ITEMS) */}
-        {tab === 'bills' && billViewMode === 'summary' && (
-          <>
-            <div className="mw-saas-sheet-body">
-              <table className="w-full text-left text-[12px]">
-                <thead className="border-b border-[#e2e8f0] bg-[#f8fafc] text-[12px] font-semibold text-[#475569]">
-                  <tr>
-                    <th className="w-9 px-3 py-2.5">
-                      <input
-                        type="checkbox"
-                        aria-label="全选待核销账单"
-                        disabled={settleableBills.length === 0}
-                        checked={allSettleableSelected}
-                        onChange={(e) => {
-                          if (e.target.checked) {
-                            setSelectedBillIds(settleableBills.map((b) => b.id));
-                          } else {
-                            setSelectedBillIds([]);
-                          }
+          {/* Filter & Radio Strip for BILLS */}
+          {tab === 'bills' && (
+            <>
+              <div className="space-y-2 border-b border-[#e5eaf2] bg-[#fafbfd] px-4 py-2 text-[12px]">
+                <div className="flex flex-wrap items-center gap-2.5">
+                  <div className="flex items-center gap-1.5">
+                    <span className="text-[#647189]">查看方式：</span>
+                    <div className="inline-flex overflow-hidden rounded-[6px] border border-[#dce4ec] bg-white">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setBillViewMode('summary');
+                          setPage(1);
                         }}
-                      />
-                    </th>
-                    <th className="whitespace-nowrap px-3 py-2.5">账单 / 房源</th>
-                    <th className="whitespace-nowrap px-3 py-2.5">方向 / 对方</th>
-                    <th className="whitespace-nowrap px-3 py-2.5">应收付日</th>
-                    <th className="whitespace-nowrap px-3 py-2.5">应 / 实 / 欠金额</th>
-                    <th className="whitespace-nowrap px-3 py-2.5">状态</th>
-                    <th className="whitespace-nowrap px-3 py-2.5 text-right">操作</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-[#f1f5f9]">
-                  {bills.length === 0 ? (
+                        className={`px-2.5 py-1 ${billViewMode === 'summary' ? 'bg-[#245ce5] font-medium text-white' : 'text-[#526077]'}`}
+                      >
+                        汇总
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setBillViewMode('items');
+                          setPage(1);
+                        }}
+                        className={`border-l border-[#dce4ec] px-2.5 py-1 ${billViewMode === 'items' ? 'bg-[#245ce5] font-medium text-white' : 'text-[#526077]'}`}
+                      >
+                        明细
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-1">
+                    <span className="text-[#647189]">店面：</span>
+                    <MwSelect
+                      aria-label="店面"
+                      size="xs"
+                      value={storeFilter}
+                      onChange={(e) => {
+                        setStoreFilter(e.target.value);
+                        setPage(1);
+                      }}
+                      className="min-w-[116px]"
+                    >
+                      <option value="">请选择</option>
+                      {(stores || []).map((s) => (
+                        <option key={s.id} value={s.id}>
+                          {s.storeName}
+                        </option>
+                      ))}
+                    </MwSelect>
+                  </div>
+
+                  <div className="flex items-center gap-1">
+                    <span className="text-[#647189]">业务类型：</span>
+                    <MwSelect
+                      aria-label="业务类型"
+                      size="xs"
+                      value={businessTypeFilter}
+                      onChange={(e) => {
+                        setBusinessTypeFilter(e.target.value);
+                        setPage(1);
+                      }}
+                      className="min-w-[96px]"
+                    >
+                      <option value="">请选择</option>
+                      <option value="WHOLE">整租</option>
+                      <option value="JOINT">合租</option>
+                      <option value="CENTRALIZED">集中式</option>
+                    </MwSelect>
+                  </div>
+
+                  <div className="flex items-center gap-1">
+                    <span className="text-[#647189]">账单来源：</span>
+                    <MwSelect
+                      aria-label="账单来源"
+                      size="xs"
+                      value={sourceTypeFilter}
+                      onChange={(e) => {
+                        setSourceTypeFilter(e.target.value);
+                        setPage(1);
+                      }}
+                      className="min-w-[104px]"
+                    >
+                      <option value="">请选择</option>
+                      <option value="CONTRACT_CYCLE">合同周期</option>
+                      <option value="DEPOSIT_EARNEST">定金</option>
+                      <option value="CHECKOUT_SETTLEMENT">退房结算</option>
+                      <option value="WORK_ORDER">工单维修</option>
+                      <option value="UTILITY_METER">水电抄表</option>
+                      <option value="MANUAL_ENTRY">手工记账</option>
+                    </MwSelect>
+                  </div>
+
+                  <div className="flex items-center gap-1">
+                    <span className="text-[#647189]">业务员：</span>
+                    <MwSelect
+                      aria-label="业务员"
+                      size="xs"
+                      value={salesmanFilter}
+                      onChange={(e) => {
+                        setSalesmanFilter(e.target.value);
+                        setPage(1);
+                      }}
+                      className="min-w-[100px]"
+                    >
+                      <option value="">请选择</option>
+                      {(orgMembers || []).map((m) => (
+                        <option key={m.id} value={m.id}>
+                          {m.displayName}
+                        </option>
+                      ))}
+                    </MwSelect>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2.5">
+                  <div className="flex items-center gap-1.5">
+                    <span className="text-[#647189]">应收付日：</span>
+                    <input
+                      type="date"
+                      value={startDate}
+                      onChange={(e) => setStartDate(e.target.value)}
+                      className="h-[30px] rounded-[6px] border border-[#dce4ec] bg-white px-2 text-[12px]"
+                    />
+                    <span className="text-[#8b8fa3]">至</span>
+                    <input
+                      type="date"
+                      value={endDate}
+                      onChange={(e) => setEndDate(e.target.value)}
+                      className="h-[30px] rounded-[6px] border border-[#dce4ec] bg-white px-2 text-[12px]"
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setPage(1)}
+                    className="mw-btn-primary inline-flex h-[30px] items-center gap-1 px-3 text-[12px] font-medium"
+                  >
+                    <Search className="h-3.5 w-3.5" />
+                    <span>搜索</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={resetFilters}
+                    className="mw-btn-secondary inline-flex h-[30px] items-center gap-1 px-2.5 text-[12px]"
+                  >
+                    <RotateCcw className="h-3 w-3" />
+                    <span>重置</span>
+                  </button>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#e5eaf2] bg-white px-4 py-2 text-[12px]">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {[
+                    { key: 'ALL', label: '全部' },
+                    { key: 'RECEIVABLE', label: '应收' },
+                    { key: 'PAYABLE', label: '应付' },
+                    { key: 'PENDING_RECV', label: '待收' },
+                    { key: 'PENDING_PAY', label: '待付' },
+                    { key: 'OVERDUE', label: '逾期' },
+                    { key: 'PAID_RECV', label: '已收' },
+                    { key: 'PAID_PAY', label: '已付' },
+                    { key: 'UNSETTLED', label: '待平账' },
+                  ].map((s) => (
+                    <button
+                      key={s.key}
+                      type="button"
+                      onClick={() => {
+                        setQuickFilter(s.key as BillQuickFilter);
+                        setPage(1);
+                      }}
+                      className={`whitespace-nowrap rounded-[6px] border px-2.5 py-1 transition ${
+                        quickFilter === s.key
+                          ? 'border-[#245ce5] bg-[#eef4ff] font-medium text-[#245ce5]'
+                          : 'border-[#dce4ec] bg-white text-[#526077] hover:border-[#c7d3e3]'
+                      }`}
+                    >
+                      {s.label}
+                    </button>
+                  ))}
+                </div>
+
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => void handleDownloadExcel()}
+                    className="mw-btn-secondary inline-flex h-[28px] items-center gap-1 px-2.5 text-[11.5px]"
+                  >
+                    <Download className="h-3.5 w-3.5 text-[#245ce5]" />
+                    <span>{billViewMode === 'items' ? '导出明细' : '导出汇总'}</span>
+                  </button>
+                  {billViewMode === 'summary' && (
+                    <button
+                      type="button"
+                      title="列设置"
+                      onClick={() => setBillColModalOpen(true)}
+                      className="inline-flex h-[28px] w-[28px] items-center justify-center rounded-[6px] border border-[#dce4ec] bg-white text-[#526077] hover:bg-[#f4f7fb] hover:text-[#245ce5]"
+                    >
+                      <Columns3 className="h-3.5 w-3.5" />
+                    </button>
+                  )}
+                </div>
+              </div>
+            </>
+          )}
+
+          {/* Filter Strip for FLOWS / REVERSALS */}
+          {(tab === 'flows' || tab === 'reversals') && (
+            <div className="space-y-2 border-b border-[#e5eaf2] bg-[#fafbfd] px-4 py-2 text-[12px]">
+              <div className="flex flex-wrap items-center gap-2.5">
+                <div className="flex items-center gap-1.5">
+                  <span className="text-[#647189]">查看方式：</span>
+                  <div className="inline-flex overflow-hidden rounded-[6px] border border-[#dce4ec] bg-white">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setFlowViewMode('summary');
+                        setPage(1);
+                      }}
+                      className={`px-2.5 py-1 ${flowViewMode === 'summary' ? 'bg-[#245ce5] font-medium text-white' : 'text-[#526077]'}`}
+                    >
+                      汇总
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setFlowViewMode('items');
+                        setPage(1);
+                      }}
+                      className={`border-l border-[#dce4ec] px-2.5 py-1 ${flowViewMode === 'items' ? 'bg-[#245ce5] font-medium text-white' : 'text-[#526077]'}`}
+                    >
+                      明细
+                    </button>
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-1">
+                  <span className="text-[#647189]">性质：</span>
+                  <MwSelect
+                    aria-label="流水性质"
+                    size="xs"
+                    value={flowDirectionFilter}
+                    onChange={(e) => {
+                      setFlowDirectionFilter(e.target.value as '' | 'RECEIVABLE' | 'PAYABLE');
+                      setPage(1);
+                    }}
+                    className="min-w-[84px]"
+                  >
+                    <option value="">全部</option>
+                    <option value="RECEIVABLE">收入</option>
+                    <option value="PAYABLE">支出</option>
+                  </MwSelect>
+                </div>
+
+                <div className="flex items-center gap-1">
+                  <span className="text-[#647189]">店面：</span>
+                  <MwSelect
+                    aria-label="流水店面"
+                    size="xs"
+                    value={storeFilter}
+                    onChange={(e) => {
+                      setStoreFilter(e.target.value);
+                      setPage(1);
+                    }}
+                    className="min-w-[116px]"
+                  >
+                    <option value="">请选择</option>
+                    {(stores || []).map((s) => (
+                      <option key={s.id} value={s.id}>
+                        {s.storeName}
+                      </option>
+                    ))}
+                  </MwSelect>
+                </div>
+
+                <div className="flex items-center gap-1">
+                  <span className="text-[#647189]">交易方式：</span>
+                  <MwSelect
+                    aria-label="交易方式"
+                    size="xs"
+                    value={flowMethodFilter}
+                    onChange={(e) => {
+                      setFlowMethodFilter(e.target.value);
+                      setPage(1);
+                    }}
+                    className="min-w-[112px]"
+                  >
+                    <option value="">请选择</option>
+                    <option value="wechat_pay">微信线上支付</option>
+                    <option value="alipay">支付宝</option>
+                    <option value="bank_transfer">银行转账</option>
+                    <option value="cash">现金收讫</option>
+                  </MwSelect>
+                </div>
+
+                <div className="flex items-center gap-1">
+                  <span className="text-[#647189]">审核状态：</span>
+                  <MwSelect
+                    aria-label="审核状态"
+                    size="xs"
+                    value={flowAuditFilter}
+                    onChange={(e) => {
+                      setFlowAuditFilter(e.target.value);
+                      setPage(1);
+                    }}
+                    className="min-w-[96px]"
+                  >
+                    <option value="">请选择</option>
+                    <option value="PENDING">待终审</option>
+                    <option value="APPROVED">已终审</option>
+                  </MwSelect>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-[#647189]">入账日期：</span>
+                  <input
+                    type="date"
+                    value={startDate}
+                    onChange={(e) => setStartDate(e.target.value)}
+                    className="h-[30px] rounded-[6px] border border-[#dce4ec] bg-white px-2 text-[12px]"
+                  />
+                  <span className="text-[#8b8fa3]">至</span>
+                  <input
+                    type="date"
+                    value={endDate}
+                    onChange={(e) => setEndDate(e.target.value)}
+                    className="h-[30px] rounded-[6px] border border-[#dce4ec] bg-white px-2 text-[12px]"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setPage(1)}
+                    className="mw-btn-primary inline-flex h-[30px] items-center gap-1 px-3 text-[12px] font-medium"
+                  >
+                    <Search className="h-3.5 w-3.5" />
+                    <span>搜索</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={resetFilters}
+                    className="mw-btn-secondary inline-flex h-[30px] items-center gap-1 px-2.5 text-[12px]"
+                  >
+                    <RotateCcw className="h-3 w-3" />
+                    <span>重置</span>
+                  </button>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setModalError(null);
+                      setImportResult(null);
+                      setImportModalKind('flowRemarks');
+                    }}
+                    className="mw-btn-secondary inline-flex h-[28px] items-center gap-1 px-2.5 text-[11.5px]"
+                  >
+                    <Upload className="h-3.5 w-3.5 text-[#245ce5]" />
+                    <span>导入备注</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleDownloadExcel({ flowViewMode: 'summary' })}
+                    className="mw-btn-secondary inline-flex h-[28px] items-center gap-1 px-2.5 text-[11.5px]"
+                  >
+                    <Download className="h-3.5 w-3.5 text-[#245ce5]" />
+                    <span>导出汇总</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleDownloadExcel({ flowViewMode: 'items' })}
+                    className="mw-btn-secondary inline-flex h-[28px] items-center gap-1 px-2.5 text-[11.5px]"
+                  >
+                    <Download className="h-3.5 w-3.5 text-[#245ce5]" />
+                    <span>导出明细</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {errorMsg && (
+            <div className="mx-4 mt-3 flex flex-wrap items-center justify-between gap-2 rounded-[10px] border border-[#f3c9cb] bg-[#fff6f5] px-4 py-2 text-[12px] text-[#a43e42]">
+              <span>{errorMsg}</span>
+              {(errorMsg.includes('风控规则') || errorMsg.includes('改价') || errorMsg.includes('删除账单')) && (
+                <Link href="/settings?tab=rules" className="font-semibold text-[#245ce5] hover:underline">
+                  前往系统设置调整风控开关 →
+                </Link>
+              )}
+            </div>
+          )}
+          {statusNotice && (
+            <div className="mx-4 mt-3 flex items-center justify-between rounded-[10px] border border-[#bfe5d2] bg-[#edf8f2] px-4 py-2 text-[12px] text-[#216c54]">
+              <span>{statusNotice}</span>
+              <button type="button" onClick={() => setStatusNotice(null)} className="hover:underline">
+                关闭
+              </button>
+            </div>
+          )}
+
+          {/* TAB 1: BILLS — 15-Column Summary & 12-Column Detail */}
+          {tab === 'bills' && billViewMode === 'summary' && (
+            <div className="flex flex-1 flex-col">
+              <div className="mw-saas-sheet-body max-h-[calc(100vh-340px)] overflow-auto">
+                <table className="w-full border-collapse text-left text-[12px]">
+                  <thead className="sticky top-0 z-20 border-b border-[#e2e8f0] bg-[#f8fafc] text-[12px] font-semibold text-[#475569]">
                     <tr>
-                      <td colSpan={7} className="px-4 py-14 text-center text-[12.5px] text-[#8b8fa3]">
-                        当前筛选条件下暂无账单记录
-                      </td>
+                      <th className="sticky left-0 z-30 w-9 bg-[#f8fafc] px-3 py-2.5">
+                        <input
+                          type="checkbox"
+                          aria-label="全选待核销账单"
+                          disabled={settleableBills.length === 0}
+                          checked={allSettleableSelected}
+                          onChange={(e) => {
+                            if (e.target.checked) {
+                              setSelectedBillIds(settleableBills.map((b) => b.id));
+                            } else {
+                              setSelectedBillIds([]);
+                            }
+                          }}
+                        />
+                      </th>
+                      {visibleBillColumns.map((col, idx) => (
+                        <th
+                          key={col.key}
+                          className={`whitespace-nowrap px-3 py-2.5 ${
+                            idx === 0 ? 'sticky left-9 z-30 bg-[#f8fafc] shadow-[2px_0_4px_-2px_rgba(15,23,42,0.08)]' : ''
+                          }`}
+                        >
+                          {col.label}
+                        </th>
+                      ))}
+                      <th className="whitespace-nowrap px-3 py-2.5 text-right">操作</th>
                     </tr>
-                  ) : (
-                    bills.map((b) => {
-                      const statusBadge = BILL_STATUS_BADGES[b.billStatus] || BILL_STATUS_BADGES.PENDING;
-                      const hasDebt = Number(b.debtAmount) > 0;
-                      const canSettle = hasDebt && b.billStatus !== 'CANCELLED';
-                      const canModify =
-                        b.billStatus !== 'SETTLED' &&
-                        b.billStatus !== 'CANCELLED' &&
-                        hasPermission(AUTH_CODES.FINANCE_BILL_CREATE);
-                      const subLabel = `${b.propertyAddressSnapshot || '手工记账'}${b.billTerm ? ` (${b.billTerm})` : ''}`;
-                      return (
-                        <tr key={b.id} className="hover:bg-[#f8fafc]">
-                          <td className="px-3 py-2.5">
-                            {canSettle ? (
+                  </thead>
+                  <tbody className="divide-y divide-[#f1f5f9]">
+                    {pagedBills.length === 0 ? (
+                      <tr>
+                        <td colSpan={visibleBillColumns.length + 2} className="px-4 py-12 text-center text-[12.5px] text-[#8b8fa3]">
+                          当前筛选条件下暂无账单记录
+                        </td>
+                      </tr>
+                    ) : (
+                      pagedBills.map((b) => {
+                        const statusBadge = BILL_STATUS_BADGES[b.billStatus] || BILL_STATUS_BADGES.PENDING;
+                        const hasDebt = Number(b.debtAmount) > 0;
+                        const canSettle = hasDebt && b.billStatus !== 'CANCELLED';
+                        const canModify =
+                          b.billStatus !== 'SETTLED' &&
+                          b.billStatus !== 'CANCELLED' &&
+                          hasPermission(AUTH_CODES.FINANCE_BILL_CREATE);
+                        const renderBillCell = (k: string) => {
+                          switch (k) {
+                            case 'houseCode':
+                              return (
+                                <button
+                                  type="button"
+                                  onClick={() => setBillDetailId(b.id)}
+                                  className="font-mono font-semibold text-[#245ce5] hover:underline"
+                                >
+                                  {b.houseCode || b.billCode}
+                                </button>
+                              );
+                            case 'storeName':
+                              return <span className="text-[#4f5368]">{b.storeName || '—'}</span>;
+                            case 'areaName':
+                              return <span className="text-[#4f5368]">{b.areaName || '—'}</span>;
+                            case 'businessType':
+                              return <span className="text-[#4f5368]">{b.businessType ? BUSINESS_TYPE_LABELS[b.businessType] || b.businessType : '—'}</span>;
+                            case 'propertyAddress':
+                              return <span className="text-[#191b2e]">{b.propertyAddressSnapshot || '手工记账'}</span>;
+                            case 'sourceType':
+                              return <span className="text-[#4f5368]">{b.sourceType ? BILL_SOURCE_LABELS[b.sourceType] || b.sourceType : '手工记账'}</span>;
+                            case 'counterpartyName':
+                              return (
+                                <span className="font-medium text-[#191b2e]">
+                                  {b.counterpartyName}
+                                  <span className="ml-1 text-[10.5px] text-[#8b8fa3]">
+                                    ({b.tradeDirection === 'RECEIVABLE' ? '收' : '付'})
+                                  </span>
+                                </span>
+                              );
+                            case 'tradeDate':
+                              return (
+                                <span className="font-mono text-[#4f5368]">
+                                  {b.tradeDate}
+                                  {b.isOverdue && b.billStatus !== 'SETTLED' && (
+                                    <span className="ml-1 text-[10.5px] font-medium text-[#a43e42]">(逾期{b.overdueDays}天)</span>
+                                  )}
+                                </span>
+                              );
+                            case 'billTerm':
+                              return <span className="text-[#526077]">{b.billTerm || '1/1'}</span>;
+                            case 'billPeriod':
+                              return (
+                                <span className="font-mono text-[#526077]">
+                                  {b.billPeriodStart && b.billPeriodEnd ? `${b.billPeriodStart} ~ ${b.billPeriodEnd}` : '—'}
+                                </span>
+                              );
+                            case 'lateFeeAmount':
+                              return <span className="font-mono text-[#526077]">¥{b.lateFeeAmount}</span>;
+                            case 'receivableAmount':
+                              return (
+                                <span className={`font-mono font-semibold ${b.tradeDirection === 'PAYABLE' ? 'text-[#9a5b10]' : 'text-[#191b2e]'}`}>
+                                  {b.tradeDirection === 'PAYABLE' ? `-¥${b.receivableAmount}` : `¥${b.receivableAmount}`}
+                                </span>
+                              );
+                            case 'realAmount':
+                              return <span className="font-mono text-[#216c54]">¥{b.realAmount}</span>;
+                            case 'billStatus':
+                              return (
+                                <div className="flex items-center gap-1">
+                                  <span className={statusBadge.className}>{statusBadge.label}</span>
+                                  {b.syncStatus && b.syncStatus !== 'SYNCED' && (
+                                    <span className="text-[10.5px] text-[#8b8fa3]">{READ_SYNC_LABELS[b.syncStatus] || b.syncStatus}</span>
+                                  )}
+                                </div>
+                              );
+                            default:
+                              return '—';
+                          }
+                        };
+                        return (
+                          <tr key={b.id} className="hover:bg-[#f8fbff]">
+                            <td className="sticky left-0 z-10 bg-white px-3 py-2">
                               <input
                                 type="checkbox"
+                                disabled={!canSettle}
                                 checked={selectedBillIds.includes(b.id)}
                                 onChange={(e) => {
                                   setSelectedBillIds((prev) =>
@@ -1198,592 +1979,1055 @@ function FinanceContent() {
                                   );
                                 }}
                               />
-                            ) : (
+                            </td>
+                            {visibleBillColumns.map((col, idx) => (
+                              <td
+                                key={col.key}
+                                className={`whitespace-nowrap px-3 py-2 ${
+                                  idx === 0 ? 'sticky left-9 z-10 bg-white shadow-[2px_0_4px_-2px_rgba(15,23,42,0.08)]' : ''
+                                }`}
+                              >
+                                {renderBillCell(col.key)}
+                              </td>
+                            ))}
+                            <td className="whitespace-nowrap px-3 py-2 text-right">
+                              <div className="inline-flex items-center justify-end gap-1">
+                                <button
+                                  type="button"
+                                  onClick={() => setBillDetailId(b.id)}
+                                  className="mw-btn-secondary px-2 py-1 text-[11px]"
+                                >
+                                  查看
+                                </button>
+                                {canSettle && hasPermission(AUTH_CODES.FINANCE_BILL_SETTLE) && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setModalError(null);
+                                      setSettleTarget(b);
+                                      setSettleAmount(b.debtAmount);
+                                    }}
+                                    className="inline-flex items-center gap-0.5 rounded-[6px] border border-[#bfd6ff] bg-[#eef4ff] px-2 py-1 text-[11px] font-medium text-[#185bb1] hover:bg-[#e0ecff]"
+                                  >
+                                    <CheckCircle2 className="h-3 w-3" />
+                                    核销
+                                  </button>
+                                )}
+                                {canModify && (
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      const rect = e.currentTarget.getBoundingClientRect();
+                                      setBillActionMenu({
+                                        bill: b,
+                                        x: Math.min(rect.right - 132, window.innerWidth - 144),
+                                        y: Math.min(rect.bottom + 6, window.innerHeight - 130),
+                                      });
+                                    }}
+                                    className="mw-btn-secondary inline-flex items-center gap-0.5 px-2 py-1 text-[11px]"
+                                  >
+                                    更多
+                                    <ChevronDown className="h-3 w-3" />
+                                  </button>
+                                )}
+                              </div>
+                            </td>
+                          </tr>
+                        );
+                      })
+                    )}
+                  </tbody>
+                </table>
+              </div>
+
+              {/* Collapsible Balance Summary */}
+              <div className="border-t border-[#e5eaf2] bg-[#fafbfd] px-4 py-1.5 text-[11.5px] text-[#526077]">
+                <button
+                  type="button"
+                  onClick={() => setSummaryExpanded((v) => !v)}
+                  className="inline-flex items-center gap-1 font-medium text-[#245ce5] hover:underline"
+                >
+                  {summaryExpanded ? '收起收支余额统计' : '展开收支余额统计'}
+                  {summaryExpanded ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
+                </button>
+                {summaryExpanded && (
+                  <div className="mt-1.5 flex flex-wrap items-center gap-5 font-mono text-[12px] tabular-nums">
+                    <span>应收付合计：<strong className="text-[#191b2e]">¥{billTotals.recv.toFixed(2)}</strong></span>
+                    <span className="text-[#216c54]">已实收付合计：<strong>¥{billTotals.real.toFixed(2)}</strong></span>
+                    <span className="text-[#a43e42]">剩余未结合计：<strong>¥{billTotals.debt.toFixed(2)}</strong></span>
+                    <span>逾期账单：<strong>{billTotals.overdueCnt}</strong> 笔</span>
+                  </div>
+                )}
+              </div>
+
+              <QftPagination
+                page={page}
+                pageSize={pageSize}
+                total={bills.length}
+                onPageChange={setPage}
+                onPageSizeChange={(n) => {
+                  setPageSize(n);
+                  setPage(1);
+                }}
+                leftSummary={
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={selectedBillIds.length === 0}
+                      onClick={() => void handleBatchRemind()}
+                      className="mw-btn-secondary inline-flex items-center gap-1 px-2.5 py-1 text-[11.5px] disabled:opacity-45"
+                    >
+                      <Send className="h-3 w-3 text-[#245ce5]" />
+                      批量催收{selectedBillIds.length > 0 ? ` (${selectedBillIds.length})` : ''}
+                    </button>
+                    {hasPermission(AUTH_CODES.FINANCE_BILL_SETTLE) && (
+                      <button
+                        type="button"
+                        disabled={selectedBillIds.length === 0}
+                        onClick={() => {
+                          setModalError(null);
+                          setBatchSettleOpen(true);
+                        }}
+                        className="mw-btn-secondary inline-flex items-center gap-1 px-2.5 py-1 text-[11.5px] disabled:opacity-45"
+                      >
+                        <Layers className="h-3 w-3 text-[#245ce5]" />
+                        批量生成流水{selectedBillIds.length > 0 ? ` (${selectedBillIds.length})` : ''}
+                      </button>
+                    )}
+                  </div>
+                }
+              />
+            </div>
+          )}
+
+          {/* TAB 1B: BILL ITEMS FLATTENED MODE */}
+          {tab === 'bills' && billViewMode === 'items' && (
+            <div className="flex flex-1 flex-col">
+              <div className="mw-saas-sheet-body max-h-[calc(100vh-340px)] overflow-auto">
+                <table className="w-full text-left text-[12px]">
+                  <thead className="sticky top-0 z-10 border-b border-[#e2e8f0] bg-[#f8fafc] font-semibold text-[#475569]">
+                    <tr>
+                      <th className="whitespace-nowrap px-3 py-2.5">子项编号</th>
+                      <th className="whitespace-nowrap px-3 py-2.5">账单号</th>
+                      <th className="whitespace-nowrap px-3 py-2.5">费用科目</th>
+                      <th className="whitespace-nowrap px-3 py-2.5">收付方向</th>
+                      <th className="whitespace-nowrap px-3 py-2.5">物业地址</th>
+                      <th className="whitespace-nowrap px-3 py-2.5">收付款人</th>
+                      <th className="whitespace-nowrap px-3 py-2.5">应收付日</th>
+                      <th className="whitespace-nowrap px-3 py-2.5">明细金额</th>
+                      <th className="whitespace-nowrap px-3 py-2.5">已核销</th>
+                      <th className="whitespace-nowrap px-3 py-2.5">承担方</th>
+                      <th className="whitespace-nowrap px-3 py-2.5">状态</th>
+                      <th className="whitespace-nowrap px-3 py-2.5">备注</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#f1f5f9]">
+                    {pagedBillItems.items.map((it) => {
+                      const badge = BILL_STATUS_BADGES[it.billStatus] || BILL_STATUS_BADGES.PENDING;
+                      return (
+                        <tr key={it.id} className="hover:bg-[#f8fbff]">
+                          <td className="whitespace-nowrap px-3 py-2 font-mono font-semibold text-[#191b2e]">{it.billItemCode}</td>
+                          <td className="whitespace-nowrap px-3 py-2">
+                            <button type="button" onClick={() => setBillDetailId(it.billId)} className="font-mono text-[#245ce5] hover:underline">
+                              {it.billCode}
+                            </button>
+                          </td>
+                          <td className="whitespace-nowrap px-3 py-2 font-medium text-[#191b2e]">{it.subjectName}</td>
+                          <td className="whitespace-nowrap px-3 py-2 text-[#4f5368]">{it.tradeDirection === 'PAYABLE' ? '应付' : '应收'}</td>
+                          <td className="whitespace-nowrap px-3 py-2 text-[#191b2e]">{it.propertyAddressSnapshot || '综合账目'}</td>
+                          <td className="whitespace-nowrap px-3 py-2 text-[#4f5368]">{it.counterpartyName}</td>
+                          <td className="whitespace-nowrap px-3 py-2 font-mono text-[#4f5368]">{it.itemTradeDate}</td>
+                          <td className="whitespace-nowrap px-3 py-2 font-mono font-semibold text-[#191b2e]">¥{it.amount}</td>
+                          <td className="whitespace-nowrap px-3 py-2 font-mono text-[#216c54]">¥{it.realAmount}</td>
+                          <td className="whitespace-nowrap px-3 py-2 text-[#4f5368]">{COST_BEARING_LABELS[it.costBearingParty] || it.costBearingParty}</td>
+                          <td className="whitespace-nowrap px-3 py-2"><span className={badge.className}>{badge.label}</span></td>
+                          <td className="whitespace-nowrap px-3 py-2 text-[#647189]">{it.remark || '—'}</td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+              <QftPagination
+                page={page}
+                pageSize={pageSize}
+                total={pagedBillItems.total}
+                onPageChange={setPage}
+                onPageSizeChange={(n) => {
+                  setPageSize(n);
+                  setPage(1);
+                }}
+              />
+            </div>
+          )}
+
+          {/* TAB 2 & 2B: FLOWS & REVERSALS */}
+          {(tab === 'flows' || tab === 'reversals') && flowViewMode === 'summary' && (
+            <div className="flex flex-1 flex-col">
+              <div className="mw-saas-sheet-body max-h-[calc(100vh-340px)] overflow-auto">
+                <table className="w-full text-left text-[12px]">
+                  <thead className="sticky top-0 z-10 border-b border-[#e2e8f0] bg-[#f8fafc] font-semibold text-[#475569]">
+                    <tr>
+                      <th className="w-9 px-3 py-2.5">
+                        <input
+                          type="checkbox"
+                          aria-label="全选当前页流水"
+                          checked={pagedFlows.length > 0 && pagedFlows.every((f) => selectedFlowIds.includes(f.id))}
+                          onChange={(e) => {
+                            if (e.target.checked) {
+                              setSelectedFlowIds(pagedFlows.map((f) => f.id));
+                            } else {
+                              setSelectedFlowIds([]);
+                            }
+                          }}
+                        />
+                      </th>
+                      <th className="whitespace-nowrap px-3 py-2.5">流水号</th>
+                      <th className="whitespace-nowrap px-3 py-2.5">店面</th>
+                      <th className="whitespace-nowrap px-3 py-2.5">商户名称</th>
+                      <th className="whitespace-nowrap px-3 py-2.5">房源编号</th>
+                      <th className="whitespace-nowrap px-3 py-2.5">流水来源</th>
+                      <th className="whitespace-nowrap px-3 py-2.5">收付款人</th>
+                      <th className="whitespace-nowrap px-3 py-2.5">交易金额</th>
+                      <th className="whitespace-nowrap px-3 py-2.5">支付方式</th>
+                      <th className="whitespace-nowrap px-3 py-2.5">物业地址</th>
+                      <th className="whitespace-nowrap px-3 py-2.5">收付状态</th>
+                      <th className="whitespace-nowrap px-3 py-2.5">交易时间</th>
+                      <th className="whitespace-nowrap px-3 py-2.5">应收付时间</th>
+                      <th className="whitespace-nowrap px-3 py-2.5">创建时间</th>
+                      <th className="whitespace-nowrap px-3 py-2.5">初审 / 复核 / 出纳 / 终审</th>
+                      <th className="sticky right-0 whitespace-nowrap bg-[#f8fafc] px-3 py-2.5 shadow-[-6px_0_10px_-6px_rgba(15,23,42,0.08)]">
+                        操作
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#f1f5f9]">
+                    {pagedFlows.length === 0 ? (
+                      <tr>
+                        <td colSpan={16} className="px-4 py-12 text-center text-[12.5px] text-[#8b8fa3]">
+                          暂无匹配的{tab === 'reversals' ? '冲红' : ''}实收付流水记录
+                        </td>
+                      </tr>
+                    ) : (
+                      pagedFlows.map((f) => {
+                        const auditB = FLOW_STAGE_BADGES[f.auditStatus] || FLOW_STAGE_BADGES.PENDING;
+                        const reviewB = FLOW_STAGE_BADGES[f.reviewStatus] || FLOW_STAGE_BADGES.PENDING;
+                        const cashierB = FLOW_STAGE_BADGES[f.cashierStatus] || FLOW_STAGE_BADGES.PENDING;
+                        const finalB = FLOW_STAGE_BADGES[f.finalAuditStatus] || FLOW_STAGE_BADGES.PENDING;
+                        return (
+                          <tr key={f.id} className="hover:bg-[#f8fbff]">
+                            <td className="px-3 py-2">
                               <input
                                 type="checkbox"
-                                disabled
-                                aria-label="已结清或已作废不可勾选"
-                                className="cursor-not-allowed opacity-35"
+                                aria-label={`选择流水 ${f.serialNumber}`}
+                                checked={selectedFlowIds.includes(f.id)}
+                                onChange={(e) => {
+                                  setSelectedFlowIds((prev) =>
+                                    e.target.checked ? [...prev, f.id] : prev.filter((id) => id !== f.id),
+                                  );
+                                }}
                               />
-                            )}
-                          </td>
-                          <td className="px-3 py-2.5">
-                            <button
-                              type="button"
-                              onClick={() => setBillDetailId(b.id)}
-                              className="whitespace-nowrap font-mono text-[12px] font-semibold text-[#245ce5] hover:underline"
-                            >
-                              {b.billCode}
-                            </button>
-                            <div className="max-w-[340px] truncate text-[11px] text-[#647189]" title={subLabel}>
-                              {subLabel}
-                            </div>
-                          </td>
-                          <td className="whitespace-nowrap px-3 py-2.5 text-[12px]">
-                            <span
-                              className={`mr-1.5 whitespace-nowrap rounded-full border px-2 py-0.5 text-[11px] font-medium ${
-                                b.tradeDirection === 'RECEIVABLE'
-                                  ? 'border-[#bfe5d2] bg-[#edf8f2] text-[#216c54]'
-                                  : 'border-[#f3d9a8] bg-[#fef7ec] text-[#9a5b10]'
+                            </td>
+                            <td className="whitespace-nowrap px-3 py-2 font-mono font-semibold text-[#191b2e]">
+                              <div>{f.serialNumber}</div>
+                              {f.isReversed && (
+                                <span className="text-[10.5px] font-medium text-[#a43e42]">已被冲正</span>
+                              )}
+                            </td>
+                            <td className="whitespace-nowrap px-3 py-2 text-[#4f5368]">{f.storeName || '—'}</td>
+                            <td className="whitespace-nowrap px-3 py-2 text-[#4f5368]">{f.walletName || '—'}</td>
+                            <td className="whitespace-nowrap px-3 py-2 font-mono text-[#4f5368]">{f.houseCode || '—'}</td>
+                            <td className="whitespace-nowrap px-3 py-2 text-[#4f5368]">
+                              {f.sourceType ? BILL_SOURCE_LABELS[f.sourceType] || f.sourceType : f.natureCode === 'REVERSAL' ? '红冲调整' : '日常核销'}
+                            </td>
+                            <td className="whitespace-nowrap px-3 py-2 font-medium text-[#191b2e]">
+                              {f.counterpartyName || f.linkedBills?.[0]?.counterpartyName || '—'}
+                            </td>
+                            <td
+                              className={`whitespace-nowrap px-3 py-2 font-mono font-semibold tabular-nums ${
+                                f.tradeDirection === 'PAYABLE' || Number(f.tradeAmount) < 0 ? 'text-[#a43e42]' : 'text-[#216c54]'
                               }`}
                             >
-                              {b.tradeDirection === 'RECEIVABLE' ? '应收' : '应付'}
-                            </span>
-                            <span className="font-medium text-[#191b2e]">{b.counterpartyName}</span>
-                          </td>
-                          <td className="whitespace-nowrap px-3 py-2.5 text-[12px] text-[#4f5368] tabular-nums">
-                            {b.tradeDate}
-                            {b.isOverdue && b.billStatus !== 'SETTLED' && (
-                              <span className="ml-1 text-[11px] font-medium text-[#a43e42]">(逾期{b.overdueDays}天)</span>
-                            )}
-                          </td>
-                          <td className="whitespace-nowrap px-3 py-2.5 font-mono text-[12px] tabular-nums">
-                            <div className="text-[#191b2e]">应 ¥{b.receivableAmount}</div>
-                            <div className="text-[#647189]">
-                              实 ¥{b.realAmount} ·{' '}
-                              <span className={hasDebt ? 'font-semibold text-[#a43e42]' : 'text-[#8b8fa3]'}>
-                                欠 ¥{b.debtAmount}
+                              {f.tradeDirection === 'PAYABLE' && Number(f.tradeAmount) > 0 ? '-' : ''}¥{f.tradeAmount}
+                            </td>
+                            <td className="whitespace-nowrap px-3 py-2 text-[#4f5368]">
+                              {PAYMENT_METHOD_LABELS[f.paymentMethodCode] || f.paymentMethodCode}
+                            </td>
+                            <td className="max-w-[180px] truncate px-3 py-2 text-[#191b2e]" title={f.propertyAddress || f.linkedBills?.[0]?.propertyAddressSnapshot || ''}>
+                              {f.propertyAddress || f.linkedBills?.[0]?.propertyAddressSnapshot || '—'}
+                            </td>
+                            <td className="whitespace-nowrap px-3 py-2">
+                              <span
+                                className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[11px] font-medium ${
+                                  f.natureCode === 'REVERSAL'
+                                    ? 'border-[#f3c9cb] bg-[#fff6f5] text-[#a43e42]'
+                                    : f.tradeDirection === 'PAYABLE'
+                                      ? 'border-[#f3d9a8] bg-[#fef7ec] text-[#9a5b10]'
+                                      : 'border-[#bfe5d2] bg-[#edf8f2] text-[#216c54]'
+                                }`}
+                              >
+                                {f.natureCode === 'REVERSAL'
+                                  ? '红冲负向流水'
+                                  : f.tradeDirection === 'PAYABLE'
+                                    ? '支出流水'
+                                    : '收入流水'}
                               </span>
-                            </div>
-                          </td>
-                          <td className="whitespace-nowrap px-3 py-2.5">
-                            <span className={statusBadge.className}>{statusBadge.label}</span>
-                            {b.syncStatus && b.syncStatus !== 'SYNCED' && (
-                              <div className="mt-0.5 text-[11px] text-[#8b8fa3]">
-                                {READ_SYNC_LABELS[b.syncStatus] || b.syncStatus}
+                            </td>
+                            <td className="whitespace-nowrap px-3 py-2 font-mono text-[#4f5368]">
+                              {String(f.transactionAt || '').slice(0, 16).replace('T', ' ')}
+                            </td>
+                            <td className="whitespace-nowrap px-3 py-2 font-mono text-[#4f5368]">
+                              {f.billTradeDate || '—'}
+                            </td>
+                            <td className="whitespace-nowrap px-3 py-2 font-mono text-[#647189]">
+                              {f.createdAt ? String(f.createdAt).slice(0, 16).replace('T', ' ') : '—'}
+                            </td>
+                            <td className="whitespace-nowrap px-3 py-2">
+                              <div className="flex items-center gap-1">
+                                <span className={auditB.className}>初审:{auditB.label}</span>
+                                <span className={reviewB.className}>复核:{reviewB.label}</span>
+                                <span className={cashierB.className}>出纳:{cashierB.label}</span>
+                                <span className={finalB.className}>终审:{finalB.label}</span>
                               </div>
-                            )}
-                          </td>
-                          <td className="whitespace-nowrap px-3 py-2.5 text-right">
-                            <div className="inline-flex items-center justify-end gap-1.5">
-                              {canSettle && hasPermission(AUTH_CODES.FINANCE_BILL_SETTLE) && (
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setModalError(null);
-                                    setSettleTarget(b);
-                                    setSettleAmount(b.debtAmount);
-                                  }}
-                                  className="inline-flex items-center gap-1 whitespace-nowrap rounded-[7px] border border-[#bfd6ff] bg-[#eef4ff] px-2.5 py-1 text-[11.5px] font-medium text-[#185bb1] transition hover:bg-[#e0ecff]"
-                                >
-                                  <CheckCircle2 className="h-3 w-3" />
-                                  核销
-                                </button>
+                            </td>
+                            <td className="sticky right-0 whitespace-nowrap bg-white px-3 py-2 shadow-[-6px_0_10px_-6px_rgba(15,23,42,0.06)]">
+                              <div className="flex items-center gap-1">
+                                {f.finalAuditStatus === 'PENDING' && !f.isReversed && f.natureCode !== 'REVERSAL' && (
+                                  <button
+                                    type="button"
+                                    onClick={() => void advanceFlowStage(f)}
+                                    className="mw-btn-primary inline-flex items-center gap-0.5 px-2 py-1 text-[11px]"
+                                  >
+                                    <Send className="h-3 w-3" />
+                                    推进审级
+                                  </button>
+                                )}
+                                {f.tradeDirection === 'PAYABLE' &&
+                                  !f.isReversed &&
+                                  f.natureCode !== 'REVERSAL' &&
+                                  hasPermission(AUTH_CODES.FINANCE_PAYOUT_MANAGE) && (
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setModalError(null);
+                                        setPayoutForm((prev) => ({
+                                          ...prev,
+                                          financeFlowId: f.id,
+                                          shouldAmount: f.tradeAmount,
+                                          payeeName: f.counterpartyName || f.linkedBills?.[0]?.counterpartyName || prev.payeeName,
+                                        }));
+                                        setPayoutOpen(true);
+                                      }}
+                                      className="mw-btn-secondary inline-flex items-center gap-0.5 px-2 py-1 text-[11px]"
+                                    >
+                                      <Banknote className="h-3 w-3 text-[#245ce5]" />
+                                      代付
+                                    </button>
+                                  )}
+                                {!f.isReversed && f.natureCode !== 'REVERSAL' && hasPermission(AUTH_CODES.FINANCE_FLOW_REVERSE) && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setModalError(null);
+                                      setReverseTarget(f);
+                                    }}
+                                    className="inline-flex items-center gap-0.5 rounded-[6px] border border-[#f3c9cb] bg-[#fff6f5] px-2 py-1 text-[11px] text-[#a43e42]"
+                                  >
+                                    <RotateCcw className="h-3 w-3" />
+                                    红冲
+                                  </button>
+                                )}
+                              </div>
+                            </td>
+                          </tr>
+                        );
+                      })
+                    )}
+                  </tbody>
+                </table>
+              </div>
+
+              {/* Collapsible Flow Balance Summary */}
+              <div className="border-t border-[#e5eaf2] bg-[#fafbfd] px-4 py-1.5 text-[11.5px] text-[#526077]">
+                <button
+                  type="button"
+                  onClick={() => setSummaryExpanded((v) => !v)}
+                  className="inline-flex items-center gap-1 font-medium text-[#245ce5] hover:underline"
+                >
+                  {summaryExpanded ? '收起收支余额统计' : '展开收支余额统计'}
+                  {summaryExpanded ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
+                </button>
+                {summaryExpanded && (
+                  <div className="mt-1.5 flex flex-wrap items-center gap-5 font-mono text-[12px] tabular-nums">
+                    <span className="text-[#216c54]">收入流水合计：<strong>¥{flowTotals.income.toFixed(2)}</strong></span>
+                    <span className="text-[#9a5b10]">支出流水合计：<strong>¥{flowTotals.expense.toFixed(2)}</strong></span>
+                    <span className={flowTotals.net >= 0 ? 'text-[#245ce5]' : 'text-[#a43e42]'}>
+                      净流入额：<strong>¥{flowTotals.net.toFixed(2)}</strong>
+                    </span>
+                    <span>总笔数：<strong>{flowList.length}</strong> 笔</span>
+                  </div>
+                )}
+              </div>
+
+              <QftPagination
+                page={page}
+                pageSize={pageSize}
+                total={flowList.length}
+                onPageChange={setPage}
+                onPageSizeChange={(n) => {
+                  setPageSize(n);
+                  setPage(1);
+                }}
+                leftSummary={
+                  tab === 'flows' ? (
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={selectedFlowIds.length === 0}
+                        onClick={() => void handleBatchAdvanceFlows('AUDIT')}
+                        className="mw-btn-secondary inline-flex items-center gap-1 px-2.5 py-1 text-[11.5px] disabled:opacity-45"
+                      >
+                        批量初审{selectedFlowIds.length > 0 ? ` (${selectedFlowIds.length})` : ''}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={selectedFlowIds.length === 0}
+                        onClick={() => void handleBatchAdvanceFlows('REVIEW')}
+                        className="mw-btn-secondary inline-flex items-center gap-1 px-2.5 py-1 text-[11.5px] disabled:opacity-45"
+                      >
+                        批量复核{selectedFlowIds.length > 0 ? ` (${selectedFlowIds.length})` : ''}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={selectedFlowIds.length === 0}
+                        onClick={() => void handleBatchAdvanceFlows('CASHIER')}
+                        className="mw-btn-secondary inline-flex items-center gap-1 px-2.5 py-1 text-[11.5px] disabled:opacity-45"
+                      >
+                        批量出纳{selectedFlowIds.length > 0 ? ` (${selectedFlowIds.length})` : ''}
+                      </button>
+                    </div>
+                  ) : null
+                }
+              />
+            </div>
+          )}
+
+          {(tab === 'flows' || tab === 'reversals') && flowViewMode === 'items' && (
+            <div className="flex flex-1 flex-col">
+              <div className="mw-saas-sheet-body max-h-[calc(100vh-340px)] overflow-auto">
+                <table className="w-full text-left text-[12px]">
+                  <thead className="sticky top-0 z-10 border-b border-[#e2e8f0] bg-[#f8fafc] font-semibold text-[#475569]">
+                    <tr>
+                      <th className="whitespace-nowrap px-3 py-2.5">流水号</th>
+                      <th className="whitespace-nowrap px-3 py-2.5">费用科目</th>
+                      <th className="whitespace-nowrap px-3 py-2.5">科目分类</th>
+                      <th className="whitespace-nowrap px-3 py-2.5">物业地址</th>
+                      <th className="whitespace-nowrap px-3 py-2.5">收付款人</th>
+                      <th className="whitespace-nowrap px-3 py-2.5">交易方式</th>
+                      <th className="whitespace-nowrap px-3 py-2.5">分摊核销金额</th>
+                      <th className="whitespace-nowrap px-3 py-2.5">交易时间</th>
+                      <th className="whitespace-nowrap px-3 py-2.5">终审状态</th>
+                      <th className="whitespace-nowrap px-3 py-2.5">备注</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#f1f5f9]">
+                    {flattenedFlowItems.items.length === 0 ? (
+                      <tr>
+                        <td colSpan={10} className="px-4 py-12 text-center text-[12.5px] text-[#8b8fa3]">
+                          暂无匹配的流水明细记录
+                        </td>
+                      </tr>
+                    ) : (
+                      flattenedFlowItems.items.map((it) => {
+                        const finalB = FLOW_STAGE_BADGES[it.flow.finalAuditStatus] || FLOW_STAGE_BADGES.PENDING;
+                        return (
+                          <tr key={it.key} className="hover:bg-[#f8fbff]">
+                            <td className="whitespace-nowrap px-3 py-2 font-mono font-semibold text-[#191b2e]">{it.flow.serialNumber}</td>
+                            <td className="whitespace-nowrap px-3 py-2 font-medium text-[#191b2e]">{it.subjectName}</td>
+                            <td className="whitespace-nowrap px-3 py-2 text-[#4f5368]">{it.level1Code}</td>
+                            <td className="max-w-[180px] truncate px-3 py-2 text-[#191b2e]">
+                              {it.flow.propertyAddress || it.flow.linkedBills?.[0]?.propertyAddressSnapshot || '—'}
+                            </td>
+                            <td className="whitespace-nowrap px-3 py-2 text-[#4f5368]">
+                              {it.flow.counterpartyName || it.flow.linkedBills?.[0]?.counterpartyName || '—'}
+                            </td>
+                            <td className="whitespace-nowrap px-3 py-2 text-[#4f5368]">
+                              {PAYMENT_METHOD_LABELS[it.flow.paymentMethodCode] || it.flow.paymentMethodCode}
+                            </td>
+                            <td className="whitespace-nowrap px-3 py-2 font-mono font-semibold text-[#191b2e] tabular-nums">
+                              ¥{it.allocatedAmount}
+                            </td>
+                            <td className="whitespace-nowrap px-3 py-2 font-mono text-[#4f5368]">
+                              {String(it.flow.transactionAt || '').slice(0, 16).replace('T', ' ')}
+                            </td>
+                            <td className="whitespace-nowrap px-3 py-2">
+                              <span className={finalB.className}>{finalB.label}</span>
+                            </td>
+                            <td className="whitespace-nowrap px-3 py-2 text-[#647189]">{it.remark || '—'}</td>
+                          </tr>
+                        );
+                      })
+                    )}
+                  </tbody>
+                </table>
+              </div>
+              <QftPagination
+                page={page}
+                pageSize={pageSize}
+                total={flattenedFlowItems.total}
+                onPageChange={setPage}
+                onPageSizeChange={(n) => {
+                  setPageSize(n);
+                  setPage(1);
+                }}
+              />
+            </div>
+          )}
+
+          {/* TAB 3B: ARREARS STATISTICS (No oversized KPI cards, QFT 13 cols) */}
+          {tab === 'arrears' && (
+            <div className="flex flex-1 flex-col">
+              <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-[#e5eaf2] bg-[#fafbfd] px-4 py-2 text-[12px]">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-[#647189]">
+                    共 <strong className="font-semibold text-[#191b2e]">{arrearsData?.summary.totalCount ?? 0}</strong> 笔未结 · 净欠款{' '}
+                    <strong className="font-mono text-[#a43e42]">¥{arrearsData?.summary.restTotalMoney ?? '0.00'}</strong>
+                  </span>
+                  <span className="rounded-full border border-[#f3d9a8] bg-[#fef7ec] px-2 py-0.5 text-[11px] text-[#9a5b10]">
+                    1-3天: {arrearsData?.summary.overdueBuckets.d1_3 ?? 0}
+                  </span>
+                  <span className="rounded-full border border-[#f3d9a8] bg-[#fef7ec] px-2 py-0.5 text-[11px] text-[#9a5b10]">
+                    4-7天: {arrearsData?.summary.overdueBuckets.d4_7 ?? 0}
+                  </span>
+                  <span className="rounded-full border border-[#f3c9cb] bg-[#fff6f5] px-2 py-0.5 text-[11px] text-[#a43e42]">
+                    8-15天: {arrearsData?.summary.overdueBuckets.d8_15 ?? 0}
+                  </span>
+                  <span className="rounded-full border border-[#f3c9cb] bg-[#fff6f5] px-2 py-0.5 text-[11px] text-[#a43e42]">
+                    15天以上: {arrearsData?.summary.overdueBuckets.d15plus ?? 0}
+                  </span>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <input
+                    value={keyword}
+                    onChange={(e) => {
+                      setKeyword(e.target.value);
+                      setPage(1);
+                    }}
+                    placeholder="账单号 / 物业地址 / 欠款人"
+                    className="h-[28px] w-48 rounded-[6px] border border-[#dce4ec] bg-white px-2.5 text-[12px] focus:border-[#245ce5] focus:outline-none"
+                  />
+                  <MwSelect
+                    aria-label="欠款人身份筛选"
+                    size="xs"
+                    value={arrearsCounterparty}
+                    onChange={(e) => {
+                      setArrearsCounterparty(e.target.value);
+                      setPage(1);
+                    }}
+                    className="min-w-[120px]"
+                  >
+                    <option value="">全部欠款人身份</option>
+                    <option value="TENANT">仅租客欠款</option>
+                    <option value="LANDLORD">仅房东欠款</option>
+                  </MwSelect>
+                  <MwSelect
+                    aria-label="欠款状态筛选"
+                    size="xs"
+                    value={arrearsStatusFilter}
+                    onChange={(e) => {
+                      setArrearsStatusFilter(e.target.value as 'ALL' | 'UNPAID' | 'BAD_DEBT');
+                      setPage(1);
+                    }}
+                    className="min-w-[110px]"
+                  >
+                    <option value="ALL">全部欠款状态</option>
+                    <option value="UNPAID">正常欠款</option>
+                    <option value="BAD_DEBT">坏账标记</option>
+                  </MwSelect>
+                  <button
+                    type="button"
+                    onClick={resetFilters}
+                    className="mw-btn-secondary inline-flex h-[28px] items-center gap-1 px-2.5 text-[12px]"
+                  >
+                    <RotateCcw className="h-3 w-3" />
+                    重置
+                  </button>
+                </div>
+              </div>
+
+              <div className="mw-saas-sheet-body max-h-[calc(100vh-340px)] overflow-auto">
+                <table className="w-full text-left text-[12px]">
+                  <thead className="sticky top-0 z-10 border-b border-[#e2e8f0] bg-[#f8fafc] font-semibold text-[#475569]">
+                    <tr>
+                      <th className="whitespace-nowrap px-3 py-2.5">账单编号</th>
+                      <th className="whitespace-nowrap px-3 py-2.5">店面</th>
+                      <th className="whitespace-nowrap px-3 py-2.5">房源编号</th>
+                      <th className="whitespace-nowrap px-3 py-2.5">物业地址</th>
+                      <th className="whitespace-nowrap px-3 py-2.5">收付款人</th>
+                      <th className="whitespace-nowrap px-3 py-2.5">收付身份</th>
+                      <th className="whitespace-nowrap px-3 py-2.5">应收付日</th>
+                      <th className="whitespace-nowrap px-3 py-2.5">逾期天数</th>
+                      <th className="whitespace-nowrap px-3 py-2.5">应收付金额</th>
+                      <th className="whitespace-nowrap px-3 py-2.5">已核销金额</th>
+                      <th className="whitespace-nowrap px-3 py-2.5">欠款总额</th>
+                      <th className="whitespace-nowrap px-3 py-2.5">坏账标记</th>
+                      <th className="whitespace-nowrap px-3 py-2.5">收付状态</th>
+                      <th className="sticky right-0 whitespace-nowrap bg-[#f8fafc] px-3 py-2.5 shadow-[-6px_0_10px_-6px_rgba(15,23,42,0.08)]">
+                        操作
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#f1f5f9]">
+                    {pagedArrears.length === 0 ? (
+                      <tr>
+                        <td colSpan={14} className="px-4 py-12 text-center text-[12.5px] text-[#8b8fa3]">
+                          暂无匹配的欠款账单记录
+                        </td>
+                      </tr>
+                    ) : (
+                      pagedArrears.map((b) => {
+                        const sb = BILL_STATUS_BADGES[b.billStatus] || BILL_STATUS_BADGES.PENDING;
+                        return (
+                          <tr key={b.id} className="hover:bg-[#f8fbff]">
+                            <td className="whitespace-nowrap px-3 py-2 font-mono font-semibold text-[#245ce5]">{b.billCode}</td>
+                            <td className="whitespace-nowrap px-3 py-2 text-[#4f5368]">{b.storeName || '—'}</td>
+                            <td className="whitespace-nowrap px-3 py-2 font-mono text-[#4f5368]">{b.houseCode || '—'}</td>
+                            <td className="max-w-[180px] truncate px-3 py-2 text-[#191b2e]" title={b.propertyAddressSnapshot || ''}>
+                              {b.propertyAddressSnapshot || '综合账目'}
+                            </td>
+                            <td className="whitespace-nowrap px-3 py-2 font-medium text-[#191b2e]">{b.counterpartyName}</td>
+                            <td className="whitespace-nowrap px-3 py-2 text-[#4f5368]">
+                              {b.counterpartyType === 'TENANT' ? '租客' : b.counterpartyType === 'LANDLORD' ? '房东' : '其他'}
+                            </td>
+                            <td className="whitespace-nowrap px-3 py-2 font-mono text-[#4f5368]">{b.tradeDate}</td>
+                            <td className="whitespace-nowrap px-3 py-2 font-mono tabular-nums">
+                              {b.isOverdue ? (
+                                <span className="font-semibold text-[#a43e42]">逾期 {b.overdueDays} 天</span>
+                              ) : (
+                                <span className="text-[#8b8fa3]">未逾期</span>
                               )}
+                            </td>
+                            <td className="whitespace-nowrap px-3 py-2 font-mono text-[#191b2e] tabular-nums">¥{b.receivableAmount}</td>
+                            <td className="whitespace-nowrap px-3 py-2 font-mono text-[#216c54] tabular-nums">¥{b.realAmount}</td>
+                            <td className="whitespace-nowrap px-3 py-2 font-mono font-semibold text-[#a43e42] tabular-nums">¥{b.debtAmount}</td>
+                            <td className="whitespace-nowrap px-3 py-2">
+                              {b.isBadDebt ? (
+                                <span className="rounded-full border border-[#f3c9cb] bg-[#fff6f5] px-2 py-0.5 text-[11px] text-[#a43e42]">坏账</span>
+                              ) : (
+                                <span className="text-[#8b8fa3]">正常</span>
+                              )}
+                            </td>
+                            <td className="whitespace-nowrap px-3 py-2">
+                              <span className={sb.className}>{sb.label}</span>
+                            </td>
+                            <td className="sticky right-0 whitespace-nowrap bg-white px-3 py-2 shadow-[-6px_0_10px_-6px_rgba(15,23,42,0.06)]">
                               <button
                                 type="button"
-                                onClick={() => setBillDetailId(b.id)}
-                                className="mw-btn-secondary whitespace-nowrap px-2.5 py-1 text-[11.5px]"
+                                onClick={() => {
+                                  setModalError(null);
+                                  setSettleTarget(b);
+                                  setSettleAmount(b.debtAmount);
+                                }}
+                                className="mw-btn-primary px-2.5 py-1 text-[11px]"
                               >
-                                明细
+                                立即补缴平账
                               </button>
-                              {canModify && (
+                            </td>
+                          </tr>
+                        );
+                      })
+                    )}
+                  </tbody>
+                </table>
+              </div>
+
+              <QftPagination
+                page={page}
+                pageSize={pageSize}
+                total={filteredArrears.length}
+                onPageChange={setPage}
+                onPageSizeChange={(n) => {
+                  setPageSize(n);
+                  setPage(1);
+                }}
+              />
+            </div>
+          )}
+
+          {/* TAB 3C: INCOME & EXPENDITURE MONTHLY PLAN */}
+          {tab === 'plan' && (
+            <div className="flex flex-1 flex-col">
+              <div className="mw-saas-sheet-body max-h-[calc(100vh-300px)] overflow-auto">
+                <table className="w-full text-left text-[12px]">
+                  <thead className="sticky top-0 z-10 border-b border-[#e2e8f0] bg-[#f8fafc] font-semibold text-[#475569]">
+                    <tr>
+                      <th className="whitespace-nowrap px-4 py-2.5">账期月份</th>
+                      <th className="whitespace-nowrap px-4 py-2.5">关联账单数</th>
+                      <th className="whitespace-nowrap px-4 py-2.5">计划应收总额</th>
+                      <th className="whitespace-nowrap px-4 py-2.5">已收金额</th>
+                      <th className="whitespace-nowrap px-4 py-2.5">未收金额</th>
+                      <th className="whitespace-nowrap px-4 py-2.5">计划应付总额</th>
+                      <th className="whitespace-nowrap px-4 py-2.5">已付金额</th>
+                      <th className="whitespace-nowrap px-4 py-2.5">未付金额</th>
+                      <th className="whitespace-nowrap px-4 py-2.5">当期净现金流预算</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#f1f5f9]">
+                    {(planData || []).length === 0 ? (
+                      <tr>
+                        <td colSpan={9} className="px-4 py-12 text-center text-[12.5px] text-[#8b8fa3]">
+                          暂无收支计划数据
+                        </td>
+                      </tr>
+                    ) : (
+                      (planData || []).slice((page - 1) * pageSize, page * pageSize).map((m) => (
+                        <tr key={m.month} className="hover:bg-[#f8fbff]">
+                          <td className="whitespace-nowrap px-4 py-2.5 font-mono font-semibold text-[#191b2e]">{m.month}</td>
+                          <td className="whitespace-nowrap px-4 py-2.5 font-mono text-[#647189] tabular-nums">{m.billCount} 笔</td>
+                          <td className="whitespace-nowrap px-4 py-2.5 font-mono text-[#216c54] tabular-nums">¥{m.receivableTotal}</td>
+                          <td className="whitespace-nowrap px-4 py-2.5 font-mono text-[#4f5368] tabular-nums">¥{m.settledReceivable}</td>
+                          <td className="whitespace-nowrap px-4 py-2.5 font-mono text-[#a43e42] tabular-nums">¥{m.openReceivable}</td>
+                          <td className="whitespace-nowrap px-4 py-2.5 font-mono text-[#9a5b10] tabular-nums">¥{m.payableTotal}</td>
+                          <td className="whitespace-nowrap px-4 py-2.5 font-mono text-[#4f5368] tabular-nums">¥{m.settledPayable}</td>
+                          <td className="whitespace-nowrap px-4 py-2.5 font-mono text-[#9a5b10] tabular-nums">¥{m.openPayable}</td>
+                          <td
+                            className={`whitespace-nowrap px-4 py-2.5 font-mono font-semibold tabular-nums ${
+                              Number(m.netPlanned) >= 0 ? 'text-[#245ce5]' : 'text-[#a43e42]'
+                            }`}
+                          >
+                            ¥{m.netPlanned}
+                          </td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
+              <QftPagination
+                page={page}
+                pageSize={pageSize}
+                total={(planData || []).length}
+                onPageChange={setPage}
+                onPageSizeChange={(n) => {
+                  setPageSize(n);
+                  setPage(1);
+                }}
+              />
+            </div>
+          )}
+
+          {/* TAB 3: PAYOUTS (No oversized KPI cards, QFT 14 cols) */}
+          {tab === 'payouts' && (
+            <div className="flex flex-1 flex-col">
+              <div className="flex flex-wrap items-center gap-2.5 border-b border-[#e5eaf2] bg-[#fafbfd] px-4 py-2 text-[12px]">
+                <span className="rounded bg-[#eef4ff] px-2 py-0.5 text-[11px] font-medium text-[#245ce5]">
+                  {payoutSubTab === 'BILL_BATCH' ? '账单批量代付' : payoutSubTab === 'FILE_BATCH' ? '导入文件批次' : '委托付款授权'}
+                </span>
+                <div className="flex items-center gap-1">
+                  <span className="text-[#647189]">店面：</span>
+                  <MwSelect
+                    aria-label="代付店面筛选"
+                    size="xs"
+                    value={payoutStoreFilter}
+                    onChange={(e) => {
+                      setPayoutStoreFilter(e.target.value);
+                      setPage(1);
+                    }}
+                    className="min-w-[116px]"
+                  >
+                    <option value="">全部店面</option>
+                    {(stores || []).map((s) => (
+                      <option key={s.id} value={s.storeName}>
+                        {s.storeName}
+                      </option>
+                    ))}
+                  </MwSelect>
+                </div>
+                <input
+                  value={payoutPayeeFilter}
+                  onChange={(e) => {
+                    setPayoutPayeeFilter(e.target.value);
+                    setPage(1);
+                  }}
+                  placeholder="收款人姓名"
+                  className="h-[28px] w-36 rounded-[6px] border border-[#dce4ec] bg-white px-2.5 text-[12px] focus:border-[#245ce5] focus:outline-none"
+                />
+                <input
+                  value={payoutBankFilter}
+                  onChange={(e) => {
+                    setPayoutBankFilter(e.target.value);
+                    setPage(1);
+                  }}
+                  placeholder="收款银行名称"
+                  className="h-[28px] w-36 rounded-[6px] border border-[#dce4ec] bg-white px-2.5 text-[12px] focus:border-[#245ce5] focus:outline-none"
+                />
+                <button
+                  type="button"
+                  onClick={resetFilters}
+                  className="mw-btn-secondary inline-flex h-[28px] items-center gap-1 px-2.5 text-[12px]"
+                >
+                  <RotateCcw className="h-3 w-3" />
+                  重置
+                </button>
+              </div>
+
+              <div className="mw-saas-sheet-body max-h-[calc(100vh-340px)] overflow-auto">
+                <table className="w-full text-left text-[12px]">
+                  <thead className="sticky top-0 z-10 border-b border-[#e2e8f0] bg-[#f8fafc] font-semibold text-[#475569]">
+                    <tr>
+                      <th className="whitespace-nowrap px-3 py-2.5">代付单号</th>
+                      <th className="whitespace-nowrap px-3 py-2.5">批次号</th>
+                      <th className="whitespace-nowrap px-3 py-2.5">店面</th>
+                      <th className="whitespace-nowrap px-3 py-2.5">收款人</th>
+                      <th className="whitespace-nowrap px-3 py-2.5">公私标识</th>
+                      <th className="whitespace-nowrap px-3 py-2.5">收款银行</th>
+                      <th className="whitespace-nowrap px-3 py-2.5">银行账号</th>
+                      <th className="whitespace-nowrap px-3 py-2.5">商户号</th>
+                      <th className="whitespace-nowrap px-3 py-2.5">应代付金额</th>
+                      <th className="whitespace-nowrap px-3 py-2.5">平台服务费</th>
+                      <th className="whitespace-nowrap px-3 py-2.5">通道手续费</th>
+                      <th className="whitespace-nowrap px-3 py-2.5">实际到账净额</th>
+                      <th className="whitespace-nowrap px-3 py-2.5">出款状态</th>
+                      <th className="whitespace-nowrap px-3 py-2.5">出款/创建时间</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#f1f5f9]">
+                    {pagedPayouts.length === 0 ? (
+                      <tr>
+                        <td colSpan={14} className="px-4 py-12 text-center text-[12.5px] text-[#8b8fa3]">
+                          暂无匹配的代付流水记录
+                        </td>
+                      </tr>
+                    ) : (
+                      pagedPayouts.map((p) => {
+                        const pb = PAYOUT_STATUS_BADGES[p.orderStatus] || PAYOUT_STATUS_BADGES.QUEUED;
+                        return (
+                          <tr key={p.id} className="hover:bg-[#f8fbff]">
+                            <td className="whitespace-nowrap px-3 py-2 font-mono font-semibold text-[#191b2e]">{p.orderNo}</td>
+                            <td className="whitespace-nowrap px-3 py-2 font-mono text-[#647189]">{p.batchNo || '—'}</td>
+                            <td className="whitespace-nowrap px-3 py-2 text-[#4f5368]">{p.storeName || '—'}</td>
+                            <td className="whitespace-nowrap px-3 py-2 font-medium text-[#191b2e]">{p.payeeName}</td>
+                            <td className="whitespace-nowrap px-3 py-2 text-[#4f5368]">{p.publicTag || '对私'}</td>
+                            <td className="whitespace-nowrap px-3 py-2 text-[#4f5368]">{p.bankName || '—'}</td>
+                            <td className="whitespace-nowrap px-3 py-2 font-mono text-[#647189]">{p.bankAccountMasked}</td>
+                            <td className="whitespace-nowrap px-3 py-2 font-mono text-[#647189]">{p.merchantNo || '—'}</td>
+                            <td className="whitespace-nowrap px-3 py-2 font-mono text-[#191b2e] tabular-nums">¥{p.shouldAmount}</td>
+                            <td className="whitespace-nowrap px-3 py-2 font-mono text-[#9a5b10] tabular-nums">-¥{p.platformFee}</td>
+                            <td className="whitespace-nowrap px-3 py-2 font-mono text-[#9a5b10] tabular-nums">-¥{p.channelFee}</td>
+                            <td className="whitespace-nowrap px-3 py-2 font-mono font-semibold text-[#216c54] tabular-nums">¥{p.finalNetAmount}</td>
+                            <td className="whitespace-nowrap px-3 py-2">
+                              <span className={pb.className}>{pb.label}</span>
+                            </td>
+                            <td className="whitespace-nowrap px-3 py-2 font-mono text-[#647189]">
+                              {(p.actualPaidAt || p.createdAt || '').slice(0, 16).replace('T', ' ') || '—'}
+                            </td>
+                          </tr>
+                        );
+                      })
+                    )}
+                  </tbody>
+                </table>
+              </div>
+
+              <QftPagination
+                page={page}
+                pageSize={pageSize}
+                total={filteredPayouts.length}
+                onPageChange={setPage}
+                onPageSizeChange={(n) => {
+                  setPageSize(n);
+                  setPage(1);
+                }}
+                leftSummary={
+                  payoutSummary ? (
+                    <div className="flex flex-wrap items-center gap-4 font-mono text-[11.5px] text-[#526077] tabular-nums">
+                      <span>应代付：<strong className="text-[#191b2e]">¥{payoutSummary.totalShouldAmount}</strong></span>
+                      <span>平台费：<strong className="text-[#9a5b10]">-¥{payoutSummary.totalPlatformFee}</strong></span>
+                      <span>通道费：<strong className="text-[#9a5b10]">-¥{payoutSummary.totalChannelFee}</strong></span>
+                      <span>实到净额：<strong className="text-[#216c54]">¥{payoutSummary.totalFinalNetAmount}</strong></span>
+                    </div>
+                  ) : null
+                }
+              />
+            </div>
+          )}
+
+          {/* TAB 4: INVOICE MANAGEMENT & MERCHANT WALLETS */}
+          {tab === 'wallets' && walletSubTab === 'invoices' && (
+            <div className="flex flex-1 flex-col">
+              <div className="mw-saas-sheet-body max-h-[calc(100vh-300px)] overflow-auto">
+                <table className="w-full text-left text-[12px]">
+                  <thead className="sticky top-0 z-10 border-b border-[#e2e8f0] bg-[#f8fafc] font-semibold text-[#475569]">
+                    <tr>
+                      <th className="whitespace-nowrap px-3 py-2.5">发票号码</th>
+                      <th className="whitespace-nowrap px-3 py-2.5">发票类型</th>
+                      <th className="whitespace-nowrap px-3 py-2.5">购买方抬头</th>
+                      <th className="whitespace-nowrap px-3 py-2.5">购买方税号</th>
+                      <th className="whitespace-nowrap px-3 py-2.5">业务类型</th>
+                      <th className="whitespace-nowrap px-3 py-2.5">开票金额</th>
+                      <th className="whitespace-nowrap px-3 py-2.5">开票状态</th>
+                      <th className="whitespace-nowrap px-3 py-2.5">申请时间</th>
+                      <th className="whitespace-nowrap px-3 py-2.5">开票时间</th>
+                      <th className="sticky right-0 whitespace-nowrap bg-[#f8fafc] px-3 py-2.5 shadow-[-6px_0_10px_-6px_rgba(15,23,42,0.08)]">
+                        操作
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#f1f5f9]">
+                    {pagedInvoices.length === 0 ? (
+                      <tr>
+                        <td colSpan={10} className="px-4 py-12 text-center text-[12.5px] text-[#8b8fa3]">
+                          暂无开票记录，可点击右上角「申请开票」发起电子发票申请
+                        </td>
+                      </tr>
+                    ) : (
+                      pagedInvoices.map((inv) => (
+                        <tr key={inv.id} className="hover:bg-[#f8fbff]">
+                          <td className="whitespace-nowrap px-3 py-2 font-mono font-semibold text-[#245ce5]">
+                            {inv.invoiceNo || '待赋码'}
+                          </td>
+                          <td className="whitespace-nowrap px-3 py-2 text-[#4f5368]">{inv.invoiceType || '电子普通发票'}</td>
+                          <td className="whitespace-nowrap px-3 py-2 font-medium text-[#191b2e]">{inv.buyerTitle}</td>
+                          <td className="whitespace-nowrap px-3 py-2 font-mono text-[#647189]">{inv.buyerTaxNo}</td>
+                          <td className="whitespace-nowrap px-3 py-2 text-[#4f5368]">
+                            {inv.businessType ? BUSINESS_TYPE_LABELS[inv.businessType] || inv.businessType : '长租业务'}
+                          </td>
+                          <td className="whitespace-nowrap px-3 py-2 font-mono font-semibold text-[#191b2e] tabular-nums">
+                            ¥{inv.invoiceAmount}
+                          </td>
+                          <td className="whitespace-nowrap px-3 py-2 text-[#4f5368]">
+                            {INVOICE_STATUS_LABELS[inv.invoiceStatus] || inv.invoiceStatus}
+                          </td>
+                          <td className="whitespace-nowrap px-3 py-2 font-mono text-[#647189]">
+                            {inv.createdAt ? String(inv.createdAt).slice(0, 16).replace('T', ' ') : '—'}
+                          </td>
+                          <td className="whitespace-nowrap px-3 py-2 font-mono text-[#647189]">
+                            {inv.issuedAt ? String(inv.issuedAt).slice(0, 16).replace('T', ' ') : '—'}
+                          </td>
+                          <td className="sticky right-0 whitespace-nowrap bg-white px-3 py-2 shadow-[-6px_0_10px_-6px_rgba(15,23,42,0.06)]">
+                            <div className="flex items-center gap-1.5">
+                              {(inv.invoiceStatus === 'APPLIED' || inv.invoiceStatus === 'ISSUING') && (
                                 <button
                                   type="button"
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    const rect = e.currentTarget.getBoundingClientRect();
-                                    setBillActionMenu({
-                                      bill: b,
-                                      x: Math.min(rect.right - 132, window.innerWidth - 144),
-                                      y: Math.min(rect.bottom + 6, window.innerHeight - 130),
-                                    });
-                                  }}
-                                  className="mw-btn-secondary inline-flex items-center gap-1 whitespace-nowrap px-2 py-1 text-[11.5px]"
+                                  onClick={() => void handleUpdateInvoiceStatus(inv.id, 'ISSUED')}
+                                  className="mw-btn-primary px-2 py-1 text-[11px] font-medium"
                                 >
-                                  更多
-                                  <ChevronDown className="h-3 w-3" />
+                                  确认已开票
+                                </button>
+                              )}
+                              {inv.invoiceStatus !== 'RED_OFFSET' && inv.invoiceStatus !== 'CANCELLED' && (
+                                <button
+                                  type="button"
+                                  onClick={() => void handleUpdateInvoiceStatus(inv.id, 'RED_OFFSET')}
+                                  className="rounded-[6px] border border-[#f3c9cb] bg-[#fff6f5] px-2 py-1 text-[11px] text-[#a43e42]"
+                                >
+                                  红冲作废
                                 </button>
                               )}
                             </div>
                           </td>
                         </tr>
-                      );
-                    })
-                  )}
-                </tbody>
-              </table>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
+              <QftPagination
+                page={page}
+                pageSize={pageSize}
+                total={(invoices || []).length}
+                onPageChange={setPage}
+                onPageSizeChange={(n) => {
+                  setPageSize(n);
+                  setPage(1);
+                }}
+              />
             </div>
-            <div className="mw-saas-sheet-footer">
-              <div className="tabular-nums">
-                当前页 <strong className="font-semibold text-[#191b2e]">{bills.length}</strong> 笔账单
-              </div>
-              <div className="flex flex-wrap items-center gap-4 font-mono tabular-nums">
-                <span>
-                  应收付合计：
-                  <strong className="font-semibold text-[#191b2e]">
-                    ¥{bills.reduce((acc, b) => acc + Number(b.receivableAmount || 0), 0).toFixed(2)}
-                  </strong>
-                </span>
-                <span className="text-[#216c54]">
-                  已实收付：¥{bills.reduce((acc, b) => acc + Number(b.realAmount || 0), 0).toFixed(2)}
-                </span>
-                <span className="text-[#a43e42]">
-                  剩余未结：
-                  <strong>¥{bills.reduce((acc, b) => acc + Number(b.debtAmount || 0), 0).toFixed(2)}</strong>
-                </span>
-              </div>
-            </div>
-          </>
-        )}
+          )}
 
-        {/* TAB 1B: BILL ITEMS FLATTENED MODE */}
-        {tab === 'bills' && billViewMode === 'items' && (
-          <div className="mw-saas-sheet-body">
-            <table className="w-full text-left text-[12px]">
-              <thead className="border-b border-[#dce4ec] bg-[#f8fbff] font-semibold text-[#596b7d]">
-                <tr>
-                  <th className="whitespace-nowrap px-2.5 py-2.5">子项编号 / 账单</th>
-                  <th className="whitespace-nowrap px-2.5 py-2.5">费用科目</th>
-                  <th className="whitespace-nowrap px-2.5 py-2.5">房源 / 交易对象</th>
-                  <th className="whitespace-nowrap px-2.5 py-2.5">应收付日</th>
-                  <th className="whitespace-nowrap px-2.5 py-2.5">明细金额</th>
-                  <th className="whitespace-nowrap px-2.5 py-2.5">状态 / 承担方</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-[#f3f6fa]">
-                {(billItemsData || []).map((it) => {
-                  const badge = BILL_STATUS_BADGES[it.billStatus] || BILL_STATUS_BADGES.PENDING;
-                  return (
-                    <tr key={it.id} className="hover:bg-[#f8fbff]">
-                      <td className="whitespace-nowrap px-2.5 py-2.5">
-                        <div className="font-mono font-semibold text-[#191b2e]">{it.billItemCode}</div>
-                        <button type="button" onClick={() => setBillDetailId(it.billId)} className="font-mono text-[11px] text-[#245ce5] hover:underline">
-                          {it.billCode}
-                        </button>
-                      </td>
-                      <td className="whitespace-nowrap px-2.5 py-2.5 font-medium text-[#191b2e]">{it.subjectName}</td>
-                      <td className="px-2.5 py-2.5">
-                        <div className="max-w-[200px] truncate text-[#191b2e]">{it.propertyAddressSnapshot || '综合账目'}</div>
-                        <div className="text-[11px] text-[#647189]">{it.counterpartyName}</div>
-                      </td>
-                      <td className="whitespace-nowrap px-2.5 py-2.5 font-mono text-[#4f5368] tabular-nums">{it.itemTradeDate}</td>
-                      <td className="whitespace-nowrap px-2.5 py-2.5 font-mono tabular-nums">
-                        <div className="font-semibold text-[#191b2e]">¥{it.amount}</div>
-                        <div className="text-[11px] text-[#647189]">已核销 ¥{it.realAmount}</div>
-                      </td>
-                      <td className="whitespace-nowrap px-2.5 py-2.5">
-                        <span className={badge.className}>{badge.label}</span>
-                        <div className="mt-0.5 text-[11px] text-[#8b8fa3]">承担方：{it.costBearingParty}</div>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-        )}
-
-        {tab !== 'bills' && (
-          <div className="flex-1 space-y-3 bg-[#f9fbfd] p-4">
-
-        {/* TAB 3B: ARREARS STATISTICS */}
-        {tab === 'arrears' && (
-          <div className="space-y-4">
-            <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-              <div className="mw-card p-4">
-                <div className="text-[11px] text-[#647189]">未结欠款笔数</div>
-                <div className="mt-1 text-[22px] font-semibold text-[#191b2e] tabular-nums">{arrearsData?.summary.totalCount ?? 0} 笔</div>
-              </div>
-              <div className="mw-card p-4">
-                <div className="text-[11px] text-[#647189]">账面应收总额</div>
-                <div className="mt-1 font-mono text-[20px] font-semibold text-[#191b2e] tabular-nums">¥{arrearsData?.summary.arrearageMoney ?? '0.00'}</div>
-              </div>
-              <div className="mw-card p-4">
-                <div className="text-[11px] text-[#647189]">已补缴金额</div>
-                <div className="mt-1 font-mono text-[20px] font-semibold text-[#216c54] tabular-nums">¥{arrearsData?.summary.realPayMoney ?? '0.00'}</div>
-              </div>
-              <div className="mw-card border-[#f3c9cb] p-4">
-                <div className="text-[11px] text-[#a43e42]">剩余未收净欠款</div>
-                <div className="mt-1 font-mono text-[20px] font-semibold text-[#a43e42] tabular-nums">¥{arrearsData?.summary.restTotalMoney ?? '0.00'}</div>
-              </div>
-            </div>
-
-            <div className="mw-card flex flex-wrap items-center justify-between gap-3 p-3.5 text-[12px]">
-              <div className="flex flex-wrap gap-2">
-                <span className="rounded-full border border-[#f3d9a8] bg-[#fef7ec] px-2.5 py-0.5 text-[#9a5b10]">1-3天: {arrearsData?.summary.overdueBuckets.d1_3 ?? 0}</span>
-                <span className="rounded-full border border-[#f3d9a8] bg-[#fef7ec] px-2.5 py-0.5 text-[#9a5b10]">4-7天: {arrearsData?.summary.overdueBuckets.d4_7 ?? 0}</span>
-                <span className="rounded-full border border-[#f3c9cb] bg-[#fff6f5] px-2.5 py-0.5 text-[#a43e42]">8-15天: {arrearsData?.summary.overdueBuckets.d8_15 ?? 0}</span>
-                <span className="rounded-full border border-[#f3c9cb] bg-[#fff6f5] px-2.5 py-0.5 text-[#a43e42]">15天以上: {arrearsData?.summary.overdueBuckets.d15plus ?? 0}</span>
-              </div>
-              <MwSelect
-                aria-label="欠款人身份筛选"
-                size="sm"
-                value={arrearsCounterparty}
-                onChange={(e) => setArrearsCounterparty(e.target.value)}
-                className="min-w-[144px]"
-              >
-                <option value="">全部欠款人身份</option>
-                <option value="TENANT">仅租客欠款</option>
-                <option value="LANDLORD">仅房东欠款</option>
-              </MwSelect>
-            </div>
-
-            <div className="mw-card overflow-x-auto">
-              <table className="w-full text-left text-[12px]">
-                <thead className="border-b border-[#dce4ec] bg-[#f8fbff] font-semibold text-[#596b7d]">
-                  <tr>
-                    <th className="whitespace-nowrap px-3 py-2.5">账单编号</th>
-                    <th className="whitespace-nowrap px-3 py-2.5">房源 / 欠款人</th>
-                    <th className="whitespace-nowrap px-3 py-2.5">应收日 / 逾期</th>
-                    <th className="whitespace-nowrap px-3 py-2.5">剩余欠款</th>
-                    <th className="whitespace-nowrap px-3 py-2.5">操作</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-[#f3f6fa]">
-                  {(arrearsData?.items || []).map((b) => (
-                    <tr key={b.id} className="hover:bg-[#f8fbff]">
-                      <td className="whitespace-nowrap px-3 py-2.5 font-mono font-semibold text-[#245ce5]">{b.billCode}</td>
-                      <td className="px-3 py-2.5">
-                        <div className="font-medium text-[#191b2e]">{b.counterpartyName} ({b.counterpartyType === 'TENANT' ? '租客' : '房东/其他'})</div>
-                        <div className="text-[11px] text-[#647189]">{b.propertyAddressSnapshot}</div>
-                      </td>
-                      <td className="whitespace-nowrap px-3 py-2.5 text-[#4f5368]">
-                        {b.tradeDate} {b.isOverdue && <span className="ml-1 font-semibold text-[#a43e42]">逾期 {b.overdueDays} 天</span>}
-                      </td>
-                      <td className="whitespace-nowrap px-3 py-2.5 font-mono font-semibold text-[#a43e42] tabular-nums">¥{b.debtAmount}</td>
-                      <td className="whitespace-nowrap px-3 py-2.5">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setSettleTarget(b);
-                            setSettleAmount(b.debtAmount);
-                          }}
-                          className="mw-btn-primary px-2.5 py-1 text-[11px]"
-                        >
-                          立即补缴平账
-                        </button>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          </div>
-        )}
-
-        {/* TAB 3C: INCOME & EXPENDITURE MONTHLY PLAN */}
-        {tab === 'plan' && (
-          <div className="space-y-4">
-            <div className="mw-card flex items-center justify-between p-3.5 text-[12px]">
-              <span className="font-semibold text-[#191b2e]">月度收支现金流计划汇总</span>
-              <div className="flex rounded-[8px] border border-[#dce4ec] bg-[#f3f6fa] p-0.5">
-                {[
-                  { k: '', label: '全部计划' },
-                  { k: 'true', label: '房源关联计划' },
-                  { k: 'false', label: '无房源收支' },
-                ].map((opt) => (
-                  <button
-                    key={opt.k}
-                    type="button"
-                    onClick={() => setPlanHousingFilter(opt.k)}
-                    className={`rounded-[6px] px-2.5 py-1 ${planHousingFilter === opt.k ? 'bg-white text-[#245ce5] font-semibold shadow-xs' : 'text-[#526077]'}`}
-                  >
-                    {opt.label}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            <div className="mw-card overflow-x-auto">
-              <table className="w-full text-left text-[12px]">
-                <thead className="border-b border-[#dce4ec] bg-[#f8fbff] font-semibold text-[#596b7d]">
-                  <tr>
-                    <th className="whitespace-nowrap px-3 py-2.5">账期月份</th>
-                    <th className="whitespace-nowrap px-3 py-2.5">计划应收总额</th>
-                    <th className="whitespace-nowrap px-3 py-2.5">已收 / 未收</th>
-                    <th className="whitespace-nowrap px-3 py-2.5">计划应付总额</th>
-                    <th className="whitespace-nowrap px-3 py-2.5">已付 / 未付</th>
-                    <th className="whitespace-nowrap px-3 py-2.5">当期净现金流预算</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-[#f3f6fa]">
-                  {(planData || []).map((m) => (
-                    <tr key={m.month} className="hover:bg-[#f8fbff]">
-                      <td className="whitespace-nowrap px-3 py-2.5 font-mono font-semibold text-[#191b2e]">
-                        {m.month} <span className="text-[11px] font-normal text-[#8b8fa3]">({m.billCount}笔)</span>
-                      </td>
-                      <td className="whitespace-nowrap px-3 py-2.5 font-mono text-[#216c54] tabular-nums">¥{m.receivableTotal}</td>
-                      <td className="whitespace-nowrap px-3 py-2.5 font-mono text-[#4f5368] tabular-nums">¥{m.settledReceivable} / ¥{m.openReceivable}</td>
-                      <td className="whitespace-nowrap px-3 py-2.5 font-mono text-[#9a5b10] tabular-nums">¥{m.payableTotal}</td>
-                      <td className="whitespace-nowrap px-3 py-2.5 font-mono text-[#4f5368] tabular-nums">¥{m.settledPayable} / ¥{m.openPayable}</td>
-                      <td className={`whitespace-nowrap px-3 py-2.5 font-mono font-semibold tabular-nums ${Number(m.netPlanned) >= 0 ? 'text-[#245ce5]' : 'text-[#a43e42]'}`}>
-                        ¥{m.netPlanned}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          </div>
-        )}
-
-        {/* TAB 2: FLOWS */}
-        {tab === 'flows' && (
-          <div className="mw-card overflow-x-auto">
-            <table className="w-full text-left text-[13px]">
-              <thead className="border-b border-[#dce4ec] bg-[#f8fbff] text-[12px] font-semibold text-[#596b7d]">
-                <tr>
-                  <th className="whitespace-nowrap px-4 py-3">流水编号 / 性质</th>
-                  <th className="whitespace-nowrap px-4 py-3">收付方式 / 实收付额</th>
-                  <th className="whitespace-nowrap px-4 py-3">四级审核流 (初审 → 复核 → 出纳 → 终审)</th>
-                  <th className="whitespace-nowrap px-4 py-3">操作</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-[#f3f6fa]">
-                {flows?.map((f) => (
-                  <tr key={f.id} className="hover:bg-[#f8fbff]">
-                    <td className="px-3 py-3">
-                      <div className="font-mono text-[12px] font-semibold text-[#191b2e]">{f.serialNumber}</div>
-                      <div className="mt-0.5 text-[11px] text-[#647189]">
-                        {f.tradeDirection === 'PAYABLE' ? '支出流水' : '收入流水'} ·{' '}
-                        {f.natureCode === 'REVERSAL' ? '红冲负向流水' : '正常收付流水'}{' '}
-                        {f.isReversed && <span className="font-semibold text-[#a43e42]">(已被冲正)</span>}
-                      </div>
-                      {f.remark && (
-                        <div className="mt-0.5 text-[11px] text-[#245ce5]">
-                          备注：{f.remark}
-                        </div>
-                      )}
-                      {f.linkedBills && f.linkedBills.length > 0 && (
-                        <div className="mt-1 flex flex-wrap gap-1">
-                          {f.linkedBills.map((lb) => (
-                            <span key={lb.billId} className="rounded bg-[#f3f6fa] px-1.5 py-0.5 text-[10px] text-[#4f5368]">
-                              {lb.billCode} · {lb.counterpartyName}
-                              {lb.propertyAddressSnapshot ? ` (${lb.propertyAddressSnapshot})` : ''}
-                            </span>
-                          ))}
-                        </div>
-                      )}
-                    </td>
-                    <td className="whitespace-nowrap px-3 py-3">
-                      <div className="font-mono text-[14px] font-semibold text-[#191b2e] tabular-nums">¥{f.tradeAmount}</div>
-                      <div className="text-[11px] text-[#647189]">
-                        {PAYMENT_METHOD_LABELS[f.paymentMethodCode] || f.paymentMethodCode}
-                      </div>
-                    </td>
-                    <td className="px-3 py-3">
-                      <div className="flex flex-wrap gap-1">
-                        {[
-                          { label: '初审', val: f.auditStatus },
-                          { label: '复核', val: f.reviewStatus },
-                          { label: '出纳', val: f.cashierStatus },
-                          { label: '终审', val: f.finalAuditStatus },
-                        ].map((s) => {
-                          const sb = FLOW_STAGE_BADGES[s.val] || FLOW_STAGE_BADGES.PENDING;
-                          return (
-                            <span key={s.label} className={sb.className}>
-                              {s.label}:{sb.label}
-                            </span>
-                          );
-                        })}
-                      </div>
-                    </td>
-                    <td className="px-3 py-3">
-                      <div className="flex flex-wrap gap-1">
-                        {f.finalAuditStatus === 'PENDING' && !f.isReversed && f.natureCode !== 'REVERSAL' && (
-                          <button
-                            type="button"
-                            onClick={() => void advanceFlowStage(f)}
-                            className="mw-btn-primary inline-flex items-center gap-1 whitespace-nowrap px-2 py-1 text-[11px] font-medium"
-                          >
-                            <Send className="h-3 w-3" />
-                            推进审级
-                          </button>
-                        )}
-                        {f.tradeDirection === 'PAYABLE' &&
-                          !f.isReversed &&
-                          f.natureCode !== 'REVERSAL' &&
-                          hasPermission(AUTH_CODES.FINANCE_PAYOUT_MANAGE) && (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setPayoutForm((prev) => ({
-                                  ...prev,
-                                  financeFlowId: f.id,
-                                  shouldAmount: f.tradeAmount,
-                                  payeeName: f.linkedBills?.[0]?.counterpartyName || prev.payeeName,
-                                }));
-                                setPayoutOpen(true);
-                              }}
-                              className="mw-btn-secondary inline-flex items-center gap-1 whitespace-nowrap px-2 py-1 text-[11px]"
-                            >
-                              <Banknote className="h-3 w-3 text-[#245ce5]" />
-                              发起代付
-                            </button>
-                          )}
-                        {!f.isReversed && f.natureCode !== 'REVERSAL' && hasPermission(AUTH_CODES.FINANCE_FLOW_REVERSE) && (
-                          <button
-                            type="button"
-                            onClick={() => setReverseTarget(f)}
-                            className="inline-flex items-center gap-1 whitespace-nowrap rounded-[8px] border border-[#f3c9cb] bg-[#fff6f5] px-2 py-1 text-[11px] text-[#a43e42]"
-                          >
-                            <RotateCcw className="h-3 w-3" />
-                            红冲
-                          </button>
-                        )}
-                      </div>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-            {flows && flows.length > 0 && (
-              <div className="mw-qft-footer rounded-t-none border-x-0 border-b-0">
-                <div className="tabular-nums">
-                  共 <strong className="font-semibold text-[#191b2e]">{flows.length}</strong> 笔实收付流水
-                </div>
-                <div className="font-mono tabular-nums">
-                  流水总额合计：
-                  <strong className="font-semibold text-[#191b2e]">
-                    ¥{flows.reduce((acc, f) => acc + Number(f.tradeAmount || 0), 0).toFixed(2)}
-                  </strong>
-                </div>
-              </div>
-            )}
-          </div>
-        )}
-
-        {/* TAB 3: PAYOUTS */}
-        {tab === 'payouts' && (
-          <div className="space-y-4">
-            {payoutSummary && (
-              <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-                <div className="mw-card p-4">
-                  <div className="text-[12px] text-[#647189]">应代付总额 (Should)</div>
-                  <div className="mt-1 font-mono text-[18px] font-semibold text-[#191b2e] tabular-nums">
-                    ¥{payoutSummary.totalShouldAmount}
-                  </div>
-                </div>
-                <div className="mw-card p-4">
-                  <div className="text-[12px] text-[#647189]">平台信息服务费</div>
-                  <div className="mt-1 font-mono text-[18px] font-semibold text-[#9a5b10] tabular-nums">
-                    -¥{payoutSummary.totalPlatformFee}
-                  </div>
-                </div>
-                <div className="mw-card p-4">
-                  <div className="text-[12px] text-[#647189]">支付通道手续费</div>
-                  <div className="mt-1 font-mono text-[18px] font-semibold text-[#9a5b10] tabular-nums">
-                    -¥{payoutSummary.totalChannelFee}
-                  </div>
-                </div>
-                <div className="mw-card p-4">
-                  <div className="text-[12px] text-[#647189]">实际到账净额 (FinalNet)</div>
-                  <div className="mt-1 font-mono text-[18px] font-semibold text-[#216c54] tabular-nums">
-                    ¥{payoutSummary.totalFinalNetAmount}
-                  </div>
-                </div>
-              </div>
-            )}
-            <div className="mw-card overflow-x-auto">
-              <table className="w-full text-left text-[13px]">
-                <thead className="border-b border-[#dce4ec] bg-[#f8fbff] text-[12px] font-semibold text-[#596b7d]">
-                  <tr>
-                    <th className="whitespace-nowrap px-4 py-3">代付单号 / 批次</th>
-                    <th className="whitespace-nowrap px-4 py-3">收款人 / 掩码银行卡</th>
-                    <th className="whitespace-nowrap px-4 py-3">四段金额守恒拆解</th>
-                    <th className="whitespace-nowrap px-4 py-3">出款状态</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-[#f3f6fa]">
-                  {payouts?.map((p) => {
-                    const pb = PAYOUT_STATUS_BADGES[p.orderStatus] || PAYOUT_STATUS_BADGES.QUEUED;
-                    return (
-                      <tr key={p.id}>
-                        <td className="whitespace-nowrap px-4 py-3 font-mono text-[12px]">
-                          <div className="font-semibold text-[#191b2e]">{p.orderNo}</div>
-                          <div className="text-[#8b8fa3]">{p.batchNo}</div>
-                        </td>
-                        <td className="whitespace-nowrap px-4 py-3 text-[12px]">
-                          <div className="font-medium text-[#191b2e]">{p.payeeName}</div>
-                          <div className="font-mono text-[#647189]">{p.bankAccountMasked}</div>
-                        </td>
-                        <td className="whitespace-nowrap px-4 py-3 font-mono text-[12px] tabular-nums">
-                          ¥{p.shouldAmount} - ¥{p.platformFee} - ¥{p.channelFee} ={' '}
-                          <strong className="text-[#216c54]">¥{p.finalNetAmount}</strong>
-                        </td>
-                        <td className="whitespace-nowrap px-4 py-3">
-                          <span className={pb.className}>{pb.label}</span>
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
-          </div>
-        )}
-
-        {/* TAB 4: WALLETS & INVOICES */}
-        {tab === 'wallets' && (
-          <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-            <div className="mw-card space-y-3 p-5">
-              <h3 className="text-[15px] font-semibold text-[#191b2e]">企业支付商户四维钱包余额</h3>
-              {wallets?.map((w) => (
-                <div key={w.id} className="space-y-2 rounded-[12px] border border-[#dce4ec] bg-[#f8fbff] p-4 text-[12px]">
-                  <div className="flex justify-between font-semibold text-[#191b2e]">
-                    <span>{w.walletName}</span>
-                    <span className="rounded-full border border-[#bfe5d2] bg-[#edf8f2] px-2.5 py-0.5 text-[11px] text-[#216c54]">
-                      {w.isLedgerEnabled ? '已开通多方分账' : '标准直收商户'}
-                    </span>
-                  </div>
-                  <div className="grid grid-cols-2 gap-2 font-mono tabular-nums text-[#4f5368]">
-                    <div>可用余额：¥{w.ableBalance}</div>
-                    <div>冻结余额：¥{w.freezeBalance}</div>
-                    <div>在途可用：¥{w.settlingAbleBalance}</div>
-                    <div>在途冻结：¥{w.settlingFreezeBalance}</div>
-                  </div>
-                </div>
-              ))}
-            </div>
-            <div className="mw-card space-y-3 p-5">
-              <h3 className="text-[15px] font-semibold text-[#191b2e]">电子发票开票记录</h3>
-              {invoices?.length ? (
-                invoices.map((inv) => (
-                  <div key={inv.id} className="flex flex-wrap items-center justify-between gap-2 rounded-[12px] border border-[#dce4ec] bg-[#f8fbff] p-3.5 text-[12px]">
-                    <div>
-                      <div className="font-medium text-[#191b2e]">
-                        {inv.buyerTitle} {inv.invoiceNo ? <span className="font-mono text-[#245ce5]">({inv.invoiceNo})</span> : ''}
-                      </div>
-                      <div className="text-[#8b8fa3]">税号: {inv.buyerTaxNo}</div>
+          {tab === 'wallets' && walletSubTab === 'wallets' && (
+            <div className="flex-1 overflow-auto bg-[#f9fbfd] p-4">
+              <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+                {(wallets || []).map((w) => (
+                  <div key={w.id} className="mw-card space-y-2.5 p-4 text-[12px]">
+                    <div className="flex items-center justify-between font-semibold text-[#191b2e]">
+                      <span className="text-[14px]">{w.walletName}</span>
+                      <span className="rounded-full border border-[#bfe5d2] bg-[#edf8f2] px-2.5 py-0.5 text-[11px] text-[#216c54]">
+                        {w.isLedgerEnabled ? '已开通多方分账' : '标准直收商户'}
+                      </span>
                     </div>
-                    <div className="flex items-center gap-2.5">
-                      <div className="text-right font-mono">
-                        <div className="font-semibold text-[#191b2e]">¥{inv.invoiceAmount}</div>
-                        <div className="text-[#647189]">{INVOICE_STATUS_LABELS[inv.invoiceStatus] || inv.invoiceStatus}</div>
-                      </div>
-                      {(inv.invoiceStatus === 'APPLIED' || inv.invoiceStatus === 'ISSUING') && (
-                        <button
-                          type="button"
-                          onClick={() => void handleUpdateInvoiceStatus(inv.id, 'ISSUED')}
-                          className="mw-btn-primary px-2 py-1 text-[11px] font-medium"
-                        >
-                          确认已开票
-                        </button>
-                      )}
-                      {inv.invoiceStatus !== 'RED_OFFSET' && inv.invoiceStatus !== 'CANCELLED' && (
-                        <button
-                          type="button"
-                          onClick={() => void handleUpdateInvoiceStatus(inv.id, 'RED_OFFSET')}
-                          className="rounded-[8px] border border-[#f3c9cb] bg-[#fff6f5] px-2 py-1 text-[11px] text-[#a43e42]"
-                        >
-                          红冲作废
-                        </button>
-                      )}
+                    <div className="grid grid-cols-2 gap-2.5 font-mono tabular-nums text-[#4f5368]">
+                      <div className="rounded-[8px] bg-[#f8fbff] px-3 py-2">可用余额：<strong className="text-[#191b2e]">¥{w.ableBalance}</strong></div>
+                      <div className="rounded-[8px] bg-[#f8fbff] px-3 py-2">冻结余额：<strong className="text-[#191b2e]">¥{w.freezeBalance}</strong></div>
+                      <div className="rounded-[8px] bg-[#f8fbff] px-3 py-2">在途可用：<strong className="text-[#245ce5]">¥{w.settlingAbleBalance}</strong></div>
+                      <div className="rounded-[8px] bg-[#f8fbff] px-3 py-2">在途冻结：<strong className="text-[#9a5b10]">¥{w.settlingFreezeBalance}</strong></div>
                     </div>
                   </div>
-                ))
-              ) : (
-                <div className="rounded-[12px] border border-dashed border-[#dce4ec] p-6 text-center text-[12px] text-[#8b8fa3]">
-                  暂无开票记录，可点击右上角「申请开票」发起电子发票申请
-                </div>
-              )}
+                ))}
+                {(!wallets || wallets.length === 0) && (
+                  <div className="col-span-full rounded-[12px] border border-dashed border-[#dce4ec] bg-white p-8 text-center text-[12.5px] text-[#8b8fa3]">
+                    暂无企业支付商户钱包记录
+                  </div>
+                )}
+              </div>
             </div>
-          </div>
-        )}
-          </div>
-        )}
+          )}
         </div>
+
+        {/* Custom Bill Columns Modal */}
+        {billColModalOpen && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#0f172a]/40 p-4">
+            <div className="w-full max-w-md rounded-[12px] border border-[#dce4ec] bg-white p-5 shadow-xl">
+              <div className="mb-3 flex items-center justify-between">
+                <h3 className="text-[15px] font-semibold text-[#191b2e]">自定义账单展示列</h3>
+                <button
+                  type="button"
+                  aria-label="关闭自定义列弹窗"
+                  onClick={() => setBillColModalOpen(false)}
+                  className="rounded p-1 text-[#647189] hover:bg-[#f3f6fa]"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+              <div className="grid grid-cols-2 gap-2 py-2 text-[12.5px]">
+                {billColumns.map((col) => (
+                  <label
+                    key={col.key}
+                    className="flex cursor-pointer items-center gap-2 rounded-[6px] border border-[#e5eaf2] px-2.5 py-1.5 hover:bg-[#f8fbff]"
+                  >
+                    <input
+                      type="checkbox"
+                      checked={col.visible}
+                      onChange={(e) => {
+                        setBillColumns((prev) =>
+                          prev.map((c) => (c.key === col.key ? { ...c, visible: e.target.checked } : c)),
+                        );
+                      }}
+                    />
+                    <span className="text-[#191b2e]">{col.label}</span>
+                  </label>
+                ))}
+              </div>
+              <div className="mt-4 flex items-center justify-between border-t border-[#e5eaf2] pt-3">
+                <button
+                  type="button"
+                  onClick={() => setBillColumns(DEFAULT_BILL_COLUMNS)}
+                  className="text-[12px] text-[#245ce5] hover:underline"
+                >
+                  恢复默认全部显示
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setBillColModalOpen(false)}
+                  className="mw-btn-primary px-4 py-1.5 text-[12px]"
+                >
+                  确定
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
 
         {/* Fixed Bill More Actions Popover */}
         {billActionMenu && (

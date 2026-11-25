@@ -36,6 +36,9 @@ export class ContractController {
     @Query('contractStatus') contractStatus?: string,
     @Query('contractType') contractType?: string,
     @Query('contractNature') contractNature?: string,
+    @Query('storeId') storeId?: string,
+    @Query('startDate') startDate?: string,
+    @Query('endDate') endDate?: string,
     @Query('keyword') keyword?: string,
     @Query('page') pageStr?: string,
     @Query('pageSize') pageSizeStr?: string,
@@ -44,7 +47,7 @@ export class ContractController {
     const pageSize = Math.min(100, Math.max(1, Number(pageSizeStr || 20)));
     const { items, total } = await this.contractService.listContracts(
       tenant,
-      { rentType, businessType, contractStatus, contractType, contractNature, keyword },
+      { rentType, businessType, contractStatus, contractType, contractNature, storeId, startDate, endDate, keyword },
       page,
       pageSize,
     );

@@ -39,6 +39,9 @@ export class FinanceController {
     @Query('quickFilter') quickFilter?: string,
     @Query('keyword') keyword?: string,
     @Query('storeId') storeId?: string,
+    @Query('sourceType') sourceType?: string,
+    @Query('businessType') businessType?: string,
+    @Query('salesmanMemberId') salesmanMemberId?: string,
     @Query('startDate') startDate?: string,
     @Query('endDate') endDate?: string,
     @Query('page') pageStr?: string,
@@ -48,7 +51,7 @@ export class FinanceController {
     const pageSize = Math.min(100, Math.max(1, Number(pageSizeStr || 20)));
     const { items, total } = await this.financeService.listBills(
       tenant.companyId,
-      { tradeDirection, billStatus, quickFilter, keyword, storeId, startDate, endDate },
+      { tradeDirection, billStatus, quickFilter, keyword, storeId, sourceType, businessType, salesmanMemberId, startDate, endDate },
       page,
       pageSize,
     );
@@ -160,6 +163,12 @@ export class FinanceController {
     @CurrentTenant() tenant: TenantContext,
     @Query('finalAuditStatus') finalAuditStatus?: string,
     @Query('storeId') storeId?: string,
+    @Query('tradeDirection') tradeDirection?: string,
+    @Query('paymentMethodCode') paymentMethodCode?: string,
+    @Query('natureCode') natureCode?: string,
+    @Query('keyword') keyword?: string,
+    @Query('startDate') startDate?: string,
+    @Query('endDate') endDate?: string,
     @Query('page') pageStr?: string,
     @Query('pageSize') pageSizeStr?: string,
   ) {
@@ -167,7 +176,7 @@ export class FinanceController {
     const pageSize = Math.min(100, Math.max(1, Number(pageSizeStr || 20)));
     const { items, total } = await this.financeService.listFlows(
       tenant.companyId,
-      { finalAuditStatus, storeId },
+      { finalAuditStatus, storeId, tradeDirection, paymentMethodCode, natureCode, keyword, startDate, endDate },
       page,
       pageSize,
     );

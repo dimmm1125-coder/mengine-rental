@@ -11,8 +11,6 @@ import {
   LayoutGrid,
   Lock,
   Plus,
-  Settings,
-  SlidersHorizontal,
   Trash2,
   UserCheck,
   Wallet,
@@ -291,8 +289,7 @@ function DashboardWorkbenchContent() {
         <h1 className="sr-only">工作台</h1>
 
         {/* QFT Workbench Top Control Strip */}
-        <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-[12px] border border-[#e6ecf4] bg-white px-4 py-2.5 shadow-[0_1px_6px_rgba(25,27,46,0.03)]">
-          <div className="flex flex-wrap items-center gap-2.5">
+        <div className="flex flex-wrap items-center gap-2">
             {/* Role + View Dropdown Switcher */}
             <div ref={viewMenuRef} className="relative">
               <button
@@ -473,31 +470,11 @@ function DashboardWorkbenchContent() {
             <button
               type="button"
               onClick={() => setConfigOpen(true)}
-              className="inline-flex h-[34px] items-center gap-1.5 rounded-[8px] border border-[#e6ecf4] bg-[#f5f7fb] px-3 text-[12.5px] font-medium text-[#3b4459] transition hover:border-[#3b70f6]/40 hover:bg-white hover:text-[#245ce5]"
+              className="inline-flex h-[34px] items-center gap-1.5 rounded-[8px] border border-[#dce4ec] bg-white px-3 text-[12.5px] font-medium text-[#3b4459] transition hover:border-[#3b70f6]/40 hover:text-[#245ce5]"
             >
               <LayoutGrid className="h-3.5 w-3.5 text-[#526077]" />
               配置
             </button>
-          </div>
-
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={() => setHomeSettingsOpen(true)}
-              className="inline-flex h-[34px] items-center gap-1.5 rounded-[8px] border border-[#dce4ec] bg-white px-3 text-[12.5px] font-medium text-[#3b4459] transition hover:border-[#3b70f6] hover:text-[#245ce5]"
-            >
-              <Settings className="h-3.5 w-3.5 text-[#245ce5]" />
-              首页设置
-            </button>
-            <button
-              type="button"
-              onClick={() => setConfigOpen(true)}
-              className="inline-flex h-[34px] items-center gap-1.5 rounded-[8px] bg-[#245ce5] px-3 text-[12.5px] font-medium text-white shadow-xs transition hover:bg-[#1b4cc9]"
-            >
-              <SlidersHorizontal className="h-3.5 w-3.5" />
-              指标管理 ({cardOrder.filter((id) => WORKBENCH_CARD_MAP[id] && !WORKBENCH_CARD_MAP[id].hiddenFromCatalog).length})
-            </button>
-          </div>
         </div>
 
         {statusNotice && (
@@ -570,14 +547,6 @@ function DashboardWorkbenchContent() {
             ))}
           </div>
         )}
-
-        {/* QFT Workbench Footer */}
-        <footer className="flex flex-wrap items-center justify-between gap-2 border-t border-[#e7edf5] pt-3 text-[11.5px] text-[#8b95a5]">
-          <span>Mengine 租住 · 智慧公寓经营工作台</span>
-          <div className="flex flex-wrap items-center gap-4">
-            <span>支持全房通 24 列工作台指标布局与多角色视图定制</span>
-          </div>
-        </footer>
 
         {/* Back to Top Floating Button */}
         {showBackTop && (

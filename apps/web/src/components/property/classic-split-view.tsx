@@ -4,7 +4,35 @@ import React, { useEffect, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { FileText } from 'lucide-react';
 import { apiRequest } from '@/lib/api';
-import { ROOM_LEASE_BADGES } from '@/lib/labels';
+import {
+  BILL_STATUS_BADGES,
+  CONTRACT_STATUS_BADGES,
+  FLOW_STAGE_BADGES,
+  PAYMENT_METHOD_LABELS,
+  ROOM_LEASE_BADGES,
+} from '@/lib/labels';
+
+const WORK_ORDER_STATUS_LABELS: Record<string, string> = {
+  PENDING: '待派单',
+  ASSIGNED: '已派单',
+  IN_PROGRESS: '处理中',
+  COMPLETED: '已完成',
+  CANCELLED: '已取消',
+};
+
+const PATROL_STATUS_LABELS: Record<string, string> = {
+  PENDING: '待巡房',
+  SCHEDULED: '待巡房',
+  IN_PROGRESS: '巡房中',
+  COMPLETED: '已完成',
+  ISSUE_FOUND: '发现异常',
+};
+
+const PRIORITY_LABELS: Record<string, string> = {
+  HIGH: '高',
+  MEDIUM: '中',
+  LOW: '低',
+};
 
 export interface ClassicRoomSummary {
   id: string;
@@ -502,7 +530,7 @@ export function ClassicSplitView({
                     b.tradeDate,
                     `¥${b.receivableAmount}`,
                     `¥${b.debtAmount}`,
-                    b.billStatus,
+                    BILL_STATUS_BADGES[b.billStatus]?.label || b.billStatus,
                     b.summary,
                   ])}
                 />
@@ -517,7 +545,7 @@ export function ClassicSplitView({
                     b.tradeDate,
                     `¥${b.receivableAmount}`,
                     `¥${b.debtAmount}`,
-                    b.billStatus,
+                    BILL_STATUS_BADGES[b.billStatus]?.label || b.billStatus,
                     b.summary,
                   ])}
                 />
@@ -528,9 +556,9 @@ export function ClassicSplitView({
                   headers={['流水号', '收付渠道', '交易金额', '财务复核', '交易时间']}
                   rows={bundle.flows.map((f) => [
                     f.serialNumber,
-                    f.paymentMethodCode,
+                    PAYMENT_METHOD_LABELS[f.paymentMethodCode] || f.paymentMethodCode,
                     `¥${f.tradeAmount}`,
-                    f.finalAuditStatus,
+                    FLOW_STAGE_BADGES[f.finalAuditStatus]?.label || f.finalAuditStatus,
                     f.transactionAt,
                   ])}
                 />
@@ -545,7 +573,7 @@ export function ClassicSplitView({
                     b.tradeDate,
                     `¥${b.debtAmount}`,
                     `${b.overdueDays} 天`,
-                    b.billStatus,
+                    BILL_STATUS_BADGES[b.billStatus]?.label || b.billStatus,
                   ])}
                 />
               )}
@@ -559,7 +587,7 @@ export function ClassicSplitView({
                     c.counterpartyName,
                     `${c.contractStart} ~ ${c.contractEnd}`,
                     `¥${c.rentPrice}`,
-                    c.contractStatus,
+                    CONTRACT_STATUS_BADGES[c.contractStatus]?.label || c.contractStatus,
                   ])}
                 />
               )}
@@ -578,7 +606,7 @@ export function ClassicSplitView({
                     m.roomNumber,
                     m.title,
                     m.remindAt,
-                    m.priority,
+                    PRIORITY_LABELS[m.priority] || m.priority,
                     m.isCompleted ? '已完成' : '待提醒',
                   ])}
                 />
@@ -601,14 +629,26 @@ export function ClassicSplitView({
                 <SimpleListTable
                   emptyText="暂无维修工单记录"
                   headers={['工单号', '房间', '故障描述', '状态', '收费金额']}
-                  rows={bundle.repairs.map((w) => [w.orderNo, w.roomNumber, w.description, w.orderStatus, `¥${w.collectCost}`])}
+                  rows={bundle.repairs.map((w) => [
+                    w.orderNo,
+                    w.roomNumber,
+                    w.description,
+                    WORK_ORDER_STATUS_LABELS[w.orderStatus] || w.orderStatus,
+                    `¥${w.collectCost}`,
+                  ])}
                 />
               )}
               {activeTab === 'cleanings' && (
                 <SimpleListTable
                   emptyText="暂无保洁工单记录"
                   headers={['工单号', '房间', '保洁需求', '状态', '收费金额']}
-                  rows={bundle.cleanings.map((w) => [w.orderNo, w.roomNumber, w.description, w.orderStatus, `¥${w.collectCost}`])}
+                  rows={bundle.cleanings.map((w) => [
+                    w.orderNo,
+                    w.roomNumber,
+                    w.description,
+                    WORK_ORDER_STATUS_LABELS[w.orderStatus] || w.orderStatus,
+                    `¥${w.collectCost}`,
+                  ])}
                 />
               )}
               {activeTab === 'renovationRecords' && (
@@ -619,7 +659,7 @@ export function ClassicSplitView({
                     w.orderNo,
                     w.roomNumber,
                     w.description,
-                    w.orderStatus,
+                    WORK_ORDER_STATUS_LABELS[w.orderStatus] || w.orderStatus,
                     `¥${w.collectCost}`,
                   ])}
                 />
@@ -644,7 +684,7 @@ export function ClassicSplitView({
                     c.counterpartyName,
                     `${c.contractStart} ~ ${c.contractEnd}`,
                     `¥${c.rentPrice}`,
-                    c.contractStatus,
+                    CONTRACT_STATUS_BADGES[c.contractStatus]?.label || c.contractStatus,
                   ])}
                 />
               )}
@@ -658,7 +698,7 @@ export function ClassicSplitView({
                     p.inspectorName,
                     p.scheduledDate,
                     `${p.score}分`,
-                    p.status,
+                    PATROL_STATUS_LABELS[p.status] || p.status,
                     p.issueSummary || '正常',
                   ])}
                 />

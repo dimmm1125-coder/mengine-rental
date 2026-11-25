@@ -241,7 +241,8 @@ function AppShellInner({ children }: { children: React.ReactNode }) {
           label: '流水账',
           href: '/finance?tab=bills',
           match: (p, sp) =>
-            p.startsWith('/finance') && (!sp.get('tab') || sp.get('tab') === 'bills' || sp.get('tab') === 'flows'),
+            p.startsWith('/finance') &&
+            (!sp.get('tab') || sp.get('tab') === 'bills' || sp.get('tab') === 'flows' || sp.get('tab') === 'reversals'),
         },
         {
           label: '欠款统计',
@@ -257,6 +258,11 @@ function AppShellInner({ children }: { children: React.ReactNode }) {
           label: '代付管理',
           href: '/finance?tab=payouts',
           match: (p, sp) => p.startsWith('/finance') && sp.get('tab') === 'payouts',
+        },
+        {
+          label: '开票管理',
+          href: '/finance?tab=wallets',
+          match: (p, sp) => p.startsWith('/finance') && sp.get('tab') === 'wallets',
         },
       ],
     },
@@ -304,6 +310,16 @@ function AppShellInner({ children }: { children: React.ReactNode }) {
           label: '房东合同',
           href: '/contracts?tab=landlord',
           match: (p, sp) => p.startsWith('/contracts') && sp.get('tab') === 'landlord',
+        },
+        {
+          label: '企业合同',
+          href: '/contracts?tab=enterprise',
+          match: (p, sp) => p.startsWith('/contracts') && sp.get('tab') === 'enterprise',
+        },
+        {
+          label: '电子合同模板',
+          href: '/contracts?tab=templates',
+          match: (p, sp) => p.startsWith('/contracts') && sp.get('tab') === 'templates',
         },
       ],
     },
