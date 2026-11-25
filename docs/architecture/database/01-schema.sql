@@ -1760,6 +1760,194 @@ CREATE TABLE "wechat_satisfaction_reviews" (
     CONSTRAINT "wechat_satisfaction_reviews_pkey" PRIMARY KEY ("id")
 );
 
+-- CreateTable
+CREATE TABLE "marketing_coupon_campaigns" (
+    "id" UUID NOT NULL DEFAULT gen_random_uuid(),
+    "company_id" UUID NOT NULL,
+    "store_id" UUID,
+    "campaign_code" VARCHAR(40) NOT NULL,
+    "campaign_name" VARCHAR(120) NOT NULL,
+    "coupon_type" VARCHAR(24) NOT NULL DEFAULT 'CASH',
+    "face_value" DECIMAL(14,2) NOT NULL,
+    "min_spend_amount" DECIMAL(14,2) NOT NULL DEFAULT 0,
+    "total_quota" INTEGER NOT NULL,
+    "issued_count" INTEGER NOT NULL DEFAULT 0,
+    "used_count" INTEGER NOT NULL DEFAULT 0,
+    "applicable_scope" VARCHAR(24) NOT NULL DEFAULT 'ALL',
+    "valid_from" DATE NOT NULL,
+    "valid_to" DATE NOT NULL,
+    "status" VARCHAR(24) NOT NULL DEFAULT 'ACTIVE',
+    "approval_required" BOOLEAN NOT NULL DEFAULT false,
+    "remark" VARCHAR(500),
+    "created_by_name" VARCHAR(80) NOT NULL,
+    "created_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updated_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+    CONSTRAINT "marketing_coupon_campaigns_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "marketing_coupon_issues" (
+    "id" UUID NOT NULL DEFAULT gen_random_uuid(),
+    "company_id" UUID NOT NULL,
+    "campaign_id" UUID NOT NULL,
+    "coupon_code" VARCHAR(40) NOT NULL,
+    "recipient_name" VARCHAR(80) NOT NULL,
+    "recipient_phone_encrypted" VARCHAR(512) NOT NULL,
+    "recipient_phone_masked" VARCHAR(32) NOT NULL,
+    "room_id" UUID,
+    "room_address" VARCHAR(200) NOT NULL,
+    "face_value" DECIMAL(14,2) NOT NULL,
+    "issue_status" VARCHAR(24) NOT NULL DEFAULT 'UNUSED',
+    "issued_by_name" VARCHAR(80) NOT NULL,
+    "issued_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "used_at" TIMESTAMPTZ(6),
+    "used_bill_code" VARCHAR(64),
+    "remark" VARCHAR(500),
+    "created_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updated_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+    CONSTRAINT "marketing_coupon_issues_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "marketing_promotion_channels" (
+    "id" UUID NOT NULL DEFAULT gen_random_uuid(),
+    "company_id" UUID NOT NULL,
+    "channel_code" VARCHAR(32) NOT NULL,
+    "channel_name" VARCHAR(80) NOT NULL,
+    "account_name" VARCHAR(120),
+    "app_key_masked" VARCHAR(128),
+    "auth_status" VARCHAR(24) NOT NULL DEFAULT 'UNBOUND',
+    "auto_sync_price" BOOLEAN NOT NULL DEFAULT true,
+    "auto_off_shelf_when_rented" BOOLEAN NOT NULL DEFAULT true,
+    "sync_summary_json" JSONB,
+    "last_synced_at" TIMESTAMPTZ(6),
+    "created_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updated_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+    CONSTRAINT "marketing_promotion_channels_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "marketing_promotion_listings" (
+    "id" UUID NOT NULL DEFAULT gen_random_uuid(),
+    "company_id" UUID NOT NULL,
+    "room_id" UUID,
+    "channel_code" VARCHAR(40) NOT NULL,
+    "channel_name" VARCHAR(80) NOT NULL,
+    "external_listing_id" VARCHAR(80),
+    "title" VARCHAR(160) NOT NULL,
+    "room_address" VARCHAR(200) NOT NULL,
+    "business_type" VARCHAR(32) NOT NULL DEFAULT 'JOINT',
+    "listed_price" DECIMAL(14,2) NOT NULL,
+    "publish_status" VARCHAR(24) NOT NULL DEFAULT 'PENDING_AUDIT',
+    "audit_remark" VARCHAR(300),
+    "views_count" INTEGER NOT NULL DEFAULT 0,
+    "inquiries_count" INTEGER NOT NULL DEFAULT 0,
+    "published_at" TIMESTAMPTZ(6),
+    "last_synced_at" TIMESTAMPTZ(6),
+    "created_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updated_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+    CONSTRAINT "marketing_promotion_listings_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "marketing_tenant58_orders" (
+    "id" UUID NOT NULL DEFAULT gen_random_uuid(),
+    "company_id" UUID NOT NULL,
+    "order_no" VARCHAR(48) NOT NULL,
+    "channel_name" VARCHAR(64) NOT NULL DEFAULT '58租客',
+    "room_id" UUID,
+    "room_address" VARCHAR(200) NOT NULL,
+    "tenant_name" VARCHAR(80) NOT NULL,
+    "tenant_phone_encrypted" VARCHAR(512) NOT NULL,
+    "tenant_phone_masked" VARCHAR(32) NOT NULL,
+    "monthly_rent" DECIMAL(14,2) NOT NULL,
+    "lease_months" INTEGER NOT NULL DEFAULT 12,
+    "move_in_date" DATE,
+    "order_status" VARCHAR(24) NOT NULL DEFAULT 'PENDING',
+    "contract_no" VARCHAR(64),
+    "follow_note" VARCHAR(500),
+    "created_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updated_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+    CONSTRAINT "marketing_tenant58_orders_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "marketing_capital_supervisions" (
+    "id" UUID NOT NULL DEFAULT gen_random_uuid(),
+    "company_id" UUID NOT NULL,
+    "supervision_no" VARCHAR(48) NOT NULL,
+    "city_name" VARCHAR(64) NOT NULL,
+    "regulator_name" VARCHAR(120) NOT NULL,
+    "bank_name" VARCHAR(120) NOT NULL,
+    "escrow_account_masked" VARCHAR(64) NOT NULL,
+    "contract_id" UUID,
+    "contract_no" VARCHAR(64),
+    "room_address" VARCHAR(200) NOT NULL,
+    "tenant_name" VARCHAR(80) NOT NULL,
+    "supervised_amount" DECIMAL(14,2) NOT NULL,
+    "released_amount" DECIMAL(14,2) NOT NULL DEFAULT 0,
+    "pending_amount" DECIMAL(14,2) NOT NULL,
+    "report_status" VARCHAR(24) NOT NULL DEFAULT 'PENDING_REPORT',
+    "reported_at" TIMESTAMPTZ(6),
+    "last_receipt_no" VARCHAR(80),
+    "remark" VARCHAR(500),
+    "created_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updated_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+    CONSTRAINT "marketing_capital_supervisions_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "business_service_orders" (
+    "id" UUID NOT NULL DEFAULT gen_random_uuid(),
+    "company_id" UUID NOT NULL,
+    "order_no" VARCHAR(48) NOT NULL,
+    "order_category" VARCHAR(24) NOT NULL,
+    "sku_code" VARCHAR(64) NOT NULL,
+    "sku_name" VARCHAR(120) NOT NULL,
+    "quota_type" "QuotaType",
+    "quota_delta" INTEGER NOT NULL DEFAULT 0,
+    "quantity" INTEGER NOT NULL DEFAULT 1,
+    "unit_price" DECIMAL(14,2) NOT NULL,
+    "total_amount" DECIMAL(14,2) NOT NULL,
+    "pay_channel" VARCHAR(24) NOT NULL DEFAULT 'ALIPAY',
+    "pay_status" VARCHAR(24) NOT NULL DEFAULT 'UNPAID',
+    "pay_serial_no" VARCHAR(80),
+    "invoice_status" VARCHAR(24) NOT NULL DEFAULT 'NONE',
+    "operator_member_id" UUID,
+    "operator_name" VARCHAR(80) NOT NULL,
+    "paid_at" TIMESTAMPTZ(6),
+    "remark" VARCHAR(500),
+    "created_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updated_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+    CONSTRAINT "business_service_orders_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "business_app_subscriptions" (
+    "id" UUID NOT NULL DEFAULT gen_random_uuid(),
+    "company_id" UUID NOT NULL,
+    "app_code" VARCHAR(64) NOT NULL,
+    "app_name" VARCHAR(120) NOT NULL,
+    "app_category" VARCHAR(64) NOT NULL,
+    "provider_name" VARCHAR(80) NOT NULL,
+    "pricing_mode" VARCHAR(64) NOT NULL,
+    "sub_status" VARCHAR(24) NOT NULL DEFAULT 'ACTIVE',
+    "expires_at" TIMESTAMPTZ(6),
+    "config_json" JSONB,
+    "activated_by_name" VARCHAR(80) NOT NULL,
+    "created_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updated_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+    CONSTRAINT "business_app_subscriptions_pkey" PRIMARY KEY ("id")
+);
+
 -- CreateIndex
 CREATE UNIQUE INDEX "companies_company_code_key" ON "companies"("company_code");
 
@@ -2131,6 +2319,51 @@ CREATE INDEX "wechat_landlord_joins_company_id_status_created_at_idx" ON "wechat
 
 -- CreateIndex
 CREATE INDEX "wechat_satisfaction_reviews_company_id_scene_type_is_low_sc_idx" ON "wechat_satisfaction_reviews"("company_id", "scene_type", "is_low_score", "follow_status");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "marketing_coupon_campaigns_company_id_campaign_code_key" ON "marketing_coupon_campaigns"("company_id", "campaign_code");
+
+-- CreateIndex
+CREATE INDEX "marketing_coupon_campaigns_company_id_status_valid_to_idx" ON "marketing_coupon_campaigns"("company_id", "status", "valid_to");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "marketing_coupon_issues_company_id_coupon_code_key" ON "marketing_coupon_issues"("company_id", "coupon_code");
+
+-- CreateIndex
+CREATE INDEX "marketing_coupon_issues_company_id_campaign_id_issue_status_idx" ON "marketing_coupon_issues"("company_id", "campaign_id", "issue_status");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "marketing_promotion_channels_company_id_channel_code_key" ON "marketing_promotion_channels"("company_id", "channel_code");
+
+-- CreateIndex
+CREATE INDEX "marketing_promotion_channels_company_id_auth_status_idx" ON "marketing_promotion_channels"("company_id", "auth_status");
+
+-- CreateIndex
+CREATE INDEX "marketing_promotion_listings_company_id_channel_code_publis_idx" ON "marketing_promotion_listings"("company_id", "channel_code", "publish_status");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "marketing_tenant58_orders_company_id_order_no_key" ON "marketing_tenant58_orders"("company_id", "order_no");
+
+-- CreateIndex
+CREATE INDEX "marketing_tenant58_orders_company_id_order_status_created_a_idx" ON "marketing_tenant58_orders"("company_id", "order_status", "created_at");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "marketing_capital_supervisions_company_id_supervision_no_key" ON "marketing_capital_supervisions"("company_id", "supervision_no");
+
+-- CreateIndex
+CREATE INDEX "marketing_capital_supervisions_company_id_report_status_cre_idx" ON "marketing_capital_supervisions"("company_id", "report_status", "created_at");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "business_service_orders_company_id_order_no_key" ON "business_service_orders"("company_id", "order_no");
+
+-- CreateIndex
+CREATE INDEX "business_service_orders_company_id_order_category_pay_statu_idx" ON "business_service_orders"("company_id", "order_category", "pay_status", "created_at");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "business_app_subscriptions_company_id_app_code_key" ON "business_app_subscriptions"("company_id", "app_code");
+
+-- CreateIndex
+CREATE INDEX "business_app_subscriptions_company_id_sub_status_idx" ON "business_app_subscriptions"("company_id", "sub_status");
 
 -- AddForeignKey
 ALTER TABLE "company_feature_flags" ADD CONSTRAINT "company_feature_flags_company_id_fkey" FOREIGN KEY ("company_id") REFERENCES "companies"("id") ON DELETE CASCADE ON UPDATE CASCADE;
@@ -2710,4 +2943,31 @@ ALTER TABLE "wechat_satisfaction_reviews" ADD CONSTRAINT "wechat_satisfaction_re
 
 -- AddForeignKey
 ALTER TABLE "wechat_satisfaction_reviews" ADD CONSTRAINT "wechat_satisfaction_reviews_store_id_fkey" FOREIGN KEY ("store_id") REFERENCES "store_fronts"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "marketing_coupon_campaigns" ADD CONSTRAINT "marketing_coupon_campaigns_company_id_fkey" FOREIGN KEY ("company_id") REFERENCES "companies"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "marketing_coupon_issues" ADD CONSTRAINT "marketing_coupon_issues_company_id_fkey" FOREIGN KEY ("company_id") REFERENCES "companies"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "marketing_coupon_issues" ADD CONSTRAINT "marketing_coupon_issues_campaign_id_fkey" FOREIGN KEY ("campaign_id") REFERENCES "marketing_coupon_campaigns"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "marketing_promotion_channels" ADD CONSTRAINT "marketing_promotion_channels_company_id_fkey" FOREIGN KEY ("company_id") REFERENCES "companies"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "marketing_promotion_listings" ADD CONSTRAINT "marketing_promotion_listings_company_id_fkey" FOREIGN KEY ("company_id") REFERENCES "companies"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "marketing_tenant58_orders" ADD CONSTRAINT "marketing_tenant58_orders_company_id_fkey" FOREIGN KEY ("company_id") REFERENCES "companies"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "marketing_capital_supervisions" ADD CONSTRAINT "marketing_capital_supervisions_company_id_fkey" FOREIGN KEY ("company_id") REFERENCES "companies"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "business_service_orders" ADD CONSTRAINT "business_service_orders_company_id_fkey" FOREIGN KEY ("company_id") REFERENCES "companies"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "business_app_subscriptions" ADD CONSTRAINT "business_app_subscriptions_company_id_fkey" FOREIGN KEY ("company_id") REFERENCES "companies"("id") ON DELETE CASCADE ON UPDATE CASCADE;
 

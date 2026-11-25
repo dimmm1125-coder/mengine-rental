@@ -18,12 +18,14 @@ import {
   LayoutDashboard,
   LogOut,
   MapPin,
+  Megaphone,
   MessageSquare,
   PanelLeftClose,
   PanelLeftOpen,
   Pin,
   QrCode,
   Settings,
+  Store,
   Users,
   Wallet,
   X,
@@ -55,7 +57,18 @@ interface SubMenuItem {
 }
 
 interface PrimaryModule {
-  key: 'dashboard' | 'lease' | 'finance' | 'approval' | 'contract' | 'hr' | 'wechat' | 'reports' | 'settings';
+  key:
+    | 'dashboard'
+    | 'lease'
+    | 'finance'
+    | 'approval'
+    | 'contract'
+    | 'hr'
+    | 'wechat'
+    | 'marketing'
+    | 'business'
+    | 'reports'
+    | 'settings';
   label: string;
   shortLabel: string;
   icon: React.ComponentType<{ className?: string }>;
@@ -412,6 +425,73 @@ function AppShellInner({ children }: { children: React.ReactNode }) {
           label: '微信发房',
           href: '/wechat?tab=listings',
           match: (p, sp) => p.startsWith('/wechat') && sp.get('tab') === 'listings',
+        },
+      ],
+    },
+    {
+      key: 'marketing',
+      label: '营销推广',
+      shortLabel: '推广',
+      icon: Megaphone,
+      defaultHref: '/marketing?tab=coupons',
+      show: hasPermission(AUTH_CODES.MODULE_MARKETING) || hasPermission(AUTH_CODES.LEASE_HOUSING_VIEW),
+      matchPath: (p) => p.startsWith('/marketing'),
+      subItems: [
+        {
+          label: '代金券',
+          href: '/marketing?tab=coupons',
+          match: (p, sp) => p.startsWith('/marketing') && (!sp.get('tab') || sp.get('tab') === 'coupons'),
+        },
+        {
+          label: '房源推广',
+          href: '/marketing?tab=promotion',
+          match: (p, sp) => p.startsWith('/marketing') && sp.get('tab') === 'promotion',
+        },
+        {
+          label: '出房通',
+          href: '/marketing?tab=chufangtong',
+          match: (p, sp) => p.startsWith('/marketing') && sp.get('tab') === 'chufangtong',
+        },
+        {
+          label: '58 租客',
+          href: '/marketing?tab=tenant58',
+          match: (p, sp) => p.startsWith('/marketing') && sp.get('tab') === 'tenant58',
+        },
+        {
+          label: '微信发房',
+          href: '/marketing?tab=wechat_house',
+          match: (p, sp) => p.startsWith('/marketing') && sp.get('tab') === 'wechat_house',
+        },
+        {
+          label: '资金监管',
+          href: '/marketing?tab=supervision',
+          match: (p, sp) => p.startsWith('/marketing') && sp.get('tab') === 'supervision',
+        },
+      ],
+    },
+    {
+      key: 'business',
+      label: '商务中心',
+      shortLabel: '商务',
+      icon: Store,
+      defaultHref: '/business?tab=online_store',
+      show: hasPermission(AUTH_CODES.SYSTEM_RULES_MANAGE) || hasPermission(AUTH_CODES.FINANCE_BILL_VIEW),
+      matchPath: (p) => p.startsWith('/business'),
+      subItems: [
+        {
+          label: '在线商城',
+          href: '/business?tab=online_store',
+          match: (p, sp) => p.startsWith('/business') && (!sp.get('tab') || sp.get('tab') === 'online_store'),
+        },
+        {
+          label: '充值缴费',
+          href: '/business?tab=recharge',
+          match: (p, sp) => p.startsWith('/business') && sp.get('tab') === 'recharge',
+        },
+        {
+          label: '应用市场',
+          href: '/business?tab=app_market',
+          match: (p, sp) => p.startsWith('/business') && sp.get('tab') === 'app_market',
         },
       ],
     },

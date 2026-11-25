@@ -115,7 +115,11 @@ DECLARE
     'room_media_assets', 'room_memo_reminders', 'system_announcements',
     'admin_approval_applications', 'hr_job_duties', 'hr_outing_records',
     'hr_warehouses', 'hr_warehouse_items', 'wechat_announcements',
-    'wechat_landlord_joins', 'wechat_satisfaction_reviews'
+    'wechat_landlord_joins', 'wechat_satisfaction_reviews',
+    'marketing_coupon_campaigns', 'marketing_coupon_issues',
+    'marketing_promotion_channels', 'marketing_promotion_listings',
+    'marketing_tenant58_orders', 'marketing_capital_supervisions',
+    'business_service_orders', 'business_app_subscriptions'
   ];
 BEGIN
   FOREACH t IN ARRAY mutable_tables LOOP
@@ -211,7 +215,15 @@ DECLARE
     'hr_warehouse_transactions',
     'wechat_announcements',
     'wechat_landlord_joins',
-    'wechat_satisfaction_reviews'
+    'wechat_satisfaction_reviews',
+    'marketing_coupon_campaigns',
+    'marketing_coupon_issues',
+    'marketing_promotion_channels',
+    'marketing_promotion_listings',
+    'marketing_tenant58_orders',
+    'marketing_capital_supervisions',
+    'business_service_orders',
+    'business_app_subscriptions'
   ];
 BEGIN
   FOREACH t IN ARRAY tenant_tables LOOP
@@ -418,6 +430,54 @@ ALTER TABLE "wechat_satisfaction_reviews"
     AND "response_score" BETWEEN 1 AND 5
     AND "attitude_score" BETWEEN 1 AND 5
     AND "professional_score" BETWEEN 1 AND 5
+  );
+
+ALTER TABLE "marketing_coupon_campaigns"
+  ADD CONSTRAINT "chk_marketing_coupon_campaign_bounds"
+  CHECK (
+    "face_value" > 0
+    AND "min_spend_amount" >= 0
+    AND "total_quota" >= "issued_count"
+    AND "issued_count" >= "used_count"
+    AND "used_count" >= 0
+    AND "valid_to" >= "valid_from"
+  );
+
+ALTER TABLE "marketing_coupon_issues"
+  ADD CONSTRAINT "chk_marketing_coupon_issue_face"
+  CHECK ("face_value" > 0);
+
+ALTER TABLE "marketing_promotion_listings"
+  ADD CONSTRAINT "chk_marketing_promotion_listing_bounds"
+  CHECK (
+    "listed_price" >= 0
+    AND "views_count" >= 0
+    AND "inquiries_count" >= 0
+  );
+
+ALTER TABLE "marketing_tenant58_orders"
+  ADD CONSTRAINT "chk_marketing_tenant58_order_bounds"
+  CHECK (
+    "monthly_rent" >= 0
+    AND "lease_months" > 0
+  );
+
+ALTER TABLE "marketing_capital_supervisions"
+  ADD CONSTRAINT "chk_marketing_capital_supervision_bounds"
+  CHECK (
+    "supervised_amount" >= 0
+    AND "released_amount" >= 0
+    AND "pending_amount" >= 0
+    AND "released_amount" <= "supervised_amount"
+  );
+
+ALTER TABLE "business_service_orders"
+  ADD CONSTRAINT "chk_business_service_order_bounds"
+  CHECK (
+    "quantity" > 0
+    AND "unit_price" >= 0
+    AND "total_amount" >= 0
+    AND "quota_delta" >= 0
   );
 
 -- ============================================================================

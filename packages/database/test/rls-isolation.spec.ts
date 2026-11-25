@@ -42,6 +42,14 @@ describe('PostgreSQL 16+ FORCE ROW LEVEL SECURITY Isolation Proof (mengine_app N
     const wxAnnouncements = await runtimePrisma.wechatAnnouncement.findMany();
     const wxJoins = await runtimePrisma.wechatLandlordJoin.findMany();
     const wxReviews = await runtimePrisma.wechatSatisfactionReview.findMany();
+    const couponCampaigns = await runtimePrisma.marketingCouponCampaign.findMany();
+    const couponIssues = await runtimePrisma.marketingCouponIssue.findMany();
+    const promoChannels = await runtimePrisma.marketingPromotionChannel.findMany();
+    const promoListings = await runtimePrisma.marketingPromotionListing.findMany();
+    const tenant58Orders = await runtimePrisma.marketingTenant58Order.findMany();
+    const capitalSupervisions = await runtimePrisma.marketingCapitalSupervision.findMany();
+    const bizOrders = await runtimePrisma.businessServiceOrder.findMany();
+    const bizApps = await runtimePrisma.businessAppSubscription.findMany();
     expect(rooms).toEqual([]);
     expect(contracts).toEqual([]);
     expect(bills).toEqual([]);
@@ -62,6 +70,14 @@ describe('PostgreSQL 16+ FORCE ROW LEVEL SECURITY Isolation Proof (mengine_app N
     expect(wxAnnouncements).toEqual([]);
     expect(wxJoins).toEqual([]);
     expect(wxReviews).toEqual([]);
+    expect(couponCampaigns).toEqual([]);
+    expect(couponIssues).toEqual([]);
+    expect(promoChannels).toEqual([]);
+    expect(promoListings).toEqual([]);
+    expect(tenant58Orders).toEqual([]);
+    expect(capitalSupervisions).toEqual([]);
+    expect(bizOrders).toEqual([]);
+    expect(bizApps).toEqual([]);
   });
 
   it('isolates Demo Alpha from Demo Beta strictly inside transaction-local RLS context', async () => {
@@ -90,6 +106,14 @@ describe('PostgreSQL 16+ FORCE ROW LEVEL SECURITY Isolation Proof (mengine_app N
         wxAnnouncements: await tx.wechatAnnouncement.count(),
         wxJoins: await tx.wechatLandlordJoin.count(),
         wxReviews: await tx.wechatSatisfactionReview.count(),
+        couponCampaigns: await tx.marketingCouponCampaign.count(),
+        couponIssues: await tx.marketingCouponIssue.count(),
+        promoChannels: await tx.marketingPromotionChannel.count(),
+        promoListings: await tx.marketingPromotionListing.count(),
+        tenant58Orders: await tx.marketingTenant58Order.count(),
+        capitalSupervisions: await tx.marketingCapitalSupervision.count(),
+        bizOrders: await tx.businessServiceOrder.count(),
+        bizApps: await tx.businessAppSubscription.count(),
       })),
       runInTenantTx(runtimePrisma, DEMO_IDS.companyBeta, async (tx) => ({
         attendance: await tx.hrAttendanceRecord.count(),
@@ -108,6 +132,14 @@ describe('PostgreSQL 16+ FORCE ROW LEVEL SECURITY Isolation Proof (mengine_app N
         wxAnnouncements: await tx.wechatAnnouncement.count(),
         wxJoins: await tx.wechatLandlordJoin.count(),
         wxReviews: await tx.wechatSatisfactionReview.count(),
+        couponCampaigns: await tx.marketingCouponCampaign.count(),
+        couponIssues: await tx.marketingCouponIssue.count(),
+        promoChannels: await tx.marketingPromotionChannel.count(),
+        promoListings: await tx.marketingPromotionListing.count(),
+        tenant58Orders: await tx.marketingTenant58Order.count(),
+        capitalSupervisions: await tx.marketingCapitalSupervision.count(),
+        bizOrders: await tx.businessServiceOrder.count(),
+        bizApps: await tx.businessAppSubscription.count(),
       })),
     ]);
     expect(alphaExt.attendance).toBeGreaterThanOrEqual(1);
@@ -126,6 +158,14 @@ describe('PostgreSQL 16+ FORCE ROW LEVEL SECURITY Isolation Proof (mengine_app N
     expect(alphaExt.wxAnnouncements).toBeGreaterThanOrEqual(2);
     expect(alphaExt.wxJoins).toBeGreaterThanOrEqual(2);
     expect(alphaExt.wxReviews).toBeGreaterThanOrEqual(3);
+    expect(alphaExt.couponCampaigns).toBeGreaterThanOrEqual(2);
+    expect(alphaExt.couponIssues).toBeGreaterThanOrEqual(3);
+    expect(alphaExt.promoChannels).toBeGreaterThanOrEqual(7);
+    expect(alphaExt.promoListings).toBeGreaterThanOrEqual(4);
+    expect(alphaExt.tenant58Orders).toBeGreaterThanOrEqual(3);
+    expect(alphaExt.capitalSupervisions).toBeGreaterThanOrEqual(3);
+    expect(alphaExt.bizOrders).toBeGreaterThanOrEqual(2);
+    expect(alphaExt.bizApps).toBeGreaterThanOrEqual(4);
     expect(betaExt).toEqual({
       attendance: 0,
       feedbacks: 0,
@@ -143,6 +183,14 @@ describe('PostgreSQL 16+ FORCE ROW LEVEL SECURITY Isolation Proof (mengine_app N
       wxAnnouncements: 0,
       wxJoins: 0,
       wxReviews: 0,
+      couponCampaigns: 0,
+      couponIssues: 0,
+      promoChannels: 0,
+      promoListings: 0,
+      tenant58Orders: 0,
+      capitalSupervisions: 0,
+      bizOrders: 0,
+      bizApps: 0,
     });
 
     // Querying Demo Beta's room & dept UUID inside Demo Alpha's transaction MUST return null

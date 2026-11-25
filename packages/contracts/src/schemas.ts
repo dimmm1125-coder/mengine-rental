@@ -1386,3 +1386,141 @@ export const FollowUpWechatReviewSchema = z.object({
   followNote: z.string().min(1).max(1000),
 });
 
+// ============================================================================
+// WAVE 2: 营销推广 (6 项) & 商务中心 (在线商城 / 充值缴费 / 应用市场)
+// ============================================================================
+
+export const CreateCouponCampaignSchema = z.object({
+  storeId: uuidSchema.nullable().optional(),
+  campaignCode: z.string().min(1).max(40).optional(),
+  campaignName: z.string().min(1).max(120),
+  couponType: z.enum(['CASH', 'DISCOUNT', 'RENT_FREE']).default('CASH'),
+  faceValue: decimalMoneySchema,
+  minSpendAmount: decimalMoneySchema.default('0.00'),
+  totalQuota: z.number().int().min(1).max(100000),
+  applicableScope: z.enum(['ALL', 'JOINT', 'WHOLE', 'CENTRALIZED']).default('ALL'),
+  validFrom: dateStringSchema,
+  validTo: dateStringSchema,
+  status: z.enum(['DRAFT', 'ACTIVE', 'PAUSED', 'ENDED']).default('ACTIVE'),
+  approvalRequired: z.boolean().default(false),
+  remark: z.string().max(500).nullable().optional(),
+});
+
+export const UpdateCouponCampaignSchema = z.object({
+  campaignName: z.string().min(1).max(120).optional(),
+  couponType: z.enum(['CASH', 'DISCOUNT', 'RENT_FREE']).optional(),
+  faceValue: decimalMoneySchema.optional(),
+  minSpendAmount: decimalMoneySchema.optional(),
+  totalQuota: z.number().int().min(1).max(100000).optional(),
+  applicableScope: z.enum(['ALL', 'JOINT', 'WHOLE', 'CENTRALIZED']).optional(),
+  validFrom: dateStringSchema.optional(),
+  validTo: dateStringSchema.optional(),
+  status: z.enum(['DRAFT', 'ACTIVE', 'PAUSED', 'ENDED']).optional(),
+  approvalRequired: z.boolean().optional(),
+  remark: z.string().max(500).nullable().optional(),
+});
+
+export const IssueCouponSchema = z.object({
+  campaignId: uuidSchema,
+  recipientName: z.string().min(1).max(80),
+  recipientPhone: z.string().min(6).max(32),
+  roomId: uuidSchema.nullable().optional(),
+  roomAddress: z.string().min(1).max(200),
+  remark: z.string().max(500).nullable().optional(),
+});
+
+export const UseCouponSchema = z.object({
+  usedBillCode: z.string().max(64).nullable().optional(),
+  remark: z.string().max(500).nullable().optional(),
+});
+
+export const PromotionChannelCodeSchema = z.enum([
+  'CHANNEL_58',
+  'BRAND_58',
+  'BEIKE',
+  'XIANYU',
+  'FANG',
+  'JIANRONG',
+  'CHUFANGTONG',
+]);
+
+export const UpsertPromotionChannelSchema = z.object({
+  accountName: z.string().min(1).max(120),
+  appKeyMasked: z.string().max(128).nullable().optional(),
+  authStatus: z.enum(['UNBOUND', 'AUTHORIZED', 'EXPIRED', 'SANDBOX']).default('SANDBOX'),
+  autoSyncPrice: z.boolean().default(true),
+  autoOffShelfWhenRented: z.boolean().default(true),
+});
+
+export const CreatePromotionListingSchema = z.object({
+  roomId: uuidSchema.nullable().optional(),
+  channelCode: PromotionChannelCodeSchema,
+  title: z.string().min(2).max(160),
+  roomAddress: z.string().min(1).max(200),
+  businessType: z.enum(['JOINT', 'WHOLE', 'CENTRALIZED']).default('JOINT'),
+  listedPrice: decimalMoneySchema,
+  publishStatus: z.enum(['DRAFT', 'PENDING_AUDIT', 'PUBLISHED']).default('PENDING_AUDIT'),
+  auditRemark: z.string().max(300).nullable().optional(),
+});
+
+export const AuditPromotionListingSchema = z.object({
+  decision: z.enum(['APPROVE', 'REJECT']),
+  auditRemark: z.string().max(300).nullable().optional(),
+});
+
+export const CreateTenant58OrderSchema = z.object({
+  roomId: uuidSchema.nullable().optional(),
+  roomAddress: z.string().min(1).max(200),
+  tenantName: z.string().min(1).max(80),
+  tenantPhone: z.string().min(6).max(32),
+  monthlyRent: decimalMoneySchema,
+  leaseMonths: z.number().int().min(1).max(120).default(12),
+  moveInDate: dateStringSchema.nullable().optional(),
+  followNote: z.string().max(500).nullable().optional(),
+});
+
+export const UpdateTenant58OrderStatusSchema = z.object({
+  orderStatus: z.enum(['PENDING', 'CONFIRMED', 'SIGNED', 'CANCELLED']),
+  contractNo: z.string().max(64).nullable().optional(),
+  followNote: z.string().max(500).nullable().optional(),
+});
+
+export const CreateCapitalSupervisionSchema = z.object({
+  cityName: z.string().min(1).max(64),
+  regulatorName: z.string().min(1).max(120),
+  bankName: z.string().min(1).max(120),
+  escrowAccountMasked: z.string().min(4).max(64),
+  contractId: uuidSchema.nullable().optional(),
+  contractNo: z.string().max(64).nullable().optional(),
+  roomAddress: z.string().min(1).max(200),
+  tenantName: z.string().min(1).max(80),
+  supervisedAmount: decimalMoneySchema,
+  remark: z.string().max(500).nullable().optional(),
+});
+
+export const ReportCapitalSupervisionSchema = z.object({
+  remark: z.string().max(500).nullable().optional(),
+});
+
+export const ReleaseCapitalSupervisionSchema = z.object({
+  releaseAmount: decimalMoneySchema,
+  remark: z.string().max(500).nullable().optional(),
+});
+
+export const CreateBusinessOrderSchema = z.object({
+  orderCategory: z.enum(['ONLINE_STORE', 'RECHARGE', 'APP_MARKET']),
+  skuCode: z.string().min(1).max(64),
+  quantity: z.number().int().min(1).max(1000).default(1),
+  payChannel: z.enum(['ALIPAY', 'WECHAT_PAY', 'BANK_TRANSFER', 'SANDBOX_BALANCE']).default('ALIPAY'),
+  payImmediately: z.boolean().default(false),
+  remark: z.string().max(500).nullable().optional(),
+});
+
+export const PayBusinessOrderSchema = z.object({
+  payChannel: z.enum(['ALIPAY', 'WECHAT_PAY', 'BANK_TRANSFER', 'SANDBOX_BALANCE']).optional(),
+});
+
+export const ToggleBusinessAppSchema = z.object({
+  subStatus: z.enum(['TRIAL', 'ACTIVE', 'DISABLED']),
+});
+

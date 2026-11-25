@@ -2517,4 +2517,213 @@ describe('mengine-rental Core 5-Domain NestJS Fastify E2E (Live PostgreSQL 16 FO
     expect(revVisit.json.data.followStatus).toBe('VISITED');
     expect((await req('DELETE', `/api/v1/wechat/reviews/${revCreate.json.data.id}`, { token: adminAlphaToken })).status).toBe(200);
   });
+
+  it('supports Wave 2 QFT parity modules: 营销推广 6 项(代金券/推广渠道/出房通/58租客/资金监管) 与 商务中心(商城/充值缴费联动配额账本/应用市场)', async () => {
+    const suffix = Date.now().toString().slice(-5);
+
+    // 1. 代金券：建活动 -> 发放 -> 核销 -> 导出 Excel -> 清理
+    const campRes = await req('POST', '/api/v1/marketing/coupons/campaigns', {
+      token: adminAlphaToken,
+      body: {
+        campaignName: `E2E代金券活动_${suffix}`,
+        couponType: 'CASH',
+        faceValue: '200.00',
+        minSpendAmount: '1500.00',
+        totalQuota: 5,
+        applicableScope: 'ALL',
+        validFrom: '2026-11-01',
+        validTo: '2027-06-30',
+        status: 'ACTIVE',
+      },
+    });
+    expect(campRes.status).toBe(201);
+    const campId = campRes.json.data.id as string;
+
+    const issueRes = await req('POST', '/api/v1/marketing/coupons/issues', {
+      token: adminAlphaToken,
+      body: {
+        campaignId: campId,
+        recipientName: 'E2E领券租客',
+        recipientPhone: '13811112222',
+        roomAddress: `E2E碧波苑 101_${suffix}`,
+      },
+    });
+    expect(issueRes.status).toBe(201);
+    const issueId = issueRes.json.data.id as string;
+
+    const useRes = await req('POST', `/api/v1/marketing/coupons/issues/${issueId}/use`, {
+      token: adminAlphaToken,
+      body: { usedBillCode: `ZD-E2E-${suffix}`, remark: 'E2E首月租金核销' },
+    });
+    expect(useRes.status).toBe(200);
+    expect(useRes.json.data.issueStatus).toBe('USED');
+
+    const couponXlsx = await reqBinary('/api/v1/marketing/coupons/issues/export', adminAlphaToken);
+    expect(couponXlsx.status).toBe(200);
+    expect(couponXlsx.buffer.length).toBeGreaterThan(500);
+
+    // 有核销记录的活动受保护不可直删 (409)
+    expect((await req('DELETE', `/api/v1/marketing/coupons/campaigns/${campId}`, { token: adminAlphaToken })).status).toBe(409);
+
+    // 2. 房源推广 & 出房通：渠道授权 + 同步 + 发房 + 审核 + 下架 + 删除
+    const chUpsert = await req('PUT', '/api/v1/marketing/promotion/channels/XIANYU', {
+      token: adminAlphaToken,
+      body: { accountName: `E2E闲鱼沙箱_${suffix}`, authStatus: 'SANDBOX', autoSyncPrice: true, autoOffShelfWhenRented: true },
+    });
+    expect(chUpsert.status).toBe(200);
+
+    const chSync = await req('POST', '/api/v1/marketing/promotion/channels/CHUFANGTONG/sync', { token: adminAlphaToken });
+    expect(chSync.status).toBe(200);
+    expect(chSync.json.data.receipt).toMatch(/^SYNC-CHUF/);
+
+    const listCreate = await req('POST', '/api/v1/marketing/promotion/listings', {
+      token: adminAlphaToken,
+      body: {
+        channelCode: 'XIANYU',
+        title: `E2E闲鱼测试推房_${suffix}`,
+        roomAddress: '张江碧波苑 101室',
+        businessType: 'JOINT',
+        listedPrice: '2850.00',
+        publishStatus: 'PENDING_AUDIT',
+      },
+    });
+    expect(listCreate.status).toBe(201);
+    const listingId = listCreate.json.data.id as string;
+
+    const listAudit = await req('POST', `/api/v1/marketing/promotion/listings/${listingId}/audit`, {
+      token: adminAlphaToken,
+      body: { decision: 'APPROVE', auditRemark: '通过审核' },
+    });
+    expect(listAudit.status).toBe(200);
+    expect(listAudit.json.data.publishStatus).toBe('PUBLISHED');
+
+    const listOff = await req('POST', `/api/v1/marketing/promotion/listings/${listingId}/offline`, { token: adminAlphaToken });
+    expect(listOff.status).toBe(200);
+    expect(listOff.json.data.publishStatus).toBe('OFFLINE');
+    expect((await req('DELETE', `/api/v1/marketing/promotion/listings/${listingId}`, { token: adminAlphaToken })).status).toBe(200);
+
+    // 3. 58 租客直签订单
+    const t58Create = await req('POST', '/api/v1/marketing/tenant58/orders', {
+      token: adminAlphaToken,
+      body: {
+        roomAddress: '张江碧波苑 101室 · B室',
+        tenantName: `E2E58租客_${suffix}`,
+        tenantPhone: '13966665555',
+        monthlyRent: '2800.00',
+        leaseMonths: 12,
+      },
+    });
+    expect(t58Create.status).toBe(201);
+    const t58Id = t58Create.json.data.id as string;
+
+    const t58Sign = await req('PATCH', `/api/v1/marketing/tenant58/orders/${t58Id}`, {
+      token: adminAlphaToken,
+      body: { orderStatus: 'SIGNED', contractNo: `ZK-E2E-${suffix}`, followNote: 'E2E签约完成' },
+    });
+    expect(t58Sign.status).toBe(200);
+    expect(t58Sign.json.data.orderStatus).toBe('SIGNED');
+
+    const t58Xlsx = await reqBinary('/api/v1/marketing/tenant58/orders/export', adminAlphaToken);
+    expect(t58Xlsx.status).toBe(200);
+    expect(t58Xlsx.buffer.length).toBeGreaterThan(500);
+    expect((await req('DELETE', `/api/v1/marketing/tenant58/orders/${t58Id}`, { token: adminAlphaToken })).status).toBe(200);
+
+    // 4. 资金监管：建账 -> 上报 -> 解冻(含超额拦截) -> Excel -> 清理
+    const supCreate = await req('POST', '/api/v1/marketing/supervisions', {
+      token: adminAlphaToken,
+      body: {
+        cityName: '上海市',
+        regulatorName: '上海市住房租赁监管平台(沙箱)',
+        bankName: '建设银行张江支行',
+        escrowAccountMasked: '6227 **** **** 1234',
+        roomAddress: `E2E监管房源_${suffix}`,
+        tenantName: 'E2E监管租客',
+        supervisedAmount: '3000.00',
+      },
+    });
+    expect(supCreate.status).toBe(201);
+    const supId = supCreate.json.data.id as string;
+
+    const supReport = await req('POST', `/api/v1/marketing/supervisions/${supId}/report`, {
+      token: adminAlphaToken,
+      body: { remark: 'E2E监管报送' },
+    });
+    expect(supReport.status).toBe(200);
+    expect(supReport.json.data.reportStatus).toBe('SUPERVISING');
+    expect(supReport.json.data.lastReceiptNo).toMatch(/^SUP-RCPT-/);
+
+    // 超额解冻拦截
+    const supOver = await req('POST', `/api/v1/marketing/supervisions/${supId}/release`, {
+      token: adminAlphaToken,
+      body: { releaseAmount: '3500.00' },
+    });
+    expect(supOver.status).toBe(400);
+
+    // 全额解冻完结
+    const supRelease = await req('POST', `/api/v1/marketing/supervisions/${supId}/release`, {
+      token: adminAlphaToken,
+      body: { releaseAmount: '3000.00', remark: '合同结束全额解冻' },
+    });
+    expect(supRelease.status).toBe(200);
+    expect(supRelease.json.data.reportStatus).toBe('RELEASED');
+
+    const supXlsx = await reqBinary('/api/v1/marketing/supervisions/export', adminAlphaToken);
+    expect(supXlsx.status).toBe(200);
+    expect(supXlsx.buffer.length).toBeGreaterThan(500);
+    expect((await req('DELETE', `/api/v1/marketing/supervisions/${supId}`, { token: adminAlphaToken })).status).toBe(200);
+
+    // 5. 商务中心：读取 SMS_COUNT 初始配额 -> 下单充值包 -> 支付 -> 校验配额账本真实增加 & 流水落库 -> 开票 -> 应用开关
+    const bizBefore = await req('GET', '/api/v1/business/overview', { token: adminAlphaToken });
+    expect(bizBefore.status).toBe(200);
+    const smsBefore = (bizBefore.json.data.quotas as Array<{ quotaType: string; totalPurchased: number }>).find(
+      (q) => q.quotaType === 'SMS_COUNT',
+    );
+    expect(smsBefore).toBeDefined();
+    const smsBeforeTotal = smsBefore!.totalPurchased;
+
+    const bizOrderRes = await req('POST', '/api/v1/business/orders', {
+      token: adminAlphaToken,
+      body: {
+        orderCategory: 'RECHARGE',
+        skuCode: 'SMS_PACK_1000',
+        quantity: 1,
+        payChannel: 'ALIPAY',
+        payImmediately: false,
+        remark: `E2E短信包充值_${suffix}`,
+      },
+    });
+    expect(bizOrderRes.status).toBe(201);
+    const bizOrderId = bizOrderRes.json.data.id as string;
+
+    const bizPayRes = await req('POST', `/api/v1/business/orders/${bizOrderId}/pay`, {
+      token: adminAlphaToken,
+      body: { payChannel: 'ALIPAY' },
+    });
+    expect(bizPayRes.status).toBe(200);
+    expect(bizPayRes.json.data.payStatus).toBe('PAID');
+    expect(bizPayRes.json.data.ledgerAfter?.totalPurchased).toBe(smsBeforeTotal + 1000);
+
+    const bizAfter = await req('GET', '/api/v1/business/overview', { token: adminAlphaToken });
+    expect(bizAfter.status).toBe(200);
+    const smsAfter = (bizAfter.json.data.quotas as Array<{ quotaType: string; totalPurchased: number }>).find(
+      (q) => q.quotaType === 'SMS_COUNT',
+    );
+    expect(smsAfter?.totalPurchased).toBe(smsBeforeTotal + 1000);
+    expect(
+      (bizAfter.json.data.recentTransactions as Array<{ bizRefType: string; bizRefId: string; delta: number }>).some(
+        (t) => t.bizRefType === 'BUSINESS_ORDER' && t.bizRefId === bizOrderId && t.delta === 1000,
+      ),
+    ).toBe(true);
+
+    const invRes = await req('POST', `/api/v1/business/orders/${bizOrderId}/invoice`, { token: adminAlphaToken });
+    expect(invRes.status).toBe(200);
+    expect(invRes.json.data.invoiceStatus).toBe('ISSUED');
+
+    const appToggleRes = await req('POST', '/api/v1/business/apps/APP_TAX_E_INVOICE/toggle', {
+      token: adminAlphaToken,
+      body: { subStatus: 'TRIAL' },
+    });
+    expect(appToggleRes.status).toBe(200);
+    expect(appToggleRes.json.data.subStatus).toBe('TRIAL');
+  });
 });

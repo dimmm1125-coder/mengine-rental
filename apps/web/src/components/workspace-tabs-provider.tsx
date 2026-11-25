@@ -134,6 +134,37 @@ export function resolveTabForRoute(pathname: string, sp: URLSearchParams): Works
       href: `/wechat?tab=${resolved}`,
     };
   }
+  if (pathname.startsWith('/marketing')) {
+    const tab = sp.get('tab');
+    const map: Record<string, string> = {
+      coupons: '代金券',
+      promotion: '房源推广',
+      chufangtong: '出房通',
+      tenant58: '58 租客',
+      wechat_house: '微信发房',
+      supervision: '资金监管',
+    };
+    const resolved = tab && map[tab] ? tab : 'coupons';
+    return {
+      key: `/marketing?tab=${resolved}`,
+      title: map[resolved] || '代金券',
+      href: `/marketing?tab=${resolved}`,
+    };
+  }
+  if (pathname.startsWith('/business')) {
+    const tab = sp.get('tab');
+    const map: Record<string, string> = {
+      online_store: '在线商城',
+      recharge: '充值缴费',
+      app_market: '应用市场',
+    };
+    const resolved = tab && map[tab] ? tab : 'online_store';
+    return {
+      key: `/business?tab=${resolved}`,
+      title: map[resolved] || '在线商城',
+      href: `/business?tab=${resolved}`,
+    };
+  }
   if (pathname.startsWith('/reports')) {
     const tab = sp.get('tab');
     const map: Record<string, string> = {

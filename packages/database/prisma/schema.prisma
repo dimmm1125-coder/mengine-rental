@@ -401,6 +401,14 @@ model Company {
   wechatAnnouncements       WechatAnnouncement[]
   wechatLandlordJoins       WechatLandlordJoin[]
   wechatSatisfactionReviews WechatSatisfactionReview[]
+  marketingCouponCampaigns    MarketingCouponCampaign[]
+  marketingCouponIssues       MarketingCouponIssue[]
+  marketingPromotionChannels  MarketingPromotionChannel[]
+  marketingPromotionListings  MarketingPromotionListing[]
+  marketingTenant58Orders     MarketingTenant58Order[]
+  marketingCapitalSupervisions MarketingCapitalSupervision[]
+  businessServiceOrders       BusinessServiceOrder[]
+  businessAppSubscriptions    BusinessAppSubscription[]
   financialAuditLogs        FinancialAuditLog[]
   auditTodoAlerts          AuditTodoAlert[]
   domainOutboxEvents       DomainOutboxEvent[]
@@ -2531,4 +2539,221 @@ model WechatSatisfactionReview {
 
   @@index([companyId, sceneType, isLowScore, followStatus])
   @@map("wechat_satisfaction_reviews")
+}
+
+// ============================================================================
+// WAVE 2: 营销推广 (6 项) & 商务中心 (在线商城 / 充值缴费 / 应用市场)
+// ============================================================================
+
+model MarketingCouponCampaign {
+  id               String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  companyId        String   @map("company_id") @db.Uuid
+  storeId          String?  @map("store_id") @db.Uuid
+  campaignCode     String   @map("campaign_code") @db.VarChar(40)
+  campaignName     String   @map("campaign_name") @db.VarChar(120)
+  couponType       String   @default("CASH") @map("coupon_type") @db.VarChar(24)
+  faceValue        Decimal  @map("face_value") @db.Decimal(14, 2)
+  minSpendAmount   Decimal  @default(0) @map("min_spend_amount") @db.Decimal(14, 2)
+  totalQuota       Int      @map("total_quota")
+  issuedCount      Int      @default(0) @map("issued_count")
+  usedCount        Int      @default(0) @map("used_count")
+  applicableScope  String   @default("ALL") @map("applicable_scope") @db.VarChar(24)
+  validFrom        DateTime @map("valid_from") @db.Date
+  validTo          DateTime @map("valid_to") @db.Date
+  status           String   @default("ACTIVE") @db.VarChar(24)
+  approvalRequired Boolean  @default(false) @map("approval_required")
+  remark           String?  @db.VarChar(500)
+  createdByName    String   @map("created_by_name") @db.VarChar(80)
+  createdAt        DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt        DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  company Company                @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  issues  MarketingCouponIssue[]
+
+  @@unique([companyId, campaignCode])
+  @@index([companyId, status, validTo])
+  @@map("marketing_coupon_campaigns")
+}
+
+model MarketingCouponIssue {
+  id                      String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  companyId               String    @map("company_id") @db.Uuid
+  campaignId              String    @map("campaign_id") @db.Uuid
+  couponCode              String    @map("coupon_code") @db.VarChar(40)
+  recipientName           String    @map("recipient_name") @db.VarChar(80)
+  recipientPhoneEncrypted String    @map("recipient_phone_encrypted") @db.VarChar(512)
+  recipientPhoneMasked    String    @map("recipient_phone_masked") @db.VarChar(32)
+  roomId                  String?   @map("room_id") @db.Uuid
+  roomAddress             String    @map("room_address") @db.VarChar(200)
+  faceValue               Decimal   @map("face_value") @db.Decimal(14, 2)
+  issueStatus             String    @default("UNUSED") @map("issue_status") @db.VarChar(24)
+  issuedByName            String    @map("issued_by_name") @db.VarChar(80)
+  issuedAt                DateTime  @default(now()) @map("issued_at") @db.Timestamptz(6)
+  usedAt                  DateTime? @map("used_at") @db.Timestamptz(6)
+  usedBillCode            String?   @map("used_bill_code") @db.VarChar(64)
+  remark                  String?   @db.VarChar(500)
+  createdAt               DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt               DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  company  Company                 @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  campaign MarketingCouponCampaign @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+
+  @@unique([companyId, couponCode])
+  @@index([companyId, campaignId, issueStatus])
+  @@map("marketing_coupon_issues")
+}
+
+model MarketingPromotionChannel {
+  id                     String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  companyId              String    @map("company_id") @db.Uuid
+  channelCode            String    @map("channel_code") @db.VarChar(32)
+  channelName            String    @map("channel_name") @db.VarChar(80)
+  accountName            String?   @map("account_name") @db.VarChar(120)
+  appKeyMasked           String?   @map("app_key_masked") @db.VarChar(128)
+  authStatus             String    @default("UNBOUND") @map("auth_status") @db.VarChar(24)
+  autoSyncPrice          Boolean   @default(true) @map("auto_sync_price")
+  autoOffShelfWhenRented Boolean   @default(true) @map("auto_off_shelf_when_rented")
+  syncSummaryJson        Json?     @map("sync_summary_json")
+  lastSyncedAt           DateTime? @map("last_synced_at") @db.Timestamptz(6)
+  createdAt              DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt              DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  company Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
+
+  @@unique([companyId, channelCode])
+  @@index([companyId, authStatus])
+  @@map("marketing_promotion_channels")
+}
+
+model MarketingPromotionListing {
+  id                String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  companyId         String    @map("company_id") @db.Uuid
+  roomId            String?   @map("room_id") @db.Uuid
+  channelCode       String    @map("channel_code") @db.VarChar(40)
+  channelName       String    @map("channel_name") @db.VarChar(80)
+  externalListingId String?   @map("external_listing_id") @db.VarChar(80)
+  title             String    @db.VarChar(160)
+  roomAddress       String    @map("room_address") @db.VarChar(200)
+  businessType      String    @default("JOINT") @map("business_type") @db.VarChar(32)
+  listedPrice       Decimal   @map("listed_price") @db.Decimal(14, 2)
+  publishStatus     String    @default("PENDING_AUDIT") @map("publish_status") @db.VarChar(24)
+  auditRemark       String?   @map("audit_remark") @db.VarChar(300)
+  viewsCount        Int       @default(0) @map("views_count")
+  inquiriesCount    Int       @default(0) @map("inquiries_count")
+  publishedAt       DateTime? @map("published_at") @db.Timestamptz(6)
+  lastSyncedAt      DateTime? @map("last_synced_at") @db.Timestamptz(6)
+  createdAt         DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt         DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  company Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
+
+  @@index([companyId, channelCode, publishStatus])
+  @@map("marketing_promotion_listings")
+}
+
+model MarketingTenant58Order {
+  id                   String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  companyId            String    @map("company_id") @db.Uuid
+  orderNo              String    @map("order_no") @db.VarChar(48)
+  channelName          String    @default("58租客") @map("channel_name") @db.VarChar(64)
+  roomId               String?   @map("room_id") @db.Uuid
+  roomAddress          String    @map("room_address") @db.VarChar(200)
+  tenantName           String    @map("tenant_name") @db.VarChar(80)
+  tenantPhoneEncrypted String    @map("tenant_phone_encrypted") @db.VarChar(512)
+  tenantPhoneMasked    String    @map("tenant_phone_masked") @db.VarChar(32)
+  monthlyRent          Decimal   @map("monthly_rent") @db.Decimal(14, 2)
+  leaseMonths          Int       @default(12) @map("lease_months")
+  moveInDate           DateTime? @map("move_in_date") @db.Date
+  orderStatus          String    @default("PENDING") @map("order_status") @db.VarChar(24)
+  contractNo           String?   @map("contract_no") @db.VarChar(64)
+  followNote           String?   @map("follow_note") @db.VarChar(500)
+  createdAt            DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt            DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  company Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
+
+  @@unique([companyId, orderNo])
+  @@index([companyId, orderStatus, createdAt])
+  @@map("marketing_tenant58_orders")
+}
+
+model MarketingCapitalSupervision {
+  id                  String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  companyId           String    @map("company_id") @db.Uuid
+  supervisionNo       String    @map("supervision_no") @db.VarChar(48)
+  cityName            String    @map("city_name") @db.VarChar(64)
+  regulatorName       String    @map("regulator_name") @db.VarChar(120)
+  bankName            String    @map("bank_name") @db.VarChar(120)
+  escrowAccountMasked String    @map("escrow_account_masked") @db.VarChar(64)
+  contractId          String?   @map("contract_id") @db.Uuid
+  contractNo          String?   @map("contract_no") @db.VarChar(64)
+  roomAddress         String    @map("room_address") @db.VarChar(200)
+  tenantName          String    @map("tenant_name") @db.VarChar(80)
+  supervisedAmount    Decimal   @map("supervised_amount") @db.Decimal(14, 2)
+  releasedAmount      Decimal   @default(0) @map("released_amount") @db.Decimal(14, 2)
+  pendingAmount       Decimal   @map("pending_amount") @db.Decimal(14, 2)
+  reportStatus        String    @default("PENDING_REPORT") @map("report_status") @db.VarChar(24)
+  reportedAt          DateTime? @map("reported_at") @db.Timestamptz(6)
+  lastReceiptNo       String?   @map("last_receipt_no") @db.VarChar(80)
+  remark              String?   @db.VarChar(500)
+  createdAt           DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt           DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  company Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
+
+  @@unique([companyId, supervisionNo])
+  @@index([companyId, reportStatus, createdAt])
+  @@map("marketing_capital_supervisions")
+}
+
+model BusinessServiceOrder {
+  id               String     @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  companyId        String     @map("company_id") @db.Uuid
+  orderNo          String     @map("order_no") @db.VarChar(48)
+  orderCategory    String     @map("order_category") @db.VarChar(24)
+  skuCode          String     @map("sku_code") @db.VarChar(64)
+  skuName          String     @map("sku_name") @db.VarChar(120)
+  quotaType        QuotaType? @map("quota_type")
+  quotaDelta       Int        @default(0) @map("quota_delta")
+  quantity         Int        @default(1)
+  unitPrice        Decimal    @map("unit_price") @db.Decimal(14, 2)
+  totalAmount      Decimal    @map("total_amount") @db.Decimal(14, 2)
+  payChannel       String     @default("ALIPAY") @map("pay_channel") @db.VarChar(24)
+  payStatus        String     @default("UNPAID") @map("pay_status") @db.VarChar(24)
+  paySerialNo      String?    @map("pay_serial_no") @db.VarChar(80)
+  invoiceStatus    String     @default("NONE") @map("invoice_status") @db.VarChar(24)
+  operatorMemberId String?    @map("operator_member_id") @db.Uuid
+  operatorName     String     @map("operator_name") @db.VarChar(80)
+  paidAt           DateTime?  @map("paid_at") @db.Timestamptz(6)
+  remark           String?    @db.VarChar(500)
+  createdAt        DateTime   @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt        DateTime   @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  company Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
+
+  @@unique([companyId, orderNo])
+  @@index([companyId, orderCategory, payStatus, createdAt])
+  @@map("business_service_orders")
+}
+
+model BusinessAppSubscription {
+  id              String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  companyId       String    @map("company_id") @db.Uuid
+  appCode         String    @map("app_code") @db.VarChar(64)
+  appName         String    @map("app_name") @db.VarChar(120)
+  appCategory     String    @map("app_category") @db.VarChar(64)
+  providerName    String    @map("provider_name") @db.VarChar(80)
+  pricingMode     String    @map("pricing_mode") @db.VarChar(64)
+  subStatus       String    @default("ACTIVE") @map("sub_status") @db.VarChar(24)
+  expiresAt       DateTime? @map("expires_at") @db.Timestamptz(6)
+  configJson      Json?     @map("config_json")
+  activatedByName String    @map("activated_by_name") @db.VarChar(80)
+  createdAt       DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt       DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  company Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
+
+  @@unique([companyId, appCode])
+  @@index([companyId, subStatus])
+  @@map("business_app_subscriptions")
 }
