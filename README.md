@@ -72,7 +72,9 @@ pnpm install
 cp .env.example .env
 ```
 
-> 生产部署时请务必替换 `.env` 中的 `JWT_SECRET`、`JWT_REFRESH_SECRET`、`PII_ENCRYPTION_KEY` 与 `PII_BLIND_INDEX_KEY`。
+> 开发环境未配置密钥时会使用 `.env.example` 中的默认值，并在 API 启动时打印 `[mengine-security] WARNING`。
+> `NODE_ENV=production` 时，若 `JWT_SECRET`、`PII_ENCRYPTION_KEY`、`PII_BLIND_INDEX_KEY`、`CORS_ORIGINS`、`IOT_WEBHOOK_HMAC_SECRET` 或 `mengine_app` 数据库密码缺失，或仍等于这些开发默认值，API 会拒绝启动。
+> PII 加解密仍直接使用 64 位十六进制密钥的 32 字节（AES-256-GCM / HMAC-SHA256，无额外派生）。已有密文必须继续配置当初加密它的那把密钥；换成新密钥后旧数据无法解密。
 
 ### 3. 启动数据库、迁移与种子
 
@@ -163,7 +165,7 @@ pnpm --filter @mengine/api start
 pnpm --filter @mengine/web start
 ```
 
-访问 `http://localhost:3000`，可使用本地演示管理员账号登录体验：
+访问 `http://localhost:3000`。本地开发构建会在登录页预填并提供演示账号快捷填充；`NODE_ENV=production` 的前端构建不会预填、也不会展示这些账号。本地演示管理员：
 
 - 账号：`admin@demo.local`
 - 密码：`DemoPass123!`
@@ -179,11 +181,11 @@ pnpm --filter @mengine/web start
 | `pnpm test:all` | **从干净库跑完全部测试的唯一入口**：`db:bootstrap --reset`、`seed:qft`、`pnpm test`，再启动已编译 API 与 Web，跑完 Tier 1–5。需要本机 PostgreSQL、Redis，以及 `E2E_CHROME_PATH` 或 PATH 上的 Chrome/Chromium |
 | `pnpm build` | 按依赖顺序编译全部共享包、后端服务与 Next.js 前端生产包 |
 | `E2E_CHROME_PATH=<chrome> ./node_modules/.bin/vitest run --config tests/e2e/vitest.config.ts` | 只跑 Tier 1–5（需已启动 DB、`:4000` 的编译后 API、`:3000` Web）。API 请用 `node apps/api/dist/main.js`：`tsx` 不发射装饰器元数据，守卫注入会失败 |
-| `pnpm db:migrate` | 部署迁移：执行尚未应用的版本化 SQL（`prisma migrate deploy`）。不写种子数据 |
+| `pnpm db:migrate` | 部署迁移：执行尚未应用的版本化 SQL（`prisma migrate deploy`）。不写种子数据。加 `-- --sync-password` 时，即使 `mengine_app` 已能登录也会按 `APP_DB_PASSWORD`（或 `DATABASE_URL`）同步口令 |
 | `pnpm db:migrate:dev -- --name <name>` | 本地开发：把 `schema.prisma` 的结构差异起草成新迁移并应用到本机库。RLS 需手写进同一支 SQL |
-| `pnpm db:migrate:baseline` | 已有库打基线：不执行基线 SQL、不删数据，只把基线记为已应用，再部署其后的迁移 |
+| `pnpm db:migrate:baseline` | 已有库打基线：不执行基线 SQL、不删数据，只把基线记为已应用，再部署其后的迁移。同样支持 `-- --sync-password` |
 | `pnpm db:seed` | 仅种子：平台目录 + 演示租户。与迁移分开 |
-| `pnpm db:bootstrap` | 空库便捷入口 = `db:migrate` + `db:seed`。已有未打基线的库会直接拒绝 |
+| `pnpm db:bootstrap` | 空库便捷入口 = `db:migrate` + `db:seed`。已有未打基线的库会直接拒绝。`-- --sync-password` 会在角色已能登录时仍同步 `mengine_app` 口令 |
 | `pnpm db:down` | 停止本地 Docker 数据库与 Redis 容器 |
 
 ### 分层 E2E 测试覆盖
@@ -202,12 +204,19 @@ pnpm --filter @mengine/web start
 
 | 变量名 | 默认示例（仅限本地开发） | 说明 |
 | --- | --- | --- |
-| `DATABASE_URL` | `postgresql://mengine_app:...@127.0.0.1:5432/mengine_rental` | 运行时数据库连接（非超级用户 `NOBYPASSRLS` 角色） |
+| `DATABASE_URL` | `postgresql://mengine_app:...@127.0.0.1:5432/mengine_rental` | 运行时数据库连接（非超级用户 `NOBYPASSRLS` 角色）。生产环境拒绝密码 `mengine_app_dev` |
+| `APP_DB_PASSWORD` | `mengine_app_dev` | `mengine_app` 角色口令。优先于 `DATABASE_URL` 中的口令；两者都设置时必须一致。未设置时从 `DATABASE_URL` 读取。角色已能登录时，只有 `db:bootstrap`、`db:migrate` 或 `db:migrate:baseline` 带上 `--sync-password` 才会改口令 |
 | `MIGRATOR_DATABASE_URL` | `postgresql://mengine_migrator:...@127.0.0.1:5432/mengine_rental` | 仅 Prisma Migrate 使用的高权限连接（`directUrl`）。需要能建角色和执行 DDL |
 | `REDIS_URL` | `redis://127.0.0.1:6379` | Redis 缓存与会话存储地址 |
-| `JWT_SECRET` / `JWT_REFRESH_SECRET` | `32+ 字节随机密钥` | Access / Refresh Token 签名密钥 |
-| `PII_ENCRYPTION_KEY` / `PII_BLIND_INDEX_KEY` | `64 位十六进制密钥` | 敏感字段对称加密与盲索引密钥 |
+| `JWT_SECRET` | `32+ 字节随机密钥` | Access Token 签名密钥。生产环境必填，且不能使用仓库中的开发默认值 |
+| `JWT_REFRESH_SECRET` | 示例字符串 | 当前代码不读取。Refresh Token 是随机串，只存哈希 |
+| `PII_ENCRYPTION_KEY` / `PII_BLIND_INDEX_KEY` | `64 位十六进制密钥` | 敏感字段 AES-256-GCM 与盲索引 HMAC 的原始 32 字节密钥。生产环境必填且不能使用开发默认值 |
+| `CORS_ORIGINS` | `http://localhost:3000,http://127.0.0.1:3000` | 允许携带凭证的浏览器来源白名单（逗号分隔）。禁止 `*`。生产环境必填 |
+| `IOT_WEBHOOK_HMAC_SECRET` | 开发默认字符串 | `POST /api/v1/iot/webhooks/:brandNo` 的 HMAC 密钥。请求头 `X-Iot-Timestamp`（Unix 秒，允许偏差 300 秒）与 `X-Iot-Signature`（`HMAC-SHA256(secret, "{timestamp}.{原始请求体}")` 的十六进制，可带 `sha256=` 前缀）。生产环境必填且至少 32 字符，不能使用开发默认值 |
+| `TRUST_PROXY` | 未设置（关闭） | 设为 `true` 或 `1` 时只信任紧邻的一跳反向代理。`X-Forwarded-For` 里更靠左的地址会被忽略，客户端不能靠改写整条头绕过登录 IP 限流 |
 | `DEPLOYMENT_MODE` | `multi_tenant` | 部署模式 |
 | `API_PORT` | `4000` | 后端 API 监听端口 |
 | `API_INTERNAL_URL` | `http://127.0.0.1:4000` | Next.js 服务端代理后端 API 地址 |
 | `MENGINE_ALLOW_DEMO_DB_RESET` | 未设置 | 设为 `1` 时，测试重置允许连接非本机或非 `mengine_rental` 的库。默认只接受 `localhost` / `127.0.0.1` 上的 `mengine_rental` |
+
+登录失败会按来源 IP 计数（进程内内存，多实例不共享）。同一 IP 超过阈值时返回 `429`，错误码 `RATE_LIMITED`，并带 `Retry-After`。账号连续失败 5 次后写入 `locked_until`（60 秒起、逐次翻倍、最长 15 分钟），但账号不存在、密码错误、以及锁定中（无论密码对错）对外都是同一条 `401`：`Invalid account or password`。锁定期间不会签发会话。成功登录清零该账号的失败次数。API 同时发送 Helmet 安全响应头（`X-Content-Type-Options`、`X-Frame-Options: DENY`、`Content-Security-Policy`、`Referrer-Policy: no-referrer`；仅生产环境启用 HSTS）。
