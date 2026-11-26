@@ -14,21 +14,20 @@ import {
   Res,
 } from '@nestjs/common';
 import type { FastifyReply } from 'fastify';
+import { z } from 'zod';
 import {
   AUTH_CODES,
   BatchRoomPricingRequestSchema,
+  BusinessTypeSchema,
   ConfigScopeTypeSchema,
   CreateCommunityRequestSchema,
-  CreateHousingRequestSchema,
   CreateRoomFollowUpRequestSchema,
   CreateRoomMemoRequestSchema,
-  CreateRoomRequestSchema,
   GrantCouponRequestSchema,
   ImportRoomsExcelSchema,
   RefundDepositRequestSchema,
   RegisterDepositRequestSchema,
   ReorderRoomMediaRequestSchema,
-  UpdateHousingRequestSchema,
   UpdateOperationalFlagsRequestSchema,
   UpdateRoomMediaRequestSchema,
   UpdateRoomMemoRequestSchema,
@@ -37,13 +36,107 @@ import {
   UpsertDeliveryAssetsRequestSchema,
   UpsertRuleRequestSchema,
   UpsertViewPreferenceRequestSchema,
+  uuidSchema,
 } from '@mengine/contracts';
 import { sendExcelReply } from '../../common/excel.util';
 import { paginated } from '../../common/http-envelope';
 import { CurrentTenant, Public, RequirePermission, type TenantContext } from '../../common/tenant.context';
-import { ZodValidationPipe } from '../../common/zod-validation.pipe';
+import { ParseOptionalUuidPipe, ZodValidationPipe } from '../../common/zod-validation.pipe';
+import { assertHasAnyPermission } from './property-staff.service';
 import { PropertyService } from './property.service';
 import { RoomMediaService } from './room-media.service';
+
+const FlexibleBodySchema = z.object({}).passthrough();
+
+const DualRoomCreateSchema = z.object({
+  housingId: uuidSchema,
+  roomNumber: z.string().min(1).max(32),
+  pricingAmount: z.union([z.string(), z.number()]).transform((v) => String(v)),
+  floorNumber: z.number().int().nullable().optional(),
+  lowPriceAmount: z.union([z.string(), z.number()]).nullable().optional().transform((v) => (v == null ? null : String(v))),
+  insideAreaSqm: z.union([z.string(), z.number()]).nullable().optional().transform((v) => (v == null ? null : String(v))),
+  orientation: z.string().max(32).nullable().optional(),
+  roomTypeName: z.string().max(64).nullable().optional(),
+  salesmanMemberId: uuidSchema.nullable().optional(),
+  helperMemberId: uuidSchema.nullable().optional(),
+  butlerMemberId: uuidSchema.nullable().optional(),
+  roomButlerMemberId: uuidSchema.nullable().optional(),
+});
+
+const DualDepositRegisterSchema = RegisterDepositRequestSchema.extend({
+  helperMemberId: uuidSchema.nullable().optional(),
+});
+
+const AssignStaffBodySchema = z.object({
+  salesmanMemberId: uuidSchema.nullable().optional(),
+  helperMemberId: uuidSchema.nullable().optional(),
+  butlerMemberId: uuidSchema.nullable().optional(),
+  roomButlerMemberId: uuidSchema.nullable().optional(),
+});
+
+const BatchSalesmanBodySchema = z
+  .object({
+    businessType: BusinessTypeSchema,
+    transferSide: z.enum(['LANDLORD', 'ROOM', 'BOTH']).optional(),
+    type: z.union([z.literal(1), z.literal(2), z.enum(['LANDLORD', 'ROOM', 'BOTH'])]).optional(),
+    oldSalesmanMemberId: uuidSchema,
+    newSalesmanMemberId: uuidSchema,
+    housingIds: z.array(uuidSchema).min(1, '房源 ID 列表不能为空').max(500).optional(),
+    roomIds: z.array(uuidSchema).min(1, '房间 ID 列表不能为空').max(1000).optional(),
+  })
+  .refine((d) => d.transferSide !== undefined || d.type !== undefined, {
+    message: 'transferSide 或 type 必填',
+    path: ['transferSide'],
+  });
+
+const AssignButlerBodySchema = z.object({
+  targetScope: z.enum(['HOUSING', 'ROOM']).optional(),
+  businessType: BusinessTypeSchema,
+  butlerMemberId: uuidSchema,
+  housingId: uuidSchema.nullable().optional(),
+  roomId: uuidSchema.nullable().optional(),
+  communityId: uuidSchema.nullable().optional(),
+  insertType: z.union([z.literal(1), z.literal(2), z.literal(3)]).optional(),
+  coverType: z.union([z.literal(1), z.literal(2)]).nullable().optional(),
+  previousButlerMemberId: uuidSchema.nullable().optional(),
+});
+
+const TransferStorePreviewBodySchema = z
+  .object({
+    transferType: z.union([z.literal(1), z.literal(2)]),
+    businessType: BusinessTypeSchema,
+    beforeStoreId: uuidSchema,
+    beforeGroupId: uuidSchema.nullable().optional(),
+    afterStoreId: uuidSchema.optional(),
+    afterGroupId: uuidSchema.nullable().optional(),
+    housingIds: z.array(uuidSchema).min(1, '房源 ID 列表不能为空').max(500).optional(),
+    roomIds: z.array(uuidSchema).min(1, '房间 ID 列表不能为空').optional(),
+  })
+  .superRefine((d, ctx) => {
+    if (d.transferType === 1 && !d.afterStoreId) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['afterStoreId'],
+        message: '本店转移(transferType=1)必须指定目标门店(afterStoreId)',
+      });
+    }
+    if (d.transferType === 2) {
+      if (!d.beforeGroupId) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['beforeGroupId'],
+          message: '本组转移(transferType=2)必须指定原分组(beforeGroupId)',
+        });
+      }
+      if (!d.afterGroupId) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['afterGroupId'],
+          message: '本组转移(transferType=2)必须指定目标分组(afterGroupId)',
+        });
+      }
+    }
+  });
 
 @Controller('api/v1')
 export class PropertyController {
@@ -56,7 +149,7 @@ export class PropertyController {
   @RequirePermission(AUTH_CODES.LEASE_HOUSING_VIEW)
   listCommunities(
     @CurrentTenant() tenant: TenantContext,
-    @Query('cityId') cityId?: string,
+    @Query('cityId', new ParseOptionalUuidPipe('cityId')) cityId?: string,
     @Query('keyword') keyword?: string,
   ) {
     return this.propertyService.listCommunities(tenant.companyId, { cityId, keyword });
@@ -72,12 +165,182 @@ export class PropertyController {
     return this.propertyService.createCommunity(tenant.companyId, body);
   }
 
+  @Get('leasing/sets/default/:businessType')
+  @RequirePermission(AUTH_CODES.LEASE_HOUSING_VIEW)
+  getDefaultLeaseSettings(
+    @CurrentTenant() tenant: TenantContext,
+    @Param('businessType') businessType: string,
+  ) {
+    const parsedBiz = BusinessTypeSchema.parse(businessType);
+    return this.propertyService.getDefaultLeaseSettings(tenant, parsedBiz);
+  }
+
+  // ---- F3: Butler Management (static routes MUST precede :id) ----
+  @Get('butlers/records')
+  @RequirePermission(AUTH_CODES.LEASE_HOUSING_VIEW)
+  listHousingButlerRecords(
+    @CurrentTenant() tenant: TenantContext,
+    @Query('housingId', new ParseOptionalUuidPipe('housingId')) housingId?: string,
+    @Query('roomId', new ParseOptionalUuidPipe('roomId')) roomId?: string,
+  ) {
+    assertHasAnyPermission(tenant, [
+      AUTH_CODES.ADD_WHOLE_BURLER,
+      AUTH_CODES.ADD_JOINT_BURLER,
+      AUTH_CODES.ADD_FOCUS_BURLER,
+    ]);
+    return this.propertyService.listButlerRecords(tenant, 'HOUSING', { housingId, roomId });
+  }
+
+  @Get('butlers/room/records')
+  @RequirePermission(AUTH_CODES.LEASE_HOUSING_VIEW)
+  listRoomButlerRecords(
+    @CurrentTenant() tenant: TenantContext,
+    @Query('roomId', new ParseOptionalUuidPipe('roomId')) roomId?: string,
+    @Query('housingId', new ParseOptionalUuidPipe('housingId')) housingId?: string,
+  ) {
+    assertHasAnyPermission(tenant, [
+      AUTH_CODES.ADD_WHOLE_BURLER,
+      AUTH_CODES.ADD_JOINT_BURLER,
+      AUTH_CODES.ADD_FOCUS_BURLER,
+    ]);
+    return this.propertyService.listButlerRecords(tenant, 'ROOM', { roomId, housingId });
+  }
+
+  @Get('butlers/records/room/:roomId')
+  @RequirePermission(AUTH_CODES.LEASE_HOUSING_VIEW)
+  listRoomButlerRecordsByPath(
+    @CurrentTenant() tenant: TenantContext,
+    @Param('roomId', ParseUUIDPipe) roomId: string,
+  ) {
+    assertHasAnyPermission(tenant, [
+      AUTH_CODES.ADD_WHOLE_BURLER,
+      AUTH_CODES.ADD_JOINT_BURLER,
+      AUTH_CODES.ADD_FOCUS_BURLER,
+    ]);
+    return this.propertyService.listButlerRecords(tenant, 'ROOM', { roomId });
+  }
+
+  @Get('butlers/room')
+  @RequirePermission(AUTH_CODES.LEASE_HOUSING_VIEW)
+  listRoomButlers(
+    @CurrentTenant() tenant: TenantContext,
+    @Query('roomId', new ParseOptionalUuidPipe('roomId')) roomId?: string,
+    @Query('businessType') businessType?: string,
+  ) {
+    assertHasAnyPermission(tenant, [
+      AUTH_CODES.ADD_WHOLE_BURLER,
+      AUTH_CODES.ADD_JOINT_BURLER,
+      AUTH_CODES.ADD_FOCUS_BURLER,
+    ]);
+    return this.propertyService.listRoomButlers(tenant, { roomId, businessType });
+  }
+
+  @Get('butlers/room/:roomId')
+  @RequirePermission(AUTH_CODES.LEASE_HOUSING_VIEW)
+  listRoomButlersByPath(
+    @CurrentTenant() tenant: TenantContext,
+    @Param('roomId', ParseUUIDPipe) roomId: string,
+  ) {
+    assertHasAnyPermission(tenant, [
+      AUTH_CODES.ADD_WHOLE_BURLER,
+      AUTH_CODES.ADD_JOINT_BURLER,
+      AUTH_CODES.ADD_FOCUS_BURLER,
+    ]);
+    return this.propertyService.listRoomButlers(tenant, { roomId });
+  }
+
+  @Get('butlers/housing/:housingId')
+  @RequirePermission(AUTH_CODES.LEASE_HOUSING_VIEW)
+  listHousingButlersByPath(
+    @CurrentTenant() tenant: TenantContext,
+    @Param('housingId', ParseUUIDPipe) housingId: string,
+  ) {
+    assertHasAnyPermission(tenant, [
+      AUTH_CODES.ADD_WHOLE_BURLER,
+      AUTH_CODES.ADD_JOINT_BURLER,
+      AUTH_CODES.ADD_FOCUS_BURLER,
+    ]);
+    return this.propertyService.listHousingButlers(tenant, { housingId });
+  }
+
+  @Get('butlers')
+  @RequirePermission(AUTH_CODES.LEASE_HOUSING_VIEW)
+  listHousingButlers(
+    @CurrentTenant() tenant: TenantContext,
+    @Query('housingId', new ParseOptionalUuidPipe('housingId')) housingId?: string,
+    @Query('businessType') businessType?: string,
+  ) {
+    assertHasAnyPermission(tenant, [
+      AUTH_CODES.ADD_WHOLE_BURLER,
+      AUTH_CODES.ADD_JOINT_BURLER,
+      AUTH_CODES.ADD_FOCUS_BURLER,
+    ]);
+    return this.propertyService.listHousingButlers(tenant, { housingId, businessType });
+  }
+
+  @Post('butlers/room')
+  @HttpCode(HttpStatus.OK)
+  @RequirePermission(AUTH_CODES.LEASE_HOUSING_VIEW)
+  assignRoomButler(
+    @CurrentTenant() tenant: TenantContext,
+    @Body(new ZodValidationPipe(AssignButlerBodySchema))
+    body: ReturnType<typeof AssignButlerBodySchema.parse>,
+  ) {
+    assertHasAnyPermission(tenant, [
+      AUTH_CODES.ADD_WHOLE_BURLER,
+      AUTH_CODES.ADD_JOINT_BURLER,
+      AUTH_CODES.ADD_FOCUS_BURLER,
+    ]);
+    return this.propertyService.assignButler(tenant, { ...body, targetScope: 'ROOM' });
+  }
+
+  @Post('butlers')
+  @HttpCode(HttpStatus.OK)
+  @RequirePermission(AUTH_CODES.LEASE_HOUSING_VIEW)
+  assignHousingButler(
+    @CurrentTenant() tenant: TenantContext,
+    @Body(new ZodValidationPipe(AssignButlerBodySchema))
+    body: ReturnType<typeof AssignButlerBodySchema.parse>,
+  ) {
+    assertHasAnyPermission(tenant, [
+      AUTH_CODES.ADD_WHOLE_BURLER,
+      AUTH_CODES.ADD_JOINT_BURLER,
+      AUTH_CODES.ADD_FOCUS_BURLER,
+    ]);
+    return this.propertyService.assignButler(tenant, {
+      ...body,
+      targetScope: body.targetScope ?? 'HOUSING',
+    });
+  }
+
+  @Delete('butlers/room/:id')
+  @RequirePermission(AUTH_CODES.LEASE_HOUSING_VIEW)
+  clearRoomButler(@CurrentTenant() tenant: TenantContext, @Param('id', ParseUUIDPipe) id: string) {
+    assertHasAnyPermission(tenant, [
+      AUTH_CODES.ADD_WHOLE_BURLER,
+      AUTH_CODES.ADD_JOINT_BURLER,
+      AUTH_CODES.ADD_FOCUS_BURLER,
+    ]);
+    return this.propertyService.clearButler(tenant, 'ROOM', id);
+  }
+
+  @Delete('butlers/:id')
+  @RequirePermission(AUTH_CODES.LEASE_HOUSING_VIEW)
+  clearHousingButler(@CurrentTenant() tenant: TenantContext, @Param('id', ParseUUIDPipe) id: string) {
+    assertHasAnyPermission(tenant, [
+      AUTH_CODES.ADD_WHOLE_BURLER,
+      AUTH_CODES.ADD_JOINT_BURLER,
+      AUTH_CODES.ADD_FOCUS_BURLER,
+    ]);
+    return this.propertyService.clearButler(tenant, 'HOUSING', id);
+  }
+
   @Get('housings')
   @RequirePermission(AUTH_CODES.LEASE_HOUSING_VIEW)
   async listHousings(
     @CurrentTenant() tenant: TenantContext,
     @Query('businessType') businessType?: string,
-    @Query('storeId') storeId?: string,
+    @Query('storeId', new ParseOptionalUuidPipe('storeId')) storeId?: string,
     @Query('page') pageStr?: string,
     @Query('pageSize') pageSizeStr?: string,
   ) {
@@ -87,20 +350,192 @@ export class PropertyController {
     return paginated(items, page, pageSize, total);
   }
 
+  // ---- Static /housings/* routes MUST precede :housingId ----
+  @Get('housings/next-house-code')
+  @RequirePermission(AUTH_CODES.LEASE_HOUSING_VIEW)
+  getNextHouseCode(
+    @CurrentTenant() tenant: TenantContext,
+    @Query('storeId', new ParseOptionalUuidPipe('storeId')) storeId?: string,
+    @Query('businessType') businessType?: string,
+  ) {
+    const parsedBiz = businessType ? BusinessTypeSchema.parse(businessType) : undefined;
+    return this.propertyService.getNextHouseCode(tenant, storeId, parsedBiz);
+  }
+
+  @Get('housings/next-code')
+  @RequirePermission(AUTH_CODES.LEASE_HOUSING_VIEW)
+  getNextCodeAlias(
+    @CurrentTenant() tenant: TenantContext,
+    @Query('storeId', new ParseOptionalUuidPipe('storeId')) storeId?: string,
+    @Query('businessType') businessType?: string,
+  ) {
+    const parsedBiz = businessType ? BusinessTypeSchema.parse(businessType) : undefined;
+    return this.propertyService.getNextHouseCode(tenant, storeId, parsedBiz);
+  }
+
+  @Get('housings/check-overlap')
+  @RequirePermission(AUTH_CODES.LEASE_HOUSING_VIEW)
+  checkLandlordOverlap(
+    @CurrentTenant() tenant: TenantContext,
+    @Query('housingId', new ParseOptionalUuidPipe('housingId')) housingId?: string,
+    @Query('communityId', new ParseOptionalUuidPipe('communityId')) communityId?: string,
+    @Query('building') building?: string,
+    @Query('unitName') unitName?: string,
+    @Query('doorNumber') doorNumber?: string,
+    @Query('hostingStartTime') hostingStartTime?: string,
+    @Query('hostingEndTime') hostingEndTime?: string,
+    @Query('leaseStartTime') leaseStartTime?: string,
+    @Query('leaseEndTime') leaseEndTime?: string,
+    @Query('excludeHousingId', new ParseOptionalUuidPipe('excludeHousingId')) excludeHousingId?: string,
+  ) {
+    return this.propertyService.checkLandlordOverlap(tenant, {
+      housingId,
+      communityId,
+      building,
+      unitName,
+      doorNumber,
+      hostingStartTime,
+      hostingEndTime,
+      leaseStartTime,
+      leaseEndTime,
+      excludeHousingId,
+    });
+  }
+
+  @Get('housings/salesman-preview')
+  @RequirePermission(AUTH_CODES.LEASE_HOUSING_VIEW)
+  previewSalesmanBatch(
+    @CurrentTenant() tenant: TenantContext,
+    @Query('businessType') businessType?: string,
+    @Query('oldSalesmanMemberId', new ParseOptionalUuidPipe('oldSalesmanMemberId')) oldSalesmanMemberId?: string,
+    @Query('housingId', new ParseOptionalUuidPipe('housingId')) housingId?: string,
+    @Query('roomId', new ParseOptionalUuidPipe('roomId')) roomId?: string,
+    @Query('transferSide') transferSide?: 'LANDLORD' | 'ROOM' | 'BOTH',
+  ) {
+    assertHasAnyPermission(tenant, [
+      AUTH_CODES.WHOLE_EDIT_HOUSING_SALEMAN,
+      AUTH_CODES.JOINT_EDIT_HOUSING_SALEMAN,
+      AUTH_CODES.FOCUS_EDIT_HOUSING_SALEMAN,
+    ]);
+    return this.propertyService.previewSalesmanBatch(tenant, {
+      businessType,
+      oldSalesmanMemberId,
+      housingId,
+      roomId,
+      transferSide,
+    });
+  }
+
+  @Post('housings/register-check')
+  @HttpCode(HttpStatus.OK)
+  @RequirePermission(AUTH_CODES.LEASE_HOUSING_WRITE)
+  registerLandlordCheck(
+    @CurrentTenant() tenant: TenantContext,
+    @Body(new ZodValidationPipe(FlexibleBodySchema)) body: Record<string, unknown>,
+  ) {
+    return this.propertyService.registerLandlordCheck(tenant, body);
+  }
+
+  @Post('housings/preview-bills')
+  @HttpCode(HttpStatus.OK)
+  @RequirePermission(AUTH_CODES.LEASE_HOUSING_VIEW)
+  previewLandlordBills(
+    @CurrentTenant() tenant: TenantContext,
+    @Body(new ZodValidationPipe(FlexibleBodySchema)) body: Record<string, unknown>,
+  ) {
+    return this.propertyService.previewLandlordExpendBills(tenant, body);
+  }
+
+  @Post('housings/expend-bill-preview')
+  @HttpCode(HttpStatus.OK)
+  @RequirePermission(AUTH_CODES.LEASE_HOUSING_VIEW)
+  previewLandlordExpendBillsAlias(
+    @CurrentTenant() tenant: TenantContext,
+    @Body(new ZodValidationPipe(FlexibleBodySchema)) body: Record<string, unknown>,
+  ) {
+    return this.propertyService.previewLandlordExpendBills(tenant, body);
+  }
+
+  @Post('housings/register')
+  @RequirePermission(AUTH_CODES.LEASE_HOUSING_WRITE)
+  registerHousingLandlord(
+    @CurrentTenant() tenant: TenantContext,
+    @Body(new ZodValidationPipe(FlexibleBodySchema)) body: Record<string, unknown>,
+  ) {
+    return this.propertyService.createHousingWithRooms(tenant, body);
+  }
+
   @Post('housings')
   @RequirePermission(AUTH_CODES.LEASE_HOUSING_WRITE)
   createHousing(
     @CurrentTenant() tenant: TenantContext,
-    @Body(new ZodValidationPipe(CreateHousingRequestSchema))
-    body: ReturnType<typeof CreateHousingRequestSchema.parse>,
+    @Body(new ZodValidationPipe(FlexibleBodySchema)) body: Record<string, unknown>,
   ) {
     return this.propertyService.createHousingWithRooms(tenant, body);
+  }
+
+  @Post('housings/batch-salesman')
+  @HttpCode(HttpStatus.OK)
+  @RequirePermission(AUTH_CODES.LEASE_HOUSING_VIEW)
+  batchTransferSalesman(
+    @CurrentTenant() tenant: TenantContext,
+    @Body(new ZodValidationPipe(BatchSalesmanBodySchema))
+    body: ReturnType<typeof BatchSalesmanBodySchema.parse>,
+  ) {
+    assertHasAnyPermission(tenant, [
+      AUTH_CODES.WHOLE_EDIT_HOUSING_SALEMAN,
+      AUTH_CODES.JOINT_EDIT_HOUSING_SALEMAN,
+      AUTH_CODES.FOCUS_EDIT_HOUSING_SALEMAN,
+    ]);
+    const transferSide: 'LANDLORD' | 'ROOM' | 'BOTH' =
+      body.transferSide ??
+      (body.type === 1 || body.type === 'LANDLORD'
+        ? 'LANDLORD'
+        : body.type === 2 || body.type === 'ROOM'
+          ? 'ROOM'
+          : 'BOTH');
+    return this.propertyService.batchTransferSalesman(tenant, {
+      businessType: body.businessType,
+      transferSide,
+      oldSalesmanMemberId: body.oldSalesmanMemberId,
+      newSalesmanMemberId: body.newSalesmanMemberId,
+      housingIds: body.housingIds,
+      roomIds: body.roomIds,
+    });
+  }
+
+  @Post('housings/transfer-store/preview')
+  @HttpCode(HttpStatus.OK)
+  @RequirePermission(AUTH_CODES.LEASE_HOUSING_TRANSFER_STORE)
+  previewTransferStore(
+    @CurrentTenant() tenant: TenantContext,
+    @Body(new ZodValidationPipe(TransferStorePreviewBodySchema))
+    body: ReturnType<typeof TransferStorePreviewBodySchema.parse>,
+  ) {
+    return this.propertyService.previewTransferStore(tenant, body);
+  }
+
+  @Post('housings/transfer-store')
+  @HttpCode(HttpStatus.OK)
+  @RequirePermission(AUTH_CODES.LEASE_HOUSING_TRANSFER_STORE)
+  transferStore(
+    @CurrentTenant() tenant: TenantContext,
+    @Body(new ZodValidationPipe(TransferStorePreviewBodySchema))
+    body: ReturnType<typeof TransferStorePreviewBodySchema.parse>,
+  ) {
+    return this.propertyService.transferStore(tenant, body);
   }
 
   @Get('housings/:housingId')
   @RequirePermission(AUTH_CODES.LEASE_HOUSING_VIEW)
   getHousingDetail(@CurrentTenant() tenant: TenantContext, @Param('housingId', ParseUUIDPipe) housingId: string) {
     return this.propertyService.getHousingDetail(tenant, housingId);
+  }
+
+  @Get('housings/:housingId/landlord-detail')
+  @RequirePermission(AUTH_CODES.LEASE_HOUSING_VIEW)
+  getLandlordDetail(@CurrentTenant() tenant: TenantContext, @Param('housingId', ParseUUIDPipe) housingId: string) {
+    return this.propertyService.getLandlordDetail(tenant, housingId);
   }
 
   @Get('housings/:housingId/classic-bundle')
@@ -114,10 +549,35 @@ export class PropertyController {
   updateHousing(
     @CurrentTenant() tenant: TenantContext,
     @Param('housingId', ParseUUIDPipe) housingId: string,
-    @Body(new ZodValidationPipe(UpdateHousingRequestSchema))
-    body: ReturnType<typeof UpdateHousingRequestSchema.parse>,
+    @Body(new ZodValidationPipe(FlexibleBodySchema)) body: Record<string, unknown>,
   ) {
     return this.propertyService.updateHousing(tenant, housingId, body);
+  }
+
+  @Put('housings/:housingId/landlord')
+  @RequirePermission(AUTH_CODES.LEASE_HOUSING_WRITE)
+  updateHousingLandlord(
+    @CurrentTenant() tenant: TenantContext,
+    @Param('housingId', ParseUUIDPipe) housingId: string,
+    @Body(new ZodValidationPipe(FlexibleBodySchema)) body: Record<string, unknown>,
+  ) {
+    return this.propertyService.updateHousing(tenant, housingId, body);
+  }
+
+  @Patch('housings/:housingId/staff')
+  @RequirePermission(AUTH_CODES.LEASE_HOUSING_VIEW)
+  assignHousingStaff(
+    @CurrentTenant() tenant: TenantContext,
+    @Param('housingId', ParseUUIDPipe) housingId: string,
+    @Body(new ZodValidationPipe(AssignStaffBodySchema))
+    body: ReturnType<typeof AssignStaffBodySchema.parse>,
+  ) {
+    assertHasAnyPermission(tenant, [
+      AUTH_CODES.WHOLE_EDIT_HOUSING_SALEMAN,
+      AUTH_CODES.JOINT_EDIT_HOUSING_SALEMAN,
+      AUTH_CODES.FOCUS_EDIT_HOUSING_SALEMAN,
+    ]);
+    return this.propertyService.assignHousingStaff(tenant, housingId, body);
   }
 
   @Get('rooms/export')
@@ -128,7 +588,7 @@ export class PropertyController {
     @Query('businessType') businessType?: string,
     @Query('leaseState') leaseState?: string,
     @Query('subState') subState?: string,
-    @Query('storeId') storeId?: string,
+    @Query('storeId', new ParseOptionalUuidPipe('storeId')) storeId?: string,
     @Query('keyword') keyword?: string,
     @Query('minPrice') minPrice?: string,
     @Query('maxPrice') maxPrice?: string,
@@ -150,7 +610,7 @@ export class PropertyController {
     @Query('searchField') searchField?: string,
     @Query('searchValue') searchValue?: string,
     @Query('staffRole') staffRole?: string,
-    @Query('staffMemberId') staffMemberId?: string,
+    @Query('staffMemberId', new ParseOptionalUuidPipe('staffMemberId')) staffMemberId?: string,
     @Query('decorationState') decorationState?: string,
   ) {
     const buffer = await this.propertyService.exportRoomsXlsx(tenant, {
@@ -202,7 +662,7 @@ export class PropertyController {
     @Query('businessType') businessType?: string,
     @Query('leaseState') leaseState?: string,
     @Query('subState') subState?: string,
-    @Query('storeId') storeId?: string,
+    @Query('storeId', new ParseOptionalUuidPipe('storeId')) storeId?: string,
     @Query('keyword') keyword?: string,
     @Query('minPrice') minPrice?: string,
     @Query('maxPrice') maxPrice?: string,
@@ -222,8 +682,8 @@ export class PropertyController {
     @Query('hasAirConditioner') hasAirConditioner?: string,
     @Query('hasSmartLock') hasSmartLock?: string,
     @Query('hasSmartMeter') hasSmartMeter?: string,
-    @Query('salesmanMemberId') salesmanMemberId?: string,
-    @Query('butlerMemberId') butlerMemberId?: string,
+    @Query('salesmanMemberId', new ParseOptionalUuidPipe('salesmanMemberId')) salesmanMemberId?: string,
+    @Query('butlerMemberId', new ParseOptionalUuidPipe('butlerMemberId')) butlerMemberId?: string,
     @Query('houseTag') houseTag?: string,
     @Query('burnHouseOnly') burnHouseOnly?: string,
     @Query('onlyConfiguring') onlyConfiguring?: string,
@@ -231,7 +691,7 @@ export class PropertyController {
     @Query('searchField') searchField?: string,
     @Query('searchValue') searchValue?: string,
     @Query('staffRole') staffRole?: string,
-    @Query('staffMemberId') staffMemberId?: string,
+    @Query('staffMemberId', new ParseOptionalUuidPipe('staffMemberId')) staffMemberId?: string,
     @Query('decorationState') decorationState?: string,
     @Query('page') pageStr?: string,
     @Query('pageSize') pageSizeStr?: string,
@@ -286,7 +746,7 @@ export class PropertyController {
   @RequirePermission(AUTH_CODES.LEASE_HOUSING_WRITE)
   createRoom(
     @CurrentTenant() tenant: TenantContext,
-    @Body(new ZodValidationPipe(CreateRoomRequestSchema)) body: ReturnType<typeof CreateRoomRequestSchema.parse>,
+    @Body(new ZodValidationPipe(DualRoomCreateSchema)) body: ReturnType<typeof DualRoomCreateSchema.parse>,
   ) {
     return this.propertyService.createRoom(tenant, body);
   }
@@ -296,7 +756,7 @@ export class PropertyController {
   getRoomStatistics(
     @CurrentTenant() tenant: TenantContext,
     @Query('businessType') businessType?: string,
-    @Query('storeId') storeId?: string,
+    @Query('storeId', new ParseOptionalUuidPipe('storeId')) storeId?: string,
   ) {
     return this.propertyService.getRoomStatistics(tenant, { businessType, storeId });
   }
@@ -316,6 +776,28 @@ export class PropertyController {
   @RequirePermission(AUTH_CODES.LEASE_HOUSING_VIEW)
   getRoomDetail(@CurrentTenant() tenant: TenantContext, @Param('roomId', ParseUUIDPipe) roomId: string) {
     return this.propertyService.getRoomDetail(tenant, roomId);
+  }
+
+  @Get('rooms/:roomId/sign-precheck')
+  @RequirePermission(AUTH_CODES.LEASE_HOUSING_VIEW)
+  getRoomSignPrecheck(@CurrentTenant() tenant: TenantContext, @Param('roomId', ParseUUIDPipe) roomId: string) {
+    return this.propertyService.getRoomSignPrecheck(tenant, roomId);
+  }
+
+  @Patch('rooms/:roomId/staff')
+  @RequirePermission(AUTH_CODES.LEASE_HOUSING_VIEW)
+  assignRoomStaff(
+    @CurrentTenant() tenant: TenantContext,
+    @Param('roomId', ParseUUIDPipe) roomId: string,
+    @Body(new ZodValidationPipe(AssignStaffBodySchema))
+    body: ReturnType<typeof AssignStaffBodySchema.parse>,
+  ) {
+    assertHasAnyPermission(tenant, [
+      AUTH_CODES.WHOLE_EDIT_HOUSING_SALEMAN,
+      AUTH_CODES.JOINT_EDIT_HOUSING_SALEMAN,
+      AUTH_CODES.FOCUS_EDIT_HOUSING_SALEMAN,
+    ]);
+    return this.propertyService.assignRoomStaff(tenant, roomId, body);
   }
 
   @Get('rooms/:roomId/profile')
@@ -491,8 +973,20 @@ export class PropertyController {
   registerDeposit(
     @CurrentTenant() tenant: TenantContext,
     @Param('roomId', ParseUUIDPipe) roomId: string,
-    @Body(new ZodValidationPipe(RegisterDepositRequestSchema))
-    body: ReturnType<typeof RegisterDepositRequestSchema.parse>,
+    @Body(new ZodValidationPipe(DualDepositRegisterSchema))
+    body: ReturnType<typeof DualDepositRegisterSchema.parse>,
+  ) {
+    return this.propertyService.registerDeposit(tenant, roomId, body);
+  }
+
+  @Post('rooms/:roomId/deposit')
+  @HttpCode(HttpStatus.OK)
+  @RequirePermission(AUTH_CODES.LEASE_ROOM_REGISTER_DEPOSIT)
+  registerDepositAlias(
+    @CurrentTenant() tenant: TenantContext,
+    @Param('roomId', ParseUUIDPipe) roomId: string,
+    @Body(new ZodValidationPipe(DualDepositRegisterSchema))
+    body: ReturnType<typeof DualDepositRegisterSchema.parse>,
   ) {
     return this.propertyService.registerDeposit(tenant, roomId, body);
   }
@@ -531,7 +1025,7 @@ export class PropertyController {
   @Get('rooms/:roomId/delivery-assets')
   @RequirePermission(AUTH_CODES.LEASE_HOUSING_VIEW)
   getDeliveryAssets(@CurrentTenant() tenant: TenantContext, @Param('roomId', ParseUUIDPipe) roomId: string) {
-    return this.propertyService.getDeliveryAssets(tenant.companyId, roomId);
+    return this.propertyService.getDeliveryAssets(tenant, roomId);
   }
 
   @Put('rooms/:roomId/delivery-assets')
@@ -562,7 +1056,7 @@ export class PropertyController {
   @Get('recycle-bin/housings')
   @RequirePermission(AUTH_CODES.LEASE_HOUSING_VIEW)
   listRecycleBinHousings(@CurrentTenant() tenant: TenantContext) {
-    return this.propertyService.listRecycleBinHousings(tenant.companyId);
+    return this.propertyService.listRecycleBinHousings(tenant);
   }
 
   @Post('recycle-bin/housings/:housingId/restore')
@@ -582,7 +1076,7 @@ export class PropertyController {
   @Get('recycle-bin/rooms')
   @RequirePermission(AUTH_CODES.LEASE_HOUSING_VIEW)
   listRecycleBinRooms(@CurrentTenant() tenant: TenantContext) {
-    return this.propertyService.listRecycleBinRooms(tenant.companyId);
+    return this.propertyService.listRecycleBinRooms(tenant);
   }
 
   @Post('recycle-bin/rooms/:roomId/restore')
@@ -605,11 +1099,11 @@ export class PropertyController {
     @CurrentTenant() tenant: TenantContext,
     @Query('ruleDomain') ruleDomain: string,
     @Query('businessType') businessType?: string,
-    @Query('storeId') storeId?: string,
-    @Query('communityId') communityId?: string,
-    @Query('roomId') roomId?: string,
+    @Query('storeId', new ParseOptionalUuidPipe('storeId')) storeId?: string,
+    @Query('communityId', new ParseOptionalUuidPipe('communityId')) communityId?: string,
+    @Query('roomId', new ParseOptionalUuidPipe('roomId')) roomId?: string,
   ) {
-    return this.propertyService.resolveEffectiveRulesForScope(tenant.companyId, {
+    return this.propertyService.resolveEffectiveRulesForScope(tenant, {
       ruleDomain: ruleDomain || 'RENTAL_DEFAULT',
       businessType,
       storeId,
@@ -658,7 +1152,11 @@ export class PropertyController {
 
   @Delete('views/:viewCode/:viewId')
   @HttpCode(HttpStatus.NO_CONTENT)
-  async deleteView(@CurrentTenant() tenant: TenantContext, @Param('viewId', ParseUUIDPipe) viewId: string) {
-    await this.propertyService.deleteView(tenant, viewId);
+  async deleteView(
+    @CurrentTenant() tenant: TenantContext,
+    @Param('viewCode') viewCode: string,
+    @Param('viewId', ParseUUIDPipe) viewId: string,
+  ) {
+    await this.propertyService.deleteView(tenant, viewId, viewCode);
   }
 }

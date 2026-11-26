@@ -2,7 +2,15 @@ import { HttpStatus, Injectable } from '@nestjs/common';
 import { ERROR_CODES } from '@mengine/contracts';
 import { encryptPii, maskPhone, toMoneyStr } from '@mengine/domain-rules';
 import { appendAuditLog } from '../../common/outbox.service';
-import type { Prisma } from '@prisma/client';
+import type { Prisma } from '@mengine/database';
+import {
+  assertRoomOperationalInScope,
+  assertStoreIdInTenantScope,
+  buildPrimaryRoomOperationalScopeWhere,
+  isStoreIdInTenantScope,
+  isUnrestrictedScope,
+  resolveAllowedStoreIds,
+} from '../../common/data-scope.helper';
 import { buildQftExcelBuffer } from '../../common/excel.util';
 import { DomainHttpException } from '../../common/http-envelope';
 import type { TenantContext } from '../../common/tenant.context';
@@ -245,10 +253,20 @@ export class QftAdminWechatService {
     query: { category?: string; status?: string; scope?: string; keyword?: string },
   ): Promise<AdminAppListResult> {
     return this.prisma.withTenant(tenant.companyId, async (tx) => {
-      const all = await tx.adminApprovalApplication.findMany({
+      const allRaw = await tx.adminApprovalApplication.findMany({
         orderBy: [{ createdAt: 'desc' }],
         take: 300,
       });
+      const unrestricted = isUnrestrictedScope(tenant);
+      const allowedStores = new Set(resolveAllowedStoreIds(tenant) ?? []);
+      const all = unrestricted
+        ? allRaw
+        : allRaw.filter((row) => {
+            const cc = Array.isArray(row.ccMemberIds) ? (row.ccMemberIds as string[]) : [];
+            if (row.applicantMemberId === tenant.memberId || cc.includes(tenant.memberId)) return true;
+            if (tenant.dataRange === 'SELF') return false;
+            return Boolean(row.storeId && allowedStores.has(row.storeId));
+          });
 
       const monthStart = new Date();
       monthStart.setDate(1);
@@ -426,6 +444,13 @@ export class QftAdminWechatService {
       if (!existing) {
         throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, '申请单不存在');
       }
+      if (!isUnrestrictedScope(tenant)) {
+        const isSelfApplicant = existing.applicantMemberId === tenant.memberId;
+        const inStoreScope = existing.storeId ? isStoreIdInTenantScope(tenant, existing.storeId) : false;
+        if (!isSelfApplicant && (tenant.dataRange === 'SELF' || !inStoreScope)) {
+          throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, '申请单不存在');
+        }
+      }
       if (existing.status !== 'PENDING') {
         throw new DomainHttpException(HttpStatus.CONFLICT, ERROR_CODES.STATE_TRANSITION_INVALID, '当前申请单已办结，不能重复审批或撤回');
       }
@@ -479,6 +504,13 @@ export class QftAdminWechatService {
       const existing = await tx.adminApprovalApplication.findFirst({ where: { id } });
       if (!existing) {
         throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, '申请单不存在');
+      }
+      if (!isUnrestrictedScope(tenant)) {
+        const isSelfApplicant = existing.applicantMemberId === tenant.memberId;
+        const inStoreScope = existing.storeId ? isStoreIdInTenantScope(tenant, existing.storeId) : false;
+        if (!isSelfApplicant && (tenant.dataRange === 'SELF' || !inStoreScope)) {
+          throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, '申请单不存在');
+        }
       }
       await tx.adminApprovalApplication.delete({ where: { id } });
       return { deleted: true, id };
@@ -1408,15 +1440,62 @@ export class QftAdminWechatService {
     });
   }
 
+  private isLandlordJoinInScope(
+    tenant: TenantContext,
+    join: { storeId: string | null; assigneeMemberId: string | null },
+  ): boolean {
+    if (isUnrestrictedScope(tenant)) return true;
+    if (tenant.dataRange === 'SELF' || tenant.visibleRangePolicy?.primaryScopeMode === 'SELF_RELATED') {
+      return (
+        join.assigneeMemberId === tenant.memberId &&
+        (tenant.dataRange !== 'SELF' || !join.storeId || join.storeId === tenant.storeId)
+      );
+    }
+    if (tenant.dataRange === 'GROUP') {
+      return (
+        Boolean(join.storeId && isStoreIdInTenantScope(tenant, join.storeId)) &&
+        join.assigneeMemberId === tenant.memberId
+      );
+    }
+    return Boolean(join.storeId && isStoreIdInTenantScope(tenant, join.storeId));
+  }
+
+  private async assertReviewInScope(
+    tx: Prisma.TransactionClient,
+    tenant: TenantContext,
+    review: { roomId: string | null; storeId: string | null; butlerName: string | null },
+  ): Promise<void> {
+    if (isUnrestrictedScope(tenant)) return;
+    if (review.roomId) {
+      await assertRoomOperationalInScope(tx, tenant, review.roomId, '评价记录不存在');
+      return;
+    }
+    if (
+      tenant.dataRange === 'SELF' ||
+      tenant.dataRange === 'GROUP' ||
+      tenant.visibleRangePolicy?.primaryScopeMode === 'SELF_RELATED'
+    ) {
+      if (
+        review.butlerName !== tenant.displayName ||
+        (review.storeId && !isStoreIdInTenantScope(tenant, review.storeId))
+      ) {
+        throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, '评价记录不存在');
+      }
+      return;
+    }
+    assertStoreIdInTenantScope(tenant, review.storeId, '评价记录不存在');
+  }
+
   async listWechatLandlordJoins(
-    companyId: string,
+    tenant: TenantContext,
     query: { status?: string; joinMethod?: string; keyword?: string },
   ): Promise<WechatLandlordJoinsResult> {
-    return this.prisma.withTenant(companyId, async (tx) => {
-      const all = await tx.wechatLandlordJoin.findMany({
+    return this.prisma.withTenant(tenant.companyId, async (tx) => {
+      const allRaw = await tx.wechatLandlordJoin.findMany({
         include: { store: { select: { storeName: true } } },
         orderBy: [{ createdAt: 'desc' }],
       });
+      const all = allRaw.filter((j) => this.isLandlordJoinInScope(tenant, j));
 
       const filtered = all.filter((j) => {
         if (query.status && j.status !== query.status) return false;
@@ -1486,6 +1565,9 @@ export class QftAdminWechatService {
   ) {
     return this.prisma.withTenant(tenant.companyId, async (tx) => {
       const storeId = input.storeId || tenant.storeId;
+      if (!isUnrestrictedScope(tenant)) {
+        assertStoreIdInTenantScope(tenant, storeId, '目标门店不存在或超出数据权限范围');
+      }
       const created = await tx.wechatLandlordJoin.create({
         data: {
           companyId: tenant.companyId,
@@ -1526,7 +1608,7 @@ export class QftAdminWechatService {
   ) {
     return this.prisma.withTenant(tenant.companyId, async (tx) => {
       const existing = await tx.wechatLandlordJoin.findFirst({ where: { id } });
-      if (!existing) {
+      if (!existing || !this.isLandlordJoinInScope(tenant, existing)) {
         throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, '房东加盟线索不存在');
       }
       const prevLogs = Array.isArray(existing.followLogs) ? (existing.followLogs as Array<Record<string, unknown>>) : [];
@@ -1556,7 +1638,7 @@ export class QftAdminWechatService {
   async convertLandlordJoinToReserve(tenant: TenantContext, id: string) {
     return this.prisma.withTenant(tenant.companyId, async (tx) => {
       const join = await tx.wechatLandlordJoin.findFirst({ where: { id } });
-      if (!join) {
+      if (!join || !this.isLandlordJoinInScope(tenant, join)) {
         throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, '房东加盟线索不存在');
       }
       if (join.convertedReserveHousingId) {
@@ -1567,6 +1649,9 @@ export class QftAdminWechatService {
       const targetStoreId = join.storeId || tenant.storeId || fallbackStore?.id;
       if (!targetStoreId) {
         throw new DomainHttpException(HttpStatus.BAD_REQUEST, ERROR_CODES.VALIDATION_ERROR, '缺少可用归属门店，无法转入储备房源');
+      }
+      if (!isUnrestrictedScope(tenant)) {
+        assertStoreIdInTenantScope(tenant, targetStoreId, '目标门店不存在或超出数据权限范围');
       }
 
       const businessType = join.joinMethod.includes('合租') ? 'JOINT' : 'WHOLE';
@@ -1622,10 +1707,10 @@ export class QftAdminWechatService {
     });
   }
 
-  async deleteWechatLandlordJoin(companyId: string, id: string) {
-    return this.prisma.withTenant(companyId, async (tx) => {
+  async deleteWechatLandlordJoin(tenant: TenantContext, id: string) {
+    return this.prisma.withTenant(tenant.companyId, async (tx) => {
       const existing = await tx.wechatLandlordJoin.findFirst({ where: { id } });
-      if (!existing) {
+      if (!existing || !this.isLandlordJoinInScope(tenant, existing)) {
         throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, '房东加盟线索不存在');
       }
       await tx.wechatLandlordJoin.delete({ where: { id } });
@@ -1634,13 +1719,43 @@ export class QftAdminWechatService {
   }
 
   async listWechatReviews(
-    companyId: string,
+    tenant: TenantContext,
     query: { sceneType?: string; lowScoreOnly?: boolean; followStatus?: string; keyword?: string },
   ): Promise<WechatReviewsListResult> {
-    return this.prisma.withTenant(companyId, async (tx) => {
-      const all = await tx.wechatSatisfactionReview.findMany({
+    return this.prisma.withTenant(tenant.companyId, async (tx) => {
+      const allRaw = await tx.wechatSatisfactionReview.findMany({
         orderBy: [{ createdAt: 'desc' }],
       });
+      let all = allRaw;
+      if (!isUnrestrictedScope(tenant)) {
+        const roomIds = Array.from(
+          new Set(allRaw.map((r) => r.roomId).filter((rid): rid is string => Boolean(rid))),
+        );
+        const accessibleRooms =
+          roomIds.length > 0
+            ? await tx.room.findMany({
+                where: { AND: [buildPrimaryRoomOperationalScopeWhere(tenant), { id: { in: roomIds } }] },
+                select: { id: true },
+              })
+            : [];
+        const accessibleRoomIds = new Set(accessibleRooms.map((r) => r.id));
+        all = allRaw.filter((r) => {
+          if (r.roomId) {
+            return accessibleRoomIds.has(r.roomId);
+          }
+          if (
+            tenant.dataRange === 'SELF' ||
+            tenant.dataRange === 'GROUP' ||
+            tenant.visibleRangePolicy?.primaryScopeMode === 'SELF_RELATED'
+          ) {
+            return (
+              r.butlerName === tenant.displayName &&
+              (!r.storeId || isStoreIdInTenantScope(tenant, r.storeId))
+            );
+          }
+          return Boolean(r.storeId && isStoreIdInTenantScope(tenant, r.storeId));
+        });
+      }
 
       const filtered = all.filter((r) => {
         if (query.sceneType && r.sceneType !== query.sceneType) return false;
@@ -1721,7 +1836,24 @@ export class QftAdminWechatService {
     },
   ) {
     return this.prisma.withTenant(tenant.companyId, async (tx) => {
-      const storeId = input.storeId || tenant.storeId;
+      let roomStoreId: string | null = null;
+      if (input.roomId) {
+        await assertRoomOperationalInScope(
+          tx as unknown as Prisma.TransactionClient,
+          tenant,
+          input.roomId,
+          '关联房间不存在或超出数据权限范围',
+        );
+        const room = await tx.room.findFirst({
+          where: { id: input.roomId, deletedAt: null },
+          select: { storeId: true },
+        });
+        roomStoreId = room?.storeId ?? null;
+      }
+      const storeId = input.storeId || roomStoreId || tenant.storeId;
+      if (!isUnrestrictedScope(tenant)) {
+        assertStoreIdInTenantScope(tenant, storeId, '关联门店不存在或超出数据权限范围');
+      }
       const store = storeId ? await tx.storeFront.findFirst({ where: { id: storeId } }) : null;
       const isLowScore = input.overallScore <= 2;
 
@@ -1756,6 +1888,7 @@ export class QftAdminWechatService {
       if (!existing) {
         throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, '评价记录不存在');
       }
+      await this.assertReviewInScope(tx as unknown as Prisma.TransactionClient, tenant, existing);
       const updated = await tx.wechatSatisfactionReview.update({
         where: { id },
         data: {
@@ -1769,12 +1902,13 @@ export class QftAdminWechatService {
     });
   }
 
-  async deleteWechatReview(companyId: string, id: string) {
-    return this.prisma.withTenant(companyId, async (tx) => {
+  async deleteWechatReview(tenant: TenantContext, id: string) {
+    return this.prisma.withTenant(tenant.companyId, async (tx) => {
       const existing = await tx.wechatSatisfactionReview.findFirst({ where: { id } });
       if (!existing) {
         throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, '评价记录不存在');
       }
+      await this.assertReviewInScope(tx as unknown as Prisma.TransactionClient, tenant, existing);
       await tx.wechatSatisfactionReview.delete({ where: { id } });
       return { deleted: true, id };
     });

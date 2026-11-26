@@ -412,7 +412,7 @@ function BillRecordsTable({
                 <td className="whitespace-nowrap px-3 py-2.5 text-right font-medium">¥{b.receivableAmount}</td>
                 <td className="whitespace-nowrap px-3 py-2.5 text-right text-[#216c54]">¥{b.realAmount}</td>
                 <td className="whitespace-nowrap px-3 py-2.5 text-right font-semibold text-[#a43e42]">
-                  {Number(b.debtAmount) > 0 ? `¥${b.debtAmount}` : '¥0.00'}
+                  {b.debtAmount === '***' ? '¥***' : Number(b.debtAmount) > 0 ? `¥${b.debtAmount}` : '¥0.00'}
                 </td>
                 <td className="whitespace-nowrap px-3 py-2.5">
                   <span className={st?.className || ''}>{st?.label || b.billStatus}</span>

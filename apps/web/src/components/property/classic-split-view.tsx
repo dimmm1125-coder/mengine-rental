@@ -9,8 +9,11 @@ import {
   CONTRACT_STATUS_BADGES,
   FLOW_STAGE_BADGES,
   PAYMENT_METHOD_LABELS,
+  ROOM_AUDIT_ACTION_LABELS,
+  ROOM_FOLLOW_TYPE_LABELS,
   ROOM_LEASE_BADGES,
 } from '@/lib/labels';
+import { EXTENDED_AUDIT_ACTION_LABELS } from '@/components/property/property-labels';
 
 const WORK_ORDER_STATUS_LABELS: Record<string, string> = {
   PENDING: '待派单',
@@ -77,7 +80,13 @@ export interface ClassicRoomSummary {
   floorNumber?: number | null;
   roomTypeName?: string | null;
   salesmanName?: string | null;
+  helperName?: string | null;
   butlerName?: string | null;
+  roomButlerName?: string | null;
+  housingSalesmanName?: string | null;
+  housingHelperName?: string | null;
+  housingButlerName?: string | null;
+  _fieldPermissions?: Record<string, boolean>;
 }
 
 export interface ClassicHousingGroup {
@@ -97,6 +106,7 @@ interface ClassicBundleData {
     address: string | null;
     storeName: string;
     businessType: string;
+    trustType?: string;
     huxing: string | null;
     totalAreaSqm: string | null;
     entrustMode: string;
@@ -350,8 +360,8 @@ export function ClassicSplitView({
               <th className="whitespace-nowrap px-2.5 py-2">户型</th>
               <th className="whitespace-nowrap px-2.5 py-2">建筑面积</th>
               <th className="whitespace-nowrap px-2.5 py-2">租赁期限</th>
-              <th className="whitespace-nowrap px-2.5 py-2">业务人员</th>
-              <th className="whitespace-nowrap px-2.5 py-2">管家</th>
+              <th className="whitespace-nowrap px-2.5 py-2">收房人员 / 协助</th>
+              <th className="whitespace-nowrap px-2.5 py-2">房源管家</th>
               <th className="whitespace-nowrap px-2.5 py-2">房间分配</th>
               <th className="whitespace-nowrap px-2.5 py-2 text-right">其他操作</th>
             </tr>
@@ -383,8 +393,13 @@ export function ClassicSplitView({
                       ? `${first.landlordContractStart} ~ ${first.landlordContractEnd}`
                       : '待补签托管合同'}
                   </td>
-                  <td className="whitespace-nowrap px-2.5 py-2 text-[#4f5368]">{first?.salesmanName || '-'}</td>
-                  <td className="whitespace-nowrap px-2.5 py-2 text-[#4f5368]">{first?.butlerName || '-'}</td>
+                  <td className="whitespace-nowrap px-2.5 py-2 text-[#4f5368]">
+                    {first?.housingSalesmanName || first?.salesmanName || '-'}
+                    {first?.housingHelperName ? ` / 助:${first.housingHelperName}` : ''}
+                  </td>
+                  <td className="whitespace-nowrap px-2.5 py-2 text-[#4f5368]">
+                    {first?.housingButlerName || first?.butlerName || '-'}
+                  </td>
                   <td className="whitespace-nowrap px-2.5 py-2">
                     <span className="rounded bg-[#eef4ff] px-1.5 py-0.5 text-[11px] text-[#185bb1] tabular-nums">
                       共{hg.rooms.length}间（已租{leasedCnt}）
@@ -433,6 +448,7 @@ export function ClassicSplitView({
                 <th className="whitespace-nowrap px-2.5 py-1.5">主状态</th>
                 <th className="whitespace-nowrap px-2.5 py-1.5">房型 / 面积</th>
                 <th className="whitespace-nowrap px-2.5 py-1.5">租客姓名</th>
+                <th className="whitespace-nowrap px-2.5 py-1.5">出房人员 / 管家</th>
                 <th className="whitespace-nowrap px-2.5 py-1.5">挂牌定价</th>
                 <th className="whitespace-nowrap px-2.5 py-1.5">收房底价</th>
                 <th className="whitespace-nowrap px-2.5 py-1.5">空置期</th>
@@ -454,9 +470,18 @@ export function ClassicSplitView({
                     <td className="whitespace-nowrap px-2.5 py-1.5 text-[#191b2e]">
                       {r.activeTenantNameMasked ? `${r.activeTenantNameMasked} (${r.activeTenantPhoneMasked || ''})` : '—'}
                     </td>
+                    <td className="whitespace-nowrap px-2.5 py-1.5 text-[#4f5368]">
+                      {r.salesmanName || '-'}
+                      {r.helperName ? ` / 助:${r.helperName}` : ''}
+                      {r.roomButlerName ? ` · 管:${r.roomButlerName}` : ''}
+                    </td>
                     <td className="whitespace-nowrap px-2.5 py-1.5 font-mono text-[#191b2e]">¥{r.pricingAmount}</td>
                     <td className="whitespace-nowrap px-2.5 py-1.5 font-mono text-[#647189]">
-                      {r.ownerFloorPrice !== null ? `¥${r.ownerFloorPrice}` : '***'}
+                      {r.ownerFloorPrice !== null
+                        ? `¥${r.ownerFloorPrice}`
+                        : r._fieldPermissions?.viewHouseJoePrice === false
+                          ? '无权查看'
+                          : '—'}
                     </td>
                     <td className="whitespace-nowrap px-2.5 py-1.5 tabular-nums text-[#526077]">
                       {r.leaseState === 'VACANT' ? `空 ${r.vacantDays} 天` : '—'}
@@ -601,7 +626,13 @@ export function ClassicSplitView({
                 <SimpleListTable
                   emptyText="暂无房源跟进记录"
                   headers={['房间', '跟进类型', '跟进内容', '跟进人', '跟进时间']}
-                  rows={bundle.followUps.map((f) => [f.roomNumber, f.followType, f.content, f.authorName, f.createdAt])}
+                  rows={bundle.followUps.map((f) => [
+                    f.roomNumber,
+                    ROOM_FOLLOW_TYPE_LABELS[f.followType] || f.followType,
+                    f.content,
+                    f.authorName,
+                    f.createdAt,
+                  ])}
                 />
               )}
               {activeTab === 'memos' && (
@@ -673,9 +704,11 @@ export function ClassicSplitView({
               {activeTab === 'auditLogs' && (
                 <SimpleListTable
                   emptyText="暂无修改记录"
-                  headers={['操作动作码', '变动金额', '操作时间']}
+                  headers={['操作类型', '变动金额', '操作时间']}
                   rows={bundle.auditLogs.map((l) => [
-                    l.actionCode,
+                    EXTENDED_AUDIT_ACTION_LABELS[l.actionCode] ||
+                      ROOM_AUDIT_ACTION_LABELS[l.actionCode] ||
+                      l.actionCode,
                     l.deltaAmount ? `¥${l.deltaAmount}` : '-',
                     l.createdAt,
                   ])}

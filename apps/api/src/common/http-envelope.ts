@@ -116,21 +116,50 @@ export class GlobalHttpExceptionFilter implements ExceptionFilter {
       message = typeof body === 'string' ? body : (body as { message?: string }).message || exception.message;
       code = status === 401 ? ERROR_CODES.UNAUTHORIZED : status === 403 ? ERROR_CODES.FORBIDDEN : status === 404 ? ERROR_CODES.NOT_FOUND : ERROR_CODES.VALIDATION_ERROR;
     } else if (typeof exception === 'object' && exception !== null) {
-      const errObj = exception as { code?: string; message?: string };
+      const errObj = exception as {
+        code?: string;
+        message?: string;
+        meta?: { driverAdapterError?: { cause?: { code?: string } } };
+      };
+      const driverCode = errObj.meta?.driverAdapterError?.cause?.code;
+      const msg = errObj.message ?? '';
       if (errObj.code === 'P2002') {
         status = HttpStatus.CONFLICT;
         code = ERROR_CODES.CONFLICT;
         message = 'Unique constraint conflict';
+      } else if (
+        errObj.code === 'P2003' ||
+        errObj.code === '23503' ||
+        driverCode === '23503' ||
+        msg.includes('Foreign key constraint') ||
+        msg.includes('violates foreign key constraint')
+      ) {
+        status = HttpStatus.BAD_REQUEST;
+        code = ERROR_CODES.VALIDATION_ERROR;
+        message = '关联资源不存在或外键引用无效';
       } else if (errObj.code === 'P2025') {
         status = HttpStatus.NOT_FOUND;
         code = ERROR_CODES.NOT_FOUND;
         message = 'Requested resource was not found';
-      } else if (errObj.message?.includes('check constraint') || errObj.code === '23514') {
+      } else if (
+        errObj.code === 'P2023' ||
+        errObj.code === 'P2007' ||
+        errObj.code === '22P02' ||
+        driverCode === '22P02' ||
+        msg.includes('22P02') ||
+        msg.includes('invalid input syntax for type uuid') ||
+        msg.includes('Error creating UUID') ||
+        msg.includes('Inconsistent column data')
+      ) {
+        status = HttpStatus.BAD_REQUEST;
+        code = ERROR_CODES.VALIDATION_ERROR;
+        message = '参数格式错误：无效的 UUID 或数据类型';
+      } else if (msg.includes('check constraint') || errObj.code === '23514' || driverCode === '23514') {
         status = HttpStatus.BAD_REQUEST;
         code = ERROR_CODES.VALIDATION_ERROR;
         message = 'Database constraint violation';
-      } else if (errObj.message) {
-        message = errObj.message;
+      } else if (msg) {
+        message = status >= 500 ? 'Internal server error' : msg;
       }
     }
 

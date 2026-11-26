@@ -157,6 +157,64 @@ describe('@mengine/domain-rules', () => {
     expect(projected.activeTenantPhoneMasked).toBe('139****1111');
     expect(projected._fieldPermissions.viewHouseJoePrice).toBe(false);
     expect(projected.availableActions).toContain('dirty_room');
+    expect(projected.roomTypeName).toBeNull();
+    expect(projected.insideAreaSqm).toBeNull();
+    expect(projected.floorNumber).toBeNull();
+    expect(projected.orientation).toBeNull();
+    expect(projected.hasPrivateBath).toBe(false);
+    expect(projected.hasBalcony).toBe(false);
+    expect(projected.hasAirConditioner).toBe(false);
+    expect(projected.houseTags).toEqual([]);
+
+    const projectedWithMeta = projectRoomWithFieldMasking(
+      {
+        id: 'r2',
+        housingId: 'h2',
+        storeId: 's1',
+        businessType: 'CENTRALIZED',
+        houseCode: 'H-002',
+        roomNumber: '101',
+        roomTypeName: '阳光大床房',
+        floorNumber: 3,
+        insideAreaSqm: '28.5',
+        orientation: '朝南',
+        hasPrivateBath: true,
+        hasBalcony: true,
+        hasAirConditioner: false,
+        houseTags: ['近地铁', '精装'],
+        leaseState: 'VACANT',
+        isDirty: false,
+        isConfiguring: false,
+        isFrozen: false,
+        treatCheckOut: false,
+        treatSublease: false,
+        treatBarter: false,
+        pricingAmount: '2900.00',
+        lowPriceAmount: null,
+        ownerFloorPrice: '2100.00',
+        vacantDays: 5,
+        version: 1,
+      },
+      ctx,
+    );
+    expect(projectedWithMeta.ownerFloorPrice).toBeNull();
+    expect(projectedWithMeta.roomTypeName).toBe('阳光大床房');
+    expect(projectedWithMeta.floorNumber).toBe(3);
+    expect(projectedWithMeta.insideAreaSqm).toBe('28.50');
+    expect(projectedWithMeta.orientation).toBe('朝南');
+    expect(projectedWithMeta.hasPrivateBath).toBe(true);
+    expect(projectedWithMeta.hasBalcony).toBe(true);
+    expect(projectedWithMeta.hasAirConditioner).toBe(false);
+    expect(projectedWithMeta.houseTags).toEqual(['近地铁', '精装']);
+
+    const projectedWhitespaceArea = projectRoomWithFieldMasking(
+      {
+        ...projectedWithMeta,
+        insideAreaSqm: '   ',
+      },
+      ctx,
+    );
+    expect(projectedWhitespaceArea.insideAreaSqm).toBeNull();
   });
 
   it('generates rent stages, calculates checkout settlement, and enforces 4-level audit sequence', () => {
@@ -254,5 +312,33 @@ describe('@mengine/domain-rules', () => {
     expect(escalated[3].stageAmount).toBe('6000.00');
     expect(escalated[4].stageAmount).toBe('6300.00');
     expect(escalated[7].stageAmount).toBe('6300.00');
+
+    const jan31Stages = generateContractRentStages({
+      contractStart: '2026-01-31',
+      contractEnd: '2027-01-30',
+      rentPrice: '3000.00',
+      paymentMethodCode: 'monthly',
+    });
+    expect(jan31Stages).toHaveLength(12);
+    expect(jan31Stages[1]).toMatchObject({ startDate: '2026-02-28', endDate: '2026-03-30', stageAmount: '3000.00' });
+    expect(jan31Stages[11]).toMatchObject({ startDate: '2026-12-31', endDate: '2027-01-30', stageAmount: '3000.00' });
+
+    const partialTrailingStages = generateContractRentStages({
+      contractStart: '2026-01-01',
+      contractEnd: '2026-04-15',
+      rentPrice: '3000.00',
+      paymentMethodCode: 'quarterly',
+    });
+    expect(partialTrailingStages).toHaveLength(2);
+    expect(partialTrailingStages[0]).toMatchObject({
+      startDate: '2026-01-01',
+      endDate: '2026-03-31',
+      stageAmount: '9000.00',
+    });
+    expect(partialTrailingStages[1]).toMatchObject({
+      startDate: '2026-04-01',
+      endDate: '2026-04-15',
+      stageAmount: '1500.00',
+    });
   });
 });

@@ -263,6 +263,7 @@ CREATE TABLE "store_fronts" (
     "is_headquarters" BOOLEAN NOT NULL DEFAULT false,
     "store_manager_member_id" UUID,
     "default_group_id" UUID,
+    "house_code_prefix" VARCHAR(24),
     "sort_order" INTEGER NOT NULL DEFAULT 0,
     "deleted_at" TIMESTAMPTZ(6),
     "created_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -524,7 +525,46 @@ CREATE TABLE "housings" (
     "decoration_state_code" VARCHAR(64),
     "owner_floor_price" DECIMAL(14,2),
     "salesman_member_id" UUID,
+    "helper_member_id" UUID,
     "butler_member_id" UUID,
+    "creator_member_id" UUID,
+    "trust_type" VARCHAR(32) NOT NULL DEFAULT 'LEASED_FROM_LANDLORD',
+    "total_floor" INTEGER,
+    "floor_number" INTEGER,
+    "has_elevator" BOOLEAN NOT NULL DEFAULT false,
+    "housing_type" VARCHAR(64),
+    "landlord_nature" VARCHAR(16) NOT NULL DEFAULT 'PERSONAL',
+    "landlord_name" VARCHAR(120),
+    "landlord_card_type" VARCHAR(32) DEFAULT 'ID_CARD',
+    "landlord_id_card_encrypted" VARCHAR(512),
+    "landlord_id_card_hash" CHAR(64),
+    "landlord_id_card_masked" VARCHAR(32),
+    "landlord_contact_type" VARCHAR(16) NOT NULL DEFAULT 'MOBILE',
+    "landlord_phone_encrypted" VARCHAR(512),
+    "landlord_phone_hash" CHAR(64),
+    "landlord_phone_masked" VARCHAR(32),
+    "enterprise_name" VARCHAR(200),
+    "enterprise_license_encrypted" VARCHAR(512),
+    "enterprise_license_hash" CHAR(64),
+    "enterprise_legal_person_name" VARCHAR(80),
+    "enterprise_legal_person_card_type" VARCHAR(32),
+    "enterprise_legal_person_id_encrypted" VARCHAR(512),
+    "enterprise_operator_name" VARCHAR(80),
+    "enterprise_operator_card_type" VARCHAR(32),
+    "enterprise_operator_id_encrypted" VARCHAR(512),
+    "payee_name" VARCHAR(120),
+    "payee_bank_account_encrypted" VARCHAR(512),
+    "payee_bank_account_masked" VARCHAR(32),
+    "payee_bank_name" VARCHAR(120),
+    "channel_dic_id" VARCHAR(64),
+    "property_ownership_meta" JSONB NOT NULL DEFAULT '{}',
+    "delivery_card_numbers" JSONB NOT NULL DEFAULT '{}',
+    "delivery_meter_readings" JSONB NOT NULL DEFAULT '{}',
+    "room_types_config" JSONB NOT NULL DEFAULT '[]',
+    "project_description" TEXT,
+    "landlord_remark" VARCHAR(1500),
+    "internal_remark" VARCHAR(1500),
+    "attachment_urls" JSONB NOT NULL DEFAULT '[]',
     "takeover_audit_status" "AuditGateStatus" NOT NULL DEFAULT 'NOT_REQUIRED',
     "filing_status_code" VARCHAR(32),
     "version" INTEGER NOT NULL DEFAULT 1,
@@ -567,7 +607,10 @@ CREATE TABLE "rooms" (
     "owner_floor_price" DECIMAL(14,2),
     "active_contract_id" UUID,
     "salesman_member_id" UUID,
+    "helper_member_id" UUID,
     "butler_member_id" UUID,
+    "room_butler_member_id" UUID,
+    "creator_member_id" UUID,
     "vacant_days" INTEGER NOT NULL DEFAULT 0,
     "cumulative_vacant_days" INTEGER NOT NULL DEFAULT 0,
     "burn_house_flag" BOOLEAN NOT NULL DEFAULT false,
@@ -798,7 +841,44 @@ CREATE TABLE "contract_treaties" (
     "paper_files_json" JSONB NOT NULL DEFAULT '[]',
     "contract_extras_json" JSONB NOT NULL DEFAULT '{}',
     "salesman_member_id" UUID,
+    "helper_member_id" UUID,
     "housekeeper_member_id" UUID,
+    "creator_member_id" UUID,
+    "counterparty_nature" VARCHAR(16) NOT NULL DEFAULT 'PERSONAL',
+    "legal_person_name" VARCHAR(80),
+    "legal_person_id_type" VARCHAR(32),
+    "legal_person_id_encrypted" VARCHAR(512),
+    "legal_person_id_masked" VARCHAR(32),
+    "operator_name" VARCHAR(80),
+    "operator_id_type" VARCHAR(32),
+    "operator_id_encrypted" VARCHAR(512),
+    "operator_id_masked" VARCHAR(32),
+    "id_address" VARCHAR(255),
+    "other_phone_encrypted" VARCHAR(512),
+    "other_phone_masked" VARCHAR(32),
+    "payee_name" VARCHAR(120),
+    "payee_bank_account_encrypted" VARCHAR(512),
+    "payee_bank_account_masked" VARCHAR(32),
+    "payee_bank_name" VARCHAR(120),
+    "channel_dic_id" VARCHAR(64),
+    "use_type" VARCHAR(32),
+    "price_unit" VARCHAR(24) NOT NULL DEFAULT 'PER_MONTH',
+    "give_days" INTEGER NOT NULL DEFAULT 0,
+    "advance_type" VARCHAR(16) NOT NULL DEFAULT 'ADVANCE',
+    "advance_days" INTEGER NOT NULL DEFAULT 5,
+    "fixed_day" INTEGER,
+    "free_rent_type" INTEGER NOT NULL DEFAULT 0,
+    "free_rent_config" JSONB NOT NULL DEFAULT '{}',
+    "escalation_type" INTEGER NOT NULL DEFAULT 0,
+    "escalation_config" JSONB NOT NULL DEFAULT '{}',
+    "irregular_pay_config" JSONB NOT NULL DEFAULT '[]',
+    "repair_plan_type" INTEGER,
+    "repair_plan_days" INTEGER,
+    "repair_plan_amount" DECIMAL(14,2),
+    "other_deposits" JSONB NOT NULL DEFAULT '[]',
+    "other_info_data" JSONB NOT NULL DEFAULT '[]',
+    "internal_remark" VARCHAR(1500),
+    "attachment_urls" JSONB NOT NULL DEFAULT '[]',
     "version" INTEGER NOT NULL DEFAULT 1,
     "deleted_at" TIMESTAMPTZ(6),
     "created_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -928,6 +1008,7 @@ CREATE TABLE "finance_bills" (
     "profits_split_json" JSONB NOT NULL DEFAULT '[]',
     "merits_split_json" JSONB NOT NULL DEFAULT '[]',
     "salesman_member_id" UUID,
+    "helper_member_id" UUID,
     "butler_member_id" UUID,
     "sync_status" "ReadSyncStatus" NOT NULL DEFAULT 'PENDING_SYNC',
     "version" INTEGER NOT NULL DEFAULT 1,
@@ -1170,6 +1251,7 @@ CREATE TABLE "smart_devices" (
     "auto_authorize_flag" BOOLEAN NOT NULL DEFAULT true,
     "abnormal_code" VARCHAR(64),
     "abnormal_message" VARCHAR(255),
+    "abnormal_notify_roles" JSONB NOT NULL DEFAULT '["BUTLER"]',
     "butler_member_id" UUID,
     "last_synced_at" TIMESTAMPTZ(6),
     "created_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -1249,6 +1331,7 @@ CREATE TABLE "repair_work_orders" (
     "dispatcher_member_id" UUID,
     "assignee_member_id" UUID,
     "confirm_member_id" UUID,
+    "butler_member_id" UUID,
     "responsibility" "WorkOrderResponsibility" NOT NULL DEFAULT 'COMPANY',
     "collect_cost" DECIMAL(14,2) NOT NULL DEFAULT 0,
     "parts_cost" DECIMAL(14,2) NOT NULL DEFAULT 0,
@@ -1791,6 +1874,8 @@ CREATE TABLE "marketing_coupon_issues" (
     "id" UUID NOT NULL DEFAULT gen_random_uuid(),
     "company_id" UUID NOT NULL,
     "campaign_id" UUID NOT NULL,
+    "store_id" UUID,
+    "creator_member_id" UUID,
     "coupon_code" VARCHAR(40) NOT NULL,
     "recipient_name" VARCHAR(80) NOT NULL,
     "recipient_phone_encrypted" VARCHAR(512) NOT NULL,
@@ -1833,6 +1918,8 @@ CREATE TABLE "marketing_promotion_channels" (
 CREATE TABLE "marketing_promotion_listings" (
     "id" UUID NOT NULL DEFAULT gen_random_uuid(),
     "company_id" UUID NOT NULL,
+    "store_id" UUID,
+    "creator_member_id" UUID,
     "room_id" UUID,
     "channel_code" VARCHAR(40) NOT NULL,
     "channel_name" VARCHAR(80) NOT NULL,
@@ -1857,6 +1944,8 @@ CREATE TABLE "marketing_promotion_listings" (
 CREATE TABLE "marketing_tenant58_orders" (
     "id" UUID NOT NULL DEFAULT gen_random_uuid(),
     "company_id" UUID NOT NULL,
+    "store_id" UUID,
+    "creator_member_id" UUID,
     "order_no" VARCHAR(48) NOT NULL,
     "channel_name" VARCHAR(64) NOT NULL DEFAULT '58租客',
     "room_id" UUID,
@@ -1880,6 +1969,8 @@ CREATE TABLE "marketing_tenant58_orders" (
 CREATE TABLE "marketing_capital_supervisions" (
     "id" UUID NOT NULL DEFAULT gen_random_uuid(),
     "company_id" UUID NOT NULL,
+    "store_id" UUID,
+    "creator_member_id" UUID,
     "supervision_no" VARCHAR(48) NOT NULL,
     "city_name" VARCHAR(64) NOT NULL,
     "regulator_name" VARCHAR(120) NOT NULL,
@@ -1957,8 +2048,10 @@ CREATE TABLE "patrol_rules" (
     "store_id" UUID,
     "store_name" VARCHAR(120),
     "cycle_type" VARCHAR(24) NOT NULL DEFAULT 'MONTHLY',
+    "rule_mode" VARCHAR(32) NOT NULL DEFAULT 'CUSTOM',
     "checklist_items" JSONB NOT NULL DEFAULT '[]',
     "assignee_name" VARCHAR(80) NOT NULL,
+    "butler_member_id" UUID,
     "is_active" BOOLEAN NOT NULL DEFAULT true,
     "created_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
     "updated_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -1972,11 +2065,15 @@ CREATE TABLE "patrol_tasks" (
     "company_id" UUID NOT NULL,
     "task_no" VARCHAR(48) NOT NULL,
     "rule_id" UUID,
+    "housing_id" UUID,
     "room_id" UUID,
     "room_address" VARCHAR(200) NOT NULL,
     "store_id" UUID,
     "store_name" VARCHAR(120),
     "inspector_name" VARCHAR(80) NOT NULL,
+    "butler_member_id" UUID,
+    "trigger_mode" VARCHAR(16) NOT NULL DEFAULT 'MANUAL',
+    "result_status" VARCHAR(24) NOT NULL DEFAULT 'NOT_STARTED',
     "scheduled_date" DATE NOT NULL,
     "completed_at" TIMESTAMPTZ(6),
     "status" VARCHAR(24) NOT NULL DEFAULT 'PENDING',
@@ -2021,6 +2118,7 @@ CREATE TABLE "hotel_short_orders" (
     "company_id" UUID NOT NULL,
     "order_no" VARCHAR(48) NOT NULL,
     "room_id" UUID,
+    "room_type_name" VARCHAR(64),
     "room_address" VARCHAR(200) NOT NULL,
     "store_id" UUID,
     "store_name" VARCHAR(120),
@@ -2044,6 +2142,160 @@ CREATE TABLE "hotel_short_orders" (
     "updated_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
 
     CONSTRAINT "hotel_short_orders_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "butler_assignment_records" (
+    "id" UUID NOT NULL DEFAULT gen_random_uuid(),
+    "company_id" UUID NOT NULL,
+    "target_scope" VARCHAR(16) NOT NULL,
+    "business_type" "BusinessType" NOT NULL,
+    "housing_id" UUID NOT NULL,
+    "room_id" UUID,
+    "previous_butler_member_id" UUID,
+    "next_butler_member_id" UUID,
+    "creator_member_id" UUID NOT NULL,
+    "insert_type" INTEGER NOT NULL DEFAULT 1,
+    "cover_type" INTEGER,
+    "created_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updated_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+    CONSTRAINT "butler_assignment_records_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "suppliers" (
+    "id" UUID NOT NULL DEFAULT gen_random_uuid(),
+    "company_id" UUID NOT NULL,
+    "supplier_code" VARCHAR(48) NOT NULL,
+    "supplier_name" VARCHAR(160) NOT NULL,
+    "supplier_type" VARCHAR(32) NOT NULL DEFAULT 'REPAIR',
+    "contact_name" VARCHAR(80),
+    "contact_phone_encrypted" VARCHAR(512),
+    "contact_phone_hash" CHAR(64),
+    "contact_phone_masked" VARCHAR(32),
+    "address" VARCHAR(255),
+    "settlement_bank_name" VARCHAR(120),
+    "settlement_account_name" VARCHAR(120),
+    "settlement_account_encrypted" VARCHAR(512),
+    "settlement_account_masked" VARCHAR(32),
+    "is_enabled" BOOLEAN NOT NULL DEFAULT true,
+    "remark" VARCHAR(500),
+    "deleted_at" TIMESTAMPTZ(6),
+    "created_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updated_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+    CONSTRAINT "suppliers_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "supplier_workers" (
+    "id" UUID NOT NULL DEFAULT gen_random_uuid(),
+    "company_id" UUID NOT NULL,
+    "supplier_id" UUID NOT NULL,
+    "worker_name" VARCHAR(80) NOT NULL,
+    "phone_encrypted" VARCHAR(512) NOT NULL,
+    "phone_hash" CHAR(64) NOT NULL,
+    "phone_masked" VARCHAR(32) NOT NULL,
+    "skill_tags" JSONB NOT NULL DEFAULT '[]',
+    "is_enabled" BOOLEAN NOT NULL DEFAULT true,
+    "remark" VARCHAR(300),
+    "deleted_at" TIMESTAMPTZ(6),
+    "created_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updated_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+    CONSTRAINT "supplier_workers_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "decorate_reports" (
+    "id" UUID NOT NULL DEFAULT gen_random_uuid(),
+    "company_id" UUID NOT NULL,
+    "report_no" VARCHAR(48) NOT NULL,
+    "store_id" UUID,
+    "housing_id" UUID,
+    "room_id" UUID,
+    "business_type" "BusinessType",
+    "house_code" VARCHAR(64),
+    "room_address" VARCHAR(255) NOT NULL,
+    "decorate_status" VARCHAR(32) NOT NULL DEFAULT 'NO_DECORATION_PENDING',
+    "audit_status" VARCHAR(32) NOT NULL DEFAULT 'PENDING_SUBMIT',
+    "ledger_status" VARCHAR(24) NOT NULL DEFAULT 'PENDING_LEDGER',
+    "foreman_name" VARCHAR(80),
+    "supplier_id" UUID,
+    "start_date" DATE,
+    "end_date" DATE,
+    "decorate_total_amount" DECIMAL(14,2) NOT NULL DEFAULT 0,
+    "plan_count" INTEGER NOT NULL DEFAULT 0,
+    "plan_items" JSONB NOT NULL DEFAULT '[]',
+    "attachment_urls" JSONB NOT NULL DEFAULT '[]',
+    "remark" VARCHAR(500),
+    "creator_member_id" UUID,
+    "auditor_member_id" UUID,
+    "reviewer_member_id" UUID,
+    "audited_at" TIMESTAMPTZ(6),
+    "reviewed_at" TIMESTAMPTZ(6),
+    "deleted_at" TIMESTAMPTZ(6),
+    "created_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updated_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+    CONSTRAINT "decorate_reports_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "property_assets" (
+    "id" UUID NOT NULL DEFAULT gen_random_uuid(),
+    "company_id" UUID NOT NULL,
+    "asset_code" VARCHAR(48) NOT NULL,
+    "store_id" UUID,
+    "housing_id" UUID,
+    "room_id" UUID,
+    "room_address" VARCHAR(255),
+    "asset_name" VARCHAR(120) NOT NULL,
+    "category_code" VARCHAR(64) NOT NULL,
+    "brand_model" VARCHAR(120),
+    "source_type" VARCHAR(32) NOT NULL DEFAULT 'NEW_PURCHASE',
+    "quantity" INTEGER NOT NULL DEFAULT 1,
+    "unit_price" DECIMAL(14,2) NOT NULL DEFAULT 0,
+    "total_value" DECIMAL(14,2) NOT NULL DEFAULT 0,
+    "asset_status" VARCHAR(32) NOT NULL DEFAULT 'IN_USE',
+    "purchase_date" DATE,
+    "warranty_until" DATE,
+    "remark" VARCHAR(300),
+    "deleted_at" TIMESTAMPTZ(6),
+    "created_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updated_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+    CONSTRAINT "property_assets_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "goods_work_orders" (
+    "id" UUID NOT NULL DEFAULT gen_random_uuid(),
+    "company_id" UUID NOT NULL,
+    "order_no" VARCHAR(48) NOT NULL,
+    "store_id" UUID,
+    "housing_id" UUID,
+    "room_id" UUID,
+    "target_room_id" UUID,
+    "room_address" VARCHAR(255) NOT NULL,
+    "operation_type" VARCHAR(32) NOT NULL,
+    "channel_source" VARCHAR(32) NOT NULL,
+    "asset_id" UUID,
+    "item_name" VARCHAR(120) NOT NULL,
+    "quantity" INTEGER NOT NULL DEFAULT 1,
+    "unit_price" DECIMAL(14,2) NOT NULL DEFAULT 0,
+    "total_amount" DECIMAL(14,2) NOT NULL DEFAULT 0,
+    "order_status" VARCHAR(32) NOT NULL DEFAULT 'PENDING',
+    "handler_member_id" UUID,
+    "handler_name" VARCHAR(80),
+    "executed_at" TIMESTAMPTZ(6),
+    "remark" VARCHAR(500),
+    "deleted_at" TIMESTAMPTZ(6),
+    "created_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updated_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+    CONSTRAINT "goods_work_orders_pkey" PRIMARY KEY ("id")
 );
 
 -- CreateIndex
@@ -2170,6 +2422,15 @@ CREATE INDEX "housings_company_id_store_id_business_type_idx" ON "housings"("com
 CREATE INDEX "housings_company_id_house_code_idx" ON "housings"("company_id", "house_code");
 
 -- CreateIndex
+CREATE INDEX "housings_company_id_salesman_member_id_idx" ON "housings"("company_id", "salesman_member_id");
+
+-- CreateIndex
+CREATE INDEX "housings_company_id_butler_member_id_idx" ON "housings"("company_id", "butler_member_id");
+
+-- CreateIndex
+CREATE INDEX "housings_company_id_helper_member_id_idx" ON "housings"("company_id", "helper_member_id");
+
+-- CreateIndex
 CREATE INDEX "rooms_company_id_store_id_business_type_lease_state_idx" ON "rooms"("company_id", "store_id", "business_type", "lease_state");
 
 -- CreateIndex
@@ -2177,6 +2438,15 @@ CREATE INDEX "rooms_company_id_housing_id_idx" ON "rooms"("company_id", "housing
 
 -- CreateIndex
 CREATE INDEX "rooms_company_id_house_code_idx" ON "rooms"("company_id", "house_code");
+
+-- CreateIndex
+CREATE INDEX "rooms_company_id_salesman_member_id_idx" ON "rooms"("company_id", "salesman_member_id");
+
+-- CreateIndex
+CREATE INDEX "rooms_company_id_room_butler_member_id_idx" ON "rooms"("company_id", "room_butler_member_id");
+
+-- CreateIndex
+CREATE INDEX "rooms_company_id_helper_member_id_idx" ON "rooms"("company_id", "helper_member_id");
 
 -- CreateIndex
 CREATE INDEX "room_delivery_assets_company_id_room_id_idx" ON "room_delivery_assets"("company_id", "room_id");
@@ -2215,6 +2485,12 @@ CREATE INDEX "contract_treaties_company_id_counterparty_phone_hash_idx" ON "cont
 CREATE UNIQUE INDEX "contract_treaties_company_id_contract_no_key" ON "contract_treaties"("company_id", "contract_no");
 
 -- CreateIndex
+CREATE INDEX "contract_treaties_company_id_salesman_member_id_idx" ON "contract_treaties"("company_id", "salesman_member_id");
+
+-- CreateIndex
+CREATE INDEX "contract_treaties_company_id_helper_member_id_idx" ON "contract_treaties"("company_id", "helper_member_id");
+
+-- CreateIndex
 CREATE INDEX "contract_rent_stages_company_id_contract_id_idx" ON "contract_rent_stages"("company_id", "contract_id");
 
 -- CreateIndex
@@ -2246,6 +2522,9 @@ CREATE INDEX "finance_bills_company_id_room_id_idx" ON "finance_bills"("company_
 
 -- CreateIndex
 CREATE UNIQUE INDEX "finance_bills_company_id_bill_code_key" ON "finance_bills"("company_id", "bill_code");
+
+-- CreateIndex
+CREATE INDEX "finance_bills_company_id_helper_member_id_idx" ON "finance_bills"("company_id", "helper_member_id");
 
 -- CreateIndex
 CREATE INDEX "finance_bill_items_company_id_bill_id_idx" ON "finance_bill_items"("company_id", "bill_id");
@@ -2318,6 +2597,9 @@ CREATE INDEX "repair_work_orders_company_id_store_id_order_status_credit__idx" O
 
 -- CreateIndex
 CREATE UNIQUE INDEX "repair_work_orders_company_id_order_no_key" ON "repair_work_orders"("company_id", "order_no");
+
+-- CreateIndex
+CREATE INDEX "repair_work_orders_company_id_butler_member_id_idx" ON "repair_work_orders"("company_id", "butler_member_id");
 
 -- CreateIndex
 CREATE INDEX "wechat_complains_company_id_complain_kind_is_handled_is_clo_idx" ON "wechat_complains"("company_id", "complain_kind", "is_handled", "is_closed");
@@ -2483,6 +2765,54 @@ CREATE UNIQUE INDEX "hotel_short_orders_company_id_order_no_key" ON "hotel_short
 
 -- CreateIndex
 CREATE INDEX "hotel_short_orders_company_id_order_status_check_in_date_idx" ON "hotel_short_orders"("company_id", "order_status", "check_in_date");
+
+-- CreateIndex
+CREATE INDEX "patrol_tasks_company_id_butler_member_id_status_idx" ON "patrol_tasks"("company_id", "butler_member_id", "status");
+
+-- CreateIndex
+CREATE INDEX "butler_assignment_records_company_id_housing_id_target_scop_idx" ON "butler_assignment_records"("company_id", "housing_id", "target_scope", "created_at" DESC);
+
+-- CreateIndex
+CREATE INDEX "butler_assignment_records_company_id_room_id_created_at_idx" ON "butler_assignment_records"("company_id", "room_id", "created_at" DESC);
+
+-- CreateIndex
+CREATE INDEX "butler_assignment_records_company_id_next_butler_member_id_idx" ON "butler_assignment_records"("company_id", "next_butler_member_id");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "suppliers_company_id_supplier_code_key" ON "suppliers"("company_id", "supplier_code");
+
+-- CreateIndex
+CREATE INDEX "suppliers_company_id_supplier_type_is_enabled_idx" ON "suppliers"("company_id", "supplier_type", "is_enabled");
+
+-- CreateIndex
+CREATE INDEX "supplier_workers_company_id_supplier_id_is_enabled_idx" ON "supplier_workers"("company_id", "supplier_id", "is_enabled");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "decorate_reports_company_id_report_no_key" ON "decorate_reports"("company_id", "report_no");
+
+-- CreateIndex
+CREATE INDEX "decorate_reports_company_id_decorate_status_audit_status_le_idx" ON "decorate_reports"("company_id", "decorate_status", "audit_status", "ledger_status");
+
+-- CreateIndex
+CREATE INDEX "decorate_reports_company_id_housing_id_room_id_idx" ON "decorate_reports"("company_id", "housing_id", "room_id");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "property_assets_company_id_asset_code_key" ON "property_assets"("company_id", "asset_code");
+
+-- CreateIndex
+CREATE INDEX "property_assets_company_id_room_id_asset_status_idx" ON "property_assets"("company_id", "room_id", "asset_status");
+
+-- CreateIndex
+CREATE INDEX "property_assets_company_id_category_code_idx" ON "property_assets"("company_id", "category_code");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "goods_work_orders_company_id_order_no_key" ON "goods_work_orders"("company_id", "order_no");
+
+-- CreateIndex
+CREATE INDEX "goods_work_orders_company_id_operation_type_order_status_idx" ON "goods_work_orders"("company_id", "operation_type", "order_status");
+
+-- CreateIndex
+CREATE INDEX "goods_work_orders_company_id_room_id_idx" ON "goods_work_orders"("company_id", "room_id");
 
 -- AddForeignKey
 ALTER TABLE "company_feature_flags" ADD CONSTRAINT "company_feature_flags_company_id_fkey" FOREIGN KEY ("company_id") REFERENCES "companies"("id") ON DELETE CASCADE ON UPDATE CASCADE;
@@ -3104,4 +3434,51 @@ ALTER TABLE "property_verify_records" ADD CONSTRAINT "property_verify_records_co
 
 -- AddForeignKey
 ALTER TABLE "hotel_short_orders" ADD CONSTRAINT "hotel_short_orders_company_id_fkey" FOREIGN KEY ("company_id") REFERENCES "companies"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey (M1 additions)
+ALTER TABLE "housings" ADD CONSTRAINT "housings_helper_member_id_fkey" FOREIGN KEY ("helper_member_id") REFERENCES "company_members"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+ALTER TABLE "housings" ADD CONSTRAINT "housings_creator_member_id_fkey" FOREIGN KEY ("creator_member_id") REFERENCES "company_members"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+ALTER TABLE "rooms" ADD CONSTRAINT "rooms_helper_member_id_fkey" FOREIGN KEY ("helper_member_id") REFERENCES "company_members"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+ALTER TABLE "rooms" ADD CONSTRAINT "rooms_room_butler_member_id_fkey" FOREIGN KEY ("room_butler_member_id") REFERENCES "company_members"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+ALTER TABLE "rooms" ADD CONSTRAINT "rooms_creator_member_id_fkey" FOREIGN KEY ("creator_member_id") REFERENCES "company_members"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+ALTER TABLE "contract_treaties" ADD CONSTRAINT "contract_treaties_helper_member_id_fkey" FOREIGN KEY ("helper_member_id") REFERENCES "company_members"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+ALTER TABLE "contract_treaties" ADD CONSTRAINT "contract_treaties_creator_member_id_fkey" FOREIGN KEY ("creator_member_id") REFERENCES "company_members"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+ALTER TABLE "finance_bills" ADD CONSTRAINT "finance_bills_helper_member_id_fkey" FOREIGN KEY ("helper_member_id") REFERENCES "company_members"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+ALTER TABLE "repair_work_orders" ADD CONSTRAINT "repair_work_orders_butler_member_id_fkey" FOREIGN KEY ("butler_member_id") REFERENCES "company_members"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+ALTER TABLE "patrol_rules" ADD CONSTRAINT "patrol_rules_butler_member_id_fkey" FOREIGN KEY ("butler_member_id") REFERENCES "company_members"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+ALTER TABLE "patrol_tasks" ADD CONSTRAINT "patrol_tasks_housing_id_fkey" FOREIGN KEY ("housing_id") REFERENCES "housings"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+ALTER TABLE "patrol_tasks" ADD CONSTRAINT "patrol_tasks_butler_member_id_fkey" FOREIGN KEY ("butler_member_id") REFERENCES "company_members"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+
+ALTER TABLE "butler_assignment_records" ADD CONSTRAINT "butler_assignment_records_company_id_fkey" FOREIGN KEY ("company_id") REFERENCES "companies"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+ALTER TABLE "butler_assignment_records" ADD CONSTRAINT "butler_assignment_records_housing_id_fkey" FOREIGN KEY ("housing_id") REFERENCES "housings"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+ALTER TABLE "butler_assignment_records" ADD CONSTRAINT "butler_assignment_records_room_id_fkey" FOREIGN KEY ("room_id") REFERENCES "rooms"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+ALTER TABLE "butler_assignment_records" ADD CONSTRAINT "butler_assignment_records_previous_butler_member_id_fkey" FOREIGN KEY ("previous_butler_member_id") REFERENCES "company_members"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+ALTER TABLE "butler_assignment_records" ADD CONSTRAINT "butler_assignment_records_next_butler_member_id_fkey" FOREIGN KEY ("next_butler_member_id") REFERENCES "company_members"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+ALTER TABLE "butler_assignment_records" ADD CONSTRAINT "butler_assignment_records_creator_member_id_fkey" FOREIGN KEY ("creator_member_id") REFERENCES "company_members"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
+
+ALTER TABLE "suppliers" ADD CONSTRAINT "suppliers_company_id_fkey" FOREIGN KEY ("company_id") REFERENCES "companies"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+ALTER TABLE "supplier_workers" ADD CONSTRAINT "supplier_workers_company_id_fkey" FOREIGN KEY ("company_id") REFERENCES "companies"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+ALTER TABLE "supplier_workers" ADD CONSTRAINT "supplier_workers_supplier_id_fkey" FOREIGN KEY ("supplier_id") REFERENCES "suppliers"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+ALTER TABLE "decorate_reports" ADD CONSTRAINT "decorate_reports_company_id_fkey" FOREIGN KEY ("company_id") REFERENCES "companies"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+ALTER TABLE "decorate_reports" ADD CONSTRAINT "decorate_reports_store_id_fkey" FOREIGN KEY ("store_id") REFERENCES "store_fronts"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+ALTER TABLE "decorate_reports" ADD CONSTRAINT "decorate_reports_housing_id_fkey" FOREIGN KEY ("housing_id") REFERENCES "housings"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+ALTER TABLE "decorate_reports" ADD CONSTRAINT "decorate_reports_room_id_fkey" FOREIGN KEY ("room_id") REFERENCES "rooms"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+ALTER TABLE "decorate_reports" ADD CONSTRAINT "decorate_reports_supplier_id_fkey" FOREIGN KEY ("supplier_id") REFERENCES "suppliers"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+ALTER TABLE "decorate_reports" ADD CONSTRAINT "decorate_reports_creator_member_id_fkey" FOREIGN KEY ("creator_member_id") REFERENCES "company_members"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+ALTER TABLE "decorate_reports" ADD CONSTRAINT "decorate_reports_auditor_member_id_fkey" FOREIGN KEY ("auditor_member_id") REFERENCES "company_members"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+ALTER TABLE "decorate_reports" ADD CONSTRAINT "decorate_reports_reviewer_member_id_fkey" FOREIGN KEY ("reviewer_member_id") REFERENCES "company_members"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+
+ALTER TABLE "property_assets" ADD CONSTRAINT "property_assets_company_id_fkey" FOREIGN KEY ("company_id") REFERENCES "companies"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+ALTER TABLE "property_assets" ADD CONSTRAINT "property_assets_store_id_fkey" FOREIGN KEY ("store_id") REFERENCES "store_fronts"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+ALTER TABLE "property_assets" ADD CONSTRAINT "property_assets_housing_id_fkey" FOREIGN KEY ("housing_id") REFERENCES "housings"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+ALTER TABLE "property_assets" ADD CONSTRAINT "property_assets_room_id_fkey" FOREIGN KEY ("room_id") REFERENCES "rooms"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+
+ALTER TABLE "goods_work_orders" ADD CONSTRAINT "goods_work_orders_company_id_fkey" FOREIGN KEY ("company_id") REFERENCES "companies"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+ALTER TABLE "goods_work_orders" ADD CONSTRAINT "goods_work_orders_store_id_fkey" FOREIGN KEY ("store_id") REFERENCES "store_fronts"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+ALTER TABLE "goods_work_orders" ADD CONSTRAINT "goods_work_orders_housing_id_fkey" FOREIGN KEY ("housing_id") REFERENCES "housings"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+ALTER TABLE "goods_work_orders" ADD CONSTRAINT "goods_work_orders_room_id_fkey" FOREIGN KEY ("room_id") REFERENCES "rooms"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+ALTER TABLE "goods_work_orders" ADD CONSTRAINT "goods_work_orders_target_room_id_fkey" FOREIGN KEY ("target_room_id") REFERENCES "rooms"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+ALTER TABLE "goods_work_orders" ADD CONSTRAINT "goods_work_orders_asset_id_fkey" FOREIGN KEY ("asset_id") REFERENCES "property_assets"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+ALTER TABLE "goods_work_orders" ADD CONSTRAINT "goods_work_orders_handler_member_id_fkey" FOREIGN KEY ("handler_member_id") REFERENCES "company_members"("id") ON DELETE SET NULL ON UPDATE CASCADE;
 

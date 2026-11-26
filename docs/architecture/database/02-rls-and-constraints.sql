@@ -120,7 +120,9 @@ DECLARE
     'marketing_promotion_channels', 'marketing_promotion_listings',
     'marketing_tenant58_orders', 'marketing_capital_supervisions',
     'business_service_orders', 'business_app_subscriptions',
-    'patrol_rules', 'patrol_tasks', 'property_verify_records', 'hotel_short_orders'
+    'patrol_rules', 'patrol_tasks', 'property_verify_records', 'hotel_short_orders',
+    'butler_assignment_records', 'suppliers', 'supplier_workers',
+    'decorate_reports', 'property_assets', 'goods_work_orders'
   ];
 BEGIN
   FOREACH t IN ARRAY mutable_tables LOOP
@@ -228,7 +230,13 @@ DECLARE
     'patrol_rules',
     'patrol_tasks',
     'property_verify_records',
-    'hotel_short_orders'
+    'hotel_short_orders',
+    'butler_assignment_records',
+    'suppliers',
+    'supplier_workers',
+    'decorate_reports',
+    'property_assets',
+    'goods_work_orders'
   ];
 BEGIN
   FOREACH t IN ARRAY tenant_tables LOOP
@@ -498,6 +506,65 @@ ALTER TABLE "hotel_short_orders"
     AND "total_amount" >= 0
     AND "deposit_amount" >= 0
     AND "paid_amount" >= 0
+  );
+
+ALTER TABLE "housings"
+  ADD CONSTRAINT "chk_housing_classification_invariants"
+  CHECK (
+    "trust_type" IN ('LEASED_FROM_LANDLORD', 'SELF_OWNED')
+    AND "landlord_nature" IN ('PERSONAL', 'ENTERPRISE')
+    AND "landlord_contact_type" IN ('MOBILE', 'LANDLINE')
+  );
+
+ALTER TABLE "contract_treaties"
+  ADD CONSTRAINT "chk_contract_treaty_m1_terms"
+  CHECK (
+    "counterparty_nature" IN ('PERSONAL', 'ENTERPRISE')
+    AND "advance_type" IN ('ADVANCE', 'POSTPONE', 'FIXED')
+    AND "advance_days" >= 0
+    AND ("fixed_day" IS NULL OR ("fixed_day" BETWEEN 1 AND 31))
+    AND "give_days" >= 0
+    AND "free_rent_type" BETWEEN 0 AND 5
+    AND "escalation_type" BETWEEN 0 AND 3
+    AND ("repair_plan_days" IS NULL OR "repair_plan_days" >= 0)
+    AND ("repair_plan_amount" IS NULL OR "repair_plan_amount" >= 0)
+  );
+
+ALTER TABLE "butler_assignment_records"
+  ADD CONSTRAINT "chk_butler_assign_scope"
+  CHECK (
+    "target_scope" IN ('HOUSING', 'ROOM')
+    AND ("target_scope" = 'HOUSING' OR "room_id" IS NOT NULL)
+    AND "insert_type" IN (0, 1, 2, 3)
+    AND ("cover_type" IS NULL OR "cover_type" IN (1, 2))
+  );
+
+ALTER TABLE "decorate_reports"
+  ADD CONSTRAINT "chk_decorate_report_bounds"
+  CHECK (
+    "decorate_status" IN ('DECORATED', 'NO_DECORATION_PENDING', 'NO_DECORATION_UNNEEDED')
+    AND "audit_status" IN ('PENDING_SUBMIT', 'PENDING_AUDIT', 'AUDIT_REJECTED', 'PENDING_RECHECK', 'RECHECK_REJECTED', 'APPROVED')
+    AND "ledger_status" IN ('PENDING_LEDGER', 'POSTED')
+    AND "decorate_total_amount" >= 0
+    AND "plan_count" >= 0
+    AND ("end_date" IS NULL OR "start_date" IS NULL OR "end_date" >= "start_date")
+  );
+
+ALTER TABLE "property_assets"
+  ADD CONSTRAINT "chk_property_asset_bounds"
+  CHECK (
+    "quantity" > 0
+    AND "unit_price" >= 0
+    AND "total_value" >= 0
+  );
+
+ALTER TABLE "goods_work_orders"
+  ADD CONSTRAINT "chk_goods_work_order_bounds"
+  CHECK (
+    "operation_type" IN ('ADD_ITEM', 'REMOVE_ITEM', 'REPLACE_ITEM')
+    AND "quantity" > 0
+    AND "unit_price" >= 0
+    AND "total_amount" >= 0
   );
 
 -- ============================================================================

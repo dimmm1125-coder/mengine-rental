@@ -413,6 +413,12 @@ model Company {
   patrolTasks                 PatrolTask[]
   propertyVerifyRecords       PropertyVerifyRecord[]
   hotelShortOrders            HotelShortOrder[]
+  butlerAssignmentRecords     ButlerAssignmentRecord[]
+  suppliers                   Supplier[]
+  supplierWorkers             SupplierWorker[]
+  decorateReports             DecorateReport[]
+  propertyAssets              PropertyAsset[]
+  goodsWorkOrders             GoodsWorkOrder[]
   financialAuditLogs        FinancialAuditLog[]
   auditTodoAlerts          AuditTodoAlert[]
   domainOutboxEvents       DomainOutboxEvent[]
@@ -578,6 +584,7 @@ model StoreFront {
   isHeadquarters       Boolean   @default(false) @map("is_headquarters")
   storeManagerMemberId String?   @map("store_manager_member_id") @db.Uuid
   defaultGroupId       String?   @map("default_group_id") @db.Uuid
+  houseCodePrefix      String?   @map("house_code_prefix") @db.VarChar(24)
   sortOrder            Int       @default(0) @map("sort_order")
   deletedAt            DateTime? @map("deleted_at") @db.Timestamptz(6)
   createdAt            DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
@@ -605,6 +612,9 @@ model StoreFront {
   warehouses              HrWarehouse[]
   landlordJoins           WechatLandlordJoin[]
   satisfactionReviews     WechatSatisfactionReview[]
+  decorateReports         DecorateReport[]
+  propertyAssets          PropertyAsset[]
+  goodsWorkOrders         GoodsWorkOrder[]
 
   @@unique([companyId, storeCode])
   @@index([companyId, cityId])
@@ -786,12 +796,20 @@ model CompanyMember {
 
   quotaTransactions      TenantQuotaTransaction[] @relation("QuotaOperator")
   salesmanHousings       Housing[]                @relation("HousingSalesman")
+  helperHousings         Housing[]                @relation("HousingHelper")
   butlerHousings         Housing[]                @relation("HousingButler")
+  creatorHousings        Housing[]                @relation("HousingCreator")
   salesmanRooms          Room[]                   @relation("RoomSalesman")
+  helperRooms            Room[]                   @relation("RoomHelper")
   butlerRooms            Room[]                   @relation("RoomButler")
+  roomButlerRooms        Room[]                   @relation("RoomLeaseButler")
+  creatorRooms           Room[]                   @relation("RoomCreator")
   salesmanContracts      ContractTreaty[]         @relation("ContractSalesman")
+  helperContracts        ContractTreaty[]         @relation("ContractHelper")
   housekeeperContracts   ContractTreaty[]         @relation("ContractHousekeeper")
+  creatorContracts       ContractTreaty[]         @relation("ContractCreator")
   salesmanBills          FinanceBill[]            @relation("BillSalesman")
+  helperBills            FinanceBill[]            @relation("BillHelper")
   butlerBills            FinanceBill[]            @relation("BillButler")
   auditedFlows           FinanceFlowRecord[]      @relation("FlowAuditor")
   reviewedFlows          FinanceFlowRecord[]      @relation("FlowReviewer")
@@ -804,6 +822,16 @@ model CompanyMember {
   dispatchedWorkOrders   RepairWorkOrder[]        @relation("WorkOrderDispatcher")
   assignedWorkOrders     RepairWorkOrder[]        @relation("WorkOrderAssignee")
   confirmedWorkOrders    RepairWorkOrder[]        @relation("WorkOrderConfirmer")
+  butlerWorkOrders       RepairWorkOrder[]        @relation("WorkOrderButler")
+  patrolRuleButlers      PatrolRule[]             @relation("PatrolRuleButler")
+  patrolTaskButlers      PatrolTask[]             @relation("PatrolTaskButler")
+  prevButlerAssignments  ButlerAssignmentRecord[] @relation("ButlerAssignPrev")
+  nextButlerAssignments  ButlerAssignmentRecord[] @relation("ButlerAssignNext")
+  createdButlerAssignments ButlerAssignmentRecord[] @relation("ButlerAssignCreator")
+  createdDecorateReports DecorateReport[]         @relation("DecorateCreator")
+  auditedDecorateReports DecorateReport[]         @relation("DecorateAuditor")
+  reviewedDecorateReports DecorateReport[]        @relation("DecorateReviewer")
+  handledGoodsWorkOrders GoodsWorkOrder[]         @relation("GoodsOrderHandler")
   payrollBatches         HrPayrollBatch[]           @relation("PayrollMember")
   attendanceRecords      HrAttendanceRecord[]       @relation("AttendanceMember")
   handledFeedbacks       WechatLandlordFeedback[]   @relation("FeedbackHandler")
@@ -976,8 +1004,47 @@ model Housing {
   totalAreaSqm        Decimal?        @map("total_area_sqm") @db.Decimal(10, 2)
   decorationStateCode String?         @map("decoration_state_code") @db.VarChar(64)
   ownerFloorPrice     Decimal?        @map("owner_floor_price") @db.Decimal(14, 2)
-  salesmanMemberId    String?         @map("salesman_member_id") @db.Uuid
-  butlerMemberId      String?         @map("butler_member_id") @db.Uuid
+  salesmanMemberId                   String?         @map("salesman_member_id") @db.Uuid
+  helperMemberId                     String?         @map("helper_member_id") @db.Uuid
+  butlerMemberId                     String?         @map("butler_member_id") @db.Uuid
+  creatorMemberId                    String?         @map("creator_member_id") @db.Uuid
+  trustType                          String          @default("LEASED_FROM_LANDLORD") @map("trust_type") @db.VarChar(32)
+  totalFloor                         Int?            @map("total_floor")
+  floorNumber                        Int?            @map("floor_number")
+  hasElevator                        Boolean         @default(false) @map("has_elevator")
+  housingType                        String?         @map("housing_type") @db.VarChar(64)
+  landlordNature                     String          @default("PERSONAL") @map("landlord_nature") @db.VarChar(16)
+  landlordName                       String?         @map("landlord_name") @db.VarChar(120)
+  landlordCardType                   String?         @default("ID_CARD") @map("landlord_card_type") @db.VarChar(32)
+  landlordIdCardEncrypted            String?         @map("landlord_id_card_encrypted") @db.VarChar(512)
+  landlordIdCardHash                 String?         @map("landlord_id_card_hash") @db.Char(64)
+  landlordIdCardMasked               String?         @map("landlord_id_card_masked") @db.VarChar(32)
+  landlordContactType                String          @default("MOBILE") @map("landlord_contact_type") @db.VarChar(16)
+  landlordPhoneEncrypted             String?         @map("landlord_phone_encrypted") @db.VarChar(512)
+  landlordPhoneHash                  String?         @map("landlord_phone_hash") @db.Char(64)
+  landlordPhoneMasked                String?         @map("landlord_phone_masked") @db.VarChar(32)
+  enterpriseName                     String?         @map("enterprise_name") @db.VarChar(200)
+  enterpriseLicenseEncrypted         String?         @map("enterprise_license_encrypted") @db.VarChar(512)
+  enterpriseLicenseHash              String?         @map("enterprise_license_hash") @db.Char(64)
+  enterpriseLegalPersonName          String?         @map("enterprise_legal_person_name") @db.VarChar(80)
+  enterpriseLegalPersonCardType      String?         @map("enterprise_legal_person_card_type") @db.VarChar(32)
+  enterpriseLegalPersonIdEncrypted   String?         @map("enterprise_legal_person_id_encrypted") @db.VarChar(512)
+  enterpriseOperatorName             String?         @map("enterprise_operator_name") @db.VarChar(80)
+  enterpriseOperatorCardType         String?         @map("enterprise_operator_card_type") @db.VarChar(32)
+  enterpriseOperatorIdEncrypted      String?         @map("enterprise_operator_id_encrypted") @db.VarChar(512)
+  payeeName                          String?         @map("payee_name") @db.VarChar(120)
+  payeeBankAccountEncrypted          String?         @map("payee_bank_account_encrypted") @db.VarChar(512)
+  payeeBankAccountMasked             String?         @map("payee_bank_account_masked") @db.VarChar(32)
+  payeeBankName                      String?         @map("payee_bank_name") @db.VarChar(120)
+  channelDicId                       String?         @map("channel_dic_id") @db.VarChar(64)
+  propertyOwnershipMeta              Json            @default("{}") @map("property_ownership_meta")
+  deliveryCardNumbers                Json            @default("{}") @map("delivery_card_numbers")
+  deliveryMeterReadings              Json            @default("{}") @map("delivery_meter_readings")
+  roomTypesConfig                    Json            @default("[]") @map("room_types_config")
+  projectDescription                 String?         @map("project_description") @db.Text
+  landlordRemark                     String?         @map("landlord_remark") @db.VarChar(1500)
+  internalRemark                     String?         @map("internal_remark") @db.VarChar(1500)
+  attachmentUrls                     Json            @default("[]") @map("attachment_urls")
   takeoverAuditStatus AuditGateStatus @default(NOT_REQUIRED) @map("takeover_audit_status")
   filingStatusCode    String?         @map("filing_status_code") @db.VarChar(32)
   version             Int             @default(1)
@@ -985,21 +1052,31 @@ model Housing {
   createdAt           DateTime        @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt           DateTime        @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
 
-  company          Company             @relation(fields: [companyId], references: [id], onDelete: Cascade)
-  store            StoreFront          @relation(fields: [storeId], references: [id])
-  group            StoreGroup?         @relation(fields: [groupId], references: [id])
-  community        PropertyCommunity   @relation(fields: [communityId], references: [id])
-  salesman         CompanyMember?      @relation("HousingSalesman", fields: [salesmanMemberId], references: [id])
-  butler           CompanyMember?      @relation("HousingButler", fields: [butlerMemberId], references: [id])
-  rooms            Room[]
-  contractTreaties ContractTreaty[]
-  financeBills      FinanceBill[]
-  smartDevices      SmartDevice[]
-  landlordFeedbacks WechatLandlordFeedback[]
-  mediaAssets       RoomMediaAsset[]
+  company                 Company                  @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  store                   StoreFront               @relation(fields: [storeId], references: [id])
+  group                   StoreGroup?              @relation(fields: [groupId], references: [id])
+  community               PropertyCommunity        @relation(fields: [communityId], references: [id])
+  salesman                CompanyMember?           @relation("HousingSalesman", fields: [salesmanMemberId], references: [id])
+  helper                  CompanyMember?           @relation("HousingHelper", fields: [helperMemberId], references: [id])
+  butler                  CompanyMember?           @relation("HousingButler", fields: [butlerMemberId], references: [id])
+  creator                 CompanyMember?           @relation("HousingCreator", fields: [creatorMemberId], references: [id])
+  rooms                   Room[]
+  contractTreaties        ContractTreaty[]
+  financeBills            FinanceBill[]
+  smartDevices            SmartDevice[]
+  landlordFeedbacks       WechatLandlordFeedback[]
+  mediaAssets             RoomMediaAsset[]
+  butlerAssignmentRecords ButlerAssignmentRecord[]
+  decorateReports         DecorateReport[]
+  propertyAssets          PropertyAsset[]
+  goodsWorkOrders         GoodsWorkOrder[]
+  patrolTasks             PatrolTask[]
 
   @@index([companyId, storeId, businessType])
   @@index([companyId, houseCode])
+  @@index([companyId, salesmanMemberId])
+  @@index([companyId, butlerMemberId])
+  @@index([companyId, helperMemberId])
   @@map("housings")
 }
 
@@ -1034,7 +1111,10 @@ model Room {
   ownerFloorPrice      Decimal?       @map("owner_floor_price") @db.Decimal(14, 2)
   activeContractId     String?        @map("active_contract_id") @db.Uuid
   salesmanMemberId     String?        @map("salesman_member_id") @db.Uuid
+  helperMemberId       String?        @map("helper_member_id") @db.Uuid
   butlerMemberId       String?        @map("butler_member_id") @db.Uuid
+  roomButlerMemberId   String?        @map("room_butler_member_id") @db.Uuid
+  creatorMemberId      String?        @map("creator_member_id") @db.Uuid
   vacantDays           Int            @default(0) @map("vacant_days")
   cumulativeVacantDays Int            @default(0) @map("cumulative_vacant_days")
   burnHouseFlag        Boolean        @default(false) @map("burn_house_flag")
@@ -1049,7 +1129,10 @@ model Room {
   store                    StoreFront                @relation(fields: [storeId], references: [id])
   group                    StoreGroup?               @relation(fields: [groupId], references: [id])
   salesman                 CompanyMember?            @relation("RoomSalesman", fields: [salesmanMemberId], references: [id])
+  helper                   CompanyMember?            @relation("RoomHelper", fields: [helperMemberId], references: [id])
   butler                   CompanyMember?            @relation("RoomButler", fields: [butlerMemberId], references: [id])
+  roomButler               CompanyMember?            @relation("RoomLeaseButler", fields: [roomButlerMemberId], references: [id])
+  creator                  CompanyMember?            @relation("RoomCreator", fields: [creatorMemberId], references: [id])
   deliveryAssets           RoomDeliveryAsset[]
   viewingAppointments      ViewingAppointment[]
   contractTreaties         ContractTreaty[]
@@ -1064,10 +1147,18 @@ model Room {
   followUpRecords          RoomFollowUpRecord[]
   memoReminders            RoomMemoReminder[]
   satisfactionReviews      WechatSatisfactionReview[]
+  butlerAssignmentRecords  ButlerAssignmentRecord[]
+  decorateReports          DecorateReport[]
+  propertyAssets           PropertyAsset[]
+  goodsWorkOrders          GoodsWorkOrder[]          @relation("GoodsOrderRoom")
+  targetGoodsWorkOrders    GoodsWorkOrder[]          @relation("GoodsOrderTargetRoom")
 
   @@index([companyId, storeId, businessType, leaseState])
   @@index([companyId, housingId])
   @@index([companyId, houseCode])
+  @@index([companyId, salesmanMemberId])
+  @@index([companyId, roomButlerMemberId])
+  @@index([companyId, helperMemberId])
   @@map("rooms")
 }
 
@@ -1328,7 +1419,44 @@ model ContractTreaty {
   paperFilesJson        Json      @default("[]") @map("paper_files_json")
   contractExtrasJson    Json      @default("{}") @map("contract_extras_json")
   salesmanMemberId      String?   @map("salesman_member_id") @db.Uuid
+  helperMemberId        String?   @map("helper_member_id") @db.Uuid
   housekeeperMemberId   String?   @map("housekeeper_member_id") @db.Uuid
+  creatorMemberId       String?   @map("creator_member_id") @db.Uuid
+  counterpartyNature    String    @default("PERSONAL") @map("counterparty_nature") @db.VarChar(16)
+  legalPersonName       String?   @map("legal_person_name") @db.VarChar(80)
+  legalPersonIdType     String?   @map("legal_person_id_type") @db.VarChar(32)
+  legalPersonIdEncrypted String?  @map("legal_person_id_encrypted") @db.VarChar(512)
+  legalPersonIdMasked   String?   @map("legal_person_id_masked") @db.VarChar(32)
+  operatorName          String?   @map("operator_name") @db.VarChar(80)
+  operatorIdType        String?   @map("operator_id_type") @db.VarChar(32)
+  operatorIdEncrypted   String?   @map("operator_id_encrypted") @db.VarChar(512)
+  operatorIdMasked      String?   @map("operator_id_masked") @db.VarChar(32)
+  idAddress             String?   @map("id_address") @db.VarChar(255)
+  otherPhoneEncrypted   String?   @map("other_phone_encrypted") @db.VarChar(512)
+  otherPhoneMasked      String?   @map("other_phone_masked") @db.VarChar(32)
+  payeeName             String?   @map("payee_name") @db.VarChar(120)
+  payeeBankAccountEncrypted String? @map("payee_bank_account_encrypted") @db.VarChar(512)
+  payeeBankAccountMasked String?  @map("payee_bank_account_masked") @db.VarChar(32)
+  payeeBankName         String?   @map("payee_bank_name") @db.VarChar(120)
+  channelDicId          String?   @map("channel_dic_id") @db.VarChar(64)
+  useType               String?   @map("use_type") @db.VarChar(32)
+  priceUnit             String    @default("PER_MONTH") @map("price_unit") @db.VarChar(24)
+  giveDays              Int       @default(0) @map("give_days")
+  advanceType           String    @default("ADVANCE") @map("advance_type") @db.VarChar(16)
+  advanceDays           Int       @default(5) @map("advance_days")
+  fixedDay              Int?      @map("fixed_day")
+  freeRentType          Int       @default(0) @map("free_rent_type")
+  freeRentConfig        Json      @default("{}") @map("free_rent_config")
+  escalationType        Int       @default(0) @map("escalation_type")
+  escalationConfig      Json      @default("{}") @map("escalation_config")
+  irregularPayConfig    Json      @default("[]") @map("irregular_pay_config")
+  repairPlanType        Int?      @map("repair_plan_type")
+  repairPlanDays        Int?      @map("repair_plan_days")
+  repairPlanAmount      Decimal?  @map("repair_plan_amount") @db.Decimal(14, 2)
+  otherDeposits         Json      @default("[]") @map("other_deposits")
+  otherInfoData         Json      @default("[]") @map("other_info_data")
+  internalRemark        String?   @map("internal_remark") @db.VarChar(1500)
+  attachmentUrls        Json      @default("[]") @map("attachment_urls")
   version               Int       @default(1)
   deletedAt             DateTime? @map("deleted_at") @db.Timestamptz(6)
   createdAt             DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
@@ -1343,7 +1471,9 @@ model ContractTreaty {
   legalSubject       LegalContractSubject? @relation(fields: [legalSubjectId], references: [id])
   caChannel          CaSignatureChannel?   @relation(fields: [caChannelId], references: [id])
   salesman           CompanyMember?        @relation("ContractSalesman", fields: [salesmanMemberId], references: [id])
+  helper             CompanyMember?        @relation("ContractHelper", fields: [helperMemberId], references: [id])
   housekeeper        CompanyMember?        @relation("ContractHousekeeper", fields: [housekeeperMemberId], references: [id])
+  creator            CompanyMember?        @relation("ContractCreator", fields: [creatorMemberId], references: [id])
   renewedFrom        ContractTreaty?       @relation("ContractRenewalChain", fields: [renewedFromContractId], references: [id])
   renewedChildren    ContractTreaty[]      @relation("ContractRenewalChain")
 
@@ -1355,6 +1485,8 @@ model ContractTreaty {
   @@index([companyId, rentType, contractStatus])
   @@index([companyId, roomId, contractEnd])
   @@index([companyId, counterpartyPhoneHash])
+  @@index([companyId, salesmanMemberId])
+  @@index([companyId, helperMemberId])
   @@map("contract_treaties")
 }
 
@@ -1500,6 +1632,7 @@ model FinanceBill {
   profitsSplitJson        Json           @default("[]") @map("profits_split_json")
   meritsSplitJson         Json           @default("[]") @map("merits_split_json")
   salesmanMemberId        String?        @map("salesman_member_id") @db.Uuid
+  helperMemberId          String?        @map("helper_member_id") @db.Uuid
   butlerMemberId          String?        @map("butler_member_id") @db.Uuid
   syncStatus              ReadSyncStatus @default(PENDING_SYNC) @map("sync_status")
   version                 Int            @default(1)
@@ -1513,6 +1646,7 @@ model FinanceBill {
   room            Room?                   @relation(fields: [roomId], references: [id])
   contract        ContractTreaty?         @relation(fields: [contractId], references: [id])
   salesman        CompanyMember?          @relation("BillSalesman", fields: [salesmanMemberId], references: [id])
+  helper          CompanyMember?          @relation("BillHelper", fields: [helperMemberId], references: [id])
   butler          CompanyMember?          @relation("BillButler", fields: [butlerMemberId], references: [id])
   items           FinanceBillItem[]
   flowAllocations FinanceFlowAllocation[]
@@ -1522,6 +1656,7 @@ model FinanceBill {
   @@index([companyId, billStatus, tradeDirection, tradeDate])
   @@index([companyId, contractId])
   @@index([companyId, roomId])
+  @@index([companyId, helperMemberId])
   @@map("finance_bills")
 }
 
@@ -1819,9 +1954,10 @@ model SmartDevice {
   surplusQuantity   Decimal?        @map("surplus_quantity") @db.Decimal(14, 4)
   unpaidQuantity    Decimal?        @map("unpaid_quantity") @db.Decimal(14, 4)
   autoAuthorizeFlag Boolean         @default(true) @map("auto_authorize_flag")
-  abnormalCode      String?         @map("abnormal_code") @db.VarChar(64)
-  abnormalMessage   String?         @map("abnormal_message") @db.VarChar(255)
-  butlerMemberId    String?         @map("butler_member_id") @db.Uuid
+  abnormalCode        String?  @map("abnormal_code") @db.VarChar(64)
+  abnormalMessage     String?  @map("abnormal_message") @db.VarChar(255)
+  abnormalNotifyRoles Json     @default("[\"BUTLER\"]") @map("abnormal_notify_roles")
+  butlerMemberId      String?  @map("butler_member_id") @db.Uuid
   lastSyncedAt      DateTime?       @map("last_synced_at") @db.Timestamptz(6)
   createdAt         DateTime        @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt         DateTime        @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
@@ -1917,6 +2053,7 @@ model RepairWorkOrder {
   dispatcherMemberId  String?                 @map("dispatcher_member_id") @db.Uuid
   assigneeMemberId    String?                 @map("assignee_member_id") @db.Uuid
   confirmMemberId     String?                 @map("confirm_member_id") @db.Uuid
+  butlerMemberId      String?                 @map("butler_member_id") @db.Uuid
   responsibility      WorkOrderResponsibility @default(COMPANY)
   collectCost         Decimal                 @default(0) @map("collect_cost") @db.Decimal(14, 2)
   partsCost           Decimal                 @default(0) @map("parts_cost") @db.Decimal(14, 2)
@@ -1937,9 +2074,11 @@ model RepairWorkOrder {
   dispatcher CompanyMember? @relation("WorkOrderDispatcher", fields: [dispatcherMemberId], references: [id])
   assignee   CompanyMember? @relation("WorkOrderAssignee", fields: [assigneeMemberId], references: [id])
   confirmer  CompanyMember? @relation("WorkOrderConfirmer", fields: [confirmMemberId], references: [id])
+  butler     CompanyMember? @relation("WorkOrderButler", fields: [butlerMemberId], references: [id])
 
   @@unique([companyId, orderNo])
   @@index([companyId, storeId, orderStatus, creditPostStatus])
+  @@index([companyId, butlerMemberId])
   @@map("repair_work_orders")
 }
 
@@ -2583,6 +2722,8 @@ model MarketingCouponIssue {
   id                      String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   companyId               String    @map("company_id") @db.Uuid
   campaignId              String    @map("campaign_id") @db.Uuid
+  storeId                 String?   @map("store_id") @db.Uuid
+  creatorMemberId         String?   @map("creator_member_id") @db.Uuid
   couponCode              String    @map("coupon_code") @db.VarChar(40)
   recipientName           String    @map("recipient_name") @db.VarChar(80)
   recipientPhoneEncrypted String    @map("recipient_phone_encrypted") @db.VarChar(512)
@@ -2632,6 +2773,8 @@ model MarketingPromotionChannel {
 model MarketingPromotionListing {
   id                String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   companyId         String    @map("company_id") @db.Uuid
+  storeId           String?   @map("store_id") @db.Uuid
+  creatorMemberId   String?   @map("creator_member_id") @db.Uuid
   roomId            String?   @map("room_id") @db.Uuid
   channelCode       String    @map("channel_code") @db.VarChar(40)
   channelName       String    @map("channel_name") @db.VarChar(80)
@@ -2658,6 +2801,8 @@ model MarketingPromotionListing {
 model MarketingTenant58Order {
   id                   String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   companyId            String    @map("company_id") @db.Uuid
+  storeId              String?   @map("store_id") @db.Uuid
+  creatorMemberId      String?   @map("creator_member_id") @db.Uuid
   orderNo              String    @map("order_no") @db.VarChar(48)
   channelName          String    @default("58租客") @map("channel_name") @db.VarChar(64)
   roomId               String?   @map("room_id") @db.Uuid
@@ -2684,6 +2829,8 @@ model MarketingTenant58Order {
 model MarketingCapitalSupervision {
   id                  String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   companyId           String    @map("company_id") @db.Uuid
+  storeId             String?   @map("store_id") @db.Uuid
+  creatorMemberId     String?   @map("creator_member_id") @db.Uuid
   supervisionNo       String    @map("supervision_no") @db.VarChar(48)
   cityName            String    @map("city_name") @db.VarChar(64)
   regulatorName       String    @map("regulator_name") @db.VarChar(120)
@@ -2774,13 +2921,16 @@ model PatrolRule {
   storeId        String?  @map("store_id") @db.Uuid
   storeName      String?  @map("store_name") @db.VarChar(120)
   cycleType      String   @default("MONTHLY") @map("cycle_type") @db.VarChar(24)
+  ruleMode       String   @default("CUSTOM") @map("rule_mode") @db.VarChar(32)
   checklistItems Json     @default("[]") @map("checklist_items")
   assigneeName   String   @map("assignee_name") @db.VarChar(80)
+  butlerMemberId String?  @map("butler_member_id") @db.Uuid
   isActive       Boolean  @default(true) @map("is_active")
   createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt      DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
 
-  company Company      @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  company Company        @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  butler  CompanyMember? @relation("PatrolRuleButler", fields: [butlerMemberId], references: [id])
   tasks   PatrolTask[]
 
   @@index([companyId, isActive, businessType])
@@ -2792,11 +2942,15 @@ model PatrolTask {
   companyId            String    @map("company_id") @db.Uuid
   taskNo               String    @map("task_no") @db.VarChar(48)
   ruleId               String?   @map("rule_id") @db.Uuid
+  housingId            String?   @map("housing_id") @db.Uuid
   roomId               String?   @map("room_id") @db.Uuid
   roomAddress          String    @map("room_address") @db.VarChar(200)
   storeId              String?   @map("store_id") @db.Uuid
   storeName            String?   @map("store_name") @db.VarChar(120)
   inspectorName        String    @map("inspector_name") @db.VarChar(80)
+  butlerMemberId       String?   @map("butler_member_id") @db.Uuid
+  triggerMode          String    @default("MANUAL") @map("trigger_mode") @db.VarChar(16)
+  resultStatus         String    @default("NOT_STARTED") @map("result_status") @db.VarChar(24)
   scheduledDate        DateTime  @map("scheduled_date") @db.Date
   completedAt          DateTime? @map("completed_at") @db.Timestamptz(6)
   status               String    @default("PENDING") @db.VarChar(24)
@@ -2808,11 +2962,14 @@ model PatrolTask {
   createdAt            DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt            DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
 
-  company Company     @relation(fields: [companyId], references: [id], onDelete: Cascade)
-  rule    PatrolRule? @relation(fields: [ruleId], references: [id], onDelete: SetNull)
+  company Company        @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  rule    PatrolRule?    @relation(fields: [ruleId], references: [id], onDelete: SetNull)
+  housing Housing?       @relation(fields: [housingId], references: [id], onDelete: SetNull)
+  butler  CompanyMember? @relation("PatrolTaskButler", fields: [butlerMemberId], references: [id])
 
   @@unique([companyId, taskNo])
   @@index([companyId, status, scheduledDate])
+  @@index([companyId, butlerMemberId, status])
   @@map("patrol_tasks")
 }
 
@@ -2848,6 +3005,7 @@ model HotelShortOrder {
   companyId           String   @map("company_id") @db.Uuid
   orderNo             String   @map("order_no") @db.VarChar(48)
   roomId              String?  @map("room_id") @db.Uuid
+  roomTypeName        String?  @map("room_type_name") @db.VarChar(64)
   roomAddress         String   @map("room_address") @db.VarChar(200)
   storeId             String?  @map("store_id") @db.Uuid
   storeName           String?  @map("store_name") @db.VarChar(120)
@@ -2875,4 +3033,208 @@ model HotelShortOrder {
   @@unique([companyId, orderNo])
   @@index([companyId, orderStatus, checkInDate])
   @@map("hotel_short_orders")
+}
+
+// ============================================================================
+// M1: QFT 租赁管理 1:1 补齐 (管家变更记录 / 供应商 / 装修报表 / 资产管理 / 集中物品工单)
+// ============================================================================
+
+model ButlerAssignmentRecord {
+  id                     String       @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  companyId              String       @map("company_id") @db.Uuid
+  targetScope            String       @map("target_scope") @db.VarChar(16) // HOUSING | ROOM
+  businessType           BusinessType @map("business_type")
+  housingId              String       @map("housing_id") @db.Uuid
+  roomId                 String?      @map("room_id") @db.Uuid
+  previousButlerMemberId String?      @map("previous_butler_member_id") @db.Uuid
+  nextButlerMemberId     String?      @map("next_butler_member_id") @db.Uuid
+  creatorMemberId        String       @map("creator_member_id") @db.Uuid
+  insertType             Int          @default(1) @map("insert_type") // 0=清空, 1=本条, 2=本小区, 3=替换原管家全部
+  coverType              Int?         @map("cover_type") // 1=覆盖已有, 2=只改未设
+  createdAt              DateTime     @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt              DateTime     @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  company        Company        @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  housing        Housing        @relation(fields: [housingId], references: [id], onDelete: Cascade)
+  room           Room?          @relation(fields: [roomId], references: [id], onDelete: SetNull)
+  previousButler CompanyMember? @relation("ButlerAssignPrev", fields: [previousButlerMemberId], references: [id], onDelete: SetNull)
+  nextButler     CompanyMember? @relation("ButlerAssignNext", fields: [nextButlerMemberId], references: [id], onDelete: SetNull)
+  creator        CompanyMember  @relation("ButlerAssignCreator", fields: [creatorMemberId], references: [id], onDelete: Restrict)
+
+  @@index([companyId, housingId, targetScope, createdAt(sort: Desc)])
+  @@index([companyId, roomId, createdAt(sort: Desc)])
+  @@index([companyId, nextButlerMemberId])
+  @@map("butler_assignment_records")
+}
+
+model Supplier {
+  id                       String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  companyId                String    @map("company_id") @db.Uuid
+  supplierCode             String    @map("supplier_code") @db.VarChar(48)
+  supplierName             String    @map("supplier_name") @db.VarChar(160)
+  supplierType             String    @default("REPAIR") @map("supplier_type") @db.VarChar(32)
+  contactName              String?   @map("contact_name") @db.VarChar(80)
+  contactPhoneEncrypted    String?   @map("contact_phone_encrypted") @db.VarChar(512)
+  contactPhoneHash         String?   @map("contact_phone_hash") @db.Char(64)
+  contactPhoneMasked       String?   @map("contact_phone_masked") @db.VarChar(32)
+  address                  String?   @db.VarChar(255)
+  settlementBankName       String?   @map("settlement_bank_name") @db.VarChar(120)
+  settlementAccountName    String?   @map("settlement_account_name") @db.VarChar(120)
+  settlementAccountEncrypted String? @map("settlement_account_encrypted") @db.VarChar(512)
+  settlementAccountMasked  String?   @map("settlement_account_masked") @db.VarChar(32)
+  isEnabled                Boolean   @default(true) @map("is_enabled")
+  remark                   String?   @db.VarChar(500)
+  deletedAt                DateTime? @map("deleted_at") @db.Timestamptz(6)
+  createdAt                DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt                DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  company         Company          @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  workers         SupplierWorker[]
+  decorateReports DecorateReport[]
+
+  @@unique([companyId, supplierCode])
+  @@index([companyId, supplierType, isEnabled])
+  @@map("suppliers")
+}
+
+model SupplierWorker {
+  id             String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  companyId      String    @map("company_id") @db.Uuid
+  supplierId     String    @map("supplier_id") @db.Uuid
+  workerName     String    @map("worker_name") @db.VarChar(80)
+  phoneEncrypted String    @map("phone_encrypted") @db.VarChar(512)
+  phoneHash      String    @map("phone_hash") @db.Char(64)
+  phoneMasked    String    @map("phone_masked") @db.VarChar(32)
+  skillTags      Json      @default("[]") @map("skill_tags")
+  isEnabled      Boolean   @default(true) @map("is_enabled")
+  remark         String?   @db.VarChar(300)
+  deletedAt      DateTime? @map("deleted_at") @db.Timestamptz(6)
+  createdAt      DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt      DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  company  Company  @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  supplier Supplier @relation(fields: [supplierId], references: [id], onDelete: Cascade)
+
+  @@index([companyId, supplierId, isEnabled])
+  @@map("supplier_workers")
+}
+
+model DecorateReport {
+  id                  String        @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  companyId           String        @map("company_id") @db.Uuid
+  reportNo            String        @map("report_no") @db.VarChar(48)
+  storeId             String?       @map("store_id") @db.Uuid
+  housingId           String?       @map("housing_id") @db.Uuid
+  roomId              String?       @map("room_id") @db.Uuid
+  businessType        BusinessType? @map("business_type")
+  houseCode           String?       @map("house_code") @db.VarChar(64)
+  roomAddress         String        @map("room_address") @db.VarChar(255)
+  decorateStatus      String        @default("NO_DECORATION_PENDING") @map("decorate_status") @db.VarChar(32)
+  auditStatus         String        @default("PENDING_SUBMIT") @map("audit_status") @db.VarChar(32)
+  ledgerStatus        String        @default("PENDING_LEDGER") @map("ledger_status") @db.VarChar(24)
+  foremanName         String?       @map("foreman_name") @db.VarChar(80)
+  supplierId          String?       @map("supplier_id") @db.Uuid
+  startDate           DateTime?     @map("start_date") @db.Date
+  endDate             DateTime?     @map("end_date") @db.Date
+  decorateTotalAmount Decimal       @default(0) @map("decorate_total_amount") @db.Decimal(14, 2)
+  planCount           Int           @default(0) @map("plan_count")
+  planItems           Json          @default("[]") @map("plan_items")
+  attachmentUrls      Json          @default("[]") @map("attachment_urls")
+  remark              String?       @db.VarChar(500)
+  creatorMemberId     String?       @map("creator_member_id") @db.Uuid
+  auditorMemberId     String?       @map("auditor_member_id") @db.Uuid
+  reviewerMemberId    String?       @map("reviewer_member_id") @db.Uuid
+  auditedAt           DateTime?     @map("audited_at") @db.Timestamptz(6)
+  reviewedAt          DateTime?     @map("reviewed_at") @db.Timestamptz(6)
+  deletedAt           DateTime?     @map("deleted_at") @db.Timestamptz(6)
+  createdAt           DateTime      @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt           DateTime      @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  company  Company        @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  store    StoreFront?    @relation(fields: [storeId], references: [id], onDelete: SetNull)
+  housing  Housing?       @relation(fields: [housingId], references: [id], onDelete: SetNull)
+  room     Room?          @relation(fields: [roomId], references: [id], onDelete: SetNull)
+  supplier Supplier?      @relation(fields: [supplierId], references: [id], onDelete: SetNull)
+  creator  CompanyMember? @relation("DecorateCreator", fields: [creatorMemberId], references: [id], onDelete: SetNull)
+  auditor  CompanyMember? @relation("DecorateAuditor", fields: [auditorMemberId], references: [id], onDelete: SetNull)
+  reviewer CompanyMember? @relation("DecorateReviewer", fields: [reviewerMemberId], references: [id], onDelete: SetNull)
+
+  @@unique([companyId, reportNo])
+  @@index([companyId, decorateStatus, auditStatus, ledgerStatus])
+  @@index([companyId, housingId, roomId])
+  @@map("decorate_reports")
+}
+
+model PropertyAsset {
+  id            String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  companyId     String    @map("company_id") @db.Uuid
+  assetCode     String    @map("asset_code") @db.VarChar(48)
+  storeId       String?   @map("store_id") @db.Uuid
+  housingId     String?   @map("housing_id") @db.Uuid
+  roomId        String?   @map("room_id") @db.Uuid
+  roomAddress   String?   @map("room_address") @db.VarChar(255)
+  assetName     String    @map("asset_name") @db.VarChar(120)
+  categoryCode  String    @map("category_code") @db.VarChar(64)
+  brandModel    String?   @map("brand_model") @db.VarChar(120)
+  sourceType    String    @default("NEW_PURCHASE") @map("source_type") @db.VarChar(32)
+  quantity      Int       @default(1)
+  unitPrice     Decimal   @default(0) @map("unit_price") @db.Decimal(14, 2)
+  totalValue    Decimal   @default(0) @map("total_value") @db.Decimal(14, 2)
+  assetStatus   String    @default("IN_USE") @map("asset_status") @db.VarChar(32)
+  purchaseDate  DateTime? @map("purchase_date") @db.Date
+  warrantyUntil DateTime? @map("warranty_until") @db.Date
+  remark        String?   @db.VarChar(300)
+  deletedAt     DateTime? @map("deleted_at") @db.Timestamptz(6)
+  createdAt     DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt     DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  company         Company          @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  store           StoreFront?      @relation(fields: [storeId], references: [id], onDelete: SetNull)
+  housing         Housing?         @relation(fields: [housingId], references: [id], onDelete: SetNull)
+  room            Room?            @relation(fields: [roomId], references: [id], onDelete: SetNull)
+  goodsWorkOrders GoodsWorkOrder[]
+
+  @@unique([companyId, assetCode])
+  @@index([companyId, roomId, assetStatus])
+  @@index([companyId, categoryCode])
+  @@map("property_assets")
+}
+
+model GoodsWorkOrder {
+  id              String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  companyId       String    @map("company_id") @db.Uuid
+  orderNo         String    @map("order_no") @db.VarChar(48)
+  storeId         String?   @map("store_id") @db.Uuid
+  housingId       String?   @map("housing_id") @db.Uuid
+  roomId          String?   @map("room_id") @db.Uuid
+  targetRoomId    String?   @map("target_room_id") @db.Uuid
+  roomAddress     String    @map("room_address") @db.VarChar(255)
+  operationType   String    @map("operation_type") @db.VarChar(32) // ADD_ITEM | REMOVE_ITEM | REPLACE_ITEM
+  channelSource   String    @map("channel_source") @db.VarChar(32)
+  assetId         String?   @map("asset_id") @db.Uuid
+  itemName        String    @map("item_name") @db.VarChar(120)
+  quantity        Int       @default(1)
+  unitPrice       Decimal   @default(0) @map("unit_price") @db.Decimal(14, 2)
+  totalAmount     Decimal   @default(0) @map("total_amount") @db.Decimal(14, 2)
+  orderStatus     String    @default("PENDING") @map("order_status") @db.VarChar(32)
+  handlerMemberId String?   @map("handler_member_id") @db.Uuid
+  handlerName     String?   @map("handler_name") @db.VarChar(80)
+  executedAt      DateTime? @map("executed_at") @db.Timestamptz(6)
+  remark          String?   @db.VarChar(500)
+  deletedAt       DateTime? @map("deleted_at") @db.Timestamptz(6)
+  createdAt       DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt       DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  company    Company        @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  store      StoreFront?    @relation(fields: [storeId], references: [id], onDelete: SetNull)
+  housing    Housing?       @relation(fields: [housingId], references: [id], onDelete: SetNull)
+  room       Room?          @relation("GoodsOrderRoom", fields: [roomId], references: [id], onDelete: SetNull)
+  targetRoom Room?          @relation("GoodsOrderTargetRoom", fields: [targetRoomId], references: [id], onDelete: SetNull)
+  asset      PropertyAsset? @relation(fields: [assetId], references: [id], onDelete: SetNull)
+  handler    CompanyMember? @relation("GoodsOrderHandler", fields: [handlerMemberId], references: [id], onDelete: SetNull)
+
+  @@unique([companyId, orderNo])
+  @@index([companyId, operationType, orderStatus])
+  @@index([companyId, roomId])
+  @@map("goods_work_orders")
 }

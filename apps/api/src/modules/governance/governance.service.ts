@@ -4,6 +4,11 @@ import { ERROR_CODES } from '@mengine/contracts';
 import { Prisma } from '@mengine/database';
 import { addMoney, maskPhone, toDecimal, toMoneyStr, type CheckoutAdjustmentItem } from '@mengine/domain-rules';
 import { DomainHttpException } from '../../common/http-envelope';
+import {
+  isStoreIdInTenantScope,
+  isUnrestrictedScope,
+  resolveAllowedStoreIds,
+} from '../../common/data-scope.helper';
 import { appendAuditLog, appendOutboxEvent } from '../../common/outbox.service';
 import type { TenantContext } from '../../common/tenant.context';
 import { TenantPrismaService } from '../../common/tenant-prisma.service';
@@ -101,14 +106,102 @@ const DEFAULT_SMS_TEMPLATES: SmsTemplateItem[] = [
 export class GovernanceService {
   constructor(private readonly prisma: TenantPrismaService) {}
 
+  private buildApprovalScopeWhere(tenant: TenantContext): Prisma.ApprovalInstanceWhereInput {
+    if (isUnrestrictedScope(tenant)) return {};
+    const allowedStores = resolveAllowedStoreIds(tenant)!;
+    const storeFilter: Prisma.ApprovalInstanceWhereInput =
+      allowedStores.length === 1 ? { storeId: allowedStores[0] } : { storeId: { in: allowedStores } };
+    if (tenant.dataRange === 'SELF' || tenant.visibleRangePolicy?.primaryScopeMode === 'SELF_RELATED') {
+      return { ...storeFilter, applicantMemberId: tenant.memberId };
+    }
+    return storeFilter;
+  }
+
+  private async assertApprovalInScope(
+    tx: Prisma.TransactionClient,
+    tenant: TenantContext,
+    approval: {
+      storeId: string | null;
+      applicantMemberId: string;
+      bizEntityType: string;
+      bizEntityId: string;
+    },
+  ): Promise<void> {
+    if (isUnrestrictedScope(tenant)) return;
+    if (!isStoreIdInTenantScope(tenant, approval.storeId)) {
+      throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, 'Approval instance not found');
+    }
+    if (tenant.dataRange === 'SELF' || tenant.visibleRangePolicy?.primaryScopeMode === 'SELF_RELATED') {
+      if (approval.applicantMemberId === tenant.memberId) return;
+      let isRelated = false;
+      if (approval.bizEntityType === 'ContractTreaty') {
+        const c = await tx.contractTreaty.findFirst({
+          where: {
+            id: approval.bizEntityId,
+            OR: [
+              { salesmanMemberId: tenant.memberId },
+              { helperMemberId: tenant.memberId },
+              { housekeeperMemberId: tenant.memberId },
+              { creatorMemberId: tenant.memberId },
+            ],
+          },
+          select: { id: true },
+        });
+        isRelated = Boolean(c);
+      } else if (approval.bizEntityType === 'Room') {
+        const r = await tx.room.findFirst({
+          where: {
+            id: approval.bizEntityId,
+            OR: [
+              { salesmanMemberId: tenant.memberId },
+              { helperMemberId: tenant.memberId },
+              { butlerMemberId: tenant.memberId },
+              { roomButlerMemberId: tenant.memberId },
+              { creatorMemberId: tenant.memberId },
+            ],
+          },
+          select: { id: true },
+        });
+        isRelated = Boolean(r);
+      } else if (approval.bizEntityType === 'ReserveHousing') {
+        const rh = await tx.reserveHousing.findFirst({
+          where: {
+            id: approval.bizEntityId,
+            OR: [{ salesmanMemberId: tenant.memberId }, { followerMemberId: tenant.memberId }],
+          },
+          select: { id: true },
+        });
+        isRelated = Boolean(rh);
+      } else if (approval.bizEntityType === 'RepairWorkOrder') {
+        const wo = await tx.repairWorkOrder.findFirst({
+          where: {
+            id: approval.bizEntityId,
+            OR: [
+              { butlerMemberId: tenant.memberId },
+              { assigneeMemberId: tenant.memberId },
+              { dispatcherMemberId: tenant.memberId },
+            ],
+          },
+          select: { id: true },
+        });
+        isRelated = Boolean(wo);
+      }
+      if (!isRelated) {
+        throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, 'Approval instance not found');
+      }
+    }
+  }
+
   async listApprovals(
-    companyId: string,
+    tenant: TenantContext,
     filters: { bizScene?: string; auditStatus?: string },
     page = 1,
     pageSize = 20,
   ) {
-    return this.prisma.withTenant(companyId, async (tx) => {
+    return this.prisma.withTenant(tenant.companyId, async (tx) => {
+      const scopeWhere = this.buildApprovalScopeWhere(tenant);
       const where: Prisma.ApprovalInstanceWhereInput = {
+        ...scopeWhere,
         ...(filters.bizScene ? { bizScene: filters.bizScene as Prisma.EnumApprovalBizSceneFilter } : {}),
         ...(filters.auditStatus ? { auditStatus: filters.auditStatus as Prisma.EnumApprovalStatusFilter } : {}),
       };
@@ -141,11 +234,12 @@ export class GovernanceService {
     });
   }
 
-  async getApprovalSceneCounts(companyId: string) {
-    return this.prisma.withTenant(companyId, async (tx) => {
+  async getApprovalSceneCounts(tenant: TenantContext) {
+    return this.prisma.withTenant(tenant.companyId, async (tx) => {
+      const scopeWhere = this.buildApprovalScopeWhere(tenant);
       const grouped = await tx.approvalInstance.groupBy({
         by: ['bizScene'],
-        where: { auditStatus: { in: ['PENDING', 'IN_REVIEW'] } },
+        where: { ...scopeWhere, auditStatus: { in: ['PENDING', 'IN_REVIEW'] } },
         _count: { _all: true },
       });
       const counts: Record<string, number> = {};
@@ -156,8 +250,8 @@ export class GovernanceService {
     });
   }
 
-  async getApprovalDetail(companyId: string, approvalId: string) {
-    return this.prisma.withTenant(companyId, async (tx) => {
+  async getApprovalDetail(tenant: TenantContext, approvalId: string) {
+    return this.prisma.withTenant(tenant.companyId, async (tx) => {
       const a = await tx.approvalInstance.findUnique({
         where: { id: approvalId },
         include: { steps: { orderBy: { stepNo: 'asc' }, include: { actor: { select: { displayName: true } } } } },
@@ -165,6 +259,7 @@ export class GovernanceService {
       if (!a) {
         throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, 'Approval instance not found');
       }
+      await this.assertApprovalInScope(tx, tenant, a);
       return {
         id: a.id,
         approvalNo: a.approvalNo,
@@ -200,6 +295,7 @@ export class GovernanceService {
       if (!a) {
         throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, 'Approval instance not found');
       }
+      await this.assertApprovalInScope(tx, tenant, a);
       if (a.version !== input.version) {
         throw new DomainHttpException(HttpStatus.CONFLICT, ERROR_CODES.VERSION_CONFLICT, 'Approval version mismatch');
       }
@@ -354,13 +450,19 @@ export class GovernanceService {
         });
       } else if (a.bizScene === 'COUPON_GRANT' && nextStatus === 'APPROVED') {
         const billId = snap.billId ? String(snap.billId) : null;
+        const snapRoomId = snap.roomId ? String(snap.roomId) : null;
         const couponAmtStr = String(snap.amount || '0.00');
         if (billId && toDecimal(couponAmtStr).greaterThan(0)) {
           const bill = await tx.financeBill.findFirst({
             where: { id: billId, deletedAt: null },
             include: { items: { orderBy: { createdAt: 'asc' } } },
           });
-          if (bill && bill.billStatus !== 'SETTLED' && bill.billStatus !== 'CANCELLED') {
+          if (
+            bill &&
+            bill.billStatus !== 'SETTLED' &&
+            bill.billStatus !== 'CANCELLED' &&
+            (!snapRoomId || bill.roomId === snapRoomId)
+          ) {
             const debtDec = toDecimal(bill.debtAmount);
             const couponDec = toDecimal(couponAmtStr);
             const applied = couponDec.gt(debtDec) ? debtDec : couponDec;
@@ -472,7 +574,7 @@ export class GovernanceService {
       });
     });
 
-    return this.getApprovalDetail(tenant.companyId, approvalId);
+    return this.getApprovalDetail(tenant, approvalId);
   }
 
   async getDictionaryTree(companyId: string) {
@@ -594,7 +696,7 @@ export class GovernanceService {
   async acknowledgeAuditAlert(tenant: TenantContext, alertId: string) {
     return this.prisma.withTenant(tenant.companyId, async (tx) => {
       const existing = await tx.auditTodoAlert.findUnique({ where: { id: alertId } });
-      if (!existing) {
+      if (!existing || (existing.targetMemberId !== tenant.memberId && !isUnrestrictedScope(tenant))) {
         throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, 'Audit alert not found');
       }
       const updated = await tx.auditTodoAlert.update({
@@ -648,6 +750,13 @@ export class GovernanceService {
       isEnabled: boolean;
     },
   ) {
+    if (!isUnrestrictedScope(tenant)) {
+      throw new DomainHttpException(
+        HttpStatus.FORBIDDEN,
+        ERROR_CODES.FORBIDDEN,
+        '仅企业级管理员可修改全公司短信模板配置',
+      );
+    }
     return this.prisma.withTenant(tenant.companyId, async (tx) => {
       const cfg = await tx.businessRuleConfig.findUnique({
         where: {
@@ -764,6 +873,13 @@ export class GovernanceService {
   }
 
   async upsertWechatConfig(tenant: TenantContext, input: WechatPortalConfigDto): Promise<WechatPortalConfigDto> {
+    if (!isUnrestrictedScope(tenant)) {
+      throw new DomainHttpException(
+        HttpStatus.FORBIDDEN,
+        ERROR_CODES.FORBIDDEN,
+        '仅企业级管理员可修改全公司官微配置',
+      );
+    }
     return this.prisma.withTenant(tenant.companyId, async (tx) => {
       await tx.businessRuleConfig.upsert({
         where: {

@@ -7,6 +7,16 @@ import {
 } from '@mengine/contracts';
 import { Prisma } from '@mengine/database';
 import { addMoney, buildRoomDataScopeWhere, subMoney, toDecimal, toMoneyStr } from '@mengine/domain-rules';
+import {
+  assertRoomOperationalInScope,
+  buildContractOperationalScopeWhere,
+  buildFinanceBillScopeWhere,
+  buildFinanceFlowScopeWhere,
+  buildPrimaryHousingOperationalScopeWhere,
+  buildPrimaryRoomOperationalScopeWhere,
+  isUnrestrictedScope,
+  resolveAllowedStoreIds,
+} from '../../common/data-scope.helper';
 import { DomainHttpException } from '../../common/http-envelope';
 import { appendAuditLog } from '../../common/outbox.service';
 import type { TenantContext } from '../../common/tenant.context';
@@ -151,8 +161,18 @@ export class WorkbenchService {
         ? SaveHomepageSettingsSchema.parse(savedSettingsPref.filterConfig)
         : DEFAULT_HOME_SETTINGS;
 
+      const unrestricted = isUnrestrictedScope(tenant);
+      const allowedStores = resolveAllowedStoreIds(tenant);
+      const storeFilter = allowedStores
+        ? allowedStores.length === 1
+          ? allowedStores[0]
+          : { in: allowedStores }
+        : undefined;
+      const primaryRoomScope = buildPrimaryRoomOperationalScopeWhere(tenant);
+      const primaryHousingScope = buildPrimaryHousingOperationalScopeWhere(tenant);
+
       const dataScope = role === 'boss' ? homeSettings.bossDataScope : role === 'finance' ? homeSettings.financeDataScope : 'ALL';
-      const roomScopeWhere =
+      const baseRoomScopeWhere: Prisma.RoomWhereInput =
         dataScope === 'VISIBLE_ROOMS'
           ? (buildRoomDataScopeWhere(tenant) as Prisma.RoomWhereInput)
           : dataScope === 'SELF_ONLY'
@@ -161,6 +181,9 @@ export class WorkbenchService {
                 OR: [{ salesmanMemberId: tenant.memberId }, { butlerMemberId: tenant.memberId }],
               }
             : { deletedAt: null };
+      const roomScopeWhere: Prisma.RoomWhereInput = unrestricted
+        ? baseRoomScopeWhere
+        : { AND: [primaryRoomScope, baseRoomScopeWhere] };
 
       const [
         rooms,
@@ -189,11 +212,11 @@ export class WorkbenchService {
           },
         }),
         tx.housing.findMany({
-          where: { deletedAt: null },
+          where: primaryHousingScope,
           select: { id: true, businessType: true, huxing: true, ownerFloorPrice: true, salesmanMemberId: true, butlerMemberId: true },
         }),
         tx.contractTreaty.findMany({
-          where: { deletedAt: null },
+          where: buildContractOperationalScopeWhere(tenant),
           include: {
             salesman: { select: { id: true, displayName: true } },
             room: { select: { ownerFloorPrice: true, pricingAmount: true } },
@@ -201,14 +224,23 @@ export class WorkbenchService {
           orderBy: { createdAt: 'desc' },
         }),
         tx.financeBill.findMany({
-          where: { deletedAt: null, billStatus: { not: 'CANCELLED' } },
+          where: { AND: [buildFinanceBillScopeWhere(tenant), { billStatus: { not: 'CANCELLED' } }] },
           orderBy: [{ tradeDate: 'asc' }, { createdAt: 'desc' }],
         }),
         tx.financeFlowRecord.findMany({
-          where: { isReversed: false },
+          where: { AND: [buildFinanceFlowScopeWhere(tenant), { isReversed: false }] },
           select: { id: true, tradeDirection: true, tradeAmount: true, transactionAt: true, paymentMethodCode: true },
         }),
         tx.smartDevice.findMany({
+          where: unrestricted
+            ? {}
+            : {
+                OR: [
+                  ...(storeFilter ? [{ storeId: storeFilter }] : []),
+                  { room: primaryRoomScope },
+                  { housing: primaryHousingScope },
+                ],
+              },
           select: {
             id: true,
             deviceType: true,
@@ -219,40 +251,78 @@ export class WorkbenchService {
           },
         }),
         tx.repairWorkOrder.findMany({
-          where: { deletedAt: null },
+          where: unrestricted
+            ? { deletedAt: null }
+            : tenant.dataRange === 'SELF' || tenant.dataRange === 'GROUP' || tenant.visibleRangePolicy?.primaryScopeMode === 'SELF_RELATED'
+              ? {
+                  deletedAt: null,
+                  ...(storeFilter ? { storeId: storeFilter } : {}),
+                  OR: [
+                    { butlerMemberId: tenant.memberId },
+                    { assigneeMemberId: tenant.memberId },
+                    { dispatcherMemberId: tenant.memberId },
+                    { room: primaryRoomScope },
+                  ],
+                }
+              : { deletedAt: null, ...(storeFilter ? { storeId: storeFilter } : {}) },
           select: { kind: true, orderStatus: true, categoryCode: true, createdAt: true },
         }),
         tx.approvalInstance.findMany({
+          where: unrestricted
+            ? {}
+            : {
+                OR: [...(storeFilter ? [{ storeId: storeFilter }] : []), { applicantMemberId: tenant.memberId }],
+              },
           select: { bizScene: true, auditStatus: true, submittedAt: true },
         }),
         tx.auditTodoAlert.findMany({
+          where: unrestricted ? {} : { targetMemberId: tenant.memberId },
           orderBy: { createdAt: 'desc' },
           take: 60,
         }),
         tx.roomMemoReminder.findMany({
+          where: unrestricted ? {} : { room: primaryRoomScope },
           orderBy: [{ isCompleted: 'asc' }, { remindAt: 'asc' }],
           take: 60,
         }),
         tx.reserveHousing.findMany({
-          where: { deletedAt: null },
+          where: {
+            deletedAt: null,
+            ...(!unrestricted && storeFilter ? { storeId: storeFilter } : {}),
+          },
           select: { plateType: true, auditStatus: true, businessType: true, sourceChannelCode: true, createdAt: true, salesmanMemberId: true },
         }),
         tx.reserveCustomer.findMany({
-          where: { deletedAt: null },
+          where: {
+            deletedAt: null,
+            ...(!unrestricted && storeFilter ? { storeId: storeFilter } : {}),
+          },
           select: { clientState: true, sourceChannelCode: true, createdAt: true },
         }),
-        tx.weChatComplain.findMany({ select: { isHandled: true, isClosed: true } }),
-        tx.wechatHouseListing.findMany({ select: { publishStatus: true } }),
+        tx.weChatComplain.findMany({
+          where: unrestricted ? {} : { OR: [{ roomId: null }, { room: primaryRoomScope }] },
+          select: { isHandled: true, isClosed: true },
+        }),
+        tx.wechatHouseListing.findMany({
+          where: unrestricted ? {} : { room: primaryRoomScope },
+          select: { publishStatus: true },
+        }),
         tx.systemAnnouncement.findMany({
           where: { deletedAt: null },
           orderBy: [{ isPinned: 'desc' }, { publishedAt: 'desc' }],
           take: 30,
         }),
         tx.companyMember.findMany({
-          where: { employmentStatus: { in: ['PROBATION', 'ACTIVE'] } },
+          where: {
+            employmentStatus: { in: ['PROBATION', 'ACTIVE'] },
+            ...(!unrestricted && storeFilter ? { storeId: storeFilter } : {}),
+          },
           select: { id: true, displayName: true },
         }),
-        tx.roomDeliveryAsset.findMany({ select: { roomId: true } }),
+        tx.roomDeliveryAsset.findMany({
+          where: unrestricted ? {} : { room: primaryRoomScope },
+          select: { roomId: true },
+        }),
       ]);
 
       const scopedRoomIds = new Set(rooms.map((r) => r.id));
@@ -1257,6 +1327,13 @@ export class WorkbenchService {
   }
 
   async createCustomView(tenant: TenantContext, body: ReturnType<typeof SaveWorkbenchViewSchema.parse>) {
+    if (body.scope === 'COMPANY' && !isUnrestrictedScope(tenant)) {
+      throw new DomainHttpException(
+        HttpStatus.FORBIDDEN,
+        ERROR_CODES.FORBIDDEN,
+        '仅企业级管理员可创建全公司工作台视图',
+      );
+    }
     const viewName = (body.viewName || '').trim() || '自定义工作台视图';
     return this.prisma.withTenant(tenant.companyId, async (tx) => {
       const created = await tx.userViewPreference.create({
@@ -1292,17 +1369,62 @@ export class WorkbenchService {
   }
 
   async saveView(tenant: TenantContext, viewKey: string, body: ReturnType<typeof SaveWorkbenchViewSchema.parse>) {
+    if (body.scope === 'COMPANY' && !isUnrestrictedScope(tenant)) {
+      throw new DomainHttpException(
+        HttpStatus.FORBIDDEN,
+        ERROR_CODES.FORBIDDEN,
+        '仅企业级管理员可创建或修改全公司工作台视图',
+      );
+    }
     return this.prisma.withTenant(tenant.companyId, async (tx) => {
-      const existing = await tx.userViewPreference.findMany({
-        where: {
-          viewCode: WORKBENCH_VIEW_CODE,
-          OR: [{ scope: 'COMPANY' }, { scope: 'PERSONAL', memberId: tenant.memberId }],
-        },
-      });
-      const matched = existing.find((r) => {
-        const fc = (r.filterConfig as Record<string, unknown>) || {};
-        return r.id === viewKey || fc.viewKey === viewKey;
-      });
+      const isUuidKey = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(viewKey);
+      let matched: Awaited<ReturnType<typeof tx.userViewPreference.findFirst>> = null;
+      if (isUuidKey) {
+        const target = await tx.userViewPreference.findFirst({
+          where: { id: viewKey, viewCode: WORKBENCH_VIEW_CODE },
+        });
+        if (!target) {
+          throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, '未找到工作台视图');
+        }
+        if ((target.scope === 'COMPANY' || body.scope === 'COMPANY') && !isUnrestrictedScope(tenant)) {
+          throw new DomainHttpException(
+            HttpStatus.FORBIDDEN,
+            ERROR_CODES.FORBIDDEN,
+            '仅企业级管理员可修改全公司工作台视图',
+          );
+        }
+        if (target.scope === 'PERSONAL' && target.memberId !== tenant.memberId) {
+          throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, '未找到工作台视图');
+        }
+        matched = target;
+      } else {
+        const existing = await tx.userViewPreference.findMany({
+          where: {
+            viewCode: WORKBENCH_VIEW_CODE,
+            OR: [{ scope: 'COMPANY' }, { scope: 'PERSONAL', memberId: tenant.memberId }],
+          },
+        });
+        matched =
+          existing.find((r) => {
+            const fc = (r.filterConfig as Record<string, unknown>) || {};
+            if (fc.viewKey !== viewKey) return false;
+            if (body.scope === 'COMPANY') return r.scope === 'COMPANY';
+            return r.scope === 'PERSONAL' && r.memberId === tenant.memberId;
+          }) ?? null;
+        if (!matched) {
+          const companyMatch = existing.find((r) => {
+            const fc = (r.filterConfig as Record<string, unknown>) || {};
+            return r.scope === 'COMPANY' && fc.viewKey === viewKey;
+          });
+          if (companyMatch && !isUnrestrictedScope(tenant) && body.scope === 'COMPANY') {
+            throw new DomainHttpException(
+              HttpStatus.FORBIDDEN,
+              ERROR_CODES.FORBIDDEN,
+              '仅企业级管理员可修改全公司工作台视图',
+            );
+          }
+        }
+      }
 
       const filterConfig = {
         viewKey,
@@ -1313,6 +1435,16 @@ export class WorkbenchService {
       };
 
       if (matched) {
+        if ((matched.scope === 'COMPANY' || body.scope === 'COMPANY') && !isUnrestrictedScope(tenant)) {
+          throw new DomainHttpException(
+            HttpStatus.FORBIDDEN,
+            ERROR_CODES.FORBIDDEN,
+            '仅企业级管理员可修改全公司工作台视图',
+          );
+        }
+        if (matched.scope === 'PERSONAL' && matched.memberId !== tenant.memberId) {
+          throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, '未找到工作台视图');
+        }
         const updated = await tx.userViewPreference.update({
           where: { id: matched.id },
           data: {
@@ -1365,6 +1497,16 @@ export class WorkbenchService {
       if (!target) {
         throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, '未找到工作台视图');
       }
+      if (target.scope === 'COMPANY' && !isUnrestrictedScope(tenant)) {
+        throw new DomainHttpException(
+          HttpStatus.FORBIDDEN,
+          ERROR_CODES.FORBIDDEN,
+          '仅企业级管理员可删除全公司工作台视图',
+        );
+      }
+      if (target.scope === 'PERSONAL' && target.memberId !== tenant.memberId) {
+        throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, '未找到工作台视图');
+      }
       await tx.userViewPreference.delete({ where: { id: target.id } });
       return { deleted: true };
     });
@@ -1391,6 +1533,13 @@ export class WorkbenchService {
   }
 
   async saveHomeSettings(tenant: TenantContext, body: HomepageSettingsPayload) {
+    if (!isUnrestrictedScope(tenant)) {
+      throw new DomainHttpException(
+        HttpStatus.FORBIDDEN,
+        ERROR_CODES.FORBIDDEN,
+        '仅企业级管理员可修改工作台全局设置',
+      );
+    }
     return this.prisma.withTenant(tenant.companyId, async (tx) => {
       const existing = await tx.userViewPreference.findFirst({
         where: { viewCode: WORKBENCH_HOME_SETTINGS_VIEW_CODE, isDefault: true },
@@ -1428,6 +1577,13 @@ export class WorkbenchService {
   }
 
   async createAnnouncement(tenant: TenantContext, body: ReturnType<typeof CreateSystemAnnouncementSchema.parse>) {
+    if (!isUnrestrictedScope(tenant)) {
+      throw new DomainHttpException(
+        HttpStatus.FORBIDDEN,
+        ERROR_CODES.FORBIDDEN,
+        '仅企业级管理员可发布全公司系统公告',
+      );
+    }
     return this.prisma.withTenant(tenant.companyId, async (tx) => {
       const row = await tx.systemAnnouncement.create({
         data: {
@@ -1452,6 +1608,13 @@ export class WorkbenchService {
   }
 
   async deleteAnnouncement(tenant: TenantContext, id: string) {
+    if (!isUnrestrictedScope(tenant)) {
+      throw new DomainHttpException(
+        HttpStatus.FORBIDDEN,
+        ERROR_CODES.FORBIDDEN,
+        '仅企业级管理员可删除全公司系统公告',
+      );
+    }
     return this.prisma.withTenant(tenant.companyId, async (tx) => {
       const existing = await tx.systemAnnouncement.findFirst({ where: { id, deletedAt: null } });
       if (!existing) {
@@ -1470,6 +1633,9 @@ export class WorkbenchService {
       if (source !== 'MEMO') {
         const alert = await tx.auditTodoAlert.findFirst({ where: { id } });
         if (alert) {
+          if (alert.targetMemberId !== tenant.memberId && !isUnrestrictedScope(tenant)) {
+            throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, '未找到待办提醒');
+          }
           await tx.auditTodoAlert.update({
             where: { id: alert.id },
             data: { isAcknowledged: true, acknowledgedById: tenant.memberId, acknowledgedAt: new Date() },
@@ -1477,13 +1643,21 @@ export class WorkbenchService {
           return { updated: true, source: 'ALERT' };
         }
       }
-      const memo = await tx.roomMemoReminder.findFirst({ where: { id } });
-      if (memo) {
-        await tx.roomMemoReminder.update({
-          where: { id: memo.id },
-          data: { isCompleted: true, completedAt: new Date() },
-        });
-        return { updated: true, source: 'MEMO' };
+      if (source !== 'ALERT') {
+        const memo = await tx.roomMemoReminder.findFirst({ where: { id } });
+        if (memo) {
+          await assertRoomOperationalInScope(
+            tx as unknown as Prisma.TransactionClient,
+            tenant,
+            memo.roomId,
+            '未找到待办提醒',
+          );
+          await tx.roomMemoReminder.update({
+            where: { id: memo.id },
+            data: { isCompleted: true, completedAt: new Date() },
+          });
+          return { updated: true, source: 'MEMO' };
+        }
       }
       throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, '未找到待办提醒');
     });
@@ -1494,14 +1668,25 @@ export class WorkbenchService {
       if (source !== 'MEMO') {
         const alert = await tx.auditTodoAlert.findFirst({ where: { id } });
         if (alert) {
+          if (alert.targetMemberId !== tenant.memberId && !isUnrestrictedScope(tenant)) {
+            throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, '未找到待办提醒');
+          }
           await tx.auditTodoAlert.delete({ where: { id: alert.id } });
           return { deleted: true, source: 'ALERT' };
         }
       }
-      const memo = await tx.roomMemoReminder.findFirst({ where: { id } });
-      if (memo) {
-        await tx.roomMemoReminder.delete({ where: { id: memo.id } });
-        return { deleted: true, source: 'MEMO' };
+      if (source !== 'ALERT') {
+        const memo = await tx.roomMemoReminder.findFirst({ where: { id } });
+        if (memo) {
+          await assertRoomOperationalInScope(
+            tx as unknown as Prisma.TransactionClient,
+            tenant,
+            memo.roomId,
+            '未找到待办提醒',
+          );
+          await tx.roomMemoReminder.delete({ where: { id: memo.id } });
+          return { deleted: true, source: 'MEMO' };
+        }
       }
       throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, '未找到待办提醒');
     });

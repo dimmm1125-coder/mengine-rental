@@ -4,8 +4,11 @@ import { ERROR_CODES } from '@mengine/contracts';
 import { Prisma } from '@mengine/database';
 import {
   addMoney,
+  alignLandlordEndDate,
+  buildRoomDataScopeWhere,
   calculateCheckoutPreview,
   encryptPii,
+  evaluateFieldPermissions,
   generateContractRentStages,
   hmacBlindIndex,
   maskBankAccount,
@@ -16,62 +19,361 @@ import {
   type CheckoutAdjustmentItem,
   type RentStagePreview,
 } from '@mengine/domain-rules';
+
+function maskIdCard(val: string): string {
+  const trimmed = val.trim();
+  if (trimmed.length >= 8) {
+    return `${trimmed.slice(0, 4)}****${trimmed.slice(-4)}`;
+  }
+  return '****';
+}
+
+function normalizeOptionalUseType(raw: unknown): string | null | undefined {
+  if (raw === undefined) return undefined;
+  if (raw === null) return null;
+  if (typeof raw !== 'string') {
+    throw new DomainHttpException(
+      HttpStatus.BAD_REQUEST,
+      ERROR_CODES.VALIDATION_ERROR,
+      '房屋用途(useType)必须为字符串或 null',
+    );
+  }
+  const trimmed = raw.trim();
+  if (trimmed.length > 32) {
+    throw new DomainHttpException(
+      HttpStatus.BAD_REQUEST,
+      ERROR_CODES.VALIDATION_ERROR,
+      '房屋用途(useType)长度不能超过 32 个字符',
+    );
+  }
+  return trimmed ? trimmed : null;
+}
+
+function normalizeCohabitantDate(
+  raw: unknown,
+  prevValue: unknown,
+  fieldLabel: string,
+): string | null {
+  if (raw === undefined) {
+    return typeof prevValue === 'string' && prevValue.trim() ? prevValue.trim() : null;
+  }
+  if (raw === null) return null;
+  if (typeof raw !== 'string') {
+    throw new DomainHttpException(
+      HttpStatus.BAD_REQUEST,
+      ERROR_CODES.VALIDATION_ERROR,
+      `同住人${fieldLabel}格式无效，需为 YYYY-MM-DD`,
+    );
+  }
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
+    throw new DomainHttpException(
+      HttpStatus.BAD_REQUEST,
+      ERROR_CODES.VALIDATION_ERROR,
+      `同住人${fieldLabel}格式无效，需为 YYYY-MM-DD`,
+    );
+  }
+  const parsed = new Date(`${trimmed}T00:00:00Z`);
+  if (Number.isNaN(parsed.getTime()) || parsed.toISOString().slice(0, 10) !== trimmed) {
+    throw new DomainHttpException(
+      HttpStatus.BAD_REQUEST,
+      ERROR_CODES.VALIDATION_ERROR,
+      `同住人${fieldLabel}不是有效的日历日期`,
+    );
+  }
+  return trimmed;
+}
+import {
+  assertContractOperationalInScope,
+  assertHousingOperationalInScope,
+  buildPrimaryRoomOperationalScopeWhere,
+  isUnrestrictedScope,
+} from '../../common/data-scope.helper';
 import { buildQftExcelBuffer } from '../../common/excel.util';
 import { DomainHttpException } from '../../common/http-envelope';
 import { appendAuditLog, appendOutboxEvent } from '../../common/outbox.service';
 import type { TenantContext } from '../../common/tenant.context';
 import { TenantPrismaService } from '../../common/tenant-prisma.service';
+import { assertNoMaskedValue, assertOptionalUuid } from '../../common/zod-validation.pipe';
+import { assertHousingInScope } from '../property/property-registration.service';
 import { computeAccruedUnpaidBills, finalizeCheckoutInTx } from './checkout-finalizer';
+import {
+  assertHasAnyContractPermission,
+  assertMembersExistInCompany,
+  assertNonNegativeMoney,
+  canAccessContractCoreField,
+  deriveLeaseTermFromDates,
+  isValidIsoDateStr,
+  loadContractCoreFieldContext,
+  normalizeTenantCreateInput,
+  parseOptionalBooleanFlag,
+  previewQftTenantSchedule,
+  tenantUpdateAuthCodesForBiz,
+  validateAndEnrichTenantPreSignInTx,
+  type ContractCoreFieldContext,
+} from './tenant-registration.helper';
 
 @Injectable()
 export class ContractService {
   constructor(private readonly prisma: TenantPrismaService) {}
 
-  private serializeContractSummary(c: {
-    id: string;
-    contractNo: string;
-    rentType: 'TENANT_RECEIVABLE' | 'LANDLORD_PAYABLE';
-    businessType: 'CENTRALIZED' | 'WHOLE' | 'JOINT';
-    contractType: string;
-    contractNature?: string;
-    contractStatus: string;
-    signStatus: string;
-    beforeAuditStatus: string;
-    afterAuditStatus: string;
-    storeId?: string;
-    store?: { storeName: string } | null;
-    houseCodeSnapshot?: string | null;
-    propertyAddressSnapshot: string;
-    roomNumberSnapshot: string | null;
-    counterpartyNameSnapshot: string;
-    counterpartyPhoneMasked: string;
-    contractStart: Date;
-    contractEnd: Date;
-    rentPrice: { toString(): string };
-    depositMoney: { toString(): string };
-    salesman?: { displayName: string } | null;
-    declaredStatus?: string | null;
-    signedAt?: Date | null;
-    createdAt?: Date | null;
-    isFrozen: boolean;
-    isRenewed: boolean;
-    version: number;
-  }, tenant: TenantContext) {
-    const canSeePhone = tenant.isSuperManager || tenant.fieldMaskingConfig.viewTenantsPhone === true;
-    const canSeeName = tenant.isSuperManager || tenant.fieldMaskingConfig.viewTenantsName === true;
-    const fp = {
-      viewTenantsPhone: canSeePhone,
-      viewTenantsName: canSeeName,
-      viewLeasePrice: tenant.isSuperManager || tenant.fieldMaskingConfig.viewLeasePrice !== false,
+  private async assertContractInScope(
+    tx: Prisma.TransactionClient,
+    tenant: TenantContext,
+    contract: { rentType: 'TENANT_RECEIVABLE' | 'LANDLORD_PAYABLE'; roomId?: string | null; housingId: string },
+  ): Promise<void> {
+    if (tenant.isSuperManager || tenant.dataRange === 'COMPANY') return;
+    const scopeRoomWhere = buildRoomDataScopeWhere(tenant) as Prisma.RoomWhereInput;
+    if (contract.rentType === 'TENANT_RECEIVABLE' && contract.roomId) {
+      const inScopeRoom = await tx.room.findFirst({
+        where: { AND: [scopeRoomWhere, { id: contract.roomId }] },
+        select: { id: true },
+      });
+      if (!inScopeRoom) {
+        throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, 'Contract not found');
+      }
+      return;
+    }
+    const housing = await tx.housing.findFirst({
+      where: { id: contract.housingId, deletedAt: null },
+      select: {
+        id: true,
+        storeId: true,
+        groupId: true,
+        salesmanMemberId: true,
+        helperMemberId: true,
+        butlerMemberId: true,
+        creatorMemberId: true,
+      },
+    });
+    if (!housing) {
+      throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, 'Contract not found');
+    }
+    await assertHousingInScope(tx as unknown as Parameters<typeof assertHousingInScope>[0], tenant, housing);
+  }
+
+  private async assertContractWriteInScope(
+    tx: Prisma.TransactionClient,
+    tenant: TenantContext,
+    contractId: string,
+  ): Promise<void> {
+    await assertContractOperationalInScope(tx, tenant, contractId, 'Contract not found');
+  }
+
+  private computeContractFieldAccess(
+    c: {
+      rentType: 'TENANT_RECEIVABLE' | 'LANDLORD_PAYABLE';
+      businessType: 'CENTRALIZED' | 'WHOLE' | 'JOINT';
+      salesmanMemberId?: string | null;
+      housekeeperMemberId?: string | null;
+      creatorMemberId?: string | null;
+    },
+    tenant: TenantContext,
+    coreCtx?: ContractCoreFieldContext,
+  ) {
+    const perms = evaluateFieldPermissions(tenant);
+    const selfMatch = {
+      isCreator: c.creatorMemberId === tenant.memberId,
+      isSalesman: c.salesmanMemberId === tenant.memberId,
+      isButler: c.housekeeperMemberId === tenant.memberId,
     };
+
+    const party: 'LANDLORD' | 'TENANT' = c.rentType === 'LANDLORD_PAYABLE' ? 'LANDLORD' : 'TENANT';
+    const canSeePhone =
+      (party === 'LANDLORD' ? perms.viewHousePhone : perms.viewTenantsPhone) &&
+      (!coreCtx ||
+        canAccessContractCoreField(
+          tenant,
+          coreCtx,
+          c.businessType,
+          party,
+          party === 'LANDLORD' ? 'landlordPhone' : 'tenantPhone',
+          selfMatch,
+        ));
+    const canSeeName =
+      (party === 'LANDLORD' ? perms.viewHouseName : perms.viewTenantsName) &&
+      (!coreCtx ||
+        canAccessContractCoreField(
+          tenant,
+          coreCtx,
+          c.businessType,
+          party,
+          party === 'LANDLORD' ? 'landlordName' : 'tenantName',
+          selfMatch,
+        ));
+    const canSeePrice =
+      (party === 'LANDLORD' ? perms.viewHouseJoePrice : perms.viewLeasePrice) &&
+      (!coreCtx ||
+        canAccessContractCoreField(
+          tenant,
+          coreCtx,
+          c.businessType,
+          party,
+          party === 'LANDLORD' ? 'purchasePrice' : 'leasePrice',
+          selfMatch,
+        ));
+    const canSeeDeposit =
+      (party === 'LANDLORD' ? perms.viewHouseDepositMoney : perms.viewTenantsDepositMoney) &&
+      (!coreCtx ||
+        canAccessContractCoreField(
+          tenant,
+          coreCtx,
+          c.businessType,
+          party,
+          party === 'LANDLORD' ? 'houseDeposit' : 'tenantDeposit',
+          selfMatch,
+        ));
+    const canSeeAddress =
+      !coreCtx ||
+      party === 'LANDLORD' ||
+      canAccessContractCoreField(tenant, coreCtx, c.businessType, 'TENANT', 'tenantAddress', selfMatch);
+    const canSeeHelperName =
+      perms.viewTenantsHelperName &&
+      (!coreCtx ||
+        canAccessContractCoreField(tenant, coreCtx, c.businessType, 'TENANT', 'assistantName', selfMatch));
+    const canSeeIdCard =
+      perms.viewIdCard &&
+      (!coreCtx ||
+        canAccessContractCoreField(
+          tenant,
+          coreCtx,
+          c.businessType,
+          party,
+          party === 'LANDLORD' ? 'landlordIdCard' : 'idNumber',
+          selfMatch,
+        ));
+    const canSeeCohabitants =
+      party === 'LANDLORD' ||
+      (perms.viewCohabit &&
+        (!coreCtx ||
+          canAccessContractCoreField(tenant, coreCtx, c.businessType, 'TENANT', 'cohabitants', selfMatch)));
+    const canSeeTransferAccounts =
+      perms.viewTransferAccounts &&
+      (party !== 'LANDLORD' ||
+        !coreCtx ||
+        canAccessContractCoreField(tenant, coreCtx, c.businessType, 'LANDLORD', 'payeeName', selfMatch));
+    const canSeeAccountNumber =
+      perms.viewAccountNumber &&
+      (party !== 'LANDLORD' ||
+        !coreCtx ||
+        canAccessContractCoreField(tenant, coreCtx, c.businessType, 'LANDLORD', 'bankCardNo', selfMatch));
+    const canSeeTransferBank =
+      perms.viewTransferBank &&
+      (party !== 'LANDLORD' ||
+        !coreCtx ||
+        canAccessContractCoreField(tenant, coreCtx, c.businessType, 'LANDLORD', 'bankName', selfMatch));
+    const canSeeSalesmanName =
+      perms.viewTenantsSalesmanName &&
+      (!coreCtx ||
+        party === 'LANDLORD' ||
+        canAccessContractCoreField(tenant, coreCtx, c.businessType, 'TENANT', 'salesmanName', selfMatch));
+    const canSeeContractNature = perms.viewTenantsContractNature;
+    const canSeeLeaseStart =
+      perms.viewLeaseStarttime &&
+      (!coreCtx ||
+        party === 'LANDLORD' ||
+        canAccessContractCoreField(tenant, coreCtx, c.businessType, 'TENANT', 'startDate', selfMatch));
+    const canSeeLeaseEnd =
+      perms.viewLeaseEndtime &&
+      (!coreCtx ||
+        party === 'LANDLORD' ||
+        canAccessContractCoreField(tenant, coreCtx, c.businessType, 'TENANT', 'endDate', selfMatch));
+    const canSeeGiveDays = perms.viewGiveDays;
+
+    return {
+      perms,
+      party,
+      selfMatch,
+      canSeePhone,
+      canSeeName,
+      canSeePrice,
+      canSeeDeposit,
+      canSeeAddress,
+      canSeeHelperName,
+      canSeeIdCard,
+      canSeeCohabitants,
+      canSeeTransferAccounts,
+      canSeeAccountNumber,
+      canSeeTransferBank,
+      canSeeSalesmanName,
+      canSeeContractNature,
+      canSeeLeaseStart,
+      canSeeLeaseEnd,
+      canSeeGiveDays,
+    };
+  }
+
+  private serializeContractSummary(
+    c: {
+      id: string;
+      contractNo: string;
+      housingId: string;
+      roomId?: string | null;
+      rentType: 'TENANT_RECEIVABLE' | 'LANDLORD_PAYABLE';
+      businessType: 'CENTRALIZED' | 'WHOLE' | 'JOINT';
+      contractType: string;
+      contractNature?: string;
+      contractStatus: string;
+      signStatus: string;
+      beforeAuditStatus: string;
+      afterAuditStatus: string;
+      storeId?: string;
+      store?: { storeName: string } | null;
+      houseCodeSnapshot?: string | null;
+      propertyAddressSnapshot: string;
+      roomNumberSnapshot: string | null;
+      counterpartyNameSnapshot: string;
+      counterpartyPhoneMasked: string;
+      otherPhoneMasked?: string | null;
+      idAddress?: string | null;
+      counterpartyNature?: string;
+      contractStart: Date;
+      contractEnd: Date;
+      rentPrice: { toString(): string };
+      depositMoney: { toString(): string };
+      salesmanMemberId?: string | null;
+      helperMemberId?: string | null;
+      housekeeperMemberId?: string | null;
+      creatorMemberId?: string | null;
+      channelDicId?: string | null;
+      internalRemark?: string | null;
+      salesman?: { displayName: string } | null;
+      helper?: { displayName: string } | null;
+      declaredStatus?: string | null;
+      signedAt?: Date | null;
+      createdAt?: Date | null;
+      isFrozen: boolean;
+      isRenewed: boolean;
+      version: number;
+    },
+    tenant: TenantContext,
+    coreCtx?: ContractCoreFieldContext,
+  ) {
+    const access = this.computeContractFieldAccess(c, tenant, coreCtx);
+    const {
+      perms,
+      canSeePhone,
+      canSeeName,
+      canSeePrice,
+      canSeeDeposit,
+      canSeeAddress,
+      canSeeHelperName,
+      canSeeSalesmanName,
+      canSeeContractNature,
+      canSeeLeaseStart,
+      canSeeLeaseEnd,
+    } = access;
 
     return {
       id: c.id,
       contractNo: c.contractNo,
+      housingId: c.housingId,
+      roomId: c.roomId ?? null,
       rentType: c.rentType,
       businessType: c.businessType,
       contractType: c.contractType,
-      contractNature: c.contractNature ?? 'NEW_SIGN',
+      contractNature: canSeeContractNature ? (c.contractNature ?? 'NEW_SIGN') : '***',
       contractStatus: c.contractStatus,
       signStatus: c.signStatus,
       beforeAuditStatus: c.beforeAuditStatus,
@@ -81,19 +383,37 @@ export class ContractService {
       houseCodeSnapshot: c.houseCodeSnapshot ?? null,
       propertyAddressSnapshot: c.propertyAddressSnapshot,
       roomNumberSnapshot: c.roomNumberSnapshot,
+      tenantNature: c.counterpartyNature ?? 'PERSONAL',
       counterpartyNameSnapshot: canSeeName ? c.counterpartyNameSnapshot : maskPersonName(c.counterpartyNameSnapshot),
       counterpartyPhoneMasked: canSeePhone ? c.counterpartyPhoneMasked : maskPhone(c.counterpartyPhoneMasked),
-      contractStart: c.contractStart.toISOString().slice(0, 10),
-      contractEnd: c.contractEnd.toISOString().slice(0, 10),
-      rentPrice: toMoneyStr(c.rentPrice),
-      depositMoney: toMoneyStr(c.depositMoney),
-      salesmanName: c.salesman?.displayName ?? null,
+      otherPhoneMasked: canSeePhone ? (c.otherPhoneMasked ?? null) : null,
+      idAddress: canSeeAddress ? (c.idAddress ?? null) : null,
+      contractStart: canSeeLeaseStart ? c.contractStart.toISOString().slice(0, 10) : '***',
+      contractEnd: canSeeLeaseEnd ? c.contractEnd.toISOString().slice(0, 10) : '***',
+      rentPrice: canSeePrice ? toMoneyStr(c.rentPrice) : null,
+      depositMoney: canSeeDeposit ? toMoneyStr(c.depositMoney) : null,
+      salesmanMemberId: c.salesmanMemberId ?? null,
+      salesmanName: c.salesman?.displayName
+        ? canSeeSalesmanName
+          ? c.salesman.displayName
+          : maskPersonName(c.salesman.displayName)
+        : null,
+      helperMemberId: c.helperMemberId ?? null,
+      helperName: c.helper?.displayName
+        ? canSeeHelperName
+          ? c.helper.displayName
+          : maskPersonName(c.helper.displayName)
+        : null,
+      housekeeperMemberId: c.housekeeperMemberId ?? null,
+      channelDicId: c.channelDicId ?? null,
+      internalRemark: c.internalRemark ?? null,
       declaredStatus: c.declaredStatus ?? null,
       signedAt: c.signedAt ? c.signedAt.toISOString().slice(0, 10) : null,
       createdAt: c.createdAt ? c.createdAt.toISOString().slice(0, 10) : null,
       isFrozen: c.isFrozen,
       isRenewed: c.isRenewed,
-      _fieldPermissions: fp,
+      _fieldPermissions: perms,
+      fieldMasking: perms,
       version: c.version,
     };
   }
@@ -115,9 +435,21 @@ export class ContractService {
     pageSize = 20,
   ) {
     return this.prisma.withTenant(tenant.companyId, async (tx) => {
+      const scopeRoomWhere = buildRoomDataScopeWhere(tenant) as Prisma.RoomWhereInput;
+      const useVisibleRange = !tenant.isSuperManager && tenant.dataRange !== 'COMPANY';
+      const housingFilter: Prisma.HousingWhereInput = {
+        deletedAt: null,
+        ...(useVisibleRange && filters.rentType === 'LANDLORD_PAYABLE'
+          ? { rooms: { some: scopeRoomWhere } }
+          : {}),
+      };
       const where: Prisma.ContractTreatyWhereInput = {
         deletedAt: null,
         rentType: filters.rentType,
+        housing: housingFilter,
+        ...(useVisibleRange && filters.rentType === 'TENANT_RECEIVABLE'
+          ? { room: scopeRoomWhere }
+          : {}),
         ...(filters.businessType ? { businessType: filters.businessType as Prisma.EnumBusinessTypeFilter } : {}),
         ...(filters.contractStatus ? { contractStatus: filters.contractStatus as Prisma.EnumContractStatusFilter } : {}),
         ...(filters.contractType ? { contractType: filters.contractType as Prisma.EnumContractTypeFilter } : {}),
@@ -125,33 +457,40 @@ export class ContractService {
         ...(filters.storeId ? { storeId: filters.storeId } : {}),
         ...(filters.startDate ? { contractEnd: { gte: new Date(`${filters.startDate}T00:00:00Z`) } } : {}),
         ...(filters.endDate ? { contractStart: { lte: new Date(`${filters.endDate}T23:59:59Z`) } } : {}),
-        ...(filters.keyword
-          ? {
-              OR: [
-                { contractNo: { contains: filters.keyword, mode: 'insensitive' } },
-                { propertyAddressSnapshot: { contains: filters.keyword, mode: 'insensitive' } },
-                { counterpartyNameSnapshot: { contains: filters.keyword, mode: 'insensitive' } },
-              ],
-            }
+        ...(filters.keyword?.trim()
+          ? (() => {
+              const kw = filters.keyword!.trim();
+              return {
+                OR: [
+                  { contractNo: { contains: kw, mode: 'insensitive' } },
+                  { houseCodeSnapshot: { contains: kw, mode: 'insensitive' } },
+                  { propertyAddressSnapshot: { contains: kw, mode: 'insensitive' } },
+                  { counterpartyNameSnapshot: { contains: kw, mode: 'insensitive' } },
+                  { roomNumberSnapshot: { contains: kw, mode: 'insensitive' } },
+                ],
+              };
+            })()
           : {}),
       };
 
-      const [items, total] = await Promise.all([
+      const [items, total, coreCtx] = await Promise.all([
         tx.contractTreaty.findMany({
           where,
           include: {
             store: { select: { storeName: true } },
             salesman: { select: { displayName: true } },
+            helper: { select: { displayName: true } },
           },
           orderBy: { createdAt: 'desc' },
           skip: (page - 1) * pageSize,
           take: pageSize,
         }),
         tx.contractTreaty.count({ where }),
+        loadContractCoreFieldContext(tx, tenant.companyId, tenant.positionId),
       ]);
 
       return {
-        items: items.map((c) => this.serializeContractSummary(c, tenant)),
+        items: items.map((c) => this.serializeContractSummary(c, tenant, coreCtx)),
         total,
       };
     });
@@ -165,11 +504,13 @@ export class ContractService {
       contractStatus?: string;
       contractType?: string;
       contractNature?: string;
+      storeId?: string;
+      startDate?: string;
+      endDate?: string;
       keyword?: string;
     },
   ): Promise<{ filename: string; buffer: Buffer }> {
-    const canSeePhone = tenant.isSuperManager || tenant.fieldMaskingConfig.viewTenantsPhone === true;
-    const canSeeName = tenant.isSuperManager || tenant.fieldMaskingConfig.viewTenantsName === true;
+    const perms = evaluateFieldPermissions(tenant);
     const isTenant = filters.rentType === 'TENANT_RECEIVABLE';
 
     const tenantHeaders = [
@@ -231,35 +572,130 @@ export class ContractService {
     };
 
     return this.prisma.withTenant(tenant.companyId, async (tx) => {
+      const scopeRoomWhere = buildRoomDataScopeWhere(tenant) as Prisma.RoomWhereInput;
+      const useVisibleRange = !tenant.isSuperManager && tenant.dataRange !== 'COMPANY';
+      const housingFilter: Prisma.HousingWhereInput = {
+        deletedAt: null,
+        ...(useVisibleRange && filters.rentType === 'LANDLORD_PAYABLE'
+          ? { rooms: { some: scopeRoomWhere } }
+          : {}),
+      };
       const where: Prisma.ContractTreatyWhereInput = {
         deletedAt: null,
         rentType: filters.rentType,
+        housing: housingFilter,
+        ...(useVisibleRange && filters.rentType === 'TENANT_RECEIVABLE'
+          ? { room: scopeRoomWhere }
+          : {}),
         ...(filters.businessType ? { businessType: filters.businessType as Prisma.EnumBusinessTypeFilter } : {}),
         ...(filters.contractStatus ? { contractStatus: filters.contractStatus as Prisma.EnumContractStatusFilter } : {}),
         ...(filters.contractType ? { contractType: filters.contractType as Prisma.EnumContractTypeFilter } : {}),
         ...(filters.contractNature ? { contractNature: filters.contractNature as Prisma.EnumContractNatureFilter } : {}),
-        ...(filters.keyword
-          ? {
-              OR: [
-                { contractNo: { contains: filters.keyword, mode: 'insensitive' } },
-                { propertyAddressSnapshot: { contains: filters.keyword, mode: 'insensitive' } },
-                { counterpartyNameSnapshot: { contains: filters.keyword, mode: 'insensitive' } },
-              ],
-            }
+        ...(filters.storeId ? { storeId: filters.storeId } : {}),
+        ...(filters.startDate ? { contractEnd: { gte: new Date(`${filters.startDate}T00:00:00Z`) } } : {}),
+        ...(filters.endDate ? { contractStart: { lte: new Date(`${filters.endDate}T23:59:59Z`) } } : {}),
+        ...(filters.keyword?.trim()
+          ? (() => {
+              const kw = filters.keyword!.trim();
+              return {
+                OR: [
+                  { contractNo: { contains: kw, mode: 'insensitive' } },
+                  { houseCodeSnapshot: { contains: kw, mode: 'insensitive' } },
+                  { propertyAddressSnapshot: { contains: kw, mode: 'insensitive' } },
+                  { counterpartyNameSnapshot: { contains: kw, mode: 'insensitive' } },
+                  { roomNumberSnapshot: { contains: kw, mode: 'insensitive' } },
+                ],
+              };
+            })()
           : {}),
       };
 
-      const rowsRaw = await tx.contractTreaty.findMany({
-        where,
-        include: { store: true, salesman: true },
-        orderBy: { createdAt: 'desc' },
-        take: 3000,
-      });
+      const [rowsRaw, coreCtx] = await Promise.all([
+        tx.contractTreaty.findMany({
+          where,
+          include: { store: true, salesman: true },
+          orderBy: { createdAt: 'desc' },
+          take: 3000,
+        }),
+        loadContractCoreFieldContext(tx, tenant.companyId, tenant.positionId),
+      ]);
 
       const rows = rowsRaw.map((c) => {
+        const selfMatch = {
+          isCreator: c.creatorMemberId === tenant.memberId,
+          isSalesman: c.salesmanMemberId === tenant.memberId,
+          isButler: c.housekeeperMemberId === tenant.memberId,
+        };
+        const party = c.rentType === 'LANDLORD_PAYABLE' ? 'LANDLORD' : 'TENANT';
+        const canSeePhone =
+          (party === 'LANDLORD' ? perms.viewHousePhone : perms.viewTenantsPhone) &&
+          canAccessContractCoreField(
+            tenant,
+            coreCtx,
+            c.businessType,
+            party,
+            party === 'LANDLORD' ? 'landlordPhone' : 'tenantPhone',
+            selfMatch,
+          );
+        const canSeeName =
+          (party === 'LANDLORD' ? perms.viewHouseName : perms.viewTenantsName) &&
+          canAccessContractCoreField(
+            tenant,
+            coreCtx,
+            c.businessType,
+            party,
+            party === 'LANDLORD' ? 'landlordName' : 'tenantName',
+            selfMatch,
+          );
+        const canSeePrice =
+          (party === 'LANDLORD' ? perms.viewHouseJoePrice : perms.viewLeasePrice) &&
+          canAccessContractCoreField(
+            tenant,
+            coreCtx,
+            c.businessType,
+            party,
+            party === 'LANDLORD' ? 'purchasePrice' : 'leasePrice',
+            selfMatch,
+          );
+        const canSeeDeposit =
+          (party === 'LANDLORD' ? perms.viewHouseDepositMoney : perms.viewTenantsDepositMoney) &&
+          canAccessContractCoreField(
+            tenant,
+            coreCtx,
+            c.businessType,
+            party,
+            party === 'LANDLORD' ? 'houseDeposit' : 'tenantDeposit',
+            selfMatch,
+          );
+
+        const canSeeSalesmanName =
+          perms.viewTenantsSalesmanName &&
+          (party === 'LANDLORD' ||
+            canAccessContractCoreField(tenant, coreCtx, c.businessType, 'TENANT', 'salesmanName', selfMatch));
+        const canSeeContractNature = perms.viewTenantsContractNature;
+        const canSeeLeaseStart =
+          perms.viewLeaseStarttime &&
+          (party === 'LANDLORD' ||
+            canAccessContractCoreField(tenant, coreCtx, c.businessType, 'TENANT', 'startDate', selfMatch));
+        const canSeeLeaseEnd =
+          perms.viewLeaseEndtime &&
+          (party === 'LANDLORD' ||
+            canAccessContractCoreField(tenant, coreCtx, c.businessType, 'TENANT', 'endDate', selfMatch));
+
         const personName = canSeeName ? c.counterpartyNameSnapshot : maskPersonName(c.counterpartyNameSnapshot);
-        const personPhone = canSeePhone ? c.counterpartyPhoneMasked : maskPhone(c.counterpartyPhoneMasked);
-        const period = `${c.contractStart.toISOString().slice(0, 10)}至${c.contractEnd.toISOString().slice(0, 10)}`;
+        const personPhone = canSeePhone ? c.counterpartyPhoneMasked : '***********';
+        const rentPriceVal = canSeePrice ? Number(c.rentPrice) : '***';
+        const depositMoneyVal = canSeeDeposit ? Number(c.depositMoney) : '***';
+        const period =
+          canSeeLeaseStart && canSeeLeaseEnd
+            ? `${c.contractStart.toISOString().slice(0, 10)}至${c.contractEnd.toISOString().slice(0, 10)}`
+            : '***';
+        const natureCell = canSeeContractNature ? natureMap[c.contractNature] || '新签合同' : '***';
+        const salesmanCell = c.salesman?.displayName
+          ? canSeeSalesmanName
+            ? c.salesman.displayName
+            : maskPersonName(c.salesman.displayName)
+          : '';
         const createdStr = c.createdAt.toISOString().slice(0, 16).replace('T', ' ');
         const signedStr = c.signedAt ? c.signedAt.toISOString().slice(0, 16).replace('T', ' ') : '';
         const addr = c.roomNumberSnapshot ? `${c.propertyAddressSnapshot}-${c.roomNumberSnapshot}` : c.propertyAddressSnapshot;
@@ -270,14 +706,14 @@ export class ContractService {
             '双方合同',
             '租赁合同',
             typeMap[c.contractType] || '电子合同',
-            natureMap[c.contractNature] || '新签合同',
+            natureCell,
             addr,
             personName,
             personPhone,
             period,
-            Number(c.rentPrice),
-            Number(c.depositMoney),
-            c.salesman?.displayName || '',
+            rentPriceVal,
+            depositMoneyVal,
+            salesmanCell,
             createdStr,
             signedStr,
             bizMap[c.businessType] || c.businessType,
@@ -288,14 +724,14 @@ export class ContractService {
           statusText(c),
           '租赁合同',
           typeMap[c.contractType] || '电子合同',
-          natureMap[c.contractNature] || '新签合同',
+          natureCell,
           addr,
           personName,
           personPhone,
           period,
-          Number(c.rentPrice),
-          Number(c.depositMoney),
-          c.salesman?.displayName || '',
+          rentPriceVal,
+          depositMoneyVal,
+          salesmanCell,
           createdStr,
           signedStr,
           bizMap[c.businessType] || c.businessType,
@@ -310,10 +746,20 @@ export class ContractService {
     });
   }
 
-  async getSummaryCounts(companyId: string, rentType: 'TENANT_RECEIVABLE' | 'LANDLORD_PAYABLE') {
-    return this.prisma.withTenant(companyId, async (tx) => {
+  async getSummaryCounts(tenant: TenantContext, rentType: 'TENANT_RECEIVABLE' | 'LANDLORD_PAYABLE') {
+    return this.prisma.withTenant(tenant.companyId, async (tx) => {
+      const scopeRoomWhere = buildRoomDataScopeWhere(tenant) as Prisma.RoomWhereInput;
+      const useVisibleRange = !tenant.isSuperManager && tenant.dataRange !== 'COMPANY';
       const all = await tx.contractTreaty.findMany({
-        where: { deletedAt: null, rentType },
+        where: {
+          deletedAt: null,
+          rentType,
+          housing: {
+            deletedAt: null,
+            ...(useVisibleRange && rentType === 'LANDLORD_PAYABLE' ? { rooms: { some: scopeRoomWhere } } : {}),
+          },
+          ...(useVisibleRange && rentType === 'TENANT_RECEIVABLE' ? { room: scopeRoomWhere } : {}),
+        },
         select: { contractStatus: true, signStatus: true, contractEnd: true, isRenewed: true },
       });
       const now = new Date();
@@ -355,25 +801,228 @@ export class ContractService {
 
   async getContractDetail(tenant: TenantContext, contractId: string) {
     return this.prisma.withTenant(tenant.companyId, async (tx) => {
-      const c = await tx.contractTreaty.findFirst({
-        where: { id: contractId, deletedAt: null },
-        include: { rentStages: { orderBy: { payCount: 'asc' } } },
-      });
+      const [c, coreCtx] = await Promise.all([
+        tx.contractTreaty.findFirst({
+          where: { id: contractId, deletedAt: null },
+          include: {
+            store: { select: { storeName: true } },
+            salesman: { select: { displayName: true } },
+            helper: { select: { displayName: true } },
+            rentStages: { orderBy: { payCount: 'asc' } },
+          },
+        }),
+        loadContractCoreFieldContext(tx, tenant.companyId, tenant.positionId),
+      ]);
       if (!c) {
         throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, 'Contract not found');
       }
+      await this.assertContractInScope(tx, tenant, c);
+      const extras = (c.contractExtrasJson ?? {}) as Record<string, unknown>;
+      const access = this.computeContractFieldAccess(c, tenant, coreCtx);
+      const summary = this.serializeContractSummary(c, tenant, coreCtx);
+      const {
+        canSeeName,
+        canSeePhone,
+        canSeePrice,
+        canSeeDeposit,
+        canSeeIdCard,
+        canSeeCohabitants,
+        canSeeTransferAccounts,
+        canSeeAccountNumber,
+        canSeeTransferBank,
+        canSeeLeaseStart,
+        canSeeLeaseEnd,
+        canSeeGiveDays,
+      } = access;
+
+      const maskEnterpriseRecord = (
+        raw: unknown,
+        companyNameOverride?: string | null,
+      ): Record<string, unknown> | null => {
+        if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+        const obj = raw as Record<string, unknown>;
+        const masked: Record<string, unknown> = { ...obj };
+        if (!canSeeName) {
+          if (companyNameOverride !== undefined) {
+            masked.companyName = companyNameOverride;
+          } else if (typeof obj.companyName === 'string' && obj.companyName.trim()) {
+            masked.companyName = maskPersonName(obj.companyName);
+          }
+          if (typeof obj.legalPersonName === 'string' && obj.legalPersonName.trim()) {
+            masked.legalPersonName = maskPersonName(obj.legalPersonName);
+          }
+          if (typeof obj.operatorName === 'string' && obj.operatorName.trim()) {
+            masked.operatorName = maskPersonName(obj.operatorName);
+          }
+        }
+        if (!canSeeIdCard) {
+          if ('businessLicenseNo' in masked) masked.businessLicenseNo = null;
+          if ('businessLicenseNoMasked' in masked) masked.businessLicenseNoMasked = null;
+          if ('legalPersonIdCard' in masked) masked.legalPersonIdCard = null;
+          if ('operatorIdCard' in masked) masked.operatorIdCard = null;
+        }
+        return masked;
+      };
+
+      const projectedCohabitants = !canSeeCohabitants
+        ? []
+        : Array.isArray(extras.cohabitants)
+          ? (extras.cohabitants as Array<Record<string, unknown>>).map((ch) => {
+              if (!ch || typeof ch !== 'object') return ch;
+              return {
+                ...ch,
+                name:
+                  typeof ch.name === 'string' && ch.name.trim()
+                    ? canSeeName
+                      ? ch.name
+                      : maskPersonName(ch.name)
+                    : ch.name,
+                phoneMasked: canSeePhone ? (ch.phoneMasked ?? null) : null,
+                idNumberMasked: canSeeIdCard ? (ch.idNumberMasked ?? null) : null,
+              };
+            })
+          : [];
+
+      const hasAnyBankPerm = canSeeTransferAccounts || canSeeAccountNumber || canSeeTransferBank;
+      const projectedRefundBank =
+        (c.payeeName || c.payeeBankAccountMasked || c.payeeBankName) && hasAnyBankPerm
+          ? {
+              transferAccounts: c.payeeName
+                ? canSeeTransferAccounts
+                  ? c.payeeName
+                  : maskPersonName(c.payeeName)
+                : null,
+              accountNumberMasked: c.payeeBankAccountMasked
+                ? canSeeAccountNumber
+                  ? c.payeeBankAccountMasked
+                  : null
+                : null,
+              transferBank: c.payeeBankName
+                ? canSeeTransferBank
+                  ? c.payeeBankName
+                  : null
+                : null,
+            }
+          : null;
+
+      let projectedExtrasJson: unknown = c.contractExtrasJson;
+      if (c.contractExtrasJson && typeof c.contractExtrasJson === 'object' && !Array.isArray(c.contractExtrasJson)) {
+        const rawExtras = c.contractExtrasJson as Record<string, unknown>;
+        const nextExtras: Record<string, unknown> = { ...rawExtras };
+        if ('enterpriseInfo' in rawExtras && rawExtras.enterpriseInfo !== null && rawExtras.enterpriseInfo !== undefined) {
+          nextExtras.enterpriseInfo = maskEnterpriseRecord(
+            rawExtras.enterpriseInfo,
+            c.counterpartyNature === 'ENTERPRISE' ? summary.counterpartyNameSnapshot : undefined,
+          );
+        }
+        if (Array.isArray(rawExtras.cohabitants)) {
+          nextExtras.cohabitants = projectedCohabitants;
+        }
+        if (!canSeeGiveDays) {
+          if ('giveDays' in nextExtras) nextExtras.giveDays = '***';
+          if ('freeRentDays' in nextExtras) nextExtras.freeRentDays = '***';
+        }
+        if (!canSeeLeaseStart && 'leaseStarttime' in nextExtras) nextExtras.leaseStarttime = '***';
+        if (!canSeeLeaseEnd && 'leaseEndtime' in nextExtras) nextExtras.leaseEndtime = '***';
+        if ('refundBank' in rawExtras && rawExtras.refundBank && typeof rawExtras.refundBank === 'object') {
+          if (!hasAnyBankPerm) {
+            nextExtras.refundBank = null;
+          } else {
+            const rb = rawExtras.refundBank as Record<string, unknown>;
+            nextExtras.refundBank = {
+              ...rb,
+              ...(typeof rb.transferAccounts === 'string'
+                ? { transferAccounts: canSeeTransferAccounts ? rb.transferAccounts : maskPersonName(rb.transferAccounts) }
+                : {}),
+              ...(typeof rb.accountName === 'string'
+                ? { accountName: canSeeTransferAccounts ? rb.accountName : maskPersonName(rb.accountName) }
+                : {}),
+              ...(typeof rb.accountNumber === 'string'
+                ? { accountNumber: canSeeAccountNumber ? rb.accountNumber : null }
+                : {}),
+              ...(typeof rb.accountNumberMasked === 'string'
+                ? { accountNumberMasked: canSeeAccountNumber ? rb.accountNumberMasked : null }
+                : {}),
+              ...(typeof rb.transferBank === 'string'
+                ? { transferBank: canSeeTransferBank ? rb.transferBank : null }
+                : {}),
+              ...(typeof rb.bankName === 'string'
+                ? { bankName: canSeeTransferBank ? rb.bankName : null }
+                : {}),
+            };
+          }
+        }
+        if (Array.isArray(rawExtras.partners)) {
+          nextExtras.partners = (rawExtras.partners as Array<unknown>).map((p) => {
+            if (!p || typeof p !== 'object' || Array.isArray(p)) return p;
+            const po = p as Record<string, unknown>;
+            return {
+              ...po,
+              ...(typeof po.name === 'string' && po.name.trim()
+                ? { name: canSeeName ? po.name : maskPersonName(po.name) }
+                : {}),
+              ...(typeof po.phone === 'string'
+                ? { phone: canSeePhone ? po.phone : maskPhone(po.phone) }
+                : {}),
+              ...(typeof po.idCard === 'string'
+                ? { idCard: canSeeIdCard ? po.idCard : null }
+                : {}),
+              ...(typeof po.idNumber === 'string'
+                ? { idNumber: canSeeIdCard ? po.idNumber : null }
+                : {}),
+            };
+          });
+        }
+        projectedExtrasJson = nextExtras;
+      }
+
       return {
-        ...this.serializeContractSummary(c, tenant),
+        ...summary,
         housingId: c.housingId,
         roomId: c.roomId,
-        contractExtrasJson: c.contractExtrasJson,
+        giveDays: canSeeGiveDays ? c.giveDays : '***',
+        freeRentDays: canSeeGiveDays ? c.freeRentDays : '***',
+        advanceType: c.advanceType,
+        advanceDays: c.advanceDays,
+        fixedDay: c.fixedDay,
+        useType: c.useType ?? null,
+        annualEscalationPct: typeof extras.annualEscalationPct === 'number' ? extras.annualEscalationPct : 0,
+        cohabitants: projectedCohabitants,
+        enterpriseInfo:
+          c.counterpartyNature === 'ENTERPRISE'
+            ? {
+                companyName: summary.counterpartyNameSnapshot,
+                legalPersonName: c.legalPersonName
+                  ? canSeeName
+                    ? c.legalPersonName
+                    : maskPersonName(c.legalPersonName)
+                  : null,
+                operatorName: c.operatorName
+                  ? canSeeName
+                    ? c.operatorName
+                    : maskPersonName(c.operatorName)
+                  : null,
+              }
+            : maskEnterpriseRecord(extras.enterpriseInfo),
+        refundBank: projectedRefundBank,
+        otherDeposits: canSeeDeposit
+          ? c.otherDeposits
+          : Array.isArray(c.otherDeposits)
+            ? (c.otherDeposits as Array<Record<string, unknown>>).map((d) => ({
+                ...d,
+                costMoney: '***',
+              }))
+            : [],
+        otherInfo: c.otherInfoData,
+        attachmentUrls: c.attachmentUrls,
+        contractExtrasJson: projectedExtrasJson,
         rentStages: c.rentStages.map((s) => ({
           payCount: s.payCount,
-          startDate: s.startDate.toISOString().slice(0, 10),
-          endDate: s.endDate.toISOString().slice(0, 10),
-          dueDate: s.dueDate.toISOString().slice(0, 10),
-          freeRentDays: s.freeRentDays,
-          stageAmount: toMoneyStr(s.stageAmount),
+          startDate: canSeeLeaseStart ? s.startDate.toISOString().slice(0, 10) : '***',
+          endDate: canSeeLeaseEnd ? s.endDate.toISOString().slice(0, 10) : '***',
+          dueDate: canSeeLeaseStart ? s.dueDate.toISOString().slice(0, 10) : '***',
+          freeRentDays: canSeeGiveDays ? s.freeRentDays : '***',
+          stageAmount: canSeePrice ? toMoneyStr(s.stageAmount) : '***',
         })),
       };
     });
@@ -448,35 +1097,165 @@ export class ContractService {
     return sum;
   }
 
-  async previewContractBills(
-    tenant: TenantContext,
-    input: {
-      rentType: 'TENANT_RECEIVABLE' | 'LANDLORD_PAYABLE';
-      housingId: string;
-      roomId?: string | null;
-      contractStart: string;
-      contractEnd: string;
-      rentPrice: string;
-      depositMoney: string;
-      paymentMethodCode: string;
-      freeRentDays: number;
-      annualEscalationPct: number;
-      otherFees?: Array<{ feeSubjectId: string; amount: string; remark?: string }>;
-      applyEarnestDeduction?: boolean;
-      couponAmount?: string;
-      generateAllStageBills?: boolean;
-    },
-  ) {
+  async previewContractBills(tenant: TenantContext, rawInput: Record<string, unknown>) {
     return this.prisma.withTenant(tenant.companyId, async (tx) => {
-      const housing = await tx.housing.findFirst({ where: { id: input.housingId, deletedAt: null }, select: { id: true } });
-      if (!housing) {
-        throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, 'Housing not found');
+      const housingId =
+        rawInput.housingId !== undefined && rawInput.housingId !== null
+          ? assertOptionalUuid(rawInput.housingId, 'housingId') ?? ''
+          : '';
+      const roomId =
+        rawInput.roomId !== undefined && rawInput.roomId !== null
+          ? assertOptionalUuid(rawInput.roomId, 'roomId') ?? null
+          : null;
+      const rentType = rawInput.rentType === 'LANDLORD_PAYABLE' ? 'LANDLORD_PAYABLE' : 'TENANT_RECEIVABLE';
+      const alignLandlordFlag = parseOptionalBooleanFlag(rawInput.alignLandlord);
+
+      let insideAreaSqm: string | null = null;
+      let landlordHostingEndTime: string | null = null;
+      if (housingId) {
+        const housing = await tx.housing.findFirst({
+          where: { id: housingId, deletedAt: null },
+          select: {
+            id: true,
+            storeId: true,
+            groupId: true,
+            salesmanMemberId: true,
+            helperMemberId: true,
+            butlerMemberId: true,
+            creatorMemberId: true,
+          },
+        });
+        if (!housing) {
+          throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, 'Housing not found');
+        }
+        await assertHousingInScope(tx as unknown as Parameters<typeof assertHousingInScope>[0], tenant, housing);
+      }
+      if (roomId) {
+        const scopeRoomWhere = buildRoomDataScopeWhere(tenant) as Prisma.RoomWhereInput;
+        const useScope = !tenant.isSuperManager && tenant.dataRange !== 'COMPANY';
+        const room = await tx.room.findFirst({
+          where: useScope ? { AND: [scopeRoomWhere, { id: roomId }] } : { id: roomId, deletedAt: null },
+          select: {
+            insideAreaSqm: true,
+            housing: {
+              select: {
+                contractTreaties: {
+                  where: {
+                    deletedAt: null,
+                    rentType: 'LANDLORD_PAYABLE',
+                    contractStatus: { notIn: ['TERMINATED', 'SETTLED_CLOSED'] },
+                  },
+                  orderBy: { contractEnd: 'desc' },
+                  take: 1,
+                  select: { contractEnd: true },
+                },
+              },
+            },
+          },
+        });
+        if (!room) {
+          throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, 'Room not found');
+        }
+        if (room?.insideAreaSqm) {
+          insideAreaSqm = toMoneyStr(room.insideAreaSqm);
+        }
+        const landlordContract = room?.housing?.contractTreaties?.[0] ?? null;
+        if (landlordContract) {
+          landlordHostingEndTime = landlordContract.contractEnd.toISOString().slice(0, 10);
+        }
+      }
+
+      let effectiveRawInput = rawInput;
+      const rawStart = String(rawInput.leaseStarttime ?? rawInput.contractStart ?? '').trim();
+      const rawEnd = String(rawInput.leaseEndtime ?? rawInput.contractEnd ?? '').trim();
+      if (!rawStart || !rawEnd || !isValidIsoDateStr(rawStart) || !isValidIsoDateStr(rawEnd)) {
+        throw new DomainHttpException(
+          HttpStatus.BAD_REQUEST,
+          ERROR_CODES.VALIDATION_ERROR,
+          '合同起止日期格式无效，需为有效的 YYYY-MM-DD',
+        );
+      }
+      if (rawEnd < rawStart) {
+        throw new DomainHttpException(
+          HttpStatus.BAD_REQUEST,
+          ERROR_CODES.VALIDATION_ERROR,
+          '合同结束日期不能早于开始日期',
+        );
+      }
+      if (
+        rentType === 'TENANT_RECEIVABLE' &&
+        alignLandlordFlag &&
+        landlordHostingEndTime &&
+        rawStart &&
+        rawEnd
+      ) {
+        const aligned = alignLandlordEndDate({
+          leaseStarttime: rawStart,
+          leaseEndtime: rawEnd,
+          hostingEndTime: landlordHostingEndTime,
+          alignToLandlord: true,
+        });
+        if (!aligned.valid) {
+          throw new DomainHttpException(
+            HttpStatus.BAD_REQUEST,
+            ERROR_CODES.VALIDATION_ERROR,
+            aligned.message || `房东合同到期日(${landlordHostingEndTime})不能早于租客合同开始日(${rawStart})`,
+          );
+        }
+        if (aligned.alignedEndDate !== rawEnd) {
+          const derived = deriveLeaseTermFromDates(rawStart, aligned.alignedEndDate);
+          effectiveRawInput = {
+            ...rawInput,
+            ...(rawInput.leaseEndtime !== undefined ? { leaseEndtime: aligned.alignedEndDate } : {}),
+            ...(rawInput.contractEnd !== undefined ? { contractEnd: aligned.alignedEndDate } : {}),
+            limitYear: derived.limitYear,
+            limitMonth: derived.limitMonth,
+            limitDay: derived.limitDay,
+          };
+        }
       }
 
       let earnestDeduction = '0.00';
-      if (input.rentType === 'TENANT_RECEIVABLE' && input.roomId && input.applyEarnestDeduction !== false) {
-        earnestDeduction = await this.getRoomEarnestDeductionInTx(tx, input.roomId);
+      if (rentType === 'TENANT_RECEIVABLE' && roomId && effectiveRawInput.applyEarnestDeduction !== false) {
+        earnestDeduction = await this.getRoomEarnestDeductionInTx(tx, roomId);
       }
+
+      const rawOtherFees = Array.isArray(effectiveRawInput.otherFees)
+        ? (effectiveRawInput.otherFees as Array<Record<string, unknown>>)
+        : [];
+      const hasQftOtherFees = rawOtherFees.some((f) => f.costName !== undefined && f.costMethod !== undefined);
+      const isQftPreview =
+        effectiveRawInput.leaseStarttime !== undefined ||
+        effectiveRawInput.leasePrice !== undefined ||
+        effectiveRawInput.beforePostpone !== undefined ||
+        effectiveRawInput.advanceDay !== undefined ||
+        effectiveRawInput.fixedDay !== undefined ||
+        effectiveRawInput.giveDays !== undefined ||
+        effectiveRawInput.addType !== undefined ||
+        effectiveRawInput.irregularPayList !== undefined ||
+        effectiveRawInput.otherDeposits !== undefined ||
+        hasQftOtherFees;
+
+      if (isQftPreview) {
+        return previewQftTenantSchedule(effectiveRawInput, earnestDeduction, insideAreaSqm);
+      }
+
+      const input = effectiveRawInput as {
+        rentType: 'TENANT_RECEIVABLE' | 'LANDLORD_PAYABLE';
+        housingId: string;
+        roomId?: string | null;
+        contractStart: string;
+        contractEnd: string;
+        rentPrice: string;
+        depositMoney: string;
+        paymentMethodCode: string;
+        freeRentDays: number;
+        annualEscalationPct: number;
+        otherFees?: Array<{ feeSubjectId: string; amount: string; remark?: string }>;
+        applyEarnestDeduction?: boolean;
+        couponAmount?: string;
+        generateAllStageBills?: boolean;
+      };
 
       const [depositSubj, otherSubjs] = await Promise.all([
         tx.feeSubject.findFirst({ where: { groupCode: '121', subjectCode: 'deposit' }, select: { id: true } }),
@@ -489,25 +1268,36 @@ export class ContractService {
       ]);
       const otherSubjMap = new Map(otherSubjs.map((s) => [s.id, s.subjectName]));
 
-      const rawStages = generateContractRentStages({
-        contractStart: input.contractStart,
-        contractEnd: input.contractEnd,
-        rentPrice: input.rentPrice,
-        paymentMethodCode: input.paymentMethodCode,
-        freeRentDays: input.freeRentDays,
-        annualEscalationPct: input.annualEscalationPct,
-      });
+      let rawStages: RentStagePreview[];
+      let plan: ReturnType<ContractService['computeStageBillPlan']>;
+      try {
+        rawStages = generateContractRentStages({
+          contractStart: input.contractStart,
+          contractEnd: input.contractEnd,
+          rentPrice: input.rentPrice,
+          paymentMethodCode: input.paymentMethodCode,
+          freeRentDays: input.freeRentDays ?? 0,
+          annualEscalationPct: input.annualEscalationPct ?? 0,
+        });
 
-      const plan = this.computeStageBillPlan({
-        stages: rawStages,
-        depositAmount: input.depositMoney,
-        hasDepositSubject: Boolean(depositSubj),
-        otherFees: input.otherFees,
-        validOtherFeeIds: new Set(otherSubjMap.keys()),
-        earnestDeduction,
-        couponAmount: input.couponAmount,
-        generateAllStageBills: input.generateAllStageBills,
-      });
+        plan = this.computeStageBillPlan({
+          stages: rawStages,
+          depositAmount: input.depositMoney,
+          hasDepositSubject: Boolean(depositSubj),
+          otherFees: input.otherFees,
+          validOtherFeeIds: new Set(otherSubjMap.keys()),
+          earnestDeduction,
+          couponAmount: input.couponAmount,
+          generateAllStageBills: input.generateAllStageBills,
+        });
+      } catch (err) {
+        if (err instanceof DomainHttpException) throw err;
+        throw new DomainHttpException(
+          HttpStatus.BAD_REQUEST,
+          ERROR_CODES.VALIDATION_ERROR,
+          err instanceof Error ? err.message : '账单试算参数校验失败',
+        );
+      }
 
       let totalAmount = '0.00';
       let totalRentAmount = '0.00';
@@ -564,6 +1354,8 @@ export class ContractService {
     params: {
       companyId: string;
       actorMemberId: string;
+      helperMemberId?: string | null;
+      butlerMemberId?: string | null;
       contractId: string;
       rentType: 'TENANT_RECEIVABLE' | 'LANDLORD_PAYABLE';
       storeId: string;
@@ -637,6 +1429,8 @@ export class ContractService {
           debtAmount: item.stageBillTotal,
           billStatus: 'PENDING',
           salesmanMemberId: params.actorMemberId,
+          helperMemberId: params.helperMemberId ?? null,
+          butlerMemberId: params.butlerMemberId ?? null,
         },
       });
 
@@ -703,43 +1497,47 @@ export class ContractService {
     }
   }
 
-  async createContract(
-    tenant: TenantContext,
-    input: {
-      rentType: 'TENANT_RECEIVABLE' | 'LANDLORD_PAYABLE';
-      businessType: 'CENTRALIZED' | 'WHOLE' | 'JOINT';
-      contractType: 'STANDARD_ELECTRONIC' | 'PAPER_ARCHIVE' | 'ENTRUST_MANAGED' | 'SUBLEASE_AGREEMENT' | 'ENTERPRISE_BULK';
-      housingId: string;
-      roomId?: string | null;
-      templateId?: string | null;
-      counterpartyName: string;
-      counterpartyPhone: string;
-      counterpartyIdType: string;
-      counterpartyIdNumber?: string | null;
-      contractStart: string;
-      contractEnd: string;
-      rentPrice: string;
-      depositMoney: string;
-      paymentMethodCode: string;
-      freeRentDays: number;
-      annualEscalationPct?: number;
-      cohabitants?: Array<{ name: string; phone?: string; idNumber?: string }>;
-      meterReadings?: { coldWater?: string; hotWater?: string; electricity?: string; gas?: string; remark?: string };
-      remark?: string;
-      rentStages?: Array<{
-        payCount: number;
-        startDate: string;
-        endDate: string;
-        dueDate: string;
-        freeRentDays: number;
-        stageAmount: string;
-      }>;
-      otherFees?: Array<{ feeSubjectId: string; amount: string; remark?: string }>;
-      applyEarnestDeduction?: boolean;
-      couponAmount?: string;
-      generateAllStageBills?: boolean;
-    },
-  ) {
+  async registerTenantCheck(tenant: TenantContext, rawInput: Record<string, unknown>) {
+    const input = normalizeTenantCreateInput(rawInput);
+    return this.prisma.withTenant(tenant.companyId, async (tx) => {
+      const housing = await tx.housing.findFirst({
+        where: { id: input.housingId, deletedAt: null },
+        select: {
+          id: true,
+          storeId: true,
+          groupId: true,
+          salesmanMemberId: true,
+          helperMemberId: true,
+          butlerMemberId: true,
+          creatorMemberId: true,
+        },
+      });
+      if (!housing) {
+        throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, 'Housing not found');
+      }
+      await assertHousingInScope(tx as unknown as Parameters<typeof assertHousingInScope>[0], tenant, housing);
+      if (input.roomId && !tenant.isSuperManager && tenant.dataRange !== 'COMPANY') {
+        const scopeRoomWhere = buildRoomDataScopeWhere(tenant) as Prisma.RoomWhereInput;
+        const inScopeRoom = await tx.room.findFirst({
+          where: { AND: [scopeRoomWhere, { id: input.roomId }] },
+          select: { id: true },
+        });
+        if (!inScopeRoom) {
+          throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, 'Room not found');
+        }
+      }
+      const { effectiveContractEnd } = await validateAndEnrichTenantPreSignInTx(tx, tenant, input);
+      return {
+        ok: true,
+        canRegister: true,
+        alignedContractEnd: effectiveContractEnd,
+        blockers: [],
+      };
+    });
+  }
+
+  async createContract(tenant: TenantContext, rawInput: Record<string, unknown>) {
+    const input = normalizeTenantCreateInput(rawInput);
     const createdId = await this.prisma.withTenant(tenant.companyId, async (tx) => {
       const housing = await tx.housing.findFirst({
         where: { id: input.housingId, deletedAt: null },
@@ -748,47 +1546,25 @@ export class ContractService {
       if (!housing) {
         throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, 'Housing not found');
       }
+      await assertHousingOperationalInScope(tx, tenant, housing.id);
+
+      const preSign = await validateAndEnrichTenantPreSignInTx(tx, tenant, input);
 
       let roomNumberSnapshot: string | null = null;
       let earnestDeduction = '0.00';
-      if (input.rentType === 'TENANT_RECEIVABLE') {
-        const pHash = hmacBlindIndex(input.counterpartyPhone);
-        const idHash = input.counterpartyIdNumber ? hmacBlindIndex(input.counterpartyIdNumber) : null;
-        const blacklisted = await tx.tenantBlacklist.findFirst({
-          where: {
-            isActive: true,
-            OR: [{ phoneHash: pHash }, ...(idHash ? [{ idNoHash: idHash }] : [])],
-          },
+      let insideAreaSqm: string | null = null;
+      if (input.rentType === 'TENANT_RECEIVABLE' && input.roomId) {
+        const scopeRoomWhere = buildPrimaryRoomOperationalScopeWhere(tenant);
+        const useScope = !isUnrestrictedScope(tenant);
+        const room = await tx.room.findFirst({
+          where: useScope ? { AND: [scopeRoomWhere, { id: input.roomId }] } : { id: input.roomId, deletedAt: null },
         });
-        if (blacklisted) {
-          throw new DomainHttpException(
-            HttpStatus.CONFLICT,
-            ERROR_CODES.CONFLICT,
-            `租客已被列入企业黑名单 (${blacklisted.personName})：${blacklisted.reason}`,
-          );
-        }
-
-        if (!input.roomId) {
-          throw new DomainHttpException(HttpStatus.BAD_REQUEST, ERROR_CODES.VALIDATION_ERROR, 'roomId is required for TENANT_RECEIVABLE contract');
-        }
-        const room = await tx.room.findFirst({ where: { id: input.roomId, deletedAt: null } });
         if (!room) {
           throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, 'Room not found');
         }
-        const existingActive = await tx.contractTreaty.findFirst({
-          where: {
-            roomId: room.id,
-            rentType: 'TENANT_RECEIVABLE',
-            deletedAt: null,
-            contractStatus: { in: ['ACTIVE', 'CHECKING_OUT'] },
-          },
-        });
-        if (existingActive) {
-          throw new DomainHttpException(HttpStatus.CONFLICT, ERROR_CODES.CONFLICT, 'Room already holds an active tenant contract');
-        }
         roomNumberSnapshot = room.roomNumber;
-
-        if (input.applyEarnestDeduction !== false && room.leaseState === 'RESERVED') {
+        insideAreaSqm = room.insideAreaSqm ? toMoneyStr(room.insideAreaSqm) : null;
+        if (input.applyEarnestDeduction && room.leaseState === 'RESERVED') {
           earnestDeduction = await this.getRoomEarnestDeductionInTx(tx, room.id);
         }
       }
@@ -809,6 +1585,16 @@ export class ContractService {
       const requireBeforeAudit =
         input.rentType === 'TENANT_RECEIVABLE' ? Boolean(gatePayload.tenantsBefore) : Boolean(gatePayload.housingBefore);
 
+      const legalIdCard =
+        input.enterpriseInfo && typeof input.enterpriseInfo.legalPersonIdCard === 'string'
+          ? input.enterpriseInfo.legalPersonIdCard.trim() || null
+          : null;
+      const opIdCard =
+        input.enterpriseInfo && typeof input.enterpriseInfo.operatorIdCard === 'string'
+          ? input.enterpriseInfo.operatorIdCard.trim() || null
+          : null;
+      const acctNo = input.refundBank?.accountNumber?.trim() || null;
+
       const contractNo = `HT-${input.rentType === 'TENANT_RECEIVABLE' ? 'ZK' : 'FD'}-${Date.now().toString().slice(-8)}-${randomUUID().slice(0, 4).toUpperCase()}`;
       const contract = await tx.contractTreaty.create({
         data: {
@@ -817,11 +1603,11 @@ export class ContractService {
           rentType: input.rentType,
           businessType: input.businessType,
           contractType: input.contractType,
-          contractNature: 'NEW_SIGN',
+          contractNature: input.contractNature,
           storeId: housing.storeId,
           housingId: housing.id,
-          roomId: input.roomId ?? null,
-          templateId: input.templateId ?? null,
+          roomId: input.roomId,
+          templateId: input.templateId,
           signStatus: 'PENDING_SIGN',
           contractStatus: requireBeforeAudit ? 'PENDING_BEFORE_AUDIT' : 'TO_BE_SIGNED',
           beforeAuditStatus: requireBeforeAudit ? 'PENDING' : 'NOT_REQUIRED',
@@ -837,42 +1623,136 @@ export class ContractService {
           counterpartyIdEncrypted: input.counterpartyIdNumber ? encryptPii(input.counterpartyIdNumber) : null,
           counterpartyIdHash: input.counterpartyIdNumber ? hmacBlindIndex(input.counterpartyIdNumber) : null,
           contractStart: new Date(`${input.contractStart}T00:00:00Z`),
-          contractEnd: new Date(`${input.contractEnd}T00:00:00Z`),
+          contractEnd: new Date(`${preSign.effectiveContractEnd}T00:00:00Z`),
+          leaseStart: new Date(`${input.contractStart}T00:00:00Z`),
+          leaseEnd: new Date(`${preSign.effectiveContractEnd}T00:00:00Z`),
           rentPrice: input.rentPrice,
           depositMoney: input.depositMoney,
           paymentMethodCode: input.paymentMethodCode,
           freeRentDays: input.freeRentDays,
-          otherExpensesSnapshot: (input.otherFees || []) as Prisma.InputJsonValue,
+          otherExpensesSnapshot: (input.qftOtherFees.length > 0 ? input.qftOtherFees : input.legacyOtherFees) as Prisma.InputJsonValue,
+          refundAccountSnapshot: input.refundBank
+            ? ({
+                accountName: input.refundBank.transferAccounts ?? null,
+                bankName: input.refundBank.transferBank ?? null,
+                bankAccountMasked: acctNo ? maskBankAccount(acctNo) : null,
+              } as Prisma.InputJsonValue)
+            : undefined,
           contractExtrasJson: {
-            annualEscalationPct: input.annualEscalationPct ?? 0,
-            cohabitants: (input.cohabitants || []).map((c) => ({
+            annualEscalationPct: input.annualEscalationPct,
+            cohabitants: input.cohabitants.map((c) => ({
               name: c.name,
               phoneMasked: c.phone ? maskPhone(c.phone) : null,
-              idNumberMasked: c.idNumber
-                ? c.idNumber.length >= 8
-                  ? `${c.idNumber.slice(0, 4)}****${c.idNumber.slice(-4)}`
-                  : '****'
-                : null,
+              idType: c.idType ?? 'ID_CARD',
+              idNumberMasked: c.idNumber ? maskIdCard(c.idNumber) : null,
+              checkTime: c.checkTime ?? null,
+              moveTime: c.moveTime ?? null,
             })),
             meterReadings: input.meterReadings ?? null,
             remark: input.remark ?? null,
+            enterpriseInfo: input.enterpriseInfo
+              ? {
+                  companyName: input.enterpriseInfo.companyName ?? null,
+                  businessLicenseNoMasked:
+                    typeof input.enterpriseInfo.businessLicenseNo === 'string'
+                      ? maskIdCard(input.enterpriseInfo.businessLicenseNo)
+                      : null,
+                }
+              : null,
+            reservedCustomerId: input.reservedCustomerId,
+            limitYear: preSign.effectiveLimitYear,
+            limitMonth: preSign.effectiveLimitMonth,
+            limitDay: preSign.effectiveLimitDay,
           } as Prisma.InputJsonValue,
-          salesmanMemberId: tenant.memberId,
-          housekeeperMemberId: tenant.memberId,
+          salesmanMemberId: preSign.resolvedSalesmanId,
+          helperMemberId: preSign.resolvedHelperId,
+          housekeeperMemberId: preSign.resolvedHousekeeperId,
+          creatorMemberId: tenant.memberId,
+          counterpartyNature: input.tenantNature,
+          legalPersonName:
+            input.enterpriseInfo && typeof input.enterpriseInfo.legalPersonName === 'string'
+              ? input.enterpriseInfo.legalPersonName.trim()
+              : null,
+          legalPersonIdType:
+            input.enterpriseInfo && typeof input.enterpriseInfo.legalPersonIdType === 'string'
+              ? input.enterpriseInfo.legalPersonIdType
+              : null,
+          legalPersonIdEncrypted: legalIdCard ? encryptPii(legalIdCard) : null,
+          legalPersonIdMasked: legalIdCard ? maskIdCard(legalIdCard) : null,
+          operatorName:
+            input.enterpriseInfo && typeof input.enterpriseInfo.operatorName === 'string'
+              ? input.enterpriseInfo.operatorName.trim()
+              : null,
+          operatorIdType:
+            input.enterpriseInfo && typeof input.enterpriseInfo.operatorIdType === 'string'
+              ? input.enterpriseInfo.operatorIdType
+              : null,
+          operatorIdEncrypted: opIdCard ? encryptPii(opIdCard) : null,
+          operatorIdMasked: opIdCard ? maskIdCard(opIdCard) : null,
+          idAddress: input.idAddress,
+          otherPhoneEncrypted: input.otherPhone ? encryptPii(input.otherPhone) : null,
+          otherPhoneMasked: input.otherPhone ? maskPhone(input.otherPhone) : null,
+          payeeName: input.refundBank?.transferAccounts ?? null,
+          payeeBankAccountEncrypted: acctNo ? encryptPii(acctNo) : null,
+          payeeBankAccountMasked: acctNo ? maskBankAccount(acctNo) : null,
+          payeeBankName: input.refundBank?.transferBank ?? null,
+          channelDicId: preSign.resolvedChannelDicId,
+          useType: input.useType,
+          priceUnit: input.priceUnit,
+          giveDays: input.freeRentDays,
+          advanceType: input.beforePostpone,
+          advanceDays: input.advanceDay,
+          fixedDay: input.fixedDay,
+          escalationType: input.addType,
+          escalationConfig: {
+            escalationValues: input.escalationValues ?? [],
+            irregularIncreaseList: input.irregularIncreaseList ?? [],
+          } as Prisma.InputJsonValue,
+          otherDeposits: input.otherDeposits as Prisma.InputJsonValue,
+          otherInfoData: input.otherInfo as Prisma.InputJsonValue,
+          internalRemark: input.internalRemark,
+          attachmentUrls: input.attachmentUrls as Prisma.InputJsonValue,
         },
       });
 
-      const stages =
-        input.rentStages && input.rentStages.length > 0
-          ? input.rentStages
-          : generateContractRentStages({
-              contractStart: input.contractStart,
-              contractEnd: input.contractEnd,
-              rentPrice: input.rentPrice,
-              paymentMethodCode: input.paymentMethodCode,
-              freeRentDays: input.freeRentDays,
-              annualEscalationPct: input.annualEscalationPct ?? 0,
-            });
+      let stages: RentStagePreview[];
+      if (input.rentStages && input.rentStages.length > 0) {
+        stages = input.rentStages;
+      } else if (input.isQftPayload) {
+        const preview = previewQftTenantSchedule(
+          {
+            ...rawInput,
+            leaseStarttime: input.contractStart,
+            leaseEndtime: preSign.effectiveContractEnd,
+            limitYear: preSign.effectiveLimitYear,
+            limitMonth: preSign.effectiveLimitMonth,
+            limitDay: preSign.effectiveLimitDay,
+            leasePrice: input.rentPrice,
+            depositMoney: input.depositMoney,
+            paymentMethod: input.paymentMethodNum,
+            giveDays: input.freeRentDays,
+          },
+          earnestDeduction,
+          insideAreaSqm,
+        );
+        stages = preview.stages.map((s) => ({
+          payCount: s.payCount,
+          startDate: s.startDate,
+          endDate: s.endDate,
+          dueDate: s.dueDate,
+          freeRentDays: s.freeRentDays,
+          stageAmount: s.grossRentAmount,
+        }));
+      } else {
+        stages = generateContractRentStages({
+          contractStart: input.contractStart,
+          contractEnd: preSign.effectiveContractEnd,
+          rentPrice: input.rentPrice,
+          paymentMethodCode: input.paymentMethodCode,
+          freeRentDays: input.freeRentDays,
+          annualEscalationPct: input.annualEscalationPct,
+        });
+      }
 
       for (const s of stages) {
         await tx.contractRentStage.create({
@@ -892,18 +1772,20 @@ export class ContractService {
       const addressSnapshot = `${housing.community.communityName} ${housing.doorNumber}${roomNumberSnapshot ? `-${roomNumberSnapshot}` : ''}`;
       await this.generateScheduleBillsInTx(tx, {
         companyId: tenant.companyId,
-        actorMemberId: tenant.memberId,
+        actorMemberId: preSign.resolvedSalesmanId ?? tenant.memberId,
+        helperMemberId: preSign.resolvedHelperId,
+        butlerMemberId: preSign.resolvedHousekeeperId,
         contractId: contract.id,
         rentType: input.rentType,
         storeId: housing.storeId,
         housingId: housing.id,
-        roomId: input.roomId ?? null,
+        roomId: input.roomId,
         houseCodeSnapshot: housing.houseCode,
         addressSnapshot,
         counterpartyName: input.counterpartyName,
         stages,
         depositAmount: input.depositMoney,
-        otherFees: input.otherFees,
+        otherFees: input.legacyOtherFees,
         earnestDeduction,
         couponAmount: input.couponAmount,
         generateAllStageBills: input.generateAllStageBills,
@@ -932,6 +1814,22 @@ export class ContractService {
         });
       }
 
+      await appendAuditLog(tx, {
+        companyId: tenant.companyId,
+        entityType: 'ContractTreaty',
+        entityId: contract.id,
+        actionCode: 'CONTRACT_CREATED',
+        actorMemberId: tenant.memberId,
+        requestId: tenant.requestId,
+        afterState: {
+          contractNo,
+          rentType: input.rentType,
+          salesmanMemberId: preSign.resolvedSalesmanId,
+          helperMemberId: preSign.resolvedHelperId,
+          stageCount: stages.length,
+        },
+      });
+
       await appendOutboxEvent(tx, tenant.companyId, 'ContractTreaty', contract.id, 'contract.created', {
         contractNo,
         rentType: input.rentType,
@@ -943,6 +1841,674 @@ export class ContractService {
     });
 
     return this.getContractDetail(tenant, createdId);
+  }
+
+  async updateTenantContract(tenant: TenantContext, contractId: string, rawInput: Record<string, unknown>) {
+    await this.prisma.withTenant(tenant.companyId, async (tx) => {
+      const existing = await tx.contractTreaty.findFirst({
+        where: { id: contractId, companyId: tenant.companyId, deletedAt: null },
+      });
+      if (!existing) {
+        throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, '合同不存在');
+      }
+      await this.assertContractWriteInScope(tx, tenant, existing.id);
+
+      assertHasAnyContractPermission(
+        tenant,
+        tenantUpdateAuthCodesForBiz(existing.businessType),
+        '缺少修改/完善租客合同的权限',
+      );
+
+      if (existing.contractStatus === 'SETTLED_CLOSED' || existing.contractStatus === 'TERMINATED') {
+        throw new DomainHttpException(
+          HttpStatus.CONFLICT,
+          ERROR_CODES.STATE_TRANSITION_INVALID,
+          '已结清或已作废的终态合同不可修改',
+        );
+      }
+
+      if (rawInput.version !== undefined && rawInput.version !== null) {
+        const expectedVersion = Number(rawInput.version);
+        if (existing.version !== expectedVersion) {
+          throw new DomainHttpException(
+            HttpStatus.CONFLICT,
+            ERROR_CODES.VERSION_CONFLICT,
+            'Contract version mismatch',
+          );
+        }
+      }
+
+      const mode =
+        typeof rawInput.mode === 'string' && rawInput.mode.trim().toLowerCase() === 'perfect'
+          ? 'PERFECT'
+          : 'UPDATE';
+
+      const coreCtx = await loadContractCoreFieldContext(tx, tenant.companyId, tenant.positionId);
+      const selfMatch = {
+        isCreator: existing.creatorMemberId === tenant.memberId,
+        isSalesman: existing.salesmanMemberId === tenant.memberId,
+        isButler: existing.housekeeperMemberId === tenant.memberId,
+      };
+
+      const nextName = rawInput.name ?? rawInput.counterpartyName;
+      const nextPhone = rawInput.phone ?? rawInput.counterpartyPhone;
+      const nextIdCard = rawInput.idCard ?? rawInput.counterpartyIdNumber;
+      const nextRentPrice = rawInput.leasePrice ?? rawInput.rentPrice;
+      const nextStart = rawInput.leaseStarttime ?? rawInput.contractStart;
+      const nextEnd = rawInput.leaseEndtime ?? rawInput.contractEnd;
+
+      // GAP-02: Reject masked placeholder values ('*' / '***') so masked views never overwrite real PII
+      assertNoMaskedValue(nextName, '租客姓名/名称');
+      assertNoMaskedValue(nextPhone, '联系电话');
+      assertNoMaskedValue(rawInput.otherPhone, '备用电话');
+      assertNoMaskedValue(nextIdCard, '证件号码');
+      assertNoMaskedValue(rawInput.refundAccount, '退费账号');
+      if (typeof rawInput.refundBank === 'string') {
+        assertNoMaskedValue(rawInput.refundBank, '退费开户行');
+      }
+      if (rawInput.refundBank && typeof rawInput.refundBank === 'object') {
+        const rb = rawInput.refundBank as Record<string, unknown>;
+        assertNoMaskedValue(rb.transferAccounts, '收款/退费户名');
+        assertNoMaskedValue(rb.accountName, '收款/退费户名');
+        assertNoMaskedValue(rb.accountNumber, '银行卡号');
+        assertNoMaskedValue(rb.transferBank, '开户银行');
+      }
+      if (rawInput.enterpriseInfo && typeof rawInput.enterpriseInfo === 'object') {
+        const ei = rawInput.enterpriseInfo as Record<string, unknown>;
+        assertNoMaskedValue(ei.companyName, '企业名称');
+        assertNoMaskedValue(ei.businessLicenseNo, '营业执照号');
+        assertNoMaskedValue(ei.legalPersonName, '法人姓名');
+        assertNoMaskedValue(ei.legalPersonIdCard, '法人证件号');
+        assertNoMaskedValue(ei.operatorName, '经办人姓名');
+        assertNoMaskedValue(ei.operatorIdCard, '经办人证件号');
+      }
+      if (rawInput.salesmanMemberId !== undefined) {
+        assertOptionalUuid(rawInput.salesmanMemberId, 'salesmanMemberId');
+      }
+      if (rawInput.helperMemberId !== undefined) {
+        assertOptionalUuid(rawInput.helperMemberId, 'helperMemberId');
+      }
+      if (rawInput.housekeeperMemberId !== undefined) {
+        assertOptionalUuid(rawInput.housekeeperMemberId, 'housekeeperMemberId');
+      }
+
+      const alignLandlordFlag = parseOptionalBooleanFlag(rawInput.alignLandlord);
+
+      const enterpriseInput =
+        rawInput.enterpriseInfo && typeof rawInput.enterpriseInfo === 'object' && !Array.isArray(rawInput.enterpriseInfo)
+          ? (rawInput.enterpriseInfo as Record<string, unknown>)
+          : null;
+
+      const fieldChecks: Array<[string, boolean]> = [
+        ['tenantName', nextName !== undefined || (enterpriseInput !== null && enterpriseInput.companyName !== undefined)],
+        ['tenantPhone', nextPhone !== undefined],
+        ['idNumber', nextIdCard !== undefined],
+        ['otherPhone', rawInput.otherPhone !== undefined],
+        ['tenantAddress', rawInput.idAddress !== undefined],
+        ['salesmanName', rawInput.salesmanMemberId !== undefined],
+        ['assistantName', rawInput.helperMemberId !== undefined],
+        ['leasePrice', nextRentPrice !== undefined],
+        ['tenantDeposit', rawInput.depositMoney !== undefined],
+        ['startDate', nextStart !== undefined],
+        ['endDate', nextEnd !== undefined || Boolean(alignLandlordFlag)],
+        ['channelSource', rawInput.channelDicId !== undefined],
+        ['cohabitants', rawInput.cohabitants !== undefined],
+      ];
+      for (const [coreKey, touched] of fieldChecks) {
+        if (!touched) continue;
+        if (!canAccessContractCoreField(tenant, coreCtx, existing.businessType, 'TENANT', coreKey, selfMatch)) {
+          throw new DomainHttpException(
+            HttpStatus.FORBIDDEN,
+            ERROR_CODES.FORBIDDEN,
+            `无权修改核心租客字段: ${coreKey}`,
+          );
+        }
+      }
+
+      if (mode === 'PERFECT') {
+        if (
+          rawInput.salesmanMemberId !== undefined &&
+          existing.salesmanMemberId &&
+          rawInput.salesmanMemberId !== existing.salesmanMemberId
+        ) {
+          throw new DomainHttpException(
+            HttpStatus.BAD_REQUEST,
+            ERROR_CODES.VALIDATION_ERROR,
+            '完善模式(PERFECT)下业务员(salesmanMemberId)已锁定，不可修改',
+          );
+        }
+        if (
+          rawInput.helperMemberId !== undefined &&
+          existing.helperMemberId &&
+          rawInput.helperMemberId !== existing.helperMemberId
+        ) {
+          throw new DomainHttpException(
+            HttpStatus.BAD_REQUEST,
+            ERROR_CODES.VALIDATION_ERROR,
+            '完善模式(PERFECT)下协助人(helperMemberId)已锁定，不可修改',
+          );
+        }
+        if (
+          nextRentPrice !== undefined &&
+          nextRentPrice !== null &&
+          !toDecimal(nextRentPrice as string | number).eq(toDecimal(existing.rentPrice))
+        ) {
+          throw new DomainHttpException(
+            HttpStatus.BAD_REQUEST,
+            ERROR_CODES.VALIDATION_ERROR,
+            '完善模式(PERFECT)下租金(rentPrice)已锁定，不可修改',
+          );
+        }
+        if (
+          rawInput.depositMoney !== undefined &&
+          rawInput.depositMoney !== null &&
+          !toDecimal(rawInput.depositMoney as string | number).eq(toDecimal(existing.depositMoney))
+        ) {
+          throw new DomainHttpException(
+            HttpStatus.BAD_REQUEST,
+            ERROR_CODES.VALIDATION_ERROR,
+            '完善模式(PERFECT)下押金(depositMoney)已锁定，不可修改',
+          );
+        }
+        const curStart = existing.contractStart.toISOString().slice(0, 10);
+        const curEnd = existing.contractEnd.toISOString().slice(0, 10);
+        if (typeof nextStart === 'string' && nextStart !== curStart) {
+          throw new DomainHttpException(
+            HttpStatus.BAD_REQUEST,
+            ERROR_CODES.VALIDATION_ERROR,
+            '完善模式(PERFECT)下合同开始日期已锁定，不可修改',
+          );
+        }
+        if (typeof nextEnd === 'string' && nextEnd !== curEnd) {
+          throw new DomainHttpException(
+            HttpStatus.BAD_REQUEST,
+            ERROR_CODES.VALIDATION_ERROR,
+            '完善模式(PERFECT)下合同结束日期已锁定，不可修改',
+          );
+        }
+      }
+
+      await assertMembersExistInCompany(tx, tenant.companyId, [
+        typeof rawInput.salesmanMemberId === 'string' ? rawInput.salesmanMemberId : null,
+        typeof rawInput.helperMemberId === 'string' ? rawInput.helperMemberId : null,
+        typeof rawInput.housekeeperMemberId === 'string' ? rawInput.housekeeperMemberId : null,
+      ]);
+
+      const refundBank =
+        rawInput.refundBank && typeof rawInput.refundBank === 'object'
+          ? (rawInput.refundBank as { transferAccounts?: string; accountNumber?: string; transferBank?: string })
+          : null;
+      const acctNo = refundBank?.accountNumber?.trim();
+
+      const nextStartStr = typeof nextStart === 'string' ? nextStart.trim() : undefined;
+      const nextEndStr = typeof nextEnd === 'string' ? nextEnd.trim() : undefined;
+      if (nextStartStr !== undefined && !isValidIsoDateStr(nextStartStr)) {
+        throw new DomainHttpException(
+          HttpStatus.BAD_REQUEST,
+          ERROR_CODES.VALIDATION_ERROR,
+          '合同开始日期格式无效，需为有效的 YYYY-MM-DD',
+        );
+      }
+      if (nextEndStr !== undefined && !isValidIsoDateStr(nextEndStr)) {
+        throw new DomainHttpException(
+          HttpStatus.BAD_REQUEST,
+          ERROR_CODES.VALIDATION_ERROR,
+          '合同结束日期格式无效，需为有效的 YYYY-MM-DD',
+        );
+      }
+
+      const resolvedStart = nextStartStr ?? existing.contractStart.toISOString().slice(0, 10);
+      let resolvedEnd = nextEndStr ?? existing.contractEnd.toISOString().slice(0, 10);
+      let effectiveNextEnd = nextEndStr;
+      if (resolvedEnd < resolvedStart) {
+        throw new DomainHttpException(
+          HttpStatus.BAD_REQUEST,
+          ERROR_CODES.VALIDATION_ERROR,
+          '合同结束日期不能早于开始日期',
+        );
+      }
+
+      const hasDateEdit = nextStartStr !== undefined || nextEndStr !== undefined;
+      if (existing.rentType === 'TENANT_RECEIVABLE' && (hasDateEdit || alignLandlordFlag)) {
+        const landlordContract = await tx.contractTreaty.findFirst({
+          where: {
+            housingId: existing.housingId,
+            deletedAt: null,
+            rentType: 'LANDLORD_PAYABLE',
+            contractStatus: { notIn: ['TERMINATED', 'SETTLED_CLOSED'] },
+          },
+          orderBy: { contractEnd: 'desc' },
+          select: { contractEnd: true },
+        });
+        if (landlordContract) {
+          const hostingEndTime = landlordContract.contractEnd.toISOString().slice(0, 10);
+          if (alignLandlordFlag) {
+            const aligned = alignLandlordEndDate({
+              leaseStarttime: resolvedStart,
+              leaseEndtime: resolvedEnd,
+              hostingEndTime,
+              alignToLandlord: true,
+            });
+            if (!aligned.valid) {
+              throw new DomainHttpException(
+                HttpStatus.BAD_REQUEST,
+                ERROR_CODES.VALIDATION_ERROR,
+                aligned.message || `房东合同到期日(${hostingEndTime})不能早于租客合同开始日(${resolvedStart})`,
+              );
+            }
+            if (mode === 'PERFECT' && aligned.alignedEndDate !== existing.contractEnd.toISOString().slice(0, 10)) {
+              throw new DomainHttpException(
+                HttpStatus.BAD_REQUEST,
+                ERROR_CODES.VALIDATION_ERROR,
+                '完善模式(PERFECT)下合同结束日期已锁定，不可修改',
+              );
+            }
+            resolvedEnd = aligned.alignedEndDate;
+            effectiveNextEnd = aligned.alignedEndDate;
+          } else if (resolvedEnd > hostingEndTime) {
+            throw new DomainHttpException(
+              HttpStatus.BAD_REQUEST,
+              ERROR_CODES.VALIDATION_ERROR,
+              `租客合同到期日(${resolvedEnd})不能晚于房东合同到期日(${hostingEndTime})`,
+            );
+          }
+        }
+      }
+
+      const resolvedUseType = normalizeOptionalUseType(rawInput.useType);
+
+      const prevExtras = (existing.contractExtrasJson ?? {}) as Record<string, unknown>;
+      const nextExtras: Record<string, unknown> = { ...prevExtras };
+      if (nextStartStr !== undefined || effectiveNextEnd !== undefined) {
+        const derived = deriveLeaseTermFromDates(resolvedStart, resolvedEnd);
+        nextExtras.limitYear = derived.limitYear;
+        nextExtras.limitMonth = derived.limitMonth;
+        nextExtras.limitDay = derived.limitDay;
+      }
+      if (rawInput.remark !== undefined || rawInput.tenantNote !== undefined) {
+        nextExtras.remark = (rawInput.remark ?? rawInput.tenantNote ?? null) as unknown;
+      }
+      let enterpriseCompanyName: string | undefined;
+      let enterpriseLegalPersonName: string | null | undefined;
+      let enterpriseLegalPersonIdType: string | null | undefined;
+      let enterpriseLegalPersonIdCard: string | null | undefined;
+      let enterpriseOperatorName: string | null | undefined;
+      let enterpriseOperatorIdType: string | null | undefined;
+      let enterpriseOperatorIdCard: string | null | undefined;
+      if (enterpriseInput) {
+        const prevEi =
+          prevExtras.enterpriseInfo && typeof prevExtras.enterpriseInfo === 'object' && !Array.isArray(prevExtras.enterpriseInfo)
+            ? (prevExtras.enterpriseInfo as Record<string, unknown>)
+            : {};
+        const nextEi: Record<string, unknown> = { ...prevEi };
+        if (enterpriseInput.companyName !== undefined) {
+          const trimmed =
+            typeof enterpriseInput.companyName === 'string' ? enterpriseInput.companyName.trim() : '';
+          nextEi.companyName = trimmed || null;
+          if (trimmed) {
+            enterpriseCompanyName = trimmed;
+          }
+        }
+        if (enterpriseInput.businessLicenseNo !== undefined) {
+          const trimmed =
+            typeof enterpriseInput.businessLicenseNo === 'string' ? enterpriseInput.businessLicenseNo.trim() : '';
+          nextEi.businessLicenseNoMasked = trimmed ? maskIdCard(trimmed) : null;
+        }
+        if (enterpriseInput.legalPersonName !== undefined) {
+          const trimmed =
+            typeof enterpriseInput.legalPersonName === 'string' ? enterpriseInput.legalPersonName.trim() : '';
+          enterpriseLegalPersonName = trimmed || null;
+          nextEi.legalPersonName = enterpriseLegalPersonName;
+        }
+        if (enterpriseInput.legalPersonIdType !== undefined) {
+          enterpriseLegalPersonIdType =
+            typeof enterpriseInput.legalPersonIdType === 'string' && enterpriseInput.legalPersonIdType.trim()
+              ? enterpriseInput.legalPersonIdType.trim()
+              : null;
+          nextEi.legalPersonIdType = enterpriseLegalPersonIdType;
+        }
+        if (enterpriseInput.legalPersonIdCard !== undefined) {
+          const trimmed =
+            typeof enterpriseInput.legalPersonIdCard === 'string' ? enterpriseInput.legalPersonIdCard.trim() : '';
+          enterpriseLegalPersonIdCard = trimmed || null;
+        }
+        if (enterpriseInput.operatorName !== undefined) {
+          const trimmed =
+            typeof enterpriseInput.operatorName === 'string' ? enterpriseInput.operatorName.trim() : '';
+          enterpriseOperatorName = trimmed || null;
+          nextEi.operatorName = enterpriseOperatorName;
+        }
+        if (enterpriseInput.operatorIdType !== undefined) {
+          enterpriseOperatorIdType =
+            typeof enterpriseInput.operatorIdType === 'string' && enterpriseInput.operatorIdType.trim()
+              ? enterpriseInput.operatorIdType.trim()
+              : null;
+          nextEi.operatorIdType = enterpriseOperatorIdType;
+        }
+        if (enterpriseInput.operatorIdCard !== undefined) {
+          const trimmed =
+            typeof enterpriseInput.operatorIdCard === 'string' ? enterpriseInput.operatorIdCard.trim() : '';
+          enterpriseOperatorIdCard = trimmed || null;
+        }
+        nextExtras.enterpriseInfo = nextEi;
+      }
+      if (rawInput.cohabitants !== undefined && !Array.isArray(rawInput.cohabitants)) {
+        throw new DomainHttpException(
+          HttpStatus.BAD_REQUEST,
+          ERROR_CODES.VALIDATION_ERROR,
+          '同住人列表(cohabitants)必须为数组',
+        );
+      }
+      if (Array.isArray(rawInput.cohabitants)) {
+        const prevCohabitants = Array.isArray(prevExtras.cohabitants)
+          ? (prevExtras.cohabitants as Array<Record<string, unknown>>)
+          : [];
+        const seenSourceIndices = new Set<number>();
+        nextExtras.cohabitants = (rawInput.cohabitants as Array<Record<string, unknown>>).map((c) => {
+          if (!c || typeof c !== 'object') {
+            throw new DomainHttpException(
+              HttpStatus.BAD_REQUEST,
+              ERROR_CODES.VALIDATION_ERROR,
+              '同住人条目格式无效',
+            );
+          }
+
+          let prev: Record<string, unknown> | null = null;
+          if (c.sourceIndex !== undefined && c.sourceIndex !== null) {
+            if (
+              typeof c.sourceIndex !== 'number' ||
+              !Number.isInteger(c.sourceIndex) ||
+              c.sourceIndex < 0 ||
+              c.sourceIndex >= prevCohabitants.length
+            ) {
+              throw new DomainHttpException(
+                HttpStatus.BAD_REQUEST,
+                ERROR_CODES.VALIDATION_ERROR,
+                '同住人 sourceIndex 无效或越界',
+              );
+            }
+            if (seenSourceIndices.has(c.sourceIndex)) {
+              throw new DomainHttpException(
+                HttpStatus.BAD_REQUEST,
+                ERROR_CODES.VALIDATION_ERROR,
+                '同住人 sourceIndex 不能重复',
+              );
+            }
+            seenSourceIndices.add(c.sourceIndex);
+            prev = prevCohabitants[c.sourceIndex] ?? null;
+          }
+
+          const name =
+            typeof c.name === 'string' && c.name.trim()
+              ? c.name.trim()
+              : typeof prev?.name === 'string' && prev.name.trim()
+                ? prev.name.trim()
+                : '';
+          if (!name) {
+            throw new DomainHttpException(
+              HttpStatus.BAD_REQUEST,
+              ERROR_CODES.VALIDATION_ERROR,
+              '同住人姓名不能为空',
+            );
+          }
+          assertNoMaskedValue(name, '同住人姓名');
+
+          let phoneMasked: string | null;
+          if (
+            c.clearPhone === true ||
+            c.phone === null ||
+            (typeof c.phone === 'string' && c.phone.trim() === '')
+          ) {
+            phoneMasked = null;
+          } else if (typeof c.phone === 'string') {
+            const trimmedPhone = c.phone.trim();
+            if (trimmedPhone.includes('*')) {
+              if (prev && typeof prev.phoneMasked === 'string' && trimmedPhone === prev.phoneMasked) {
+                phoneMasked = prev.phoneMasked;
+              } else {
+                throw new DomainHttpException(
+                  HttpStatus.BAD_REQUEST,
+                  ERROR_CODES.VALIDATION_ERROR,
+                  '同住人手机号不能包含脱敏掩码字符',
+                );
+              }
+            } else {
+              phoneMasked = maskPhone(trimmedPhone);
+            }
+          } else if (c.phone === undefined) {
+            phoneMasked = prev && typeof prev.phoneMasked === 'string' ? prev.phoneMasked : null;
+          } else {
+            throw new DomainHttpException(
+              HttpStatus.BAD_REQUEST,
+              ERROR_CODES.VALIDATION_ERROR,
+              '同住人手机号格式无效',
+            );
+          }
+
+          let idNumberMasked: string | null;
+          if (
+            c.clearIdNumber === true ||
+            c.idNumber === null ||
+            (typeof c.idNumber === 'string' && c.idNumber.trim() === '')
+          ) {
+            idNumberMasked = null;
+          } else if (typeof c.idNumber === 'string') {
+            const trimmedId = c.idNumber.trim();
+            if (trimmedId.includes('*')) {
+              if (prev && typeof prev.idNumberMasked === 'string' && trimmedId === prev.idNumberMasked) {
+                idNumberMasked = prev.idNumberMasked;
+              } else {
+                throw new DomainHttpException(
+                  HttpStatus.BAD_REQUEST,
+                  ERROR_CODES.VALIDATION_ERROR,
+                  '同住人证件号不能包含脱敏掩码字符',
+                );
+              }
+            } else {
+              idNumberMasked = maskIdCard(trimmedId);
+            }
+          } else if (c.idNumber === undefined) {
+            idNumberMasked = prev && typeof prev.idNumberMasked === 'string' ? prev.idNumberMasked : null;
+          } else {
+            throw new DomainHttpException(
+              HttpStatus.BAD_REQUEST,
+              ERROR_CODES.VALIDATION_ERROR,
+              '同住人证件号格式无效',
+            );
+          }
+
+          const idType =
+            typeof c.idType === 'string' && c.idType.trim()
+              ? c.idType.trim()
+              : prev && typeof prev.idType === 'string' && prev.idType.trim()
+                ? prev.idType
+                : 'ID_CARD';
+
+          const nextCheckTime = normalizeCohabitantDate(
+            c.checkTime,
+            prev?.checkTime,
+            '入住日期(checkTime)',
+          );
+          const nextMoveTime = normalizeCohabitantDate(
+            c.moveTime,
+            prev?.moveTime,
+            '搬离日期(moveTime)',
+          );
+
+          if (nextCheckTime && nextMoveTime && nextMoveTime < nextCheckTime) {
+            throw new DomainHttpException(
+              HttpStatus.BAD_REQUEST,
+              ERROR_CODES.VALIDATION_ERROR,
+              '同住人搬离日期不能早于入住日期',
+            );
+          }
+
+          return {
+            name,
+            phoneMasked,
+            idType,
+            idNumberMasked,
+            checkTime: nextCheckTime,
+            moveTime: nextMoveTime,
+          };
+        });
+      }
+
+      const normalizedSalesmanId =
+        rawInput.salesmanMemberId !== undefined
+          ? typeof rawInput.salesmanMemberId === 'string' && rawInput.salesmanMemberId.trim()
+            ? rawInput.salesmanMemberId.trim()
+            : null
+          : undefined;
+      const normalizedHelperId =
+        rawInput.helperMemberId !== undefined
+          ? typeof rawInput.helperMemberId === 'string' && rawInput.helperMemberId.trim()
+            ? rawInput.helperMemberId.trim()
+            : null
+          : undefined;
+      const normalizedHousekeeperId =
+        rawInput.housekeeperMemberId !== undefined
+          ? typeof rawInput.housekeeperMemberId === 'string' && rawInput.housekeeperMemberId.trim()
+            ? rawInput.housekeeperMemberId.trim()
+            : null
+          : undefined;
+
+      const updated = await tx.contractTreaty.update({
+        where: { id: existing.id },
+        data: {
+          version: { increment: 1 },
+          ...(typeof nextName === 'string' && nextName.trim()
+            ? { counterpartyNameSnapshot: nextName.trim() }
+            : enterpriseCompanyName
+              ? { counterpartyNameSnapshot: enterpriseCompanyName }
+              : {}),
+          ...(enterpriseLegalPersonName !== undefined ? { legalPersonName: enterpriseLegalPersonName } : {}),
+          ...(enterpriseLegalPersonIdType !== undefined ? { legalPersonIdType: enterpriseLegalPersonIdType } : {}),
+          ...(enterpriseLegalPersonIdCard !== undefined
+            ? {
+                legalPersonIdEncrypted: enterpriseLegalPersonIdCard ? encryptPii(enterpriseLegalPersonIdCard) : null,
+                legalPersonIdMasked: enterpriseLegalPersonIdCard ? maskIdCard(enterpriseLegalPersonIdCard) : null,
+              }
+            : {}),
+          ...(enterpriseOperatorName !== undefined ? { operatorName: enterpriseOperatorName } : {}),
+          ...(enterpriseOperatorIdType !== undefined ? { operatorIdType: enterpriseOperatorIdType } : {}),
+          ...(enterpriseOperatorIdCard !== undefined
+            ? {
+                operatorIdEncrypted: enterpriseOperatorIdCard ? encryptPii(enterpriseOperatorIdCard) : null,
+                operatorIdMasked: enterpriseOperatorIdCard ? maskIdCard(enterpriseOperatorIdCard) : null,
+              }
+            : {}),
+          ...(typeof nextPhone === 'string' && nextPhone.trim()
+            ? {
+                counterpartyPhoneEncrypted: encryptPii(nextPhone.trim()),
+                counterpartyPhoneHash: hmacBlindIndex(nextPhone.trim()),
+                counterpartyPhoneMasked: maskPhone(nextPhone.trim()),
+              }
+            : {}),
+          ...(nextIdCard !== undefined
+            ? {
+                counterpartyIdEncrypted:
+                  typeof nextIdCard === 'string' && nextIdCard.trim() ? encryptPii(nextIdCard.trim()) : null,
+                counterpartyIdHash:
+                  typeof nextIdCard === 'string' && nextIdCard.trim() ? hmacBlindIndex(nextIdCard.trim()) : null,
+              }
+            : {}),
+          ...(rawInput.otherPhone !== undefined
+            ? {
+                otherPhoneEncrypted:
+                  typeof rawInput.otherPhone === 'string' && rawInput.otherPhone.trim()
+                    ? encryptPii(rawInput.otherPhone.trim())
+                    : null,
+                otherPhoneMasked:
+                  typeof rawInput.otherPhone === 'string' && rawInput.otherPhone.trim()
+                    ? maskPhone(rawInput.otherPhone.trim())
+                    : null,
+              }
+            : {}),
+          ...(rawInput.idAddress !== undefined
+            ? { idAddress: rawInput.idAddress ? String(rawInput.idAddress).trim() : null }
+            : {}),
+          ...(typeof nextStartStr === 'string'
+            ? {
+                contractStart: new Date(`${nextStartStr}T00:00:00Z`),
+                leaseStart: new Date(`${nextStartStr}T00:00:00Z`),
+              }
+            : {}),
+          ...(typeof effectiveNextEnd === 'string'
+            ? {
+                contractEnd: new Date(`${effectiveNextEnd}T00:00:00Z`),
+                leaseEnd: new Date(`${effectiveNextEnd}T00:00:00Z`),
+              }
+            : {}),
+          ...(nextRentPrice !== undefined && nextRentPrice !== null
+            ? { rentPrice: assertNonNegativeMoney(nextRentPrice, 'rentPrice') }
+            : {}),
+          ...(rawInput.depositMoney !== undefined && rawInput.depositMoney !== null
+            ? { depositMoney: assertNonNegativeMoney(rawInput.depositMoney, 'depositMoney') }
+            : {}),
+          ...(normalizedSalesmanId !== undefined ? { salesmanMemberId: normalizedSalesmanId } : {}),
+          ...(normalizedHelperId !== undefined ? { helperMemberId: normalizedHelperId } : {}),
+          ...(normalizedHousekeeperId !== undefined ? { housekeeperMemberId: normalizedHousekeeperId } : {}),
+          ...(rawInput.channelDicId !== undefined
+            ? { channelDicId: (rawInput.channelDicId as string | null) ?? null }
+            : {}),
+          ...(resolvedUseType !== undefined ? { useType: resolvedUseType } : {}),
+          ...(rawInput.internalRemark !== undefined
+            ? { internalRemark: rawInput.internalRemark ? String(rawInput.internalRemark) : null }
+            : {}),
+          ...(Array.isArray(rawInput.otherInfo)
+            ? { otherInfoData: rawInput.otherInfo as Prisma.InputJsonValue }
+            : {}),
+          ...(Array.isArray(rawInput.attachmentUrls)
+            ? { attachmentUrls: rawInput.attachmentUrls as Prisma.InputJsonValue }
+            : {}),
+          ...(refundBank
+            ? {
+                payeeName: refundBank.transferAccounts ?? existing.payeeName,
+                payeeBankName: refundBank.transferBank ?? existing.payeeBankName,
+                ...(acctNo
+                  ? {
+                      payeeBankAccountEncrypted: encryptPii(acctNo),
+                      payeeBankAccountMasked: maskBankAccount(acctNo),
+                    }
+                  : {}),
+              }
+            : {}),
+          contractExtrasJson: nextExtras as Prisma.InputJsonValue,
+        },
+      });
+
+      if (
+        existing.rentType === 'TENANT_RECEIVABLE' &&
+        existing.roomId &&
+        (rawInput.salesmanMemberId !== undefined || rawInput.helperMemberId !== undefined)
+      ) {
+        await tx.room.updateMany({
+          where: { id: existing.roomId, activeContractId: existing.id },
+          data: {
+            ...(rawInput.salesmanMemberId !== undefined
+              ? { salesmanMemberId: updated.salesmanMemberId ?? null }
+              : {}),
+            ...(rawInput.helperMemberId !== undefined
+              ? { helperMemberId: updated.helperMemberId ?? null }
+              : {}),
+            version: { increment: 1 },
+          },
+        });
+      }
+
+      await appendAuditLog(tx, {
+        companyId: tenant.companyId,
+        entityType: 'ContractTreaty',
+        entityId: existing.id,
+        actionCode: mode === 'PERFECT' ? 'CONTRACT_TENANT_PERFECTED' : 'CONTRACT_UPDATED',
+        actorMemberId: tenant.memberId,
+        requestId: tenant.requestId,
+        afterState: { mode, version: existing.version + 1 },
+      });
+    });
+
+    return this.getContractDetail(tenant, contractId);
   }
 
   private async autoProvisionRoomIotOnSign(
@@ -1008,6 +2574,7 @@ export class ContractService {
       if (!c) {
         throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, 'Contract not found');
       }
+      await this.assertContractWriteInScope(tx, tenant, c.id);
       if (c.contractStatus !== 'TO_BE_SIGNED') {
         throw new DomainHttpException(
           HttpStatus.CONFLICT,
@@ -1066,6 +2633,8 @@ export class ContractService {
             leaseState: 'LEASED',
             activeContractId: c.id,
             vacantDays: 0,
+            ...(c.salesmanMemberId ? { salesmanMemberId: c.salesmanMemberId } : {}),
+            helperMemberId: c.helperMemberId ?? null,
             version: { increment: 1 },
           },
         });
@@ -1119,6 +2688,14 @@ export class ContractService {
       const parent = await tx.contractTreaty.findFirst({ where: { id: contractId, deletedAt: null } });
       if (!parent) {
         throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, 'Source contract not found');
+      }
+      await this.assertContractWriteInScope(tx, tenant, parent.id);
+      if (parent.contractStatus !== 'ACTIVE' || parent.isRenewed) {
+        throw new DomainHttpException(
+          HttpStatus.CONFLICT,
+          ERROR_CODES.STATE_TRANSITION_INVALID,
+          '仅在租中且未续租的合同允许办理续租',
+        );
       }
       if (parent.version !== input.version) {
         throw new DomainHttpException(HttpStatus.CONFLICT, ERROR_CODES.VERSION_CONFLICT, 'Contract version mismatch');
@@ -1288,11 +2865,16 @@ export class ContractService {
       if (!c) {
         throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, 'Contract not found');
       }
+      await this.assertContractWriteInScope(tx, tenant, c.id);
       if (c.version !== input.version) {
         throw new DomainHttpException(HttpStatus.CONFLICT, ERROR_CODES.VERSION_CONFLICT, 'Contract version mismatch');
       }
-      if (c.contractStatus === 'SETTLED_CLOSED' || c.contractStatus === 'TERMINATED') {
-        throw new DomainHttpException(HttpStatus.CONFLICT, ERROR_CODES.STATE_TRANSITION_INVALID, '已结清或已终止的合同不可延期');
+      if (c.contractStatus !== 'ACTIVE' || c.isFrozen) {
+        throw new DomainHttpException(
+          HttpStatus.CONFLICT,
+          ERROR_CODES.STATE_TRANSITION_INVALID,
+          '仅在租中且未冻结的合同支持延期',
+        );
       }
 
       const nextStart = new Date(c.contractEnd.getTime() + 86_400_000);
@@ -1375,6 +2957,7 @@ export class ContractService {
       if (!c) {
         throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, 'Contract not found');
       }
+      await this.assertContractWriteInScope(tx, tenant, c.id);
       if (c.contractStatus === 'SETTLED_CLOSED' || c.contractStatus === 'TERMINATED') {
         throw new DomainHttpException(HttpStatus.CONFLICT, ERROR_CODES.STATE_TRANSITION_INVALID, 'Contract already closed or terminated');
       }
@@ -1418,6 +3001,14 @@ export class ContractService {
       if (!c) {
         throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, 'Contract not found');
       }
+      await this.assertContractWriteInScope(tx, tenant, c.id);
+      if (c.contractStatus === 'SETTLED_CLOSED' || c.contractStatus === 'TERMINATED') {
+        throw new DomainHttpException(
+          HttpStatus.CONFLICT,
+          ERROR_CODES.STATE_TRANSITION_INVALID,
+          '已结清或已终止的合同不支持冻结或解冻',
+        );
+      }
       const nextFrozen = !c.isFrozen;
       await tx.contractTreaty.update({
         where: { id: c.id },
@@ -1442,12 +3033,14 @@ export class ContractService {
     return this.getContractDetail(tenant, contractId);
   }
 
-  async previewCheckout(companyId: string, contractId: string, actualCheckoutDate: string) {
+  async previewCheckout(tenant: TenantContext, contractId: string, actualCheckoutDate: string) {
+    const companyId = tenant.companyId;
     return this.prisma.withTenant(companyId, async (tx) => {
       const c = await tx.contractTreaty.findFirst({ where: { id: contractId, deletedAt: null } });
       if (!c) {
         throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, 'Contract not found');
       }
+      await this.assertContractInScope(tx, tenant, c);
 
       const unpaidBills = await computeAccruedUnpaidBills(tx, c.id, actualCheckoutDate);
       const debtSum = unpaidBills.reduce(
@@ -1530,6 +3123,14 @@ export class ContractService {
       const c = await tx.contractTreaty.findFirst({ where: { id: contractId, deletedAt: null } });
       if (!c) {
         throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, 'Contract not found');
+      }
+      await this.assertContractWriteInScope(tx, tenant, c.id);
+      if (c.contractStatus !== 'ACTIVE' && !(c.contractStatus === 'CHECKING_OUT' && input.bypassApprovalGate)) {
+        throw new DomainHttpException(
+          HttpStatus.CONFLICT,
+          ERROR_CODES.STATE_TRANSITION_INVALID,
+          `合同当前状态(${c.contractStatus})不允许办理退房`,
+        );
       }
       if (c.version !== input.version) {
         throw new DomainHttpException(HttpStatus.CONFLICT, ERROR_CODES.VERSION_CONFLICT, 'Contract version mismatch');
@@ -1754,6 +3355,7 @@ export class ContractService {
       if (!oldC) {
         throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, 'Contract not found');
       }
+      await this.assertContractWriteInScope(tx, tenant, oldC.id);
       if (oldC.version !== input.version) {
         throw new DomainHttpException(HttpStatus.CONFLICT, ERROR_CODES.VERSION_CONFLICT, 'Contract version mismatch');
       }
@@ -1765,8 +3367,10 @@ export class ContractService {
         );
       }
 
+      const scopeRoomWhere = buildPrimaryRoomOperationalScopeWhere(tenant);
+      const useScope = !isUnrestrictedScope(tenant);
       const targetRoom = await tx.room.findFirst({
-        where: { id: input.targetRoomId, deletedAt: null },
+        where: useScope ? { AND: [scopeRoomWhere, { id: input.targetRoomId }] } : { id: input.targetRoomId, deletedAt: null },
         include: { housing: { include: { community: true } } },
       });
       if (!targetRoom || targetRoom.leaseState !== 'VACANT' || targetRoom.isFrozen) {
@@ -1954,8 +3558,16 @@ export class ContractService {
       if (!oldC) {
         throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, 'Contract not found');
       }
+      await this.assertContractWriteInScope(tx, tenant, oldC.id);
       if (oldC.version !== input.version) {
         throw new DomainHttpException(HttpStatus.CONFLICT, ERROR_CODES.VERSION_CONFLICT, 'Contract version mismatch');
+      }
+      if (oldC.rentType !== 'TENANT_RECEIVABLE' || oldC.contractStatus !== 'ACTIVE' || oldC.isFrozen) {
+        throw new DomainHttpException(
+          HttpStatus.CONFLICT,
+          ERROR_CODES.STATE_TRANSITION_INVALID,
+          '仅在租中且未冻结的租客合同支持转租',
+        );
       }
 
       if (input.markOnly || !input.newTenantName || !input.newTenantPhone) {
@@ -1990,6 +3602,24 @@ export class ContractService {
           checkoutTypeCode: 'sublease_transfer',
           version: { increment: 1 },
         },
+      });
+
+      // Cancel un-due future PENDING bills on old contract (aligned with exchangeContract)
+      await tx.financeBill.updateMany({
+        where: {
+          contractId: oldC.id,
+          deletedAt: null,
+          sourceType: 'CONTRACT_CYCLE',
+          billStatus: 'PENDING',
+          OR: [{ billPeriodStart: { gt: subDate } }, { AND: [{ billPeriodStart: null }, { tradeDate: { gt: subDate } }] }],
+        },
+        data: { billStatus: 'CANCELLED', version: { increment: 1 } },
+      });
+
+      // Freeze ACTIVE lock password authorizations on old contract
+      await tx.lockPasswordAuth.updateMany({
+        where: { contractId: oldC.id, status: 'ACTIVE' },
+        data: { status: 'FROZEN', autoFrozen: true },
       });
 
       const newC = await tx.contractTreaty.create({

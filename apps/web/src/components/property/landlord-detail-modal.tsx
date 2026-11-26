@@ -3,8 +3,11 @@
 import React, { useState } from 'react';
 import Link from 'next/link';
 import { useQuery } from '@tanstack/react-query';
-import { Building2, ExternalLink, Plus, Trash2 } from 'lucide-react';
+import { Building2, ChevronDown, Edit3, ExternalLink, Plus, Trash2, UserCheck, Users } from 'lucide-react';
+import { AUTH_CODES } from '@mengine/contracts';
+import { useAuth } from '@/components/auth-provider';
 import { QftDetailModal } from '@/components/qft-detail-modal';
+import { EXTENDED_AUDIT_ACTION_LABELS } from '@/components/property/property-labels';
 import { apiRequest } from '@/lib/api';
 import {
   BILL_STATUS_BADGES,
@@ -27,16 +30,44 @@ interface ClassicBundleData {
     communityName: string;
     address: string | null;
     storeName: string;
-    businessType: string;
+    businessType: 'WHOLE' | 'JOINT' | 'CENTRALIZED';
+    trustType?: string;
     huxing: string | null;
     totalAreaSqm: string | null;
     entrustMode: string;
     landlordName: string;
     landlordContractStart: string | null;
     landlordContractEnd: string | null;
+    salesmanMemberId?: string | null;
     salesmanName: string | null;
+    helperMemberId?: string | null;
+    helperName?: string | null;
+    butlerMemberId?: string | null;
     butlerName: string | null;
     ownerFloorPrice: string | null;
+  };
+  performanceSummary?: {
+    takeoverCount: number;
+    takeoverAmount: string;
+    leaseOutCount: number;
+    leaseOutAmount: string;
+    takeover?: {
+      count: number;
+      totalRent: string;
+      salesmanName: string | null;
+      helperName: string | null;
+    };
+    leaseOut?: {
+      count: number;
+      totalRent: string;
+      contracts: Array<{
+        contractId: string;
+        contractNo: string;
+        salesmanName: string | null;
+        helperName: string | null;
+        rentPrice: string;
+      }>;
+    };
   };
   rooms: Array<{
     id: string;
@@ -234,6 +265,9 @@ export function LandlordDetailModal({
   onOpenRoom,
   onAddRoom,
   onDeleteHousing,
+  onEditLandlord,
+  onAssignButler,
+  onEditStaff,
 }: {
   housingId: string;
   initialTab?: LandlordDetailTabKey;
@@ -243,8 +277,31 @@ export function LandlordDetailModal({
   onOpenRoom: (roomId: string) => void;
   onAddRoom: (housingId: string, title: string, defaultPrice: string, nextRoomCount: number) => void;
   onDeleteHousing: (housingId: string, title: string) => void;
+  onEditLandlord?: (housingId: string, editMode: 'edit' | 'perfect') => void;
+  onAssignButler?: (
+    housingId: string,
+    meta: {
+      businessType: 'WHOLE' | 'JOINT' | 'CENTRALIZED';
+      communityName: string;
+      houseCode: string;
+      doorNumber: string;
+      butlerId?: string | null;
+      butlerName?: string | null;
+    },
+  ) => void;
+  onEditStaff?: (
+    housingId: string,
+    meta: {
+      title: string;
+      salesmanMemberId?: string | null;
+      helperMemberId?: string | null;
+      butlerMemberId?: string | null;
+    },
+  ) => void;
 }) {
+  const { hasPermission } = useAuth();
   const [activeTab, setActiveTab] = useState<LandlordDetailTabKey>(initialTab);
+  const [editDropdownOpen, setEditDropdownOpen] = useState(false);
 
   const { data: bundle, isLoading } = useQuery({
     queryKey: ['housing-classic-bundle', housingId],
@@ -253,23 +310,47 @@ export function LandlordDetailModal({
   });
 
   const h = bundle?.housing;
-  const title = h ? `${h.communityName} · ${h.doorNumber}` : '房东资产详情';
+  const biz = h?.businessType;
+  const allowAssignButler = !biz
+    ? false
+    : biz === 'WHOLE'
+      ? hasPermission(AUTH_CODES.ADD_WHOLE_BURLER)
+      : biz === 'JOINT'
+        ? hasPermission(AUTH_CODES.ADD_JOINT_BURLER)
+        : hasPermission(AUTH_CODES.ADD_FOCUS_BURLER);
+  const allowEditStaff = !biz
+    ? false
+    : biz === 'WHOLE'
+      ? hasPermission(AUTH_CODES.WHOLE_EDIT_HOUSING_SALEMAN)
+      : biz === 'JOINT'
+        ? hasPermission(AUTH_CODES.JOINT_EDIT_HOUSING_SALEMAN)
+        : hasPermission(AUTH_CODES.FOCUS_EDIT_HOUSING_SALEMAN);
+  const allowAddRoom = !biz
+    ? false
+    : biz === 'CENTRALIZED'
+      ? hasPermission(AUTH_CODES.FOCUS_HOUSING_ADD_ROOM)
+      : canWrite;
+  const allowLookHousingInfo = !biz
+    ? true
+    : biz === 'WHOLE'
+      ? hasPermission(AUTH_CODES.WHOLE_LOOK_HOUSING_INFO)
+      : biz === 'JOINT'
+        ? hasPermission(AUTH_CODES.JOINT_LOOK_HOUSING_INFO)
+        : hasPermission(AUTH_CODES.FOCUS_LOOK_HOUSING_INFO);
+  const isCentralized = biz === 'CENTRALIZED';
+  const title = h ? `${h.communityName} · ${h.doorNumber}` : isCentralized ? '项目详情' : '房东详情';
 
+  // Exact QFT 10-tab landlord/project detail order
   const tabs = [
-    { key: 'info', label: '房东信息' },
+    { key: 'info', label: isCentralized ? '项目信息' : '房东信息' },
     { key: 'landlord_bills', label: '房东账单', count: bundle?.landlordBills.length },
     { key: 'other_plans', label: '其他收支计划', count: bundle?.otherPlans.length },
     { key: 'flows', label: '财务记录', count: bundle?.flows.length },
     { key: 'arrears', label: '欠款记录', count: bundle?.arrearsBills.length },
     { key: 'renewals', label: '续约记录', count: bundle?.renewalRecords.length },
-    { key: 'assets', label: '物品增减', count: bundle?.deliveryAssets.length },
     { key: 'follow_ups', label: '跟进记录', count: bundle?.followUps.length },
     { key: 'memos', label: '备忘提醒', count: bundle?.memos.length },
-    { key: 'renovations', label: '装修记录', count: bundle?.renovationRecords.length },
-    { key: 'repairs', label: '维修记录', count: bundle?.repairs.length },
-    { key: 'cleanings', label: '保洁记录', count: bundle?.cleanings.length },
     { key: 'audit_logs', label: '修改记录', count: bundle?.auditLogs.length },
-    { key: 'contracts', label: '电子合同', count: (bundle?.landlordContracts.length ?? 0) + (bundle?.tenantContracts.length ?? 0) },
     { key: 'patrols', label: '巡房管理', count: bundle?.patrols.length },
   ];
 
@@ -304,7 +385,26 @@ export function LandlordDetailModal({
       </div>
 
       <div className="rounded-[12px] border border-[#dce4ec] bg-white p-3.5 space-y-2">
-        <div className="font-semibold text-[#191b2e]">责任与物业归属</div>
+        <div className="flex items-center justify-between font-semibold text-[#191b2e]">
+          <span>责任与物业归属</span>
+          {onEditStaff && allowEditStaff && (
+            <button
+              type="button"
+              onClick={() =>
+                onEditStaff(h.id, {
+                  title,
+                  salesmanMemberId: h.salesmanMemberId,
+                  helperMemberId: h.helperMemberId,
+                  butlerMemberId: h.butlerMemberId,
+                })
+              }
+              className="inline-flex items-center gap-0.5 text-[11px] font-medium text-[#245ce5] hover:underline"
+            >
+              <Users className="h-3 w-3" />
+              调整
+            </button>
+          )}
+        </div>
         <div className="flex justify-between text-[#526077]">
           <span>所属店面</span>
           <span className="font-medium text-[#191b2e]">{h.storeName}</span>
@@ -314,8 +414,32 @@ export function LandlordDetailModal({
           <span className="font-medium text-[#191b2e]">{h.salesmanName || '—'}</span>
         </div>
         <div className="flex justify-between text-[#526077]">
-          <span>房源管家</span>
-          <span className="font-medium text-[#191b2e]">{h.butlerName || '—'}</span>
+          <span>协助人员</span>
+          <span className="font-medium text-[#191b2e]">{h.helperName || '—'}</span>
+        </div>
+        <div className="flex items-center justify-between text-[#526077]">
+          <span>管家</span>
+          <div className="flex items-center gap-1.5">
+            <span className="font-medium text-[#191b2e]">{h.butlerName || '无'}</span>
+            {onAssignButler && allowAssignButler && (
+              <button
+                type="button"
+                onClick={() =>
+                  onAssignButler(h.id, {
+                    businessType: h.businessType,
+                    communityName: h.communityName,
+                    houseCode: h.houseCode,
+                    doorNumber: h.doorNumber,
+                    butlerId: h.butlerMemberId,
+                    butlerName: h.butlerName,
+                  })
+                }
+                className="rounded border border-[#bfd6ff] bg-[#eef4ff] px-1.5 py-0.5 text-[10.5px] font-medium text-[#185bb1] hover:bg-[#dce8ff]"
+              >
+                添加管家
+              </button>
+            )}
+          </div>
         </div>
       </div>
     </div>
@@ -342,6 +466,62 @@ export function LandlordDetailModal({
       headerActions={
         h ? (
           <div className="flex flex-wrap items-center gap-1.5">
+            {canWrite && hasPermission(AUTH_CODES.LEASE_HOUSING_WRITE) && onEditLandlord && (
+              <div className="relative">
+                <button
+                  type="button"
+                  onClick={() => setEditDropdownOpen((v) => !v)}
+                  className="mw-btn-secondary inline-flex h-[30px] items-center gap-1 px-2.5 text-[12px] font-medium text-[#245ce5]"
+                >
+                  <Edit3 className="h-3.5 w-3.5" />
+                  <span>编辑房东</span>
+                  <ChevronDown className="h-3 w-3" />
+                </button>
+                {editDropdownOpen && (
+                  <div className="mw-popover absolute right-0 top-9 z-50 w-32 p-1 text-[12px]">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEditDropdownOpen(false);
+                        onEditLandlord(h.id, 'edit');
+                      }}
+                      className="flex w-full items-center rounded-md px-2.5 py-1.5 text-left text-[#191b2e] hover:bg-[#f3f6fa]"
+                    >
+                      修改房东
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEditDropdownOpen(false);
+                        onEditLandlord(h.id, 'perfect');
+                      }}
+                      className="flex w-full items-center rounded-md px-2.5 py-1.5 text-left text-[#245ce5] hover:bg-[#eef4ff]"
+                    >
+                      完善房东
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+            {onAssignButler && allowAssignButler && (
+              <button
+                type="button"
+                onClick={() =>
+                  onAssignButler(h.id, {
+                    businessType: h.businessType,
+                    communityName: h.communityName,
+                    houseCode: h.houseCode,
+                    doorNumber: h.doorNumber,
+                    butlerId: h.butlerMemberId,
+                    butlerName: h.butlerName,
+                  })
+                }
+                className="mw-btn-secondary inline-flex h-[30px] items-center gap-1 px-2.5 text-[12px]"
+              >
+                <UserCheck className="h-3.5 w-3.5 text-[#245ce5]" />
+                分配管家
+              </button>
+            )}
             <Link
               href="/contracts?tab=landlord"
               className="mw-btn-secondary inline-flex h-[30px] items-center gap-1 px-2.5 text-[12px] text-[#245ce5]"
@@ -349,7 +529,7 @@ export function LandlordDetailModal({
               <ExternalLink className="h-3.5 w-3.5" />
               房东合同
             </Link>
-            {canWrite && (
+            {allowAddRoom && (
               <button
                 type="button"
                 onClick={() =>
@@ -408,7 +588,15 @@ export function LandlordDetailModal({
                   </div>
                   <div>
                     <div className="text-[11px] text-[#8b8fa3]">收房底价</div>
-                    <div className="font-mono font-semibold text-[#191b2e]">{h.ownerFloorPrice ? `¥${h.ownerFloorPrice}/月` : '无权查看'}</div>
+                    <div className="font-mono font-semibold text-[#191b2e]">
+                      {!allowLookHousingInfo
+                        ? '无权查看'
+                        : h.ownerFloorPrice
+                          ? `¥${h.ownerFloorPrice}/月`
+                          : h.trustType === 'SELF_OWNED' || bundle.landlordContracts.length === 0
+                            ? '未设置'
+                            : '无权查看'}
+                    </div>
                   </div>
                   <div>
                     <div className="text-[11px] text-[#8b8fa3]">所属门店</div>
@@ -419,23 +607,62 @@ export function LandlordDetailModal({
 
               <section className="rounded-[12px] border border-[#dce4ec] bg-white p-4">
                 <h3 className="mb-3 text-[13.5px] font-semibold text-[#191b2e]">房东合同与托管期限</h3>
-                <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
-                  <div>
-                    <div className="text-[11px] text-[#8b8fa3]">房东姓名</div>
-                    <div className="font-medium text-[#191b2e]">{h.landlordName}</div>
+                {!allowLookHousingInfo ? (
+                  <div className="rounded-[10px] border border-dashed border-[#dce4ec] bg-[#fafcff] py-5 text-center text-[12.5px] text-[#8b8fa3]">
+                    无权查看房东敏感资料与托管合同详情
                   </div>
-                  <div>
-                    <div className="text-[11px] text-[#8b8fa3]">托管期限</div>
-                    <div className="font-mono text-[#191b2e]">
-                      {h.landlordContractStart ? `${h.landlordContractStart} ~ ${h.landlordContractEnd || ''}` : '暂未录入'}
+                ) : (
+                  <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+                    <div>
+                      <div className="text-[11px] text-[#8b8fa3]">房东姓名</div>
+                      <div className="font-medium text-[#191b2e]">{h.landlordName}</div>
+                    </div>
+                    <div>
+                      <div className="text-[11px] text-[#8b8fa3]">托管期限</div>
+                      <div className="font-mono text-[#191b2e]">
+                        {h.landlordContractStart ? `${h.landlordContractStart} ~ ${h.landlordContractEnd || ''}` : '暂未录入'}
+                      </div>
+                    </div>
+                    <div>
+                      <div className="text-[11px] text-[#8b8fa3]">房东合同份数</div>
+                      <div className="font-mono text-[#245ce5]">{bundle.landlordContracts.length} 份</div>
                     </div>
                   </div>
-                  <div>
-                    <div className="text-[11px] text-[#8b8fa3]">房东合同份数</div>
-                    <div className="font-mono text-[#245ce5]">{bundle.landlordContracts.length} 份</div>
-                  </div>
-                </div>
+                )}
               </section>
+
+              {bundle.performanceSummary && (
+                <section className="rounded-[12px] border border-[#dce4ec] bg-white p-4">
+                  <h3 className="mb-3 text-[13.5px] font-semibold text-[#191b2e]">业绩概况（收房 vs 出房拆分）</h3>
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    <div className="rounded-[10px] border border-[#bfd6ff] bg-[#f4f8ff] p-3">
+                      <div className="text-[11.5px] font-semibold text-[#185bb1]">收房侧业绩</div>
+                      <div className="mt-1.5 flex items-baseline justify-between font-mono tabular-nums">
+                        <span className="text-[12px] text-[#526077]">收房合同：{bundle.performanceSummary.takeoverCount} 份</span>
+                        <span className="text-[14px] font-bold text-[#191b2e]">¥{bundle.performanceSummary.takeoverAmount}/月</span>
+                      </div>
+                      <div className="mt-1 text-[11.5px] text-[#526077]">
+                        收房业务员：{h.salesmanName || '—'} · 协助人员：{h.helperName || '—'}
+                      </div>
+                    </div>
+                    <div className="rounded-[10px] border border-[#bfe5d2] bg-[#edf8f2] p-3">
+                      <div className="text-[11.5px] font-semibold text-[#216c54]">出房侧业绩</div>
+                      <div className="mt-1.5 flex items-baseline justify-between font-mono tabular-nums">
+                        <span className="text-[12px] text-[#526077]">出房合同：{bundle.performanceSummary.leaseOutCount} 份</span>
+                        <span className="text-[14px] font-bold text-[#191b2e]">¥{bundle.performanceSummary.leaseOutAmount}/月</span>
+                      </div>
+                      <div className="mt-1 text-[11.5px] text-[#526077]">
+                        {bundle.performanceSummary.leaseOut?.contracts?.length
+                          ? bundle.performanceSummary.leaseOut.contracts
+                              .slice(0, 2)
+                              .map((c) => `${c.salesmanName || '业务员'}${c.helperName ? `(助:${c.helperName})` : ''}`)
+                              .join('、')
+                          : '暂无出房成交合同'}
+                      </div>
+                    </div>
+                  </div>
+                </section>
+              )}
             </div>
           )}
 
@@ -763,7 +990,7 @@ export function LandlordDetailModal({
                   <tbody>
                     {bundle.auditLogs.map((l) => (
                       <tr key={l.id}>
-                        <td>{ROOM_AUDIT_ACTION_LABELS[l.actionCode] || l.actionCode}</td>
+                        <td>{EXTENDED_AUDIT_ACTION_LABELS[l.actionCode] || ROOM_AUDIT_ACTION_LABELS[l.actionCode] || l.actionCode}</td>
                         <td className="font-mono">{l.deltaAmount ? `¥${l.deltaAmount}` : '—'}</td>
                         <td className="font-mono">{l.createdAt.slice(0, 16).replace('T', ' ')}</td>
                       </tr>

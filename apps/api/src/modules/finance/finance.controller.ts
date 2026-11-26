@@ -19,7 +19,7 @@ import {
 import { sendExcelReply } from '../../common/excel.util';
 import { paginated } from '../../common/http-envelope';
 import { CurrentTenant, RequirePermission, type TenantContext } from '../../common/tenant.context';
-import { ZodValidationPipe } from '../../common/zod-validation.pipe';
+import { ParseOptionalUuidPipe, ZodValidationPipe } from '../../common/zod-validation.pipe';
 import { FinanceExcelService } from './finance-excel.service';
 import { FinanceService } from './finance.service';
 
@@ -38,10 +38,10 @@ export class FinanceController {
     @Query('billStatus') billStatus?: string,
     @Query('quickFilter') quickFilter?: string,
     @Query('keyword') keyword?: string,
-    @Query('storeId') storeId?: string,
+    @Query('storeId', new ParseOptionalUuidPipe('storeId')) storeId?: string,
     @Query('sourceType') sourceType?: string,
     @Query('businessType') businessType?: string,
-    @Query('salesmanMemberId') salesmanMemberId?: string,
+    @Query('salesmanMemberId', new ParseOptionalUuidPipe('salesmanMemberId')) salesmanMemberId?: string,
     @Query('startDate') startDate?: string,
     @Query('endDate') endDate?: string,
     @Query('page') pageStr?: string,
@@ -50,7 +50,7 @@ export class FinanceController {
     const page = Math.max(1, Number(pageStr || 1));
     const pageSize = Math.min(100, Math.max(1, Number(pageSizeStr || 20)));
     const { items, total } = await this.financeService.listBills(
-      tenant.companyId,
+      tenant,
       { tradeDirection, billStatus, quickFilter, keyword, storeId, sourceType, businessType, salesmanMemberId, startDate, endDate },
       page,
       pageSize,
@@ -76,7 +76,7 @@ export class FinanceController {
     @Query('viewMode') viewMode?: string,
     @Query('quickFilter') quickFilter?: string,
     @Query('keyword') keyword?: string,
-    @Query('storeId') storeId?: string,
+    @Query('storeId', new ParseOptionalUuidPipe('storeId')) storeId?: string,
   ) {
     const file = await this.financeExcelService.exportBillsExcel(tenant, {
       viewMode,
@@ -107,7 +107,7 @@ export class FinanceController {
   @Get('bills/:billId')
   @RequirePermission(AUTH_CODES.FINANCE_BILL_VIEW)
   getBillDetail(@CurrentTenant() tenant: TenantContext, @Param('billId', ParseUUIDPipe) billId: string) {
-    return this.financeService.getBillDetail(tenant.companyId, billId);
+    return this.financeService.getBillDetail(tenant, billId);
   }
 
   @Patch('bills/:billId')
@@ -162,7 +162,7 @@ export class FinanceController {
   async listFlows(
     @CurrentTenant() tenant: TenantContext,
     @Query('finalAuditStatus') finalAuditStatus?: string,
-    @Query('storeId') storeId?: string,
+    @Query('storeId', new ParseOptionalUuidPipe('storeId')) storeId?: string,
     @Query('tradeDirection') tradeDirection?: string,
     @Query('paymentMethodCode') paymentMethodCode?: string,
     @Query('natureCode') natureCode?: string,
@@ -175,7 +175,7 @@ export class FinanceController {
     const page = Math.max(1, Number(pageStr || 1));
     const pageSize = Math.min(100, Math.max(1, Number(pageSizeStr || 20)));
     const { items, total } = await this.financeService.listFlows(
-      tenant.companyId,
+      tenant,
       { finalAuditStatus, storeId, tradeDirection, paymentMethodCode, natureCode, keyword, startDate, endDate },
       page,
       pageSize,
@@ -190,7 +190,7 @@ export class FinanceController {
     @Res() reply: FastifyReply,
     @Query('viewMode') viewMode?: string,
     @Query('finalAuditStatus') finalAuditStatus?: string,
-    @Query('storeId') storeId?: string,
+    @Query('storeId', new ParseOptionalUuidPipe('storeId')) storeId?: string,
     @Query('tradeDirection') tradeDirection?: string,
   ) {
     const file = await this.financeExcelService.exportFlowsExcel(tenant, {
@@ -256,7 +256,7 @@ export class FinanceController {
     const page = Math.max(1, Number(pageStr || 1));
     const pageSize = Math.min(100, Math.max(1, Number(pageSizeStr || 20)));
     const { items, total } = await this.financeService.listPayouts(
-      tenant.companyId,
+      tenant,
       { orderStatus, batchNo },
       page,
       pageSize,
@@ -278,7 +278,7 @@ export class FinanceController {
   @Get('payouts/summary')
   @RequirePermission(AUTH_CODES.FINANCE_PAYOUT_MANAGE)
   getPayoutSummary(@CurrentTenant() tenant: TenantContext) {
-    return this.financeService.getPayoutSummary(tenant.companyId);
+    return this.financeService.getPayoutSummary(tenant);
   }
 
   @Get('payouts/export')
@@ -351,7 +351,7 @@ export class FinanceController {
   ) {
     const page = Math.max(1, Number(pageStr || 1));
     const pageSize = Math.min(100, Math.max(1, Number(pageSizeStr || 20)));
-    const { items, total } = await this.financeService.listInvoices(tenant.companyId, page, pageSize);
+    const { items, total } = await this.financeService.listInvoices(tenant, page, pageSize);
     return paginated(items, page, pageSize, total);
   }
 
@@ -372,7 +372,7 @@ export class FinanceController {
     @Body(new ZodValidationPipe(UpdateInvoiceStatusRequestSchema))
     body: ReturnType<typeof UpdateInvoiceStatusRequestSchema.parse>,
   ) {
-    return this.financeService.updateInvoiceStatus(tenant.companyId, invoiceId, body);
+    return this.financeService.updateInvoiceStatus(tenant, invoiceId, body);
   }
 
   @Get('fee-subjects')
@@ -395,7 +395,7 @@ export class FinanceController {
     const page = Math.max(1, Number(pageStr || 1));
     const pageSize = Math.min(100, Math.max(1, Number(pageSizeStr || 20)));
     const { items, total } = await this.financeService.listBillItems(
-      tenant.companyId,
+      tenant,
       { tradeDirection, billStatus, startDate, endDate },
       page,
       pageSize,
@@ -411,13 +411,13 @@ export class FinanceController {
     @Query('minOverdueDays') minOverdueDaysStr?: string,
   ) {
     const minOverdueDays = minOverdueDaysStr ? Number(minOverdueDaysStr) : undefined;
-    return this.financeService.getArrearsReport(tenant.companyId, { counterpartyType, minOverdueDays });
+    return this.financeService.getArrearsReport(tenant, { counterpartyType, minOverdueDays });
   }
 
   @Get('plan')
   @RequirePermission(AUTH_CODES.FINANCE_BILL_VIEW)
   getFinancePlan(@CurrentTenant() tenant: TenantContext, @Query('hasHousing') hasHousing?: string) {
-    return this.financeService.getFinancePlan(tenant.companyId, hasHousing);
+    return this.financeService.getFinancePlan(tenant, hasHousing);
   }
 
   @Post('bills/batch-remind')

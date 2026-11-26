@@ -73,6 +73,13 @@ export async function finalizeCheckoutInTx(
   if (!c) {
     throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, 'Contract not found');
   }
+  if (c.contractStatus === 'SETTLED_CLOSED' || c.contractStatus === 'TERMINATED') {
+    throw new DomainHttpException(
+      HttpStatus.CONFLICT,
+      ERROR_CODES.STATE_TRANSITION_INVALID,
+      '已结清或已终止的合同不可重复退房结算',
+    );
+  }
   if (params.expectedVersion !== undefined && c.version !== params.expectedVersion) {
     throw new DomainHttpException(HttpStatus.CONFLICT, ERROR_CODES.VERSION_CONFLICT, 'Contract version mismatch');
   }

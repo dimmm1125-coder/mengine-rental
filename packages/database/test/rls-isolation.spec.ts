@@ -7,6 +7,7 @@ import {
   runInTenantTx,
 } from '../src/client';
 import { DEMO_IDS } from '../scripts/seed-demo';
+import { EXT_IDS } from '../scripts/seed-qft-extensions';
 
 dotenv.config({ path: path.resolve(__dirname, '../../../.env') });
 
@@ -54,6 +55,12 @@ describe('PostgreSQL 16+ FORCE ROW LEVEL SECURITY Isolation Proof (mengine_app N
     const patrolTasks = await runtimePrisma.patrolTask.findMany();
     const verifyRecords = await runtimePrisma.propertyVerifyRecord.findMany();
     const hotelOrders = await runtimePrisma.hotelShortOrder.findMany();
+    const butlerAssignments = await runtimePrisma.butlerAssignmentRecord.findMany();
+    const suppliers = await runtimePrisma.supplier.findMany();
+    const supplierWorkers = await runtimePrisma.supplierWorker.findMany();
+    const decorateReports = await runtimePrisma.decorateReport.findMany();
+    const propertyAssets = await runtimePrisma.propertyAsset.findMany();
+    const goodsWorkOrders = await runtimePrisma.goodsWorkOrder.findMany();
     expect(rooms).toEqual([]);
     expect(contracts).toEqual([]);
     expect(bills).toEqual([]);
@@ -86,6 +93,12 @@ describe('PostgreSQL 16+ FORCE ROW LEVEL SECURITY Isolation Proof (mengine_app N
     expect(patrolTasks).toEqual([]);
     expect(verifyRecords).toEqual([]);
     expect(hotelOrders).toEqual([]);
+    expect(butlerAssignments).toEqual([]);
+    expect(suppliers).toEqual([]);
+    expect(supplierWorkers).toEqual([]);
+    expect(decorateReports).toEqual([]);
+    expect(propertyAssets).toEqual([]);
+    expect(goodsWorkOrders).toEqual([]);
   });
 
   it('isolates Demo Alpha from Demo Beta strictly inside transaction-local RLS context', async () => {
@@ -126,6 +139,12 @@ describe('PostgreSQL 16+ FORCE ROW LEVEL SECURITY Isolation Proof (mengine_app N
         patrolTasks: await tx.patrolTask.count(),
         verifyRecords: await tx.propertyVerifyRecord.count(),
         hotelOrders: await tx.hotelShortOrder.count(),
+        butlerAssignments: await tx.butlerAssignmentRecord.count(),
+        suppliers: await tx.supplier.count(),
+        supplierWorkers: await tx.supplierWorker.count(),
+        decorateReports: await tx.decorateReport.count(),
+        propertyAssets: await tx.propertyAsset.count(),
+        goodsWorkOrders: await tx.goodsWorkOrder.count(),
       })),
       runInTenantTx(runtimePrisma, DEMO_IDS.companyBeta, async (tx) => ({
         attendance: await tx.hrAttendanceRecord.count(),
@@ -156,6 +175,12 @@ describe('PostgreSQL 16+ FORCE ROW LEVEL SECURITY Isolation Proof (mengine_app N
         patrolTasks: await tx.patrolTask.count(),
         verifyRecords: await tx.propertyVerifyRecord.count(),
         hotelOrders: await tx.hotelShortOrder.count(),
+        butlerAssignments: await tx.butlerAssignmentRecord.count(),
+        suppliers: await tx.supplier.count(),
+        supplierWorkers: await tx.supplierWorker.count(),
+        decorateReports: await tx.decorateReport.count(),
+        propertyAssets: await tx.propertyAsset.count(),
+        goodsWorkOrders: await tx.goodsWorkOrder.count(),
       })),
     ]);
     expect(alphaExt.attendance).toBeGreaterThanOrEqual(1);
@@ -186,6 +211,12 @@ describe('PostgreSQL 16+ FORCE ROW LEVEL SECURITY Isolation Proof (mengine_app N
     expect(alphaExt.patrolTasks).toBeGreaterThanOrEqual(3);
     expect(alphaExt.verifyRecords).toBeGreaterThanOrEqual(3);
     expect(alphaExt.hotelOrders).toBeGreaterThanOrEqual(3);
+    expect(alphaExt.butlerAssignments).toBeGreaterThanOrEqual(2);
+    expect(alphaExt.suppliers).toBeGreaterThanOrEqual(2);
+    expect(alphaExt.supplierWorkers).toBeGreaterThanOrEqual(2);
+    expect(alphaExt.decorateReports).toBeGreaterThanOrEqual(2);
+    expect(alphaExt.propertyAssets).toBeGreaterThanOrEqual(2);
+    expect(alphaExt.goodsWorkOrders).toBeGreaterThanOrEqual(2);
     expect(betaExt).toEqual({
       attendance: 0,
       feedbacks: 0,
@@ -215,6 +246,12 @@ describe('PostgreSQL 16+ FORCE ROW LEVEL SECURITY Isolation Proof (mengine_app N
       patrolTasks: 0,
       verifyRecords: 0,
       hotelOrders: 0,
+      butlerAssignments: 0,
+      suppliers: 0,
+      supplierWorkers: 0,
+      decorateReports: 0,
+      propertyAssets: 0,
+      goodsWorkOrders: 0,
     });
 
     // Querying Demo Beta's room & dept UUID inside Demo Alpha's transaction MUST return null
@@ -226,6 +263,22 @@ describe('PostgreSQL 16+ FORCE ROW LEVEL SECURITY Isolation Proof (mengine_app N
       return tx.orgDepartment.findUnique({ where: { id: DEMO_IDS.deptBetaRoot } });
     });
     expect(crossDeptRead).toBeNull();
+
+    // Querying Demo Alpha's M1 tables inside Demo Beta's transaction MUST return null
+    const crossM1Read = await runInTenantTx(runtimePrisma, DEMO_IDS.companyBeta, async (tx) => ({
+      butlerAssign: await tx.butlerAssignmentRecord.findUnique({ where: { id: EXT_IDS.butlerAssign1 } }),
+      supplier: await tx.supplier.findUnique({ where: { id: EXT_IDS.m1Supplier1 } }),
+      decorateReport: await tx.decorateReport.findUnique({ where: { id: EXT_IDS.decorateReport1 } }),
+      asset: await tx.propertyAsset.findUnique({ where: { id: EXT_IDS.propertyAsset1 } }),
+      goodsOrder: await tx.goodsWorkOrder.findUnique({ where: { id: EXT_IDS.goodsOrder1 } }),
+    }));
+    expect(crossM1Read).toEqual({
+      butlerAssign: null,
+      supplier: null,
+      decorateReport: null,
+      asset: null,
+      goodsOrder: null,
+    });
 
     // Global SECURITY DEFINER login helper enumerates both active memberships for multi-company admin
     const companies = await listUserCompaniesViaRlsHelper(runtimePrisma, DEMO_IDS.userAdmin);
@@ -289,5 +342,137 @@ describe('PostgreSQL 16+ FORCE ROW LEVEL SECURITY Isolation Proof (mengine_app N
         });
       }),
     ).rejects.toThrow(/chk_entrust_payout_4stage_conservation|check constraint/i);
+  });
+
+  it('rejects cross-tenant WITH CHECK inserts on M1 tables when companyId mismatches RLS context', async () => {
+    await expect(
+      runInTenantTx(runtimePrisma, DEMO_IDS.companyAlpha, async (tx) => {
+        return tx.decorateReport.create({
+          data: {
+            companyId: DEMO_IDS.companyBeta,
+            reportNo: `ZX-RLS-${Date.now()}`,
+            roomAddress: '跨租户越权写入测试',
+          },
+        });
+      }),
+    ).rejects.toThrow(/row-level security policy/i);
+
+    await expect(
+      runInTenantTx(runtimePrisma, DEMO_IDS.companyAlpha, async (tx) => {
+        return tx.butlerAssignmentRecord.create({
+          data: {
+            companyId: DEMO_IDS.companyBeta,
+            targetScope: 'HOUSING',
+            businessType: 'WHOLE',
+            housingId: DEMO_IDS.housingAlphaWhole,
+            creatorMemberId: DEMO_IDS.memberAlphaAdmin,
+          },
+        });
+      }),
+    ).rejects.toThrow(/row-level security policy/i);
+  });
+
+  it('verifies every non-global table in public schema has ENABLE + FORCE ROW LEVEL SECURITY and >=1 policy', async () => {
+    const rows = await runtimePrisma.$queryRaw<
+      Array<{
+        table_name: string;
+        rls_enabled: boolean;
+        rls_forced: boolean;
+        policy_count: number;
+      }>
+    >`
+      SELECT
+        c.relname AS table_name,
+        c.relrowsecurity AS rls_enabled,
+        c.relforcerowsecurity AS rls_forced,
+        COUNT(p.policyname)::int AS policy_count
+      FROM pg_class c
+      JOIN pg_namespace n ON n.oid = c.relnamespace
+      LEFT JOIN pg_policies p ON p.schemaname = n.nspname AND p.tablename = c.relname
+      WHERE n.nspname = 'public'
+        AND c.relkind = 'r'
+      GROUP BY c.relname, c.relrowsecurity, c.relforcerowsecurity
+      ORDER BY c.relname;
+    `;
+
+    const globalTables = new Set([
+      'user_accounts',
+      'refresh_sessions',
+      'platform_permission_catalog',
+      'platform_iot_brands',
+    ]);
+
+    expect(rows.length).toBeGreaterThanOrEqual(90);
+    for (const row of rows) {
+      if (globalTables.has(row.table_name)) {
+        expect(row.rls_enabled).toBe(false);
+      } else {
+        expect(row.rls_enabled, `${row.table_name} missing ENABLE ROW LEVEL SECURITY`).toBe(true);
+        expect(row.rls_forced, `${row.table_name} missing FORCE ROW LEVEL SECURITY`).toBe(true);
+        expect(row.policy_count, `${row.table_name} missing RLS policy`).toBeGreaterThanOrEqual(1);
+      }
+    }
+  });
+
+  it('enforces M1 CHECK constraints on butler_assignment_records, goods_work_orders, decorate_reports, and property_assets', async () => {
+    await expect(
+      runInTenantTx(runtimePrisma, DEMO_IDS.companyAlpha, async (tx) => {
+        return tx.butlerAssignmentRecord.create({
+          data: {
+            companyId: DEMO_IDS.companyAlpha,
+            targetScope: 'ROOM',
+            businessType: 'JOINT',
+            housingId: DEMO_IDS.housingAlphaJoint,
+            roomId: null, // Invalid: ROOM scope requires roomId
+            creatorMemberId: DEMO_IDS.memberAlphaAdmin,
+          },
+        });
+      }),
+    ).rejects.toThrow(/chk_butler_assign_scope|check constraint/i);
+
+    await expect(
+      runInTenantTx(runtimePrisma, DEMO_IDS.companyAlpha, async (tx) => {
+        return tx.goodsWorkOrder.create({
+          data: {
+            companyId: DEMO_IDS.companyAlpha,
+            orderNo: `WP-BAD-${Date.now()}`,
+            roomAddress: '明擎青年社区 301室',
+            operationType: 'ADD_ITEM',
+            channelSource: 'CENTRALIZED_PURCHASE',
+            itemName: '测试物品',
+            quantity: 0, // Invalid: quantity must be > 0
+          },
+        });
+      }),
+    ).rejects.toThrow(/chk_goods_work_order_bounds|check constraint/i);
+
+    await expect(
+      runInTenantTx(runtimePrisma, DEMO_IDS.companyAlpha, async (tx) => {
+        return tx.decorateReport.create({
+          data: {
+            companyId: DEMO_IDS.companyAlpha,
+            reportNo: `ZX-BAD-${Date.now()}`,
+            roomAddress: '明擎青年社区 302室',
+            decorateStatus: 'BOGUS_STATUS',
+          },
+        });
+      }),
+    ).rejects.toThrow(/chk_decorate_report_bounds|check constraint/i);
+
+    await expect(
+      runInTenantTx(runtimePrisma, DEMO_IDS.companyAlpha, async (tx) => {
+        return tx.propertyAsset.create({
+          data: {
+            companyId: DEMO_IDS.companyAlpha,
+            assetCode: `ZC-BAD-${Date.now()}`,
+            assetName: '测试资产',
+            categoryCode: 'FURNITURE',
+            quantity: 0, // Invalid: quantity must be > 0
+            unitPrice: '100.00',
+            totalValue: '0.00',
+          },
+        });
+      }),
+    ).rejects.toThrow(/chk_property_asset_bounds|check constraint/i);
   });
 });

@@ -13,6 +13,20 @@ import {
   toMoneyStr,
 } from '@mengine/domain-rules';
 import { DomainHttpException } from '../../common/http-envelope';
+import {
+  assertHousingOperationalInScope,
+  assertRoomOperationalInScope,
+  assertStoreIdInTenantScope,
+  buildContractOperationalScopeWhere,
+  buildEntrustPayoutScopeWhere,
+  buildFinanceBillScopeWhere,
+  buildFinanceFlowScopeWhere,
+  buildPrimaryHousingOperationalScopeWhere,
+  buildPrimaryRoomOperationalScopeWhere,
+  isStoreIdInTenantScope,
+  isUnrestrictedScope,
+  resolveAllowedStoreIds,
+} from '../../common/data-scope.helper';
 import { appendAuditLog, appendOutboxEvent } from '../../common/outbox.service';
 import type { TenantContext } from '../../common/tenant.context';
 import { TenantPrismaService } from '../../common/tenant-prisma.service';
@@ -49,54 +63,144 @@ const DEFAULT_ATTENDANCE_POLICY: AttendanceRulePolicy = {
 export class OperationsService {
   constructor(private readonly prisma: TenantPrismaService) {}
 
+  private buildWorkOrderScopeWhere(tenant: TenantContext): Prisma.RepairWorkOrderWhereInput {
+    if (isUnrestrictedScope(tenant)) return { deletedAt: null };
+    const allowedStores = resolveAllowedStoreIds(tenant)!;
+    const storeFilter: Prisma.StringFilter<'RepairWorkOrder'> =
+      allowedStores.length === 1 ? { equals: allowedStores[0] } : { in: allowedStores };
+    if (tenant.dataRange === 'SELF' || tenant.dataRange === 'GROUP' || tenant.visibleRangePolicy?.primaryScopeMode === 'SELF_RELATED') {
+      return {
+        deletedAt: null,
+        storeId: storeFilter,
+        OR: [
+          { butlerMemberId: tenant.memberId },
+          { assigneeMemberId: tenant.memberId },
+          { dispatcherMemberId: tenant.memberId },
+          { room: buildPrimaryRoomOperationalScopeWhere(tenant) },
+        ],
+      };
+    }
+    return { deletedAt: null, storeId: storeFilter };
+  }
+
+  private async assertWorkOrderInScope(
+    tx: Prisma.TransactionClient,
+    tenant: TenantContext,
+    orderId: string,
+  ): Promise<void> {
+    if (isUnrestrictedScope(tenant)) return;
+    const scopeWhere = this.buildWorkOrderScopeWhere(tenant);
+    const found = await tx.repairWorkOrder.findFirst({
+      where: { AND: [scopeWhere, { id: orderId }] },
+      select: { id: true },
+    });
+    if (!found) {
+      throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, 'Work order not found');
+    }
+  }
+
   // ============================================================================
   // Work Orders (Omni-channel Repair / Cleaning / Patrol)
   // ============================================================================
-  async getWorkOrderSummary(companyId: string) {
-    return this.prisma.withTenant(companyId, async (tx) => {
+  async getWorkOrderSummary(tenant: TenantContext) {
+    return this.prisma.withTenant(tenant.companyId, async (tx) => {
       const orders = await tx.repairWorkOrder.findMany({
-        where: { deletedAt: null },
-        select: { source: true, kind: true, orderStatus: true, creditPostStatus: true, collectCost: true, partsCost: true },
+        where: this.buildWorkOrderScopeWhere(tenant),
+        select: {
+          source: true,
+          kind: true,
+          orderStatus: true,
+          preAuditStatus: true,
+          creditPostStatus: true,
+          collectCost: true,
+          partsCost: true,
+        },
       });
       let collectTotal = '0.00';
       let partsTotal = '0.00';
       const bySource = { PC: 0, APP: 0, WECHAT_TENANT: 0, SYSTEM_AUTO: 0 };
+      const byKind = { REPAIR: 0, CLEANING: 0, PATROL: 0 };
       const byStatus: Record<string, number> = {};
 
       for (const o of orders) {
         bySource[o.source] = (bySource[o.source] ?? 0) + 1;
+        byKind[o.kind] = (byKind[o.kind] ?? 0) + 1;
         byStatus[o.orderStatus] = (byStatus[o.orderStatus] ?? 0) + 1;
         collectTotal = addMoney(collectTotal, o.collectCost);
         partsTotal = addMoney(partsTotal, o.partsCost);
       }
 
+      const unpostedCount = orders.filter((o) => o.creditPostStatus === 'UNPOSTED').length;
+      const pendingPostCount = orders.filter((o) => o.creditPostStatus === 'PENDING_POST').length;
+      const postedCount = orders.filter((o) => o.creditPostStatus === 'POSTED').length;
+
       return {
         total: orders.length,
         bySource,
+        byKind,
         byStatus,
         collectTotal,
         partsTotal,
-        unpostedCount: orders.filter((o) => o.creditPostStatus === 'UNPOSTED').length,
+        collectCost: collectTotal,
+        partsCost: partsTotal,
+        wechatCount: bySource.WECHAT_TENANT,
+        pccount: bySource.PC,
+        appcount: bySource.APP,
+        systemAutoCount: bySource.SYSTEM_AUTO,
+        unpostedCount,
+        auditStats: {
+          preAuditPending: orders.filter((o) => o.preAuditStatus === 'PENDING').length,
+          preAuditApproved: orders.filter((o) => o.preAuditStatus === 'APPROVED').length,
+          unposted: unpostedCount,
+          pendingPost: pendingPostCount,
+          posted: postedCount,
+        },
       };
     });
   }
 
   async listWorkOrders(
-    companyId: string,
-    filters: { source?: string; kind?: string; orderStatus?: string; creditPostStatus?: string; storeId?: string },
+    tenant: TenantContext,
+    filters: {
+      source?: string;
+      kind?: string;
+      orderStatus?: string;
+      creditPostStatus?: string;
+      storeId?: string;
+      butlerMemberId?: string;
+      keyword?: string;
+    },
     page = 1,
     pageSize = 20,
   ) {
-    return this.prisma.withTenant(companyId, async (tx) => {
+    return this.prisma.withTenant(tenant.companyId, async (tx) => {
+      const scopeWhere = this.buildWorkOrderScopeWhere(tenant);
+      const kw = filters.keyword?.trim();
       const where: Prisma.RepairWorkOrderWhereInput = {
-        deletedAt: null,
-        ...(filters.source ? { source: filters.source as Prisma.EnumWorkOrderSourceFilter } : {}),
-        ...(filters.kind ? { kind: filters.kind as Prisma.EnumWorkOrderKindFilter } : {}),
-        ...(filters.orderStatus ? { orderStatus: filters.orderStatus as Prisma.EnumWorkOrderStatusFilter } : {}),
-        ...(filters.creditPostStatus
-          ? { creditPostStatus: filters.creditPostStatus as Prisma.EnumCreditPostStatusFilter }
-          : {}),
-        ...(filters.storeId ? { storeId: filters.storeId } : {}),
+        AND: [
+          scopeWhere,
+          ...(filters.source ? [{ source: filters.source as Prisma.EnumWorkOrderSourceFilter }] : []),
+          ...(filters.kind ? [{ kind: filters.kind as Prisma.EnumWorkOrderKindFilter }] : []),
+          ...(filters.orderStatus ? [{ orderStatus: filters.orderStatus as Prisma.EnumWorkOrderStatusFilter }] : []),
+          ...(filters.creditPostStatus
+            ? [{ creditPostStatus: filters.creditPostStatus as Prisma.EnumCreditPostStatusFilter }]
+            : []),
+          ...(filters.storeId ? [{ storeId: filters.storeId }] : []),
+          ...(filters.butlerMemberId ? [{ butlerMemberId: filters.butlerMemberId }] : []),
+          ...(kw
+            ? [
+                {
+                  OR: [
+                    { orderNo: { contains: kw, mode: 'insensitive' as const } },
+                    { description: { contains: kw, mode: 'insensitive' as const } },
+                    { room: { houseCode: { contains: kw, mode: 'insensitive' as const } } },
+                    { room: { roomNumber: { contains: kw, mode: 'insensitive' as const } } },
+                    { room: { housing: { doorNumber: { contains: kw, mode: 'insensitive' as const } } } },
+                  ],
+                },
+              ]
+            : []),
+        ],
       };
 
       const [items, total] = await Promise.all([
@@ -114,6 +218,7 @@ export class OperationsService {
             dispatcher: { select: { displayName: true } },
             assignee: { select: { displayName: true } },
             confirmer: { select: { displayName: true } },
+            butler: { select: { displayName: true } },
           },
           orderBy: { createdAt: 'desc' },
           skip: (page - 1) * pageSize,
@@ -142,6 +247,8 @@ export class OperationsService {
           dispatcherName: o.dispatcher?.displayName ?? null,
           assigneeName: o.assignee?.displayName ?? null,
           confirmerName: o.confirmer?.displayName ?? null,
+          butlerMemberId: o.butlerMemberId,
+          butlerName: o.butler?.displayName ?? null,
           responsibility: o.responsibility,
           collectCost: toMoneyStr(o.collectCost),
           partsCost: toMoneyStr(o.partsCost),
@@ -173,13 +280,41 @@ export class OperationsService {
       responsibility: 'COMPANY' | 'TENANT' | 'LANDLORD' | 'THIRD_PARTY';
       collectCost: string;
       partsCost: string;
+      butlerMemberId?: string | null;
     },
   ) {
     return this.prisma.withTenant(tenant.companyId, async (tx) => {
-      const room = await tx.room.findFirst({ where: { id: input.roomId, deletedAt: null } });
+      const room = await tx.room.findFirst({
+        where: { id: input.roomId, deletedAt: null },
+        include: { housing: { select: { butlerMemberId: true } } },
+      });
       if (!room) {
         throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, 'Room not found');
       }
+      await assertRoomOperationalInScope(tx, tenant, room.id, 'Room not found');
+
+      const resolvedStoreId = input.storeId || room.storeId;
+      const store = await tx.storeFront.findFirst({
+        where: { id: resolvedStoreId, deletedAt: null },
+        select: { id: true },
+      });
+      if (!store) {
+        throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, 'Store not found');
+      }
+      assertStoreIdInTenantScope(tenant, store.id, 'Store not found');
+
+      if (input.butlerMemberId) {
+        const butler = await tx.companyMember.findFirst({
+          where: { id: input.butlerMemberId },
+          select: { id: true },
+        });
+        if (!butler) {
+          throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, '工单管家成员不存在');
+        }
+      }
+
+      const resolvedButlerId =
+        input.butlerMemberId ?? room.roomButlerMemberId ?? room.butlerMemberId ?? room.housing.butlerMemberId ?? null;
 
       const gateConfig = await tx.businessRuleConfig.findUnique({
         where: {
@@ -201,7 +336,7 @@ export class OperationsService {
         data: {
           companyId: tenant.companyId,
           orderNo,
-          storeId: input.storeId || room.storeId,
+          storeId: store.id,
           roomId: room.id,
           kind: input.kind,
           source: input.source,
@@ -214,6 +349,7 @@ export class OperationsService {
           responsibility: input.responsibility,
           collectCost: input.collectCost,
           partsCost: input.partsCost,
+          butlerMemberId: resolvedButlerId,
         },
       });
 
@@ -241,9 +377,16 @@ export class OperationsService {
       await appendOutboxEvent(tx, tenant.companyId, 'RepairWorkOrder', created.id, 'workorder.created', {
         orderNo: created.orderNo,
         source: created.source,
+        butlerMemberId: created.butlerMemberId,
       });
 
-      return { id: created.id, orderNo: created.orderNo, orderStatus: created.orderStatus };
+      return {
+        id: created.id,
+        orderNo: created.orderNo,
+        orderStatus: created.orderStatus,
+        butlerMemberId: created.butlerMemberId,
+        version: created.version,
+      };
     });
   }
 
@@ -261,6 +404,7 @@ export class OperationsService {
       responsibility?: 'COMPANY' | 'TENANT' | 'LANDLORD' | 'THIRD_PARTY';
       collectCost?: string;
       partsCost?: string;
+      butlerMemberId?: string | null;
       version: number;
     },
   ) {
@@ -269,6 +413,7 @@ export class OperationsService {
       if (!existing) {
         throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, 'Work order not found');
       }
+      await this.assertWorkOrderInScope(tx, tenant, existing.id);
       if (existing.version !== input.version) {
         throw new DomainHttpException(HttpStatus.CONFLICT, ERROR_CODES.VERSION_CONFLICT, 'Work order version mismatch');
       }
@@ -285,7 +430,15 @@ export class OperationsService {
         if (!room) {
           throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, 'Target room not found');
         }
+        await assertRoomOperationalInScope(tx, tenant, room.id, 'Target room not found');
         nextStoreId = room.storeId;
+      }
+
+      if (input.butlerMemberId) {
+        const butler = await tx.companyMember.findFirst({ where: { id: input.butlerMemberId }, select: { id: true } });
+        if (!butler) {
+          throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, '工单管家成员不存在');
+        }
       }
 
       const updated = await tx.repairWorkOrder.update({
@@ -303,6 +456,7 @@ export class OperationsService {
           ...(input.responsibility !== undefined ? { responsibility: input.responsibility } : {}),
           ...(input.collectCost !== undefined ? { collectCost: input.collectCost } : {}),
           ...(input.partsCost !== undefined ? { partsCost: input.partsCost } : {}),
+          ...(input.butlerMemberId !== undefined ? { butlerMemberId: input.butlerMemberId } : {}),
           version: { increment: 1 },
         },
       });
@@ -314,6 +468,7 @@ export class OperationsService {
         responsibility: updated.responsibility,
         collectCost: toMoneyStr(updated.collectCost),
         partsCost: toMoneyStr(updated.partsCost),
+        butlerMemberId: updated.butlerMemberId,
         version: updated.version,
       };
     });
@@ -325,6 +480,7 @@ export class OperationsService {
       if (!existing) {
         throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, 'Work order not found');
       }
+      await this.assertWorkOrderInScope(tx, tenant, existing.id);
       if (existing.creditPostStatus === 'POSTED') {
         throw new DomainHttpException(
           HttpStatus.CONFLICT,
@@ -360,9 +516,18 @@ export class OperationsService {
 
   async batchDeleteWorkOrders(tenant: TenantContext, orderIds: string[]) {
     return this.prisma.withTenant(tenant.companyId, async (tx) => {
+      const scopeWhere = this.buildWorkOrderScopeWhere(tenant);
       const orders = await tx.repairWorkOrder.findMany({
-        where: { id: { in: orderIds }, deletedAt: null },
+        where: { AND: [scopeWhere, { id: { in: orderIds } }] },
       });
+      if (!isUnrestrictedScope(tenant)) {
+        const rawCount = await tx.repairWorkOrder.count({
+          where: { id: { in: orderIds }, deletedAt: null },
+        });
+        if (orders.length < rawCount) {
+          throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, '部分或全部工单不存在或超出数据权限范围');
+        }
+      }
       const deletableIds = orders.filter((o) => o.creditPostStatus !== 'POSTED').map((o) => o.id);
       const skippedPostedCount = orders.filter((o) => o.creditPostStatus === 'POSTED').length;
 
@@ -419,12 +584,42 @@ export class OperationsService {
     },
   ) {
     return this.prisma.withTenant(tenant.companyId, async (tx) => {
-      const existing = await tx.repairWorkOrder.findUnique({ where: { id: orderId } });
+      const existing = await tx.repairWorkOrder.findFirst({ where: { id: orderId, deletedAt: null } });
       if (!existing) {
         throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, 'Work order not found');
       }
+      await this.assertWorkOrderInScope(tx, tenant, existing.id);
       if (existing.version !== input.version) {
         throw new DomainHttpException(HttpStatus.CONFLICT, ERROR_CODES.VERSION_CONFLICT, 'Work order version mismatch');
+      }
+
+      const allowedNext: Record<string, string[]> = {
+        PRE_AUDIT_PENDING: ['SUBMITTED', 'CANCELLED'],
+        SUBMITTED: ['DISPATCHED', 'IN_PROGRESS', 'COMPLETED_WAIT_CONFIRM', 'POSTED_TO_FINANCE', 'CANCELLED'],
+        DISPATCHED: ['IN_PROGRESS', 'COMPLETED_WAIT_CONFIRM', 'CANCELLED'],
+        IN_PROGRESS: ['COMPLETED_WAIT_CONFIRM', 'CANCELLED'],
+        COMPLETED_WAIT_CONFIRM: ['POSTED_TO_FINANCE', 'CLOSED_ARCHIVED', 'CANCELLED'],
+        POSTED_TO_FINANCE: ['CLOSED_ARCHIVED'],
+        CLOSED_ARCHIVED: [],
+        CANCELLED: [],
+      };
+      const allowedTargets = allowedNext[existing.orderStatus] ?? [];
+      if (!allowedTargets.includes(input.nextStatus)) {
+        throw new DomainHttpException(
+          HttpStatus.CONFLICT,
+          ERROR_CODES.STATE_TRANSITION_INVALID,
+          `工单当前状态 ${existing.orderStatus} 不允许流转至 ${input.nextStatus}`,
+        );
+      }
+
+      if (input.assigneeMemberId) {
+        const assignee = await tx.companyMember.findFirst({
+          where: { id: input.assigneeMemberId },
+          select: { id: true },
+        });
+        if (!assignee) {
+          throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, '指派维修人员不存在');
+        }
       }
 
       const data: Prisma.RepairWorkOrderUpdateInput = {
@@ -460,6 +655,17 @@ export class OperationsService {
 
       const updated = await tx.repairWorkOrder.update({ where: { id: orderId }, data });
 
+      await appendAuditLog(tx, {
+        companyId: tenant.companyId,
+        entityType: 'RepairWorkOrder',
+        entityId: updated.id,
+        actionCode: `WORK_ORDER_TRANSITION_${input.nextStatus}`,
+        actorMemberId: tenant.memberId,
+        requestId: tenant.requestId,
+        beforeState: { orderStatus: existing.orderStatus },
+        afterState: { orderStatus: updated.orderStatus },
+      });
+
       if (
         existing.kind === 'CLEANING' &&
         (input.nextStatus === 'COMPLETED_WAIT_CONFIRM' || input.nextStatus === 'CLOSED_ARCHIVED')
@@ -493,14 +699,22 @@ export class OperationsService {
     input: { feeSubjectId?: string; tradeDate?: string; version: number },
   ) {
     return this.prisma.withTenant(tenant.companyId, async (tx) => {
-      const order = await tx.repairWorkOrder.findUnique({
-        where: { id: orderId },
+      const order = await tx.repairWorkOrder.findFirst({
+        where: { id: orderId, deletedAt: null },
         include: {
           room: { include: { housing: { include: { community: true } } } },
         },
       });
       if (!order) {
         throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, 'Work order not found');
+      }
+      await this.assertWorkOrderInScope(tx, tenant, order.id);
+      if (order.orderStatus === 'CANCELLED') {
+        throw new DomainHttpException(
+          HttpStatus.CONFLICT,
+          ERROR_CODES.STATE_TRANSITION_INVALID,
+          '已取消的工单不可挂账入账',
+        );
       }
       if (order.version !== input.version) {
         throw new DomainHttpException(HttpStatus.CONFLICT, ERROR_CODES.VERSION_CONFLICT, 'Work order version mismatch');
@@ -663,12 +877,347 @@ export class OperationsService {
   }
 
   // ============================================================================
+  // Work Order Shift Plans (排班管理，存储在 BusinessRuleConfig HR_ATTENDANCE / work_order_shift_plans)
+  // ============================================================================
+
+  private assertCanMaintainShiftPlans(tenant: TenantContext): void {
+    if (!isUnrestrictedScope(tenant) && (tenant.dataRange === 'SELF' || tenant.dataRange === 'GROUP')) {
+      throw new DomainHttpException(
+        HttpStatus.FORBIDDEN,
+        ERROR_CODES.FORBIDDEN,
+        '仅门店及以上管理员可维护工单排班计划',
+      );
+    }
+  }
+
+  async listWorkOrderShiftPlans(tenant: TenantContext) {
+    return this.prisma.withTenant(tenant.companyId, async (tx) => {
+      const config = await tx.businessRuleConfig.findUnique({
+        where: {
+          companyId_scopeType_scopeId_ruleDomain_ruleKey: {
+            companyId: tenant.companyId,
+            scopeType: 'COMPANY',
+            scopeId: tenant.companyId,
+            ruleDomain: 'HR_ATTENDANCE',
+            ruleKey: 'work_order_shift_plans',
+          },
+        },
+      });
+      const payload = (config?.rulePayload || {}) as {
+        items?: Array<{
+          id: string;
+          memberId?: string | null;
+          staffName: string;
+          storeId?: string | null;
+          shiftDate?: string | null;
+          shiftType: string;
+          startTime: string;
+          endTime: string;
+          maxOrders: number;
+          workOrderKinds: string[];
+          isActive: boolean;
+          remark?: string | null;
+          createdAt?: string;
+        }>;
+      };
+      const allItems = Array.isArray(payload.items) ? payload.items : [];
+      const items = isUnrestrictedScope(tenant)
+        ? allItems
+        : allItems.filter((p) => !p.storeId || isStoreIdInTenantScope(tenant, p.storeId));
+      return {
+        summary: {
+          total: items.length,
+          activeCount: items.filter((p) => p.isActive).length,
+          totalCapacity: items.filter((p) => p.isActive).reduce((acc, p) => acc + (Number(p.maxOrders) || 0), 0),
+        },
+        items,
+      };
+    });
+  }
+
+  async createWorkOrderShiftPlan(
+    tenant: TenantContext,
+    input: {
+      memberId?: string | null;
+      staffName: string;
+      storeId?: string | null;
+      shiftDate?: string;
+      shiftType: 'MORNING' | 'AFTERNOON' | 'NIGHT' | 'FULL_DAY';
+      startTime: string;
+      endTime: string;
+      maxOrders: number;
+      workOrderKinds: Array<'REPAIR' | 'CLEANING' | 'PATROL'>;
+      isActive: boolean;
+      remark?: string | null;
+    },
+  ) {
+    this.assertCanMaintainShiftPlans(tenant);
+    const effectiveStoreId =
+      input.storeId !== undefined
+        ? input.storeId
+        : isUnrestrictedScope(tenant)
+          ? null
+          : (tenant.storeId ?? resolveAllowedStoreIds(tenant)?.[0] ?? null);
+    if (!isUnrestrictedScope(tenant) && !effectiveStoreId) {
+      throw new DomainHttpException(
+        HttpStatus.FORBIDDEN,
+        ERROR_CODES.FORBIDDEN,
+        '仅企业级管理员可创建全公司通用排班计划',
+      );
+    }
+
+    return this.prisma.withTenant(tenant.companyId, async (tx) => {
+      if (effectiveStoreId) {
+        const store = await tx.storeFront.findFirst({ where: { id: effectiveStoreId, deletedAt: null }, select: { id: true } });
+        if (!store) throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, '关联门店不存在');
+        assertStoreIdInTenantScope(tenant, effectiveStoreId, '关联门店不存在');
+      }
+      if (input.memberId) {
+        const member = await tx.companyMember.findFirst({ where: { id: input.memberId }, select: { id: true } });
+        if (!member) throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, '排班成员不存在');
+      }
+      const existingCfg = await tx.businessRuleConfig.findUnique({
+        where: {
+          companyId_scopeType_scopeId_ruleDomain_ruleKey: {
+            companyId: tenant.companyId,
+            scopeType: 'COMPANY',
+            scopeId: tenant.companyId,
+            ruleDomain: 'HR_ATTENDANCE',
+            ruleKey: 'work_order_shift_plans',
+          },
+        },
+      });
+      const prevItems = Array.isArray((existingCfg?.rulePayload as { items?: unknown[] } | null)?.items)
+        ? ([...(existingCfg?.rulePayload as { items: Array<Record<string, unknown>> }).items])
+        : [];
+
+      const plan = {
+        id: randomUUID(),
+        memberId: input.memberId ?? null,
+        staffName: input.staffName.trim(),
+        storeId: effectiveStoreId ?? null,
+        shiftDate: input.shiftDate ?? toShanghaiDateStr(new Date()),
+        shiftType: input.shiftType,
+        startTime: input.startTime,
+        endTime: input.endTime,
+        maxOrders: input.maxOrders,
+        workOrderKinds: input.workOrderKinds,
+        isActive: input.isActive,
+        remark: input.remark ?? null,
+        createdAt: new Date().toISOString(),
+      };
+      const nextItems = [plan, ...prevItems];
+
+      await tx.businessRuleConfig.upsert({
+        where: {
+          companyId_scopeType_scopeId_ruleDomain_ruleKey: {
+            companyId: tenant.companyId,
+            scopeType: 'COMPANY',
+            scopeId: tenant.companyId,
+            ruleDomain: 'HR_ATTENDANCE',
+            ruleKey: 'work_order_shift_plans',
+          },
+        },
+        create: {
+          companyId: tenant.companyId,
+          scopeType: 'COMPANY',
+          scopeId: tenant.companyId,
+          ruleDomain: 'HR_ATTENDANCE',
+          ruleKey: 'work_order_shift_plans',
+          rulePayload: { items: nextItems } as Prisma.InputJsonValue,
+        },
+        update: {
+          rulePayload: { items: nextItems } as Prisma.InputJsonValue,
+        },
+      });
+
+      await appendAuditLog(tx, {
+        companyId: tenant.companyId,
+        entityType: 'BusinessRuleConfig',
+        entityId: plan.id,
+        actionCode: 'WORKORDER_SHIFT_PLAN_CREATED',
+        actorMemberId: tenant.memberId,
+        requestId: tenant.requestId,
+        afterState: plan,
+      });
+
+      return plan;
+    });
+  }
+
+  async updateWorkOrderShiftPlan(
+    tenant: TenantContext,
+    planId: string,
+    input: {
+      memberId?: string | null;
+      staffName?: string;
+      storeId?: string | null;
+      shiftDate?: string;
+      shiftType?: 'MORNING' | 'AFTERNOON' | 'NIGHT' | 'FULL_DAY';
+      startTime?: string;
+      endTime?: string;
+      maxOrders?: number;
+      workOrderKinds?: Array<'REPAIR' | 'CLEANING' | 'PATROL'>;
+      isActive?: boolean;
+      remark?: string | null;
+    },
+  ) {
+    return this.prisma.withTenant(tenant.companyId, async (tx) => {
+      const existingCfg = await tx.businessRuleConfig.findUnique({
+        where: {
+          companyId_scopeType_scopeId_ruleDomain_ruleKey: {
+            companyId: tenant.companyId,
+            scopeType: 'COMPANY',
+            scopeId: tenant.companyId,
+            ruleDomain: 'HR_ATTENDANCE',
+            ruleKey: 'work_order_shift_plans',
+          },
+        },
+      });
+      const items = Array.isArray((existingCfg?.rulePayload as { items?: unknown[] } | null)?.items)
+        ? [...(existingCfg?.rulePayload as { items: Array<Record<string, unknown>> }).items]
+        : [];
+      const idx = items.findIndex((p) => p.id === planId);
+      if (idx === -1) {
+        throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, '工单排班计划不存在');
+      }
+
+      const prev = items[idx] as { id: string; storeId?: string | null; [key: string]: unknown };
+      if (!isUnrestrictedScope(tenant)) {
+        this.assertCanMaintainShiftPlans(tenant);
+        if (!prev.storeId) {
+          throw new DomainHttpException(
+            HttpStatus.FORBIDDEN,
+            ERROR_CODES.FORBIDDEN,
+            '仅企业级管理员可修改全公司通用排班计划',
+          );
+        }
+        assertStoreIdInTenantScope(tenant, prev.storeId, '工单排班计划不存在');
+      }
+
+      if (input.storeId !== undefined) {
+        if (input.storeId === null) {
+          if (!isUnrestrictedScope(tenant)) {
+            throw new DomainHttpException(
+              HttpStatus.FORBIDDEN,
+              ERROR_CODES.FORBIDDEN,
+              '仅企业级管理员可将排班调整为全公司通用',
+            );
+          }
+        } else {
+          const store = await tx.storeFront.findFirst({ where: { id: input.storeId, deletedAt: null }, select: { id: true } });
+          if (!store) throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, '关联门店不存在');
+          assertStoreIdInTenantScope(tenant, input.storeId, '关联门店不存在');
+        }
+      }
+      if (input.memberId) {
+        const member = await tx.companyMember.findFirst({ where: { id: input.memberId }, select: { id: true } });
+        if (!member) throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, '排班成员不存在');
+      }
+
+      const updated = {
+        ...prev,
+        ...(input.memberId !== undefined ? { memberId: input.memberId } : {}),
+        ...(input.staffName !== undefined ? { staffName: input.staffName.trim() } : {}),
+        ...(input.storeId !== undefined ? { storeId: input.storeId } : {}),
+        ...(input.shiftDate !== undefined ? { shiftDate: input.shiftDate } : {}),
+        ...(input.shiftType !== undefined ? { shiftType: input.shiftType } : {}),
+        ...(input.startTime !== undefined ? { startTime: input.startTime } : {}),
+        ...(input.endTime !== undefined ? { endTime: input.endTime } : {}),
+        ...(input.maxOrders !== undefined ? { maxOrders: input.maxOrders } : {}),
+        ...(input.workOrderKinds !== undefined ? { workOrderKinds: input.workOrderKinds } : {}),
+        ...(input.isActive !== undefined ? { isActive: input.isActive } : {}),
+        ...(input.remark !== undefined ? { remark: input.remark } : {}),
+      };
+      items[idx] = updated;
+
+      await tx.businessRuleConfig.update({
+        where: { id: existingCfg!.id },
+        data: { rulePayload: { items } as Prisma.InputJsonValue },
+      });
+
+      await appendAuditLog(tx, {
+        companyId: tenant.companyId,
+        entityType: 'BusinessRuleConfig',
+        entityId: planId,
+        actionCode: 'WORKORDER_SHIFT_PLAN_UPDATED',
+        actorMemberId: tenant.memberId,
+        requestId: tenant.requestId,
+        beforeState: prev,
+        afterState: updated,
+      });
+
+      return updated;
+    });
+  }
+
+  async deleteWorkOrderShiftPlan(tenant: TenantContext, planId: string) {
+    return this.prisma.withTenant(tenant.companyId, async (tx) => {
+      const existingCfg = await tx.businessRuleConfig.findUnique({
+        where: {
+          companyId_scopeType_scopeId_ruleDomain_ruleKey: {
+            companyId: tenant.companyId,
+            scopeType: 'COMPANY',
+            scopeId: tenant.companyId,
+            ruleDomain: 'HR_ATTENDANCE',
+            ruleKey: 'work_order_shift_plans',
+          },
+        },
+      });
+      const items = Array.isArray((existingCfg?.rulePayload as { items?: unknown[] } | null)?.items)
+        ? [...(existingCfg?.rulePayload as { items: Array<Record<string, unknown>> }).items]
+        : [];
+      const idx = items.findIndex((p) => p.id === planId);
+      if (idx === -1) {
+        throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, '工单排班计划不存在');
+      }
+      const prev = items[idx] as { id: string; storeId?: string | null; [key: string]: unknown };
+      if (!isUnrestrictedScope(tenant)) {
+        this.assertCanMaintainShiftPlans(tenant);
+        if (!prev.storeId) {
+          throw new DomainHttpException(
+            HttpStatus.FORBIDDEN,
+            ERROR_CODES.FORBIDDEN,
+            '仅企业级管理员可删除全公司通用排班计划',
+          );
+        }
+        assertStoreIdInTenantScope(tenant, prev.storeId, '工单排班计划不存在');
+      }
+      const [removed] = items.splice(idx, 1);
+
+      await tx.businessRuleConfig.update({
+        where: { id: existingCfg!.id },
+        data: { rulePayload: { items } as Prisma.InputJsonValue },
+      });
+
+      await appendAuditLog(tx, {
+        companyId: tenant.companyId,
+        entityType: 'BusinessRuleConfig',
+        entityId: planId,
+        actionCode: 'WORKORDER_SHIFT_PLAN_DELETED',
+        actorMemberId: tenant.memberId,
+        requestId: tenant.requestId,
+        beforeState: removed,
+      });
+
+      return { deleted: true, id: planId };
+    });
+  }
+
+  // ============================================================================
   // WeChat Service Matrix (Complains / Viewings / Checkout & Sublease Requests)
   // ============================================================================
-  async listComplains(companyId: string, complainKind?: string) {
-    return this.prisma.withTenant(companyId, async (tx) => {
+  async listComplains(tenant: TenantContext, complainKind?: string) {
+    return this.prisma.withTenant(tenant.companyId, async (tx) => {
+      const roomScope = buildPrimaryRoomOperationalScopeWhere(tenant);
+      const scopeFilter: Prisma.WeChatComplainWhereInput = isUnrestrictedScope(tenant)
+        ? {}
+        : { OR: [{ roomId: null }, { room: roomScope }] };
       const rows = await tx.weChatComplain.findMany({
-        where: complainKind ? { complainKind } : {},
+        where: {
+          ...scopeFilter,
+          ...(complainKind ? { complainKind } : {}),
+        },
         include: {
           room: {
             select: {
@@ -698,13 +1247,16 @@ export class OperationsService {
   }
 
   async createComplain(
-    companyId: string,
+    tenant: TenantContext,
     input: { roomId?: string | null; complainKind: 'COMPLAIN' | 'SUGGESTION'; submitterName: string; content: string },
   ) {
-    return this.prisma.withTenant(companyId, async (tx) => {
+    return this.prisma.withTenant(tenant.companyId, async (tx) => {
+      if (input.roomId) {
+        await assertRoomOperationalInScope(tx, tenant, input.roomId, '关联房间不存在');
+      }
       return tx.weChatComplain.create({
         data: {
-          companyId,
+          companyId: tenant.companyId,
           roomId: input.roomId ?? null,
           complainKind: input.complainKind,
           submitterName: input.submitterName,
@@ -718,6 +1270,7 @@ export class OperationsService {
     return this.prisma.withTenant(tenant.companyId, async (tx) => {
       const existing = await tx.weChatComplain.findUnique({ where: { id } });
       if (!existing) throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, 'Complain not found');
+      if (existing.roomId) await assertRoomOperationalInScope(tx, tenant, existing.roomId, 'Complain not found');
       return tx.weChatComplain.update({
         where: { id },
         data: { isHandled: true, handlerMemberId: tenant.memberId, handledAt: new Date() },
@@ -729,6 +1282,7 @@ export class OperationsService {
     return this.prisma.withTenant(tenant.companyId, async (tx) => {
       const existing = await tx.weChatComplain.findUnique({ where: { id } });
       if (!existing) throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, 'Complain not found');
+      if (existing.roomId) await assertRoomOperationalInScope(tx, tenant, existing.roomId, 'Complain not found');
       return tx.weChatComplain.update({
         where: { id },
         data: {
@@ -742,9 +1296,10 @@ export class OperationsService {
     });
   }
 
-  async listViewings(companyId: string) {
-    return this.prisma.withTenant(companyId, async (tx) => {
+  async listViewings(tenant: TenantContext) {
+    return this.prisma.withTenant(tenant.companyId, async (tx) => {
       const rows = await tx.viewingAppointment.findMany({
+        where: isUnrestrictedScope(tenant) ? {} : { room: buildPrimaryRoomOperationalScopeWhere(tenant) },
         include: {
           room: {
             select: {
@@ -773,7 +1328,7 @@ export class OperationsService {
   }
 
   async createViewing(
-    companyId: string,
+    tenant: TenantContext,
     input: {
       roomId: string;
       agentMemberId?: string | null;
@@ -785,10 +1340,15 @@ export class OperationsService {
       channelSource?: string | null;
     },
   ) {
-    return this.prisma.withTenant(companyId, async (tx) => {
+    return this.prisma.withTenant(tenant.companyId, async (tx) => {
+      const room = await tx.room.findFirst({ where: { id: input.roomId, deletedAt: null }, select: { id: true } });
+      if (!room) {
+        throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, '关联房间不存在');
+      }
+      await assertRoomOperationalInScope(tx, tenant, room.id, '关联房间不存在');
       return tx.viewingAppointment.create({
         data: {
-          companyId,
+          companyId: tenant.companyId,
           roomId: input.roomId,
           agentMemberId: input.agentMemberId ?? null,
           visitorName: input.visitorName,
@@ -802,10 +1362,11 @@ export class OperationsService {
     });
   }
 
-  async updateViewingResult(companyId: string, id: string, resultCode: string, resultRemark?: string | null) {
-    return this.prisma.withTenant(companyId, async (tx) => {
+  async updateViewingResult(tenant: TenantContext, id: string, resultCode: string, resultRemark?: string | null) {
+    return this.prisma.withTenant(tenant.companyId, async (tx) => {
       const existing = await tx.viewingAppointment.findUnique({ where: { id } });
       if (!existing) throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, 'Viewing not found');
+      await assertRoomOperationalInScope(tx, tenant, existing.roomId, 'Viewing not found');
       return tx.viewingAppointment.update({
         where: { id },
         data: { resultCode, resultRemark: resultRemark ?? null },
@@ -819,6 +1380,7 @@ export class OperationsService {
       if (!viewing) {
         throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, 'Viewing not found');
       }
+      await assertRoomOperationalInScope(tx, tenant, viewing.roomId, 'Viewing not found');
       if (!viewing.allowDirectEnter) {
         throw new DomainHttpException(
           HttpStatus.CONFLICT,
@@ -863,9 +1425,10 @@ export class OperationsService {
     });
   }
 
-  async listCheckoutSubleaseRequests(companyId: string) {
-    return this.prisma.withTenant(companyId, async (tx) => {
+  async listCheckoutSubleaseRequests(tenant: TenantContext) {
+    return this.prisma.withTenant(tenant.companyId, async (tx) => {
       const rows = await tx.checkoutSubleaseRequest.findMany({
+        where: isUnrestrictedScope(tenant) ? {} : { room: buildPrimaryRoomOperationalScopeWhere(tenant) },
         include: {
           contract: { select: { contractNo: true, counterpartyNameSnapshot: true } },
           room: {
@@ -914,6 +1477,7 @@ export class OperationsService {
       if (!contract || !contract.roomId) {
         throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, 'Linked contract/room not found');
       }
+      await assertRoomOperationalInScope(tx, tenant, contract.roomId, 'Linked contract/room not found');
       return tx.checkoutSubleaseRequest.create({
         data: {
           companyId: tenant.companyId,
@@ -942,6 +1506,7 @@ export class OperationsService {
     return this.prisma.withTenant(tenant.companyId, async (tx) => {
       const existing = await tx.checkoutSubleaseRequest.findUnique({ where: { id } });
       if (!existing) throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, 'Request not found');
+      await assertRoomOperationalInScope(tx, tenant, existing.roomId, 'Request not found');
       const updated = await tx.checkoutSubleaseRequest.update({
         where: { id },
         data: {
@@ -963,12 +1528,14 @@ export class OperationsService {
   }
 
   async listWechatPayments(
-    companyId: string,
+    tenant: TenantContext,
     filters: { channel?: string; auditStatus?: string; keyword?: string },
   ) {
-    return this.prisma.withTenant(companyId, async (tx) => {
+    return this.prisma.withTenant(tenant.companyId, async (tx) => {
       const flows = await tx.financeFlowRecord.findMany({
-        where: { isReversed: false, tradeDirection: 'RECEIVABLE' },
+        where: {
+          AND: [buildFinanceFlowScopeWhere(tenant), { isReversed: false, tradeDirection: 'RECEIVABLE' }],
+        },
         include: {
           store: { select: { storeName: true } },
           allocations: {
@@ -1059,13 +1626,23 @@ export class OperationsService {
   }
 
   async listLandlordFeedbacks(
-    companyId: string,
+    tenant: TenantContext,
     filters: { status?: string; category?: string; keyword?: string },
   ) {
-    return this.prisma.withTenant(companyId, async (tx) => {
+    return this.prisma.withTenant(tenant.companyId, async (tx) => {
+      const allowedStores = resolveAllowedStoreIds(tenant);
+      const scopeFilter: Prisma.WechatLandlordFeedbackWhereInput = allowedStores
+        ? {
+            OR: [
+              { storeId: allowedStores.length === 1 ? allowedStores[0] : { in: allowedStores } },
+              { housing: buildPrimaryHousingOperationalScopeWhere(tenant) },
+            ],
+          }
+        : {};
       const rows = await tx.wechatLandlordFeedback.findMany({
         where: {
           deletedAt: null,
+          ...scopeFilter,
           ...(filters.status ? { status: filters.status } : {}),
           ...(filters.category ? { category: filters.category } : {}),
         },
@@ -1122,7 +1699,7 @@ export class OperationsService {
   }
 
   async createLandlordFeedback(
-    companyId: string,
+    tenant: TenantContext,
     input: {
       housingId?: string | null;
       storeId?: string | null;
@@ -1132,18 +1709,24 @@ export class OperationsService {
       content: string;
     },
   ) {
-    return this.prisma.withTenant(companyId, async (tx) => {
+    return this.prisma.withTenant(tenant.companyId, async (tx) => {
       let resolvedStoreId = input.storeId ?? null;
       if (input.housingId) {
         const housing = await tx.housing.findFirst({ where: { id: input.housingId, deletedAt: null }, select: { storeId: true } });
         if (!housing) {
           throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, '关联整套房源不存在');
         }
+        await assertHousingOperationalInScope(tx, tenant, input.housingId, '关联整套房源不存在');
         resolvedStoreId = resolvedStoreId ?? housing.storeId;
+      }
+      if (resolvedStoreId) {
+        assertStoreIdInTenantScope(tenant, resolvedStoreId, '关联门店不存在');
+      } else if (!isUnrestrictedScope(tenant)) {
+        resolvedStoreId = tenant.storeId;
       }
       return tx.wechatLandlordFeedback.create({
         data: {
-          companyId,
+          companyId: tenant.companyId,
           housingId: input.housingId ?? null,
           storeId: resolvedStoreId,
           landlordName: input.landlordName,
@@ -1166,6 +1749,11 @@ export class OperationsService {
       if (!existing) {
         throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, '房东反馈记录不存在');
       }
+      if (existing.housingId) {
+        await assertHousingOperationalInScope(tx, tenant, existing.housingId, '房东反馈记录不存在');
+      } else if (existing.storeId) {
+        assertStoreIdInTenantScope(tenant, existing.storeId, '房东反馈记录不存在');
+      }
       return tx.wechatLandlordFeedback.update({
         where: { id },
         data: {
@@ -1178,11 +1766,16 @@ export class OperationsService {
     });
   }
 
-  async deleteLandlordFeedback(companyId: string, id: string): Promise<void> {
-    await this.prisma.withTenant(companyId, async (tx) => {
+  async deleteLandlordFeedback(tenant: TenantContext, id: string): Promise<void> {
+    await this.prisma.withTenant(tenant.companyId, async (tx) => {
       const existing = await tx.wechatLandlordFeedback.findFirst({ where: { id, deletedAt: null } });
       if (!existing) {
         throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, '房东反馈记录不存在');
+      }
+      if (existing.housingId) {
+        await assertHousingOperationalInScope(tx, tenant, existing.housingId, '房东反馈记录不存在');
+      } else if (existing.storeId) {
+        assertStoreIdInTenantScope(tenant, existing.storeId, '房东反馈记录不存在');
       }
       await tx.wechatLandlordFeedback.update({
         where: { id },
@@ -1248,12 +1841,15 @@ export class OperationsService {
   }
 
   async listWechatListings(
-    companyId: string,
+    tenant: TenantContext,
     filters: { publishStatus?: string; channel?: string; keyword?: string },
   ) {
-    return this.prisma.withTenant(companyId, async (tx) => {
+    return this.prisma.withTenant(tenant.companyId, async (tx) => {
       const rows = await tx.wechatHouseListing.findMany({
-        where: filters.publishStatus ? { publishStatus: filters.publishStatus } : {},
+        where: {
+          ...(isUnrestrictedScope(tenant) ? {} : { room: buildPrimaryRoomOperationalScopeWhere(tenant) }),
+          ...(filters.publishStatus ? { publishStatus: filters.publishStatus } : {}),
+        },
         include: {
           store: { select: { storeName: true } },
           room: {
@@ -1326,6 +1922,7 @@ export class OperationsService {
       if (!room) {
         throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, '目标房间不存在');
       }
+      await assertRoomOperationalInScope(tx, tenant, room.id, '目标房间不存在');
       const existing = await tx.wechatHouseListing.findUnique({
         where: { companyId_roomId: { companyId: tenant.companyId, roomId: room.id } },
         select: { promoLogs: true },
@@ -1401,6 +1998,7 @@ export class OperationsService {
       if (!existing) {
         throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, '房源发房记录不存在');
       }
+      await assertRoomOperationalInScope(tx, tenant, existing.roomId, '房源发房记录不存在');
       const prevLogs = Array.isArray(existing.promoLogs) ? (existing.promoLogs as Array<Record<string, unknown>>) : [];
       const nextLog = {
         id: `log-${randomUUID().slice(0, 8)}`,
@@ -1447,12 +2045,13 @@ export class OperationsService {
     });
   }
 
-  async deleteWechatListing(companyId: string, id: string): Promise<void> {
-    await this.prisma.withTenant(companyId, async (tx) => {
+  async deleteWechatListing(tenant: TenantContext, id: string): Promise<void> {
+    await this.prisma.withTenant(tenant.companyId, async (tx) => {
       const existing = await tx.wechatHouseListing.findUnique({ where: { id } });
       if (!existing) {
         throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, '房源发房记录不存在');
       }
+      await assertRoomOperationalInScope(tx, tenant, existing.roomId, '房源发房记录不存在');
       await tx.wechatHouseListing.delete({ where: { id } });
     });
   }
@@ -2017,15 +2616,68 @@ export class OperationsService {
         }
       }
 
+      const unrestricted = isUnrestrictedScope(tenant);
+      const allowedStores = resolveAllowedStoreIds(tenant);
+      const storeFilter = allowedStores
+        ? allowedStores.length === 1
+          ? allowedStores[0]
+          : { in: allowedStores }
+        : undefined;
+
       const [contracts, bills, devices, workOrders, approvals, alerts, reserveHousings, reserveCustomers] = await Promise.all([
-        tx.contractTreaty.findMany({ where: { deletedAt: null, rentType: 'TENANT_RECEIVABLE' }, select: { contractStatus: true, contractEnd: true } }),
-        tx.financeBill.findMany({ where: { deletedAt: null, billStatus: { not: 'CANCELLED' } }, select: { tradeDirection: true, billStatus: true, debtAmount: true, realAmount: true, isOverdue: true, overdueDays: true } }),
-        tx.smartDevice.findMany({ select: { onlineState: true, relayState: true, lowBatteryFlag: true, abnormalCode: true } }),
-        tx.repairWorkOrder.findMany({ select: { orderStatus: true, creditPostStatus: true } }),
-        tx.approvalInstance.count({ where: { auditStatus: { in: ['PENDING', 'IN_REVIEW'] } } }),
-        tx.auditTodoAlert.count({ where: { isAcknowledged: false } }),
-        tx.reserveHousing.count({ where: { deletedAt: null, auditStatus: 'PENDING' } }),
-        tx.reserveCustomer.count({ where: { deletedAt: null, clientState: 'FOLLOWING' } }),
+        tx.contractTreaty.findMany({
+          where: {
+            deletedAt: null,
+            rentType: 'TENANT_RECEIVABLE',
+            ...(!unrestricted ? { room: roomWhere } : {}),
+          },
+          select: { contractStatus: true, contractEnd: true },
+        }),
+        tx.financeBill.findMany({
+          where: { AND: [buildFinanceBillScopeWhere(tenant), { billStatus: { not: 'CANCELLED' } }] },
+          select: { tradeDirection: true, billStatus: true, debtAmount: true, realAmount: true, isOverdue: true, overdueDays: true },
+        }),
+        tx.smartDevice.findMany({
+          where: unrestricted
+            ? {}
+            : {
+                OR: [
+                  ...(storeFilter ? [{ storeId: storeFilter }] : []),
+                  { room: buildPrimaryRoomOperationalScopeWhere(tenant) },
+                  { housing: buildPrimaryHousingOperationalScopeWhere(tenant) },
+                ],
+              },
+          select: { onlineState: true, relayState: true, lowBatteryFlag: true, abnormalCode: true },
+        }),
+        tx.repairWorkOrder.findMany({
+          where: this.buildWorkOrderScopeWhere(tenant),
+          select: { orderStatus: true, creditPostStatus: true },
+        }),
+        tx.approvalInstance.count({
+          where: unrestricted
+            ? { auditStatus: { in: ['PENDING', 'IN_REVIEW'] } }
+            : {
+                auditStatus: { in: ['PENDING', 'IN_REVIEW'] },
+                OR: [...(storeFilter ? [{ storeId: storeFilter }] : []), { applicantMemberId: tenant.memberId }],
+              },
+        }),
+        tx.auditTodoAlert.count({
+          where: unrestricted ? { isAcknowledged: false } : { isAcknowledged: false, targetMemberId: tenant.memberId },
+        }),
+        tx.reserveHousing.count({
+          where: {
+            deletedAt: null,
+            auditStatus: 'PENDING',
+            ...(!unrestricted && storeFilter ? { storeId: storeFilter } : {}),
+          },
+        }),
+        tx.reserveCustomer.count({
+          where: {
+            deletedAt: null,
+            clientState: 'FOLLOWING',
+            ...(!unrestricted && storeFilter ? { storeId: storeFilter } : {}),
+          },
+        }),
       ]);
 
       const now = Date.now();
@@ -2104,26 +2756,41 @@ export class OperationsService {
     return this.prisma.withTenant(tenant.companyId, async (tx) => {
       const startDt = filters?.startDate ? new Date(`${filters.startDate}T00:00:00.000Z`) : null;
       const endDt = filters?.endDate ? new Date(`${filters.endDate}T23:59:59.999Z`) : null;
+      const unrestricted = isUnrestrictedScope(tenant);
+      const allowedStores = resolveAllowedStoreIds(tenant);
+      const storeFilter = allowedStores
+        ? allowedStores.length === 1
+          ? allowedStores[0]
+          : { in: allowedStores }
+        : undefined;
 
       const [stores, rooms, contracts, members, billsRaw, flows, payouts] = await Promise.all([
-        tx.storeFront.findMany({ where: { deletedAt: null }, select: { id: true, storeName: true }, orderBy: { storeName: 'asc' } }),
+        tx.storeFront.findMany({
+          where: { deletedAt: null, ...(!unrestricted && storeFilter ? { id: storeFilter } : {}) },
+          select: { id: true, storeName: true },
+          orderBy: { storeName: 'asc' },
+        }),
         tx.room.findMany({
           where: {
-            deletedAt: null,
-            ...(filters?.storeId ? { storeId: filters.storeId } : {}),
-            ...(filters?.businessType ? { businessType: filters.businessType as Prisma.EnumBusinessTypeFilter } : {}),
-            ...(filters?.salesmanMemberId ? { salesmanMemberId: filters.salesmanMemberId } : {}),
+            AND: [
+              buildPrimaryRoomOperationalScopeWhere(tenant),
+              ...(filters?.storeId ? [{ storeId: filters.storeId }] : []),
+              ...(filters?.businessType ? [{ businessType: filters.businessType as Prisma.EnumBusinessTypeFilter }] : []),
+              ...(filters?.salesmanMemberId ? [{ salesmanMemberId: filters.salesmanMemberId }] : []),
+            ],
           },
           select: { storeId: true, businessType: true, leaseState: true, pricingAmount: true },
         }),
         tx.contractTreaty.findMany({
           where: {
-            deletedAt: null,
-            ...(filters?.storeId ? { storeId: filters.storeId } : {}),
-            ...(filters?.businessType ? { businessType: filters.businessType as Prisma.EnumBusinessTypeFilter } : {}),
-            ...(filters?.salesmanMemberId ? { salesmanMemberId: filters.salesmanMemberId } : {}),
-            ...(startDt ? { contractEnd: { gte: startDt } } : {}),
-            ...(endDt ? { contractStart: { lte: endDt } } : {}),
+            AND: [
+              buildContractOperationalScopeWhere(tenant),
+              ...(filters?.storeId ? [{ storeId: filters.storeId }] : []),
+              ...(filters?.businessType ? [{ businessType: filters.businessType as Prisma.EnumBusinessTypeFilter }] : []),
+              ...(filters?.salesmanMemberId ? [{ salesmanMemberId: filters.salesmanMemberId }] : []),
+              ...(startDt ? [{ contractEnd: { gte: startDt } }] : []),
+              ...(endDt ? [{ contractStart: { lte: endDt } }] : []),
+            ],
           },
           select: {
             id: true,
@@ -2140,24 +2807,31 @@ export class OperationsService {
           },
         }),
         tx.companyMember.findMany({
-          where: { employmentStatus: { in: ['ACTIVE', 'PROBATION'] } },
+          where: {
+            employmentStatus: { in: ['ACTIVE', 'PROBATION'] },
+            ...(!unrestricted && storeFilter ? { storeId: storeFilter } : {}),
+          },
           select: { id: true, displayName: true, store: { select: { storeName: true } } },
           orderBy: { createdAt: 'asc' },
         }),
         tx.financeBill.findMany({
           where: {
-            deletedAt: null,
-            billStatus: { not: 'CANCELLED' },
-            ...(filters?.storeId ? { storeId: filters.storeId } : {}),
-            ...(filters?.salesmanMemberId ? { salesmanMemberId: filters.salesmanMemberId } : {}),
-            ...(startDt || endDt
-              ? {
-                  tradeDate: {
-                    ...(startDt ? { gte: startDt } : {}),
-                    ...(endDt ? { lte: endDt } : {}),
-                  },
-                }
-              : {}),
+            AND: [
+              buildFinanceBillScopeWhere(tenant),
+              { billStatus: { not: 'CANCELLED' } },
+              ...(filters?.storeId ? [{ storeId: filters.storeId }] : []),
+              ...(filters?.salesmanMemberId ? [{ salesmanMemberId: filters.salesmanMemberId }] : []),
+              ...(startDt || endDt
+                ? [
+                    {
+                      tradeDate: {
+                        ...(startDt ? { gte: startDt } : {}),
+                        ...(endDt ? { lte: endDt } : {}),
+                      },
+                    },
+                  ]
+                : []),
+            ],
           },
           select: {
             tradeDirection: true,
@@ -2170,30 +2844,40 @@ export class OperationsService {
         }),
         tx.financeFlowRecord.count({
           where: {
-            isReversed: false,
-            ...(filters?.storeId ? { storeId: filters.storeId } : {}),
-            ...(startDt || endDt
-              ? {
-                  transactionAt: {
-                    ...(startDt ? { gte: startDt } : {}),
-                    ...(endDt ? { lte: endDt } : {}),
-                  },
-                }
-              : {}),
+            AND: [
+              buildFinanceFlowScopeWhere(tenant),
+              { isReversed: false },
+              ...(filters?.storeId ? [{ storeId: filters.storeId }] : []),
+              ...(startDt || endDt
+                ? [
+                    {
+                      transactionAt: {
+                        ...(startDt ? { gte: startDt } : {}),
+                        ...(endDt ? { lte: endDt } : {}),
+                      },
+                    },
+                  ]
+                : []),
+            ],
           },
         }),
         tx.entrustPayoutOrder.findMany({
           where: {
-            orderStatus: 'SUCCESS',
-            ...(filters?.storeId ? { storeId: filters.storeId } : {}),
-            ...(startDt || endDt
-              ? {
-                  createdAt: {
-                    ...(startDt ? { gte: startDt } : {}),
-                    ...(endDt ? { lte: endDt } : {}),
-                  },
-                }
-              : {}),
+            AND: [
+              buildEntrustPayoutScopeWhere(tenant),
+              { orderStatus: 'SUCCESS' },
+              ...(filters?.storeId ? [{ storeId: filters.storeId }] : []),
+              ...(startDt || endDt
+                ? [
+                    {
+                      createdAt: {
+                        ...(startDt ? { gte: startDt } : {}),
+                        ...(endDt ? { lte: endDt } : {}),
+                      },
+                    },
+                  ]
+                : []),
+            ],
           },
           select: { finalNetAmount: true, platformFee: true, channelFee: true },
         }),
@@ -2324,18 +3008,34 @@ export class OperationsService {
     filters: { storeId?: string; businessType?: string; keyword?: string },
   ) {
     return this.prisma.withTenant(tenant.companyId, async (tx) => {
-      const scopeWhere = buildRoomDataScopeWhere(tenant) as Prisma.RoomWhereInput;
-      const roomAnd: Prisma.RoomWhereInput[] = [scopeWhere];
+      const unrestricted = isUnrestrictedScope(tenant);
+      const allowedStores = resolveAllowedStoreIds(tenant);
+      const storeFilter = allowedStores
+        ? allowedStores.length === 1
+          ? allowedStores[0]
+          : { in: allowedStores }
+        : undefined;
+
+      const roomAnd: Prisma.RoomWhereInput[] = [buildPrimaryRoomOperationalScopeWhere(tenant)];
       if (filters.storeId) roomAnd.push({ storeId: filters.storeId });
       if (filters.businessType) roomAnd.push({ businessType: filters.businessType as Prisma.EnumBusinessTypeFilter });
 
       const [stores, housings, rooms, contracts, bills] = await Promise.all([
-        tx.storeFront.findMany({ where: { deletedAt: null }, select: { id: true, storeName: true }, orderBy: { storeName: 'asc' } }),
-        tx.housing.findMany({
+        tx.storeFront.findMany({
           where: {
             deletedAt: null,
-            ...(filters.storeId ? { storeId: filters.storeId } : {}),
-            ...(filters.businessType ? { businessType: filters.businessType as Prisma.EnumBusinessTypeFilter } : {}),
+            ...(!unrestricted && storeFilter ? { id: storeFilter } : {}),
+          },
+          select: { id: true, storeName: true },
+          orderBy: { storeName: 'asc' },
+        }),
+        tx.housing.findMany({
+          where: {
+            AND: [
+              buildPrimaryHousingOperationalScopeWhere(tenant),
+              ...(filters.storeId ? [{ storeId: filters.storeId }] : []),
+              ...(filters.businessType ? [{ businessType: filters.businessType as Prisma.EnumBusinessTypeFilter }] : []),
+            ],
           },
           include: {
             store: { select: { storeName: true } },
@@ -2351,9 +3051,11 @@ export class OperationsService {
         }),
         tx.contractTreaty.findMany({
           where: {
-            deletedAt: null,
-            ...(filters.storeId ? { storeId: filters.storeId } : {}),
-            ...(filters.businessType ? { businessType: filters.businessType as Prisma.EnumBusinessTypeFilter } : {}),
+            AND: [
+              buildContractOperationalScopeWhere(tenant),
+              ...(filters.storeId ? [{ storeId: filters.storeId }] : []),
+              ...(filters.businessType ? [{ businessType: filters.businessType as Prisma.EnumBusinessTypeFilter }] : []),
+            ],
           },
           select: {
             id: true,
@@ -2374,9 +3076,11 @@ export class OperationsService {
         }),
         tx.financeBill.findMany({
           where: {
-            deletedAt: null,
-            billStatus: { not: 'CANCELLED' },
-            ...(filters.storeId ? { storeId: filters.storeId } : {}),
+            AND: [
+              buildFinanceBillScopeWhere(tenant),
+              { billStatus: { not: 'CANCELLED' } },
+              ...(filters.storeId ? [{ storeId: filters.storeId }] : []),
+            ],
           },
           select: {
             id: true,

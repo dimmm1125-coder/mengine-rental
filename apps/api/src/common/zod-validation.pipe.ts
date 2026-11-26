@@ -1,7 +1,59 @@
-import { HttpStatus, PipeTransform } from '@nestjs/common';
+import { ArgumentMetadata, HttpStatus, PipeTransform } from '@nestjs/common';
 import { ERROR_CODES } from '@mengine/contracts';
 import type { ZodSchema } from 'zod';
 import { DomainHttpException } from './http-envelope';
+
+export const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export function assertOptionalUuid(value: unknown, fieldName: string): string | null | undefined {
+  if (value === undefined || value === null) return value;
+  if (typeof value !== 'string' || !UUID_REGEX.test(value.trim())) {
+    throw new DomainHttpException(
+      HttpStatus.BAD_REQUEST,
+      ERROR_CODES.VALIDATION_ERROR,
+      `${fieldName} 必须是有效的 UUID`,
+    );
+  }
+  return value.trim();
+}
+
+export function assertRequiredUuid(value: unknown, fieldName: string): string {
+  if (typeof value !== 'string' || !UUID_REGEX.test(value.trim())) {
+    throw new DomainHttpException(
+      HttpStatus.BAD_REQUEST,
+      ERROR_CODES.VALIDATION_ERROR,
+      `${fieldName} 必须是有效的 UUID`,
+    );
+  }
+  return value.trim();
+}
+
+export class ParseOptionalUuidPipe implements PipeTransform<unknown, string | undefined> {
+  constructor(private readonly fieldName?: string) {}
+
+  transform(value: unknown, metadata: ArgumentMetadata): string | undefined {
+    if (value === undefined) return undefined;
+    const name = this.fieldName ?? metadata.data ?? 'id';
+    if (typeof value !== 'string' || !UUID_REGEX.test(value.trim())) {
+      throw new DomainHttpException(
+        HttpStatus.BAD_REQUEST,
+        ERROR_CODES.VALIDATION_ERROR,
+        `${name} 必须是有效的 UUID`,
+      );
+    }
+    return value.trim();
+  }
+}
+
+export function assertNoMaskedValue(value: unknown, fieldName: string): void {
+  if (typeof value === 'string' && value.includes('*')) {
+    throw new DomainHttpException(
+      HttpStatus.BAD_REQUEST,
+      ERROR_CODES.VALIDATION_ERROR,
+      `${fieldName} 包含脱敏掩码字符（*），无法提交脱敏占位符`,
+    );
+  }
+}
 
 export class ZodValidationPipe<T> implements PipeTransform<unknown, T> {
   constructor(private readonly schema: ZodSchema<T>) {}

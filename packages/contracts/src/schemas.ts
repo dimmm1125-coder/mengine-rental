@@ -23,6 +23,18 @@ export const decimalMoneySchema = z.preprocess(
     }),
 );
 
+const NON_NEGATIVE_MONEY_ERROR = '金额不能为负数，请输入有效的非负数字（最多保留两位小数）';
+const POSITIVE_MONEY_ERROR = '金额必须大于 0，请输入有效的正数（最多保留两位小数）';
+const POSITIVE_RATE_ERROR = '数值必须大于 0，请输入有效的正数';
+
+export const nonNegativeMoneySchema = decimalMoneySchema.refine((v) => !v.startsWith('-'), {
+  message: NON_NEGATIVE_MONEY_ERROR,
+});
+
+export const positiveMoneySchema = decimalMoneySchema.refine((v) => !v.startsWith('-') && v !== '0.00', {
+  message: POSITIVE_MONEY_ERROR,
+});
+
 export const decimalRateSchema = z.preprocess(
   (val) => {
     if (typeof val === 'number' && Number.isFinite(val)) return String(val);
@@ -41,6 +53,10 @@ export const decimalRateSchema = z.preprocess(
       return `${neg && (normalizedInt !== '0' || normalizedFrac !== '0000') ? '-' : ''}${normalizedInt}.${normalizedFrac}`;
     }),
 );
+
+export const positiveRateSchema = decimalRateSchema.refine((v) => !v.startsWith('-') && v !== '0.0000', {
+  message: POSITIVE_RATE_ERROR,
+});
 export const dateStringSchema = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Must be YYYY-MM-DD');
 
 export const BusinessTypeSchema = z.enum(['CENTRALIZED', 'WHOLE', 'JOINT']);
@@ -256,14 +272,19 @@ export const UpsertViewPreferenceRequestSchema = z.object({
 });
 
 // Contract DTOs
-export const ContractRentStageInputSchema = z.object({
-  payCount: z.number().int().min(1),
-  startDate: dateStringSchema,
-  endDate: dateStringSchema,
-  dueDate: dateStringSchema,
-  freeRentDays: z.number().int().min(0).default(0),
-  stageAmount: decimalMoneySchema,
-});
+export const ContractRentStageInputSchema = z
+  .object({
+    payCount: z.number().int().min(1),
+    startDate: dateStringSchema,
+    endDate: dateStringSchema,
+    dueDate: dateStringSchema,
+    freeRentDays: z.number().int().min(0).default(0),
+    stageAmount: nonNegativeMoneySchema,
+  })
+  .refine((d) => d.endDate >= d.startDate, {
+    message: '账期结束日期不能早于开始日期',
+    path: ['endDate'],
+  });
 export const ContractCohabitantInputSchema = z.object({
   name: z.string().min(1).max(80),
   phone: z.string().max(32).optional(),
@@ -531,6 +552,7 @@ export const RegisterDepositRequestSchema = z.object({
   counterpartyPhone: z.string().min(6).max(32),
   depositAmount: decimalMoneySchema,
   expectedMoveInDate: dateStringSchema,
+  helperMemberId: uuidSchema.nullable().optional(),
   remark: z.string().max(255).nullable().optional(),
 });
 export const DeliveryAssetItemInputSchema = z.object({
@@ -676,11 +698,23 @@ export const CreateSmartDeviceRequestSchema = z.object({
   unitPrice: decimalRateSchema.nullable().optional(),
   autoAuthorizeFlag: z.boolean().default(true),
 });
-export const DispatchIotCommandRequestSchema = z.object({
-  commandType: z.enum(['UNLOCK', 'POWER_ON', 'POWER_OFF', 'RECHARGE', 'CLEAR_ABNORMAL']),
-  amount: decimalRateSchema.optional(),
-  remark: z.string().max(255).optional(),
-});
+export const DispatchIotCommandRequestSchema = z
+  .object({
+    commandType: z.enum(['UNLOCK', 'POWER_ON', 'POWER_OFF', 'RECHARGE', 'CLEAR_ABNORMAL']),
+    amount: decimalRateSchema.optional(),
+    remark: z.string().max(255).optional(),
+  })
+  .superRefine((d, ctx) => {
+    if (d.commandType === 'RECHARGE') {
+      if (d.amount === undefined || d.amount.startsWith('-') || d.amount === '0.0000') {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['amount'],
+          message: '充值金额/电量必须大于 0',
+        });
+      }
+    }
+  });
 export const IssueLockPasswordRequestSchema = z.object({
   holderName: z.string().min(1).max(80),
   authMode: z.number().int().min(1).max(5).default(1),
@@ -726,6 +760,7 @@ export const CreateWorkOrderRequestSchema = z.object({
   responsibility: WorkOrderResponsibilitySchema.default('COMPANY'),
   collectCost: decimalMoneySchema.default('0.00'),
   partsCost: decimalMoneySchema.default('0.00'),
+  butlerMemberId: uuidSchema.nullable().optional(),
 });
 export const UpdateWorkOrderRequestSchema = z.object({
   roomId: uuidSchema.optional(),
@@ -827,7 +862,7 @@ export const AuditPayrollBatchRequestSchema = z.object({
 // ============================================================================
 
 export const RefundDepositRequestSchema = z.object({
-  refundAmount: decimalMoneySchema,
+  refundAmount: nonNegativeMoneySchema,
   reason: z.string().min(2).max(255),
   refundAccountName: z.string().max(120).nullable().optional(),
   refundBankName: z.string().max(120).nullable().optional(),
@@ -847,7 +882,7 @@ export const GrantCouponRequestSchema = z.object({
   billId: uuidSchema.nullable().optional(),
   couponName: z.string().min(1).max(120),
   couponType: z.enum(['FIRST_MONTH', 'CASH']).default('CASH'),
-  amount: decimalMoneySchema,
+  amount: positiveMoneySchema,
   reason: z.string().max(255).optional(),
 });
 
@@ -986,6 +1021,7 @@ export const UpdateSmartDeviceRequestSchema = z.object({
   unitPrice: decimalRateSchema.nullable().optional(),
   unpaidQuantity: decimalRateSchema.nullable().optional(),
   autoAuthorizeFlag: z.boolean().optional(),
+  abnormalNotifyRoles: z.array(z.enum(['BUTLER', 'IN_SALESMAN', 'OUT_SALESMAN'])).optional(),
 });
 
 export const BatchBindSmartDevicesRequestSchema = z.object({
@@ -1005,23 +1041,49 @@ export const BatchBindSmartDevicesRequestSchema = z.object({
     .max(50),
 });
 
-export const CreateMeterRecordRequestSchema = z.object({
-  eventType: z.enum([
-    'READING_SYNC',
-    'RECHARGE',
-    'POWER_OFF',
-    'POWER_ON',
-    'PRICE_CHANGE',
-    'ABNORMAL_DETECTED',
-    'ABNORMAL_RESOLVED',
-    'MANUAL_SETTLE',
-  ]),
-  quantityDelta: decimalRateSchema.optional(),
-  readingAfter: decimalRateSchema.optional(),
-  amountYuan: decimalMoneySchema.optional(),
-  generateBill: z.boolean().default(false),
-  remark: z.string().max(300).optional(),
-});
+export const CreateMeterRecordRequestSchema = z
+  .object({
+    eventType: z.enum([
+      'READING_SYNC',
+      'RECHARGE',
+      'POWER_OFF',
+      'POWER_ON',
+      'PRICE_CHANGE',
+      'ABNORMAL_DETECTED',
+      'ABNORMAL_RESOLVED',
+      'MANUAL_SETTLE',
+    ]),
+    quantityDelta: decimalRateSchema.optional(),
+    readingAfter: decimalRateSchema.optional(),
+    amountYuan: decimalMoneySchema.optional(),
+    generateBill: z.boolean().default(false),
+    remark: z.string().max(300).optional(),
+  })
+  .superRefine((d, ctx) => {
+    if (d.eventType === 'RECHARGE') {
+      if (d.quantityDelta !== undefined && (d.quantityDelta.startsWith('-') || d.quantityDelta === '0.0000')) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['quantityDelta'],
+          message: '充值电量/水量必须大于 0',
+        });
+      }
+      if (d.amountYuan !== undefined && (d.amountYuan.startsWith('-') || d.amountYuan === '0.00')) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['amountYuan'],
+          message: '充值金额必须大于 0',
+        });
+      }
+      if (d.quantityDelta === undefined && d.amountYuan === undefined) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['quantityDelta'],
+          message: '充值操作必须提供大于 0 的充值电量或金额',
+        });
+      }
+    }
+  });
 
 export const BatchRoomPricingRequestSchema = z.object({
   roomIds: z.array(uuidSchema).min(1).max(100),
@@ -1424,6 +1486,7 @@ export const IssueCouponSchema = z.object({
   campaignId: uuidSchema,
   recipientName: z.string().min(1).max(80),
   recipientPhone: z.string().min(6).max(32),
+  storeId: uuidSchema.nullable().optional(),
   roomId: uuidSchema.nullable().optional(),
   roomAddress: z.string().min(1).max(200),
   remark: z.string().max(500).nullable().optional(),
@@ -1453,6 +1516,7 @@ export const UpsertPromotionChannelSchema = z.object({
 });
 
 export const CreatePromotionListingSchema = z.object({
+  storeId: uuidSchema.nullable().optional(),
   roomId: uuidSchema.nullable().optional(),
   channelCode: PromotionChannelCodeSchema,
   title: z.string().min(2).max(160),
@@ -1469,6 +1533,7 @@ export const AuditPromotionListingSchema = z.object({
 });
 
 export const CreateTenant58OrderSchema = z.object({
+  storeId: uuidSchema.nullable().optional(),
   roomId: uuidSchema.nullable().optional(),
   roomAddress: z.string().min(1).max(200),
   tenantName: z.string().min(1).max(80),
@@ -1490,6 +1555,7 @@ export const CreateCapitalSupervisionSchema = z.object({
   regulatorName: z.string().min(1).max(120),
   bankName: z.string().min(1).max(120),
   escrowAccountMasked: z.string().min(4).max(64),
+  storeId: uuidSchema.nullable().optional(),
   contractId: uuidSchema.nullable().optional(),
   contractNo: z.string().max(64).nullable().optional(),
   roomAddress: z.string().min(1).max(200),
@@ -1537,6 +1603,8 @@ export const UpsertPatrolRuleSchema = z.object({
   businessType: z.enum(['ALL', 'JOINT', 'WHOLE', 'CENTRALIZED']).default('ALL'),
   storeId: uuidSchema.nullable().optional(),
   cycleType: z.enum(['WEEKLY', 'BIWEEKLY', 'MONTHLY', 'QUARTERLY']).default('MONTHLY'),
+  ruleMode: z.string().max(32).optional(),
+  butlerMemberId: uuidSchema.nullable().optional(),
   checklistItems: z
     .array(
       z.object({
@@ -1556,9 +1624,12 @@ export const GeneratePatrolTasksSchema = z.object({
 
 export const CreatePatrolTaskSchema = z.object({
   ruleId: uuidSchema.nullable().optional(),
+  housingId: uuidSchema.nullable().optional(),
   roomId: uuidSchema.nullable().optional(),
   roomAddress: z.string().min(1).max(200),
   storeId: uuidSchema.nullable().optional(),
+  butlerMemberId: uuidSchema.nullable().optional(),
+  triggerMode: z.enum(['MANUAL', 'RULE']).optional(),
   inspectorName: z.string().min(1).max(80),
   scheduledDate: dateStringSchema,
   remark: z.string().max(500).nullable().optional(),
@@ -1593,6 +1664,7 @@ export const FilePropertyVerifySchema = z.object({
 
 export const CreateHotelOrderSchema = z.object({
   roomId: uuidSchema.nullable().optional(),
+  roomTypeName: z.string().max(64).nullable().optional(),
   roomAddress: z.string().min(1).max(200),
   storeId: uuidSchema.nullable().optional(),
   channelSource: z.enum(['DIRECT', 'MEITUAN', 'CTRIP', 'WECHAT', 'FLIGGY']).default('DIRECT'),
@@ -1625,4 +1697,654 @@ export const UpsertCrmProtectRuleSchema = z.object({
   reserveHousingRequireAudit: z.boolean().default(true),
   preventDuplicatePhone: z.boolean().default(true),
 });
+
+// ============================================================================
+// M1 QFT 租赁全量 1:1 契约 (Staff / Butler / Store Transfer / Landlord / Tenant / F11)
+// ============================================================================
+
+export const AssignStaffSchema = z
+  .object({
+    salesmanMemberId: uuidSchema.nullable().optional(),
+    helperMemberId: uuidSchema.nullable().optional(),
+    butlerMemberId: uuidSchema.nullable().optional(),
+    roomButlerMemberId: uuidSchema.nullable().optional(),
+    reason: z.string().max(255).nullable().optional(),
+  })
+  .refine(
+    (d) =>
+      d.salesmanMemberId !== undefined ||
+      d.helperMemberId !== undefined ||
+      d.butlerMemberId !== undefined ||
+      d.roomButlerMemberId !== undefined,
+    { message: '至少需要指定一位业务员、协助人员或管家' },
+  );
+
+export const BatchTransferSalesmanSchema = z
+  .object({
+    businessType: BusinessTypeSchema,
+    transferSide: z.enum(['LANDLORD', 'ROOM', 'BOTH']).default('ROOM'),
+    oldSalesmanMemberId: uuidSchema,
+    newSalesmanMemberId: uuidSchema,
+    housingIds: z.array(uuidSchema).min(1, '房源 ID 列表不能为空').max(500).optional(),
+    roomIds: z.array(uuidSchema).min(1, '房间 ID 列表不能为空').max(1000).optional(),
+  })
+  .refine((d) => d.oldSalesmanMemberId !== d.newSalesmanMemberId, {
+    message: '新业务员不能与原业务员相同，请重新选择',
+    path: ['newSalesmanMemberId'],
+  });
+
+export const AssignButlerSchema = z
+  .object({
+    targetScope: z.enum(['HOUSING', 'ROOM']).default('HOUSING'),
+    businessType: BusinessTypeSchema,
+    housingId: uuidSchema,
+    roomId: uuidSchema.nullable().optional(),
+    butlerMemberId: uuidSchema,
+    insertType: z.union([z.literal(1), z.literal(2), z.literal(3)]), // 1=本条, 2=本小区, 3=替换原管家所有房源
+    coverType: z.union([z.literal(1), z.literal(2)]).optional(), // 1=覆盖已有, 2=只改未设
+  })
+  .refine((d) => d.targetScope === 'HOUSING' || Boolean(d.roomId), {
+    message: '出房管家分配必须指定房间 ID',
+    path: ['roomId'],
+  });
+
+export const TransferStoreGroupSchema = z
+  .object({
+    transferType: z.union([z.literal(1), z.literal(2)]), // 1=转移本店房源, 2=转移本组房源
+    businessType: BusinessTypeSchema,
+    beforeStoreId: uuidSchema,
+    beforeGroupId: uuidSchema.nullable().optional(),
+    afterStoreId: uuidSchema.optional(),
+    afterGroupId: uuidSchema.nullable().optional(),
+    housingIds: z.array(uuidSchema).min(1, '房源 ID 列表不能为空').max(500).optional(),
+  })
+  .refine((d) => (d.transferType === 1 ? Boolean(d.afterStoreId) : Boolean(d.afterGroupId)), {
+    message: '请选择目标门店或目标分组',
+  });
+
+export const BatchTransferCrmSalesmanSchema = z.object({
+  targetType: z.enum(['RESERVE_CUSTOMER', 'RESERVE_HOUSING']),
+  ids: z.array(uuidSchema).min(1).max(200),
+  newSalesmanMemberId: uuidSchema,
+  newFollowerMemberId: uuidSchema.nullable().optional(),
+});
+
+// Shared Registration Sub-Schemas (Landlord & Tenant 1:1)
+export const TrustTypeSchema = z.enum(['LEASED_FROM_LANDLORD', 'SELF_OWNED']).default('LEASED_FROM_LANDLORD');
+export const PersonNatureSchema = z.enum(['PERSONAL', 'ENTERPRISE']).default('PERSONAL');
+export const IdentityTypeCodeSchema = z.enum([
+  'ID_CARD',
+  'HK_MACAU_PASS',
+  'TAIWAN_PASS',
+  'PASSPORT',
+  'SOCIAL_SECURITY',
+  'HOUSEHOLD_REG',
+  'TEMP_ID_CARD',
+  'FOREIGN_PERM_RES',
+  'BUSINESS_LICENSE',
+]);
+export const LandlordRepairPlanSchema = z.union([
+  z.literal(1),
+  z.literal(2),
+  z.literal(3),
+  z.literal(4),
+  z.literal(5),
+]);
+export const RentFreeModeSchema = z.union([
+  z.literal(0),
+  z.literal(1),
+  z.literal(2),
+  z.literal(3),
+  z.literal(4),
+  z.literal(5),
+]);
+export const EscalationTypeSchema = z.union([
+  z.literal(0),
+  z.literal(1),
+  z.literal(2),
+  z.literal(3),
+]);
+export const AdvanceTimingTypeSchema = z.enum(['ADVANCE', 'POSTPONE', 'FIXED']);
+export const AdvanceTimingInputSchema = z.union([
+  AdvanceTimingTypeSchema,
+  z.literal(1),
+  z.literal(2),
+  z.literal(3),
+  z.enum(['1', '2', '3']),
+]);
+export const RentFreeModeInputSchema = z.union([
+  RentFreeModeSchema,
+  z.enum(['0', '1', '2', '3', '4', '5']),
+]);
+export const EscalationTypeInputSchema = z.union([
+  EscalationTypeSchema,
+  z.enum(['0', '1', '2', '3']),
+]);
+export const PriceUnitSchema = z.enum(['PER_MONTH', 'PER_SQM_MONTH', 'PER_HALF_MONTH', 'PER_DAY']);
+
+export const PayOtherFeeRowSchema = z.object({
+  dicId: z.string().max(64).nullable().optional(),
+  feeSubjectId: uuidSchema.nullable().optional(),
+  costName: z.string().min(1).max(120),
+  costMethod: z.number().int(),
+  costMoney: nonNegativeMoneySchema,
+  remark: z.string().max(255).nullable().optional(),
+});
+
+export const DeliveryMeterItemSchema = z.object({
+  itemKey: z.string().min(1).max(64),
+  itemLabel: z.string().min(1).max(120),
+  readingValue: z.string().max(64),
+  remark: z.string().max(255).nullable().optional(),
+});
+
+export const PropertyOwnershipSchema = z.object({
+  ownerName: z.string().max(120).nullable().optional(),
+  ownerIdType: z.string().max(32).nullable().optional(),
+  ownerIdCard: z.string().max(64).nullable().optional(),
+  ownerPhone: z.string().max(32).nullable().optional(),
+  location: z.string().max(255).nullable().optional(),
+  certName: z.string().max(120).nullable().optional(),
+  certNo: z.string().max(120).nullable().optional(),
+  parcelRightNo: z.string().max(120).nullable().optional(),
+  entrustDocUrls: z.array(z.string()).default([]),
+});
+
+export const PartnerShareSchema = z.object({
+  partnerMemberId: uuidSchema,
+  ratioPct: z.number().min(0).max(100),
+});
+
+export const LandlordEnterpriseInfoSchema = z.object({
+  companyName: z.string().min(1).max(200),
+  businessLicenseNo: z.string().min(1).max(64),
+  legalPersonName: z.string().max(80).nullable().optional(),
+  legalPersonIdType: z.string().max(32).nullable().optional(),
+  legalPersonIdCard: z.string().max(64).nullable().optional(),
+  operatorName: z.string().max(80).nullable().optional(),
+  operatorIdType: z.string().max(32).nullable().optional(),
+  operatorIdCard: z.string().max(64).nullable().optional(),
+});
+
+export const TenantEnterpriseInfoSchema = z.object({
+  enterpriseCustomerId: uuidSchema.nullable().optional(),
+  companyName: z.string().max(200).nullable().optional(),
+  businessLicenseNo: z.string().max(64).nullable().optional(),
+  legalPersonName: z.string().max(80).nullable().optional(),
+  legalPersonIdType: z.string().max(32).nullable().optional(),
+  legalPersonIdCard: z.string().max(64).nullable().optional(),
+  operatorName: z.string().max(80).nullable().optional(),
+  operatorIdType: z.string().max(32).nullable().optional(),
+  operatorIdCard: z.string().max(64).nullable().optional(),
+});
+
+export const BankAccountSnapshotSchema = z.object({
+  transferAccounts: z.string().max(120).nullable().optional(),
+  accountNumber: z.string().max(64).nullable().optional(),
+  transferBank: z.string().max(120).nullable().optional(),
+});
+
+export const CentralizedRoomTypeConfigSchema = z.object({
+  roomTypeName: z.string().min(1).max(64),
+  pricingAmount: nonNegativeMoneySchema,
+  insideAreaSqm: nonNegativeMoneySchema.nullable().optional(),
+  roomNumbers: z.array(z.string().min(1).max(32)).min(1),
+});
+
+export const IrregularFreeRentItemSchema = z
+  .object({
+    startDate: dateStringSchema,
+    endDate: dateStringSchema,
+    freeRentDays: z.number().int().min(0),
+  })
+  .refine((d) => d.endDate >= d.startDate, {
+    message: '免租结束日期不能早于开始日期',
+    path: ['endDate'],
+  });
+
+export const IrregularIncreaseItemSchema = z
+  .object({
+    startDate: dateStringSchema,
+    endDate: dateStringSchema,
+    amount: nonNegativeMoneySchema,
+  })
+  .refine((d) => d.endDate >= d.startDate, {
+    message: '递增结束日期不能早于开始日期',
+    path: ['endDate'],
+  });
+
+export const OtherInfoItemSchema = z.object({
+  dicId: z.string().max(64).nullable().optional(),
+  dicName: z.string().min(1).max(120),
+  infoValue: z.string().max(500),
+});
+
+const RegisterLandlordBaseSchema = z.object({
+  storeId: uuidSchema,
+  groupId: uuidSchema.nullable().optional(),
+  communityId: uuidSchema,
+  businessType: BusinessTypeSchema,
+  trustType: TrustTypeSchema,
+  houseCode: z.string().min(1).max(64),
+  building: z.string().max(40).nullable().optional(),
+  unitName: z.string().max(40).nullable().optional(),
+  doorNumber: z.string().max(40).nullable().optional(),
+  floorNumber: z.number().int().min(-5).max(200).nullable().optional(),
+  totalFloors: z.number().int().min(1).max(200).nullable().optional(),
+  hasElevator: z.boolean().default(false),
+  housingType: z.string().max(64).nullable().optional(),
+  insideAreaSqm: nonNegativeMoneySchema.nullable().optional(),
+  bedroomCount: z.number().int().min(0).max(50).default(1),
+  livingRoomCount: z.number().int().min(0).max(20).default(0),
+  kitchenCount: z.number().int().min(0).max(10).default(1),
+  bathroomCount: z.number().int().min(0).max(20).default(1),
+  huxing: z.string().max(64).nullable().optional(),
+  decorationStateCode: z.string().max(64).nullable().optional(),
+  roomCount: z.number().int().min(1).max(500).default(1),
+  defaultPricingAmount: nonNegativeMoneySchema.optional(),
+  roomTypes: z.array(CentralizedRoomTypeConfigSchema).optional(),
+  projectDescription: z.string().max(2000).nullable().optional(),
+
+  // Landlord identity & contract metadata
+  landlordNature: PersonNatureSchema,
+  contractType: ContractTypeSchema.default('ENTRUST_MANAGED'),
+  templateId: uuidSchema.nullable().optional(),
+  landlordName: z.string().max(120).nullable().optional(),
+  landlordIdType: IdentityTypeCodeSchema.default('ID_CARD').optional(),
+  landlordIdCard: z.string().max(64).nullable().optional(),
+  contactType: z.enum(['MOBILE', 'LANDLINE']).default('MOBILE'),
+  landlordPhone: z.string().max(32).nullable().optional(),
+  enterpriseInfo: LandlordEnterpriseInfoSchema.nullable().optional(),
+  ownershipInfo: PropertyOwnershipSchema.nullable().optional(),
+  payeeAccount: BankAccountSnapshotSchema.nullable().optional(),
+  salesmanMemberId: uuidSchema.nullable().optional(),
+  helperMemberId: uuidSchema.nullable().optional(),
+  butlerMemberId: uuidSchema.nullable().optional(),
+  channelDicId: z.string().max(64).nullable().optional(),
+
+  // Managed / hosting terms
+  hostingStartTime: dateStringSchema.nullable().optional(),
+  hostingEndTime: dateStringSchema.nullable().optional(),
+  limitYear: z.number().int().min(0).max(50).default(0),
+  limitMonth: z.number().int().min(0).max(600).default(0),
+  limitDay: z.number().int().min(0).max(365).default(0),
+  joePrice: nonNegativeMoneySchema.nullable().optional(),
+  priceUnit: PriceUnitSchema.default('PER_MONTH'),
+  depositMoney: nonNegativeMoneySchema.nullable().optional(),
+  paymentMethod: z.number().int().default(1),
+  beforePostpone: AdvanceTimingTypeSchema.default('ADVANCE'),
+  advanceDay: z.number().int().min(0).max(365).default(5),
+  fixedDay: z.number().int().min(1).max(31).nullable().optional(),
+  freeRentType: RentFreeModeSchema.default(0),
+  freeRentYear: z.number().int().min(0).max(50).default(0),
+  freeRentMonth: z.number().int().min(0).max(600).default(0),
+  freeRentDay: z.number().int().min(0).max(365).default(0),
+  annualFreeRentDays: z.array(z.number().int().min(0)).optional(),
+  irregularFreeRentList: z.array(IrregularFreeRentItemSchema).optional(),
+  addType: EscalationTypeSchema.default(0),
+  escalationValues: z.array(z.number()).optional(),
+  irregularIncreaseList: z.array(IrregularIncreaseItemSchema).optional(),
+  extendType: LandlordRepairPlanSchema.nullable().optional(),
+  extendLeaseDay: z.number().int().min(0).max(3650).nullable().optional(),
+  extendRepairAmount: nonNegativeMoneySchema.nullable().optional(),
+
+  // Delivery, utility cards, fees, remarks
+  partners: z.array(PartnerShareSchema).max(30).default([]),
+  deliveryItems: z.array(DeliveryMeterItemSchema).default([]),
+  utilityCardNumbers: z
+    .object({
+      waterCardNo: z.string().max(64).nullable().optional(),
+      electricCardNo: z.string().max(64).nullable().optional(),
+      gasCardNo: z.string().max(64).nullable().optional(),
+      customItems: z.array(z.object({ label: z.string().max(64), value: z.string().max(64) })).default([]),
+    })
+    .nullable()
+    .optional(),
+  coverWithdraw: z.array(PayOtherFeeRowSchema).default([]),
+  withdraw: z.array(PayOtherFeeRowSchema).default([]),
+  attachmentUrls: z.array(z.string()).default([]),
+  contractRemark: z.string().max(1500).nullable().optional(),
+  internalRemark: z.string().max(1500).nullable().optional(),
+  expendBillList: z.array(ContractRentStageInputSchema).optional(),
+});
+
+export const RegisterLandlordSchema = RegisterLandlordBaseSchema.superRefine((d, ctx) => {
+  if (d.businessType !== 'CENTRALIZED' && !d.doorNumber?.trim()) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      message: '整租/合租房源必须填写门牌号',
+      path: ['doorNumber'],
+    });
+  }
+  if (d.trustType === 'LEASED_FROM_LANDLORD') {
+    if (!d.landlordPhone?.trim()) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: '租赁他人物业必须填写房东联系方式',
+        path: ['landlordPhone'],
+      });
+    }
+    if (!d.hostingStartTime || !d.hostingEndTime) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: '租赁他人物业必须填写托管开始与到期日期',
+        path: ['hostingStartTime'],
+      });
+    }
+    if (d.joePrice === undefined || d.joePrice === null) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: '租赁他人物业必须填写收房价格',
+        path: ['joePrice'],
+      });
+    }
+  }
+  if (d.hostingStartTime && d.hostingEndTime && d.hostingEndTime < d.hostingStartTime) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      message: '托管结束日期不能早于开始日期',
+      path: ['hostingEndTime'],
+    });
+  }
+});
+
+export const UpdateHousingLandlordSchema = RegisterLandlordBaseSchema.partial()
+  .extend({
+    mode: z.enum(['UPDATE', 'PERFECT']).default('UPDATE'),
+    needRemakeBill: z.boolean().default(false),
+    hasOriginalCoreChanged: z.boolean().default(false),
+    version: z.number().int().min(1),
+    beforePostpone: AdvanceTimingInputSchema.optional(),
+    advanceType: AdvanceTimingInputSchema.optional(),
+    advanceDay: z.number().int().min(0).max(365).nullable().optional(),
+    advanceDays: z.number().int().min(0).max(365).nullable().optional(),
+    fixedDay: z.number().int().min(1).max(31).nullable().optional(),
+    freeRentType: RentFreeModeInputSchema.optional(),
+    freeRentYear: z.number().int().min(0).max(50).nullable().optional(),
+    freeRentMonth: z.number().int().min(0).max(600).nullable().optional(),
+    freeRentDay: z.number().int().min(0).max(365).nullable().optional(),
+    annualFreeRentDays: z.array(z.number().int().min(0).max(3650)).nullable().optional(),
+    irregularFreeRentList: z.array(IrregularFreeRentItemSchema).nullable().optional(),
+    addType: EscalationTypeInputSchema.optional(),
+    escalationType: EscalationTypeInputSchema.optional(),
+    escalationValues: z.array(z.number().finite()).nullable().optional(),
+    irregularIncreaseList: z.array(IrregularIncreaseItemSchema).nullable().optional(),
+    externalPreFreeRentDays: z.number().int().min(0).max(3650).nullable().optional(),
+    freeDays: z.number().int().min(0).max(3650).nullable().optional(),
+    paymentMethod: z.number().int().min(-1).max(120).optional(),
+    extendType: LandlordRepairPlanSchema.nullable().optional(),
+    extendLeaseDay: z.number().int().min(0).max(3650).nullable().optional(),
+  })
+  .superRefine((d, ctx) => {
+    if (d.hostingStartTime && d.hostingEndTime && d.hostingEndTime < d.hostingStartTime) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: '托管结束日期不能早于开始日期',
+        path: ['hostingEndTime'],
+      });
+    }
+    const rawAdv = d.beforePostpone !== undefined ? d.beforePostpone : d.advanceType;
+    if (
+      rawAdv !== undefined &&
+      rawAdv !== 'FIXED' &&
+      rawAdv !== 3 &&
+      rawAdv !== '3' &&
+      d.fixedDay !== undefined &&
+      d.fixedDay !== null
+    ) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: '仅当付款规则为固定交租日(FIXED)时才可设置固定付款日(fixedDay)',
+        path: ['fixedDay'],
+      });
+    }
+  });
+
+export const RegisterTenantCohabitantSchema = ContractCohabitantInputSchema.extend({
+  idType: IdentityTypeCodeSchema.optional(),
+  checkTime: dateStringSchema.optional(),
+  moveTime: dateStringSchema.optional(),
+});
+
+export const UpdateTenantCohabitantSchema = RegisterTenantCohabitantSchema.extend({
+  phone: z.string().max(32).nullable().optional(),
+  idNumber: z.string().max(64).nullable().optional(),
+  checkTime: dateStringSchema.nullable().optional(),
+  moveTime: dateStringSchema.nullable().optional(),
+  sourceIndex: z.number().int().min(0).optional(),
+  clearPhone: z.boolean().optional(),
+  clearIdNumber: z.boolean().optional(),
+});
+
+const RegisterTenantBaseSchema = z.object({
+  roomId: uuidSchema,
+  housingId: uuidSchema,
+  businessType: BusinessTypeSchema,
+  registrationType: z.enum(['NEW_SIGN', 'RENEWAL', 'SUBLEASE', 'ROOM_EXCHANGE']).default('NEW_SIGN'),
+  sourceContractId: uuidSchema.nullable().optional(),
+  reservedCustomerId: uuidSchema.nullable().optional(),
+
+  tenantNature: PersonNatureSchema,
+  contractType: ContractTypeSchema.default('STANDARD_ELECTRONIC'),
+  templateId: uuidSchema.nullable().optional(),
+  name: z.string().min(1).max(120),
+  phone: z.string().min(6).max(32),
+  otherPhone: z.string().max(32).nullable().optional(),
+  identityType: IdentityTypeCodeSchema.default('ID_CARD'),
+  idCard: z.string().max(64).nullable().optional(),
+  idAddress: z.string().max(255).nullable().optional(),
+  enterpriseInfo: TenantEnterpriseInfoSchema.nullable().optional(),
+
+  salesmanMemberId: uuidSchema.nullable().optional(),
+  helperMemberId: uuidSchema.nullable().optional(),
+  housekeeperMemberId: uuidSchema.nullable().optional(),
+  channelDicId: z.string().max(64).nullable().optional(),
+  useType: z.string().max(32).nullable().optional(),
+  refundBank: BankAccountSnapshotSchema.nullable().optional(),
+
+  cohabitants: z.array(RegisterTenantCohabitantSchema).default([]),
+
+  leaseStarttime: dateStringSchema,
+  leaseEndtime: dateStringSchema,
+  limitYear: z.number().int().min(0).max(50).default(0),
+  limitMonth: z.number().int().min(0).max(600).default(0),
+  limitDay: z.number().int().min(0).max(365).default(0),
+  leasePrice: nonNegativeMoneySchema,
+  priceUnit: PriceUnitSchema.default('PER_MONTH'),
+  depositMoney: nonNegativeMoneySchema,
+  paymentMethod: z.number().int().default(1),
+  beforePostpone: AdvanceTimingTypeSchema.default('ADVANCE'),
+  advanceDay: z.number().int().min(0).max(365).default(5),
+  fixedDay: z.number().int().min(1).max(31).nullable().optional(),
+  giveDays: z.number().int().min(0).max(3650).default(0),
+  addType: EscalationTypeSchema.default(0),
+  escalationValues: z.array(z.number()).optional(),
+  irregularPayList: z.array(ContractRentStageInputSchema).optional(),
+  irregularIncreaseList: z.array(IrregularIncreaseItemSchema).optional(),
+
+  alignLandlord: z.boolean().default(false),
+  otherDeposits: z.array(PayOtherFeeRowSchema).default([]),
+  otherFees: z.array(PayOtherFeeRowSchema).default([]),
+  otherInfo: z.array(OtherInfoItemSchema).default([]),
+  attachmentUrls: z.array(z.string()).default([]),
+  tenantNote: z.string().max(1500).nullable().optional(),
+  internalRemark: z.string().max(1500).nullable().optional(),
+  applyEarnestDeduction: z.boolean().default(true),
+  couponAmount: nonNegativeMoneySchema.default('0.00'),
+  incomeList: z.array(ContractRentStageInputSchema).optional(),
+});
+
+export const RegisterTenantSchema = RegisterTenantBaseSchema.refine(
+  (d) => d.leaseEndtime >= d.leaseStarttime,
+  { message: '合同结束时间不能早于开始时间', path: ['leaseEndtime'] },
+);
+
+export const UpdateTenantSchema = RegisterTenantBaseSchema.partial()
+  .extend({
+    mode: z.enum(['UPDATE', 'PERFECT']).default('UPDATE'),
+    version: z.number().int().min(1),
+    cohabitants: z.array(UpdateTenantCohabitantSchema).optional(),
+  })
+  .refine((d) => !d.leaseStarttime || !d.leaseEndtime || d.leaseEndtime >= d.leaseStarttime, {
+    message: '合同结束时间不能早于开始时间',
+    path: ['leaseEndtime'],
+  })
+  .superRefine((d, ctx) => {
+    if (Array.isArray(d.cohabitants)) {
+      const seen = new Set<number>();
+      d.cohabitants.forEach((c, idx) => {
+        if (c.sourceIndex !== undefined) {
+          if (seen.has(c.sourceIndex)) {
+            ctx.addIssue({
+              code: z.ZodIssueCode.custom,
+              message: '同住人 sourceIndex 不能重复',
+              path: ['cohabitants', idx, 'sourceIndex'],
+            });
+          }
+          seen.add(c.sourceIndex);
+        }
+      });
+    }
+  });
+
+// F11: 装修报表 (DecorateReport)
+export const DecorateStatusSchema = z.enum([
+  'DECORATED',
+  'NO_DECORATION_PENDING',
+  'NO_DECORATION_UNNEEDED',
+]);
+export const DecorateAuditStatusSchema = z.enum([
+  'PENDING_SUBMIT',
+  'PENDING_AUDIT',
+  'AUDIT_REJECTED',
+  'PENDING_RECHECK',
+  'RECHECK_REJECTED',
+  'APPROVED',
+]);
+
+const CreateDecorateReportBaseSchema = z.object({
+  storeId: uuidSchema.nullable().optional(),
+  housingId: uuidSchema.nullable().optional(),
+  roomId: uuidSchema.nullable().optional(),
+  businessType: BusinessTypeSchema.nullable().optional(),
+  houseCode: z.string().max(64).nullable().optional(),
+  roomAddress: z.string().min(1).max(255),
+  decorateStatus: DecorateStatusSchema.default('NO_DECORATION_PENDING'),
+  foremanName: z.string().max(80).nullable().optional(),
+  supplierId: uuidSchema.nullable().optional(),
+  startDate: dateStringSchema.nullable().optional(),
+  endDate: dateStringSchema.nullable().optional(),
+  decorateTotalAmount: nonNegativeMoneySchema.default('0.00'),
+  planCount: z.number().int().min(0).default(0),
+  planItems: z
+    .array(
+      z.object({
+        itemName: z.string().min(1).max(120),
+        amount: nonNegativeMoneySchema,
+        remark: z.string().max(255).nullable().optional(),
+      }),
+    )
+    .default([]),
+  attachmentUrls: z.array(z.string()).default([]),
+  remark: z.string().max(500).nullable().optional(),
+});
+
+const decorateDateOrderCheck = (d: { startDate?: string | null; endDate?: string | null }) =>
+  !d.startDate || !d.endDate || d.endDate >= d.startDate;
+
+export const CreateDecorateReportSchema = CreateDecorateReportBaseSchema.refine(decorateDateOrderCheck, {
+  message: '装修结束日期不能早于开始日期',
+  path: ['endDate'],
+});
+
+export const UpdateDecorateReportSchema = CreateDecorateReportBaseSchema.partial().refine(decorateDateOrderCheck, {
+  message: '装修结束日期不能早于开始日期',
+  path: ['endDate'],
+});
+
+export const AuditDecorateReportSchema = z.object({
+  stage: z.enum(['SUBMIT', 'AUDIT', 'RECHECK', 'LEDGER_POST']),
+  decision: z.enum(['APPROVE', 'REJECT']),
+  comment: z.string().max(500).nullable().optional(),
+});
+
+// F11: 供应商 (Supplier & SupplierWorker)
+export const CreateSupplierSchema = z.object({
+  supplierCode: z.string().min(1).max(48).optional(),
+  supplierName: z.string().min(1).max(160),
+  supplierType: z.enum(['REPAIR', 'CLEANING', 'DECORATION', 'OTHER']).default('REPAIR'),
+  contactName: z.string().min(1).max(80),
+  contactPhone: z.string().min(6).max(32),
+  address: z.string().max(255).nullable().optional(),
+  settlementBankName: z.string().max(120).nullable().optional(),
+  settlementAccountName: z.string().max(120).nullable().optional(),
+  settlementAccount: z.string().max(64).nullable().optional(),
+  isEnabled: z.boolean().default(true),
+  remark: z.string().max(500).nullable().optional(),
+});
+
+export const UpdateSupplierSchema = CreateSupplierSchema.partial();
+
+export const CreateSupplierWorkerSchema = z.object({
+  supplierId: uuidSchema,
+  workerName: z.string().min(1).max(80),
+  workerPhone: z.string().min(6).max(32),
+  skillTags: z.array(z.string().max(64)).default([]),
+  isEnabled: z.boolean().default(true),
+  remark: z.string().max(300).nullable().optional(),
+});
+
+export const UpdateSupplierWorkerSchema = CreateSupplierWorkerSchema.partial();
+
+// F11: 资产管理 (PropertyAsset)
+export const CreateAssetSchema = z.object({
+  storeId: uuidSchema.nullable().optional(),
+  housingId: uuidSchema.nullable().optional(),
+  roomId: uuidSchema.nullable().optional(),
+  roomAddress: z.string().max(255).nullable().optional(),
+  assetCode: z.string().min(1).max(48).optional(),
+  assetName: z.string().min(1).max(120),
+  categoryCode: z.string().min(1).max(64),
+  brandModel: z.string().max(120).nullable().optional(),
+  sourceType: z.string().max(32).default('NEW_PURCHASE'),
+  quantity: z.number().int().min(1).default(1),
+  unitPrice: nonNegativeMoneySchema.default('0.00'),
+  assetStatus: z.enum(['IN_USE', 'IDLE', 'DAMAGED', 'SCRAPPED']).default('IN_USE'),
+  purchaseDate: dateStringSchema.nullable().optional(),
+  warrantyUntil: dateStringSchema.nullable().optional(),
+  remark: z.string().max(300).nullable().optional(),
+});
+
+export const UpdateAssetSchema = CreateAssetSchema.partial();
+
+export const ImportAssetsSchema = z.object({
+  items: z.array(CreateAssetSchema).min(1).max(500),
+});
+
+// F11: 集中物品工单报表 (GoodsWorkOrder)
+export const GoodsOperationTypeSchema = z.enum(['ADD_ITEM', 'REMOVE_ITEM', 'REPLACE_ITEM']);
+
+export const CreateGoodsWorkOrderSchema = z.object({
+  storeId: uuidSchema.nullable().optional(),
+  housingId: uuidSchema.nullable().optional(),
+  roomId: uuidSchema.nullable().optional(),
+  targetRoomId: uuidSchema.nullable().optional(),
+  roomAddress: z.string().min(1).max(255),
+  operationType: GoodsOperationTypeSchema,
+  channelSource: z.string().min(1).max(32),
+  assetId: uuidSchema.nullable().optional(),
+  itemName: z.string().min(1).max(120),
+  quantity: z.number().int().min(1).default(1),
+  unitPrice: nonNegativeMoneySchema.default('0.00'),
+  handlerMemberId: uuidSchema.nullable().optional(),
+  handlerName: z.string().max(80).nullable().optional(),
+  remark: z.string().max(500).nullable().optional(),
+});
+
+export const UpdateGoodsWorkOrderSchema = z.object({
+  orderStatus: z.enum(['PENDING', 'COMPLETED', 'CANCELLED']).optional(),
+  executedAt: z.string().datetime().nullable().optional(),
+  remark: z.string().max(500).nullable().optional(),
+});
+
 

@@ -18,6 +18,8 @@ import { RbacAdminService } from './modules/iam/rbac-admin.service';
 import { IotController } from './modules/iot/iot.controller';
 import { IotService } from './modules/iot/iot.service';
 import { LeaseExtensionsController } from './modules/operations/lease-extensions.controller';
+import { LeasingSubmenusController } from './modules/operations/leasing-submenus.controller';
+import { LeasingSubmenusService } from './modules/operations/leasing-submenus.service';
 import { MarketingBusinessController } from './modules/operations/marketing-business.controller';
 import { OperationsController } from './modules/operations/operations.controller';
 import { OperationsService } from './modules/operations/operations.service';
@@ -41,6 +43,7 @@ import { RoomMediaService } from './modules/property/room-media.service';
     OperationsController,
     MarketingBusinessController,
     LeaseExtensionsController,
+    LeasingSubmenusController,
   ],
   providers: [
     TenantPrismaService,
@@ -58,6 +61,7 @@ import { RoomMediaService } from './modules/property/room-media.service';
     QftAdminWechatService,
     QftMarketingBusinessService,
     QftLeaseExtensionsService,
+    LeasingSubmenusService,
     WorkbenchService,
     { provide: APP_GUARD, useClass: JwtAuthGuard },
     { provide: APP_GUARD, useClass: RbacGuard },

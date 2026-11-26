@@ -1,0 +1,13 @@
+{
+  "name": "@mengine/e2e-tests",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "../../node_modules/.bin/vitest run --config vitest.config.ts",
+    "test:tier1": "../../node_modules/.bin/vitest run --config vitest.config.ts tier1",
+    "test:tier2": "../../node_modules/.bin/vitest run --config vitest.config.ts tier2",
+    "test:tier3": "../../node_modules/.bin/vitest run --config vitest.config.ts tier3",
+    "test:tier4": "../../node_modules/.bin/vitest run --config vitest.config.ts tier4",
+    "typecheck": "../../node_modules/.bin/tsc -p tsconfig.json --noEmit"
+  }
+}

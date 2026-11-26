@@ -3,6 +3,8 @@
 import React from 'react';
 import { RotateCcw, Search, SlidersHorizontal, X } from 'lucide-react';
 import { MwSelect } from '@/components/mw-select';
+import { STAFF_ROLE_FILTER_LABELS } from '@/components/property/property-labels';
+import { SearchableMemberSelect } from '@/components/property/searchable-member-select';
 
 export interface ExtendedRoomFilters {
   businessType: string;
@@ -324,37 +326,53 @@ export function MoreFiltersDrawer({
                 className="h-[32px] w-full rounded-[6px] border border-[#dce4ec] px-2.5 font-mono"
               />
             </label>
+            <div className="space-y-1">
+              <span className="text-[#526077]">按角色筛选归属人</span>
+              <div className="flex gap-1.5">
+                <MwSelect
+                  size="sm"
+                  aria-label="筛选归属角色"
+                  value={filters.staffRole}
+                  onChange={(e) => setField('staffRole', e.target.value)}
+                  className="w-32 shrink-0"
+                >
+                  {Object.entries(STAFF_ROLE_FILTER_LABELS).map(([k, v]) => (
+                    <option key={k} value={k}>
+                      {v}
+                    </option>
+                  ))}
+                </MwSelect>
+                <SearchableMemberSelect
+                  aria-label="选择归属人"
+                  size="sm"
+                  value={filters.staffMemberId}
+                  onChange={(val) => setField('staffMemberId', val)}
+                  options={members.map((m) => ({ value: m.id, label: m.displayName }))}
+                  placeholder="全部人员"
+                />
+              </div>
+            </div>
             <label className="space-y-1">
-              <span className="text-[#526077]">业务员</span>
-              <MwSelect
+              <span className="text-[#526077]">出房业务员</span>
+              <SearchableMemberSelect
+                aria-label="出房业务员"
                 size="sm"
                 value={filters.salesmanMemberId}
-                onChange={(e) => setField('salesmanMemberId', e.target.value)}
-                className="w-full"
-              >
-                <option value="">请选择员工</option>
-                {members.map((m) => (
-                  <option key={m.id} value={m.id}>
-                    {m.displayName}
-                  </option>
-                ))}
-              </MwSelect>
+                onChange={(val) => setField('salesmanMemberId', val)}
+                options={members.map((m) => ({ value: m.id, label: m.displayName }))}
+                placeholder="请选择员工"
+              />
             </label>
             <label className="space-y-1">
-              <span className="text-[#526077]">管家</span>
-              <MwSelect
+              <span className="text-[#526077]">房源管家</span>
+              <SearchableMemberSelect
+                aria-label="房源管家"
                 size="sm"
                 value={filters.butlerMemberId}
-                onChange={(e) => setField('butlerMemberId', e.target.value)}
-                className="w-full"
-              >
-                <option value="">请选择管家</option>
-                {members.map((m) => (
-                  <option key={m.id} value={m.id}>
-                    {m.displayName}
-                  </option>
-                ))}
-              </MwSelect>
+                onChange={(val) => setField('butlerMemberId', val)}
+                options={members.map((m) => ({ value: m.id, label: m.displayName }))}
+                placeholder="请选择管家"
+              />
             </label>
           </div>
 

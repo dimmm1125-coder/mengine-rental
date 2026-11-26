@@ -11,6 +11,7 @@ export function QftPagination({
   onPageChange,
   onPageSizeChange,
   leftSummary,
+  rightMeta,
 }: {
   page: number;
   pageSize: number;
@@ -18,6 +19,7 @@ export function QftPagination({
   onPageChange: (nextPage: number) => void;
   onPageSizeChange: (nextSize: number) => void;
   leftSummary?: React.ReactNode;
+  rightMeta?: React.ReactNode;
 }) {
   const totalPages = Math.max(1, Math.ceil(total / Math.max(1, pageSize)));
   const safePage = Math.min(Math.max(1, page), totalPages);
@@ -46,10 +48,11 @@ export function QftPagination({
   };
 
   return (
-    <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[#e8eef5] bg-white px-4 py-2 text-[12px] text-[#4f5368]">
-      <div className="min-w-0 flex-1">{leftSummary}</div>
+    <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-[#e8eef5] bg-[#fafbfd] px-3.5 py-1.5 text-[12px] text-[#4f5368]">
+      <div className="min-w-0 flex-1 truncate">{leftSummary}</div>
 
       <div className="flex flex-wrap items-center gap-2 tabular-nums">
+        {rightMeta && <span className="text-[#526077]">{rightMeta}</span>}
         <span className="text-[#647189]">
           第 <strong className="font-semibold text-[#191b2e]">{safePage}</strong> 页/共{' '}
           <strong className="font-semibold text-[#191b2e]">{total}</strong> 条

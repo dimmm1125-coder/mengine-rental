@@ -1,5 +1,6 @@
 import { Body, Controller, Delete, Get, HttpCode, HttpStatus, Param, ParseUUIDPipe, Patch, Post, Put, Query, Res } from '@nestjs/common';
 import type { FastifyReply } from 'fastify';
+import { z } from 'zod';
 import {
   AuditPayrollBatchRequestSchema,
   AUTH_CODES,
@@ -20,6 +21,7 @@ import {
   CreateWechatReviewSchema,
   CreateWorkOrderRequestSchema,
   DecideAdminApplicationSchema,
+  ERROR_CODES,
   ExecuteHrDutySchema,
   FollowUpWechatReviewSchema,
   FollowWechatLandlordJoinSchema,
@@ -41,9 +43,9 @@ import {
   UpsertWechatAnnouncementSchema,
 } from '@mengine/contracts';
 import { EXCEL_MIME_XLSX } from '../../common/excel.util';
-import { paginated } from '../../common/http-envelope';
+import { DomainHttpException, paginated } from '../../common/http-envelope';
 import { CurrentTenant, RequirePermission, type TenantContext } from '../../common/tenant.context';
-import { ZodValidationPipe } from '../../common/zod-validation.pipe';
+import { ParseOptionalUuidPipe, ZodValidationPipe } from '../../common/zod-validation.pipe';
 import { OperationsService } from './operations.service';
 import {
   type AdminAppListResult,
@@ -56,6 +58,39 @@ import {
   type WechatReviewsListResult,
 } from './qft-admin-wechat.service';
 import { WorkbenchService } from './workbench.service';
+
+function parsePositiveIntQuery(raw: string | undefined, defaultValue: number, fieldName: string): number {
+  if (raw === undefined || raw.trim() === '') return defaultValue;
+  const trimmed = raw.trim();
+  if (!/^\d+$/.test(trimmed)) {
+    throw new DomainHttpException(HttpStatus.BAD_REQUEST, ERROR_CODES.VALIDATION_ERROR, `${fieldName} 必须为正整数`);
+  }
+  const parsed = Number(trimmed);
+  if (!Number.isSafeInteger(parsed) || parsed < 1) {
+    throw new DomainHttpException(HttpStatus.BAD_REQUEST, ERROR_CODES.VALIDATION_ERROR, `${fieldName} 必须为正整数`);
+  }
+  return parsed;
+}
+
+const ExtendedUpdateWorkOrderSchema = UpdateWorkOrderRequestSchema.extend({
+  butlerMemberId: z.string().uuid().nullable().optional(),
+});
+
+const UpsertShiftPlanSchema = z.object({
+  memberId: z.string().uuid().nullable().optional(),
+  staffName: z.string().min(1).max(80),
+  storeId: z.string().uuid().nullable().optional(),
+  shiftDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Must be YYYY-MM-DD').optional(),
+  shiftType: z.enum(['MORNING', 'AFTERNOON', 'NIGHT', 'FULL_DAY']).default('FULL_DAY'),
+  startTime: z.string().regex(/^\d{2}:\d{2}$/, 'Must be HH:MM').default('09:00'),
+  endTime: z.string().regex(/^\d{2}:\d{2}$/, 'Must be HH:MM').default('18:00'),
+  maxOrders: z.number().int().min(1).max(200).default(10),
+  workOrderKinds: z.array(z.enum(['REPAIR', 'CLEANING', 'PATROL'])).default(['REPAIR', 'CLEANING']),
+  isActive: z.boolean().default(true),
+  remark: z.string().max(300).nullable().optional(),
+});
+
+const UpdateShiftPlanSchema = UpsertShiftPlanSchema.partial();
 
 @Controller('api/v1')
 export class OperationsController {
@@ -71,7 +106,54 @@ export class OperationsController {
   @Get('work-orders/summary')
   @RequirePermission(AUTH_CODES.WORKORDER_REPAIR_MANAGE)
   getWorkOrderSummary(@CurrentTenant() tenant: TenantContext) {
-    return this.operationsService.getWorkOrderSummary(tenant.companyId);
+    return this.operationsService.getWorkOrderSummary(tenant);
+  }
+
+  @Get('work-orders/shift-plans')
+  @RequirePermission(AUTH_CODES.WORKORDER_REPAIR_MANAGE)
+  listWorkOrderShiftPlans(@CurrentTenant() tenant: TenantContext) {
+    return this.operationsService.listWorkOrderShiftPlans(tenant);
+  }
+
+  @Post('work-orders/shift-plans')
+  @RequirePermission(AUTH_CODES.WORKORDER_REPAIR_MANAGE)
+  createWorkOrderShiftPlan(
+    @CurrentTenant() tenant: TenantContext,
+    @Body(new ZodValidationPipe(UpsertShiftPlanSchema))
+    body: z.infer<typeof UpsertShiftPlanSchema>,
+  ) {
+    return this.operationsService.createWorkOrderShiftPlan(tenant, body);
+  }
+
+  @Put('work-orders/shift-plans/:planId')
+  @RequirePermission(AUTH_CODES.WORKORDER_REPAIR_MANAGE)
+  updateWorkOrderShiftPlan(
+    @CurrentTenant() tenant: TenantContext,
+    @Param('planId', ParseUUIDPipe) planId: string,
+    @Body(new ZodValidationPipe(UpdateShiftPlanSchema))
+    body: z.infer<typeof UpdateShiftPlanSchema>,
+  ) {
+    return this.operationsService.updateWorkOrderShiftPlan(tenant, planId, body);
+  }
+
+  @Delete('work-orders/shift-plans/:planId')
+  @RequirePermission(AUTH_CODES.WORKORDER_REPAIR_MANAGE)
+  deleteWorkOrderShiftPlan(
+    @CurrentTenant() tenant: TenantContext,
+    @Param('planId', ParseUUIDPipe) planId: string,
+  ) {
+    return this.operationsService.deleteWorkOrderShiftPlan(tenant, planId);
+  }
+
+  @Post('work-orders/batch-delete')
+  @HttpCode(HttpStatus.OK)
+  @RequirePermission(AUTH_CODES.WORKORDER_REPAIR_MANAGE)
+  batchDeleteWorkOrders(
+    @CurrentTenant() tenant: TenantContext,
+    @Body(new ZodValidationPipe(BatchDeleteWorkOrdersSchema))
+    body: ReturnType<typeof BatchDeleteWorkOrdersSchema.parse>,
+  ) {
+    return this.operationsService.batchDeleteWorkOrders(tenant, body.orderIds);
   }
 
   @Get('work-orders')
@@ -82,15 +164,17 @@ export class OperationsController {
     @Query('kind') kind?: string,
     @Query('orderStatus') orderStatus?: string,
     @Query('creditPostStatus') creditPostStatus?: string,
-    @Query('storeId') storeId?: string,
+    @Query('storeId', new ParseOptionalUuidPipe('storeId')) storeId?: string,
+    @Query('butlerMemberId', new ParseOptionalUuidPipe('butlerMemberId')) butlerMemberId?: string,
+    @Query('keyword') keyword?: string,
     @Query('page') pageStr?: string,
     @Query('pageSize') pageSizeStr?: string,
   ) {
-    const page = Math.max(1, Number(pageStr || 1));
-    const pageSize = Math.min(100, Math.max(1, Number(pageSizeStr || 20)));
+    const page = parsePositiveIntQuery(pageStr, 1, 'page');
+    const pageSize = Math.min(100, parsePositiveIntQuery(pageSizeStr, 20, 'pageSize'));
     const { items, total } = await this.operationsService.listWorkOrders(
-      tenant.companyId,
-      { source, kind, orderStatus, creditPostStatus, storeId },
+      tenant,
+      { source, kind, orderStatus, creditPostStatus, storeId, butlerMemberId, keyword },
       page,
       pageSize,
     );
@@ -112,8 +196,8 @@ export class OperationsController {
   updateWorkOrder(
     @CurrentTenant() tenant: TenantContext,
     @Param('orderId', ParseUUIDPipe) orderId: string,
-    @Body(new ZodValidationPipe(UpdateWorkOrderRequestSchema))
-    body: ReturnType<typeof UpdateWorkOrderRequestSchema.parse>,
+    @Body(new ZodValidationPipe(ExtendedUpdateWorkOrderSchema))
+    body: z.infer<typeof ExtendedUpdateWorkOrderSchema>,
   ) {
     return this.operationsService.updateWorkOrder(tenant, orderId, body);
   }
@@ -123,17 +207,6 @@ export class OperationsController {
   @RequirePermission(AUTH_CODES.WORKORDER_REPAIR_MANAGE)
   async deleteWorkOrder(@CurrentTenant() tenant: TenantContext, @Param('orderId', ParseUUIDPipe) orderId: string) {
     await this.operationsService.deleteWorkOrder(tenant, orderId);
-  }
-
-  @Post('work-orders/batch-delete')
-  @HttpCode(HttpStatus.OK)
-  @RequirePermission(AUTH_CODES.WORKORDER_REPAIR_MANAGE)
-  batchDeleteWorkOrders(
-    @CurrentTenant() tenant: TenantContext,
-    @Body(new ZodValidationPipe(BatchDeleteWorkOrdersSchema))
-    body: ReturnType<typeof BatchDeleteWorkOrdersSchema.parse>,
-  ) {
-    return this.operationsService.batchDeleteWorkOrders(tenant, body.orderIds);
   }
 
   @Post('work-orders/:orderId/transition')
@@ -166,7 +239,7 @@ export class OperationsController {
   @Get('wechat/complains')
   @RequirePermission(AUTH_CODES.LEASE_HOUSING_VIEW)
   listComplains(@CurrentTenant() tenant: TenantContext, @Query('complainKind') complainKind?: string) {
-    return this.operationsService.listComplains(tenant.companyId, complainKind);
+    return this.operationsService.listComplains(tenant, complainKind);
   }
 
   @Post('wechat/complains')
@@ -176,7 +249,7 @@ export class OperationsController {
     @Body(new ZodValidationPipe(CreateWeChatComplainRequestSchema))
     body: ReturnType<typeof CreateWeChatComplainRequestSchema.parse>,
   ) {
-    return this.operationsService.createComplain(tenant.companyId, body);
+    return this.operationsService.createComplain(tenant, body);
   }
 
   @Post('wechat/complains/:id/handle')
@@ -201,7 +274,7 @@ export class OperationsController {
   @Get('wechat/viewings')
   @RequirePermission(AUTH_CODES.LEASE_HOUSING_VIEW)
   listViewings(@CurrentTenant() tenant: TenantContext) {
-    return this.operationsService.listViewings(tenant.companyId);
+    return this.operationsService.listViewings(tenant);
   }
 
   @Post('wechat/viewings')
@@ -211,7 +284,7 @@ export class OperationsController {
     @Body(new ZodValidationPipe(CreateViewingRequestSchema))
     body: ReturnType<typeof CreateViewingRequestSchema.parse>,
   ) {
-    return this.operationsService.createViewing(tenant.companyId, body);
+    return this.operationsService.createViewing(tenant, body);
   }
 
   @Post('wechat/viewings/:id/result')
@@ -223,7 +296,7 @@ export class OperationsController {
     @Body(new ZodValidationPipe(UpdateViewingResultRequestSchema))
     body: ReturnType<typeof UpdateViewingResultRequestSchema.parse>,
   ) {
-    return this.operationsService.updateViewingResult(tenant.companyId, id, body.resultCode, body.resultRemark);
+    return this.operationsService.updateViewingResult(tenant, id, body.resultCode, body.resultRemark);
   }
 
   @Post('wechat/viewings/:id/issue-temp-password')
@@ -236,7 +309,7 @@ export class OperationsController {
   @Get('wechat/checkout-requests')
   @RequirePermission(AUTH_CODES.LEASE_HOUSING_VIEW)
   listCheckoutRequests(@CurrentTenant() tenant: TenantContext) {
-    return this.operationsService.listCheckoutSubleaseRequests(tenant.companyId);
+    return this.operationsService.listCheckoutSubleaseRequests(tenant);
   }
 
   @Post('wechat/checkout-requests')
@@ -269,7 +342,7 @@ export class OperationsController {
     @Query('auditStatus') auditStatus?: string,
     @Query('keyword') keyword?: string,
   ) {
-    return this.operationsService.listWechatPayments(tenant.companyId, { channel, auditStatus, keyword });
+    return this.operationsService.listWechatPayments(tenant, { channel, auditStatus, keyword });
   }
 
   @Get('wechat/landlord-feedbacks')
@@ -280,7 +353,7 @@ export class OperationsController {
     @Query('category') category?: string,
     @Query('keyword') keyword?: string,
   ) {
-    return this.operationsService.listLandlordFeedbacks(tenant.companyId, { status, category, keyword });
+    return this.operationsService.listLandlordFeedbacks(tenant, { status, category, keyword });
   }
 
   @Post('wechat/landlord-feedbacks')
@@ -290,7 +363,7 @@ export class OperationsController {
     @Body(new ZodValidationPipe(CreateLandlordFeedbackRequestSchema))
     body: ReturnType<typeof CreateLandlordFeedbackRequestSchema.parse>,
   ) {
-    return this.operationsService.createLandlordFeedback(tenant.companyId, body);
+    return this.operationsService.createLandlordFeedback(tenant, body);
   }
 
   @Post('wechat/landlord-feedbacks/:id/reply')
@@ -309,7 +382,7 @@ export class OperationsController {
   @HttpCode(HttpStatus.NO_CONTENT)
   @RequirePermission(AUTH_CODES.WORKORDER_REPAIR_MANAGE)
   deleteLandlordFeedback(@CurrentTenant() tenant: TenantContext, @Param('id', ParseUUIDPipe) id: string) {
-    return this.operationsService.deleteLandlordFeedback(tenant.companyId, id);
+    return this.operationsService.deleteLandlordFeedback(tenant, id);
   }
 
   @Get('wechat/listings')
@@ -320,7 +393,7 @@ export class OperationsController {
     @Query('channel') channel?: string,
     @Query('keyword') keyword?: string,
   ) {
-    return this.operationsService.listWechatListings(tenant.companyId, { publishStatus, channel, keyword });
+    return this.operationsService.listWechatListings(tenant, { publishStatus, channel, keyword });
   }
 
   @Post('wechat/listings')
@@ -348,7 +421,7 @@ export class OperationsController {
   @HttpCode(HttpStatus.NO_CONTENT)
   @RequirePermission(AUTH_CODES.LEASE_HOUSING_WRITE)
   deleteWechatListing(@CurrentTenant() tenant: TenantContext, @Param('id', ParseUUIDPipe) id: string) {
-    return this.operationsService.deleteWechatListing(tenant.companyId, id);
+    return this.operationsService.deleteWechatListing(tenant, id);
   }
 
   // ============================================================================
@@ -381,8 +454,8 @@ export class OperationsController {
   getAttendanceDashboard(
     @CurrentTenant() tenant: TenantContext,
     @Query('month') month?: string,
-    @Query('storeId') storeId?: string,
-    @Query('memberId') memberId?: string,
+    @Query('storeId', new ParseOptionalUuidPipe('storeId')) storeId?: string,
+    @Query('memberId', new ParseOptionalUuidPipe('memberId')) memberId?: string,
     @Query('status') status?: string,
   ) {
     return this.operationsService.getAttendanceDashboard(tenant.companyId, { month, storeId, memberId, status });
@@ -453,9 +526,9 @@ export class OperationsController {
     @CurrentTenant() tenant: TenantContext,
     @Query('startDate') startDate?: string,
     @Query('endDate') endDate?: string,
-    @Query('storeId') storeId?: string,
+    @Query('storeId', new ParseOptionalUuidPipe('storeId')) storeId?: string,
     @Query('businessType') businessType?: string,
-    @Query('salesmanMemberId') salesmanMemberId?: string,
+    @Query('salesmanMemberId', new ParseOptionalUuidPipe('salesmanMemberId')) salesmanMemberId?: string,
   ) {
     return this.operationsService.getReportsSummary(tenant, { startDate, endDate, storeId, businessType, salesmanMemberId });
   }
@@ -464,7 +537,7 @@ export class OperationsController {
   @RequirePermission(AUTH_CODES.FINANCE_BILL_VIEW)
   getOperationAnalytics(
     @CurrentTenant() tenant: TenantContext,
-    @Query('storeId') storeId?: string,
+    @Query('storeId', new ParseOptionalUuidPipe('storeId')) storeId?: string,
     @Query('businessType') businessType?: string,
     @Query('keyword') keyword?: string,
   ) {
@@ -613,7 +686,7 @@ export class OperationsController {
   @RequirePermission(AUTH_CODES.SYSTEM_ORG_MANAGE)
   listHrDuties(
     @CurrentTenant() tenant: TenantContext,
-    @Query('positionId') positionId?: string,
+    @Query('positionId', new ParseOptionalUuidPipe('positionId')) positionId?: string,
     @Query('dutyCategory') dutyCategory?: string,
     @Query('keyword') keyword?: string,
   ): Promise<HrDutiesListResult> {
@@ -669,7 +742,7 @@ export class OperationsController {
     @Res() reply: FastifyReply,
     @Query('status') status?: string,
     @Query('outingType') outingType?: string,
-    @Query('storeId') storeId?: string,
+    @Query('storeId', new ParseOptionalUuidPipe('storeId')) storeId?: string,
     @Query('keyword') keyword?: string,
   ) {
     const buffer = await this.qftAdminWechatService.exportHrOutingsXlsx(tenant.companyId, {
@@ -691,7 +764,7 @@ export class OperationsController {
     @CurrentTenant() tenant: TenantContext,
     @Query('status') status?: string,
     @Query('outingType') outingType?: string,
-    @Query('storeId') storeId?: string,
+    @Query('storeId', new ParseOptionalUuidPipe('storeId')) storeId?: string,
     @Query('keyword') keyword?: string,
   ): Promise<HrOutingsListResult> {
     return this.qftAdminWechatService.listHrOutings(tenant.companyId, { status, outingType, storeId, keyword });
@@ -764,7 +837,7 @@ export class OperationsController {
   async exportWarehouseItems(
     @CurrentTenant() tenant: TenantContext,
     @Res() reply: FastifyReply,
-    @Query('warehouseId') warehouseId?: string,
+    @Query('warehouseId', new ParseOptionalUuidPipe('warehouseId')) warehouseId?: string,
     @Query('goodsType') goodsType?: string,
     @Query('lowStockOnly') lowStockOnly?: string,
     @Query('keyword') keyword?: string,
@@ -786,7 +859,7 @@ export class OperationsController {
   @RequirePermission(AUTH_CODES.SYSTEM_ORG_MANAGE)
   listWarehouseItems(
     @CurrentTenant() tenant: TenantContext,
-    @Query('warehouseId') warehouseId?: string,
+    @Query('warehouseId', new ParseOptionalUuidPipe('warehouseId')) warehouseId?: string,
     @Query('goodsType') goodsType?: string,
     @Query('lowStockOnly') lowStockOnly?: string,
     @Query('keyword') keyword?: string,
@@ -828,7 +901,10 @@ export class OperationsController {
 
   @Get('hr/warehouse-txs')
   @RequirePermission(AUTH_CODES.SYSTEM_ORG_MANAGE)
-  listWarehouseTxs(@CurrentTenant() tenant: TenantContext, @Query('warehouseId') warehouseId?: string) {
+  listWarehouseTxs(
+    @CurrentTenant() tenant: TenantContext,
+    @Query('warehouseId', new ParseOptionalUuidPipe('warehouseId')) warehouseId?: string,
+  ) {
     return this.qftAdminWechatService.listWarehouseTxs(tenant.companyId, warehouseId);
   }
 
@@ -891,7 +967,7 @@ export class OperationsController {
     @Query('joinMethod') joinMethod?: string,
     @Query('keyword') keyword?: string,
   ): Promise<WechatLandlordJoinsResult> {
-    return this.qftAdminWechatService.listWechatLandlordJoins(tenant.companyId, { status, joinMethod, keyword });
+    return this.qftAdminWechatService.listWechatLandlordJoins(tenant, { status, joinMethod, keyword });
   }
 
   @Post('wechat/landlord-joins')
@@ -926,7 +1002,7 @@ export class OperationsController {
   @Delete('wechat/landlord-joins/:id')
   @RequirePermission(AUTH_CODES.LEASE_HOUSING_VIEW)
   deleteWechatLandlordJoin(@CurrentTenant() tenant: TenantContext, @Param('id', ParseUUIDPipe) id: string) {
-    return this.qftAdminWechatService.deleteWechatLandlordJoin(tenant.companyId, id);
+    return this.qftAdminWechatService.deleteWechatLandlordJoin(tenant, id);
   }
 
   @Get('wechat/reviews')
@@ -938,7 +1014,7 @@ export class OperationsController {
     @Query('followStatus') followStatus?: string,
     @Query('keyword') keyword?: string,
   ): Promise<WechatReviewsListResult> {
-    return this.qftAdminWechatService.listWechatReviews(tenant.companyId, {
+    return this.qftAdminWechatService.listWechatReviews(tenant, {
       sceneType,
       lowScoreOnly: lowScoreOnly === 'true',
       followStatus,
@@ -971,6 +1047,6 @@ export class OperationsController {
   @Delete('wechat/reviews/:id')
   @RequirePermission(AUTH_CODES.LEASE_HOUSING_VIEW)
   deleteWechatReview(@CurrentTenant() tenant: TenantContext, @Param('id', ParseUUIDPipe) id: string) {
-    return this.qftAdminWechatService.deleteWechatReview(tenant.companyId, id);
+    return this.qftAdminWechatService.deleteWechatReview(tenant, id);
   }
 }

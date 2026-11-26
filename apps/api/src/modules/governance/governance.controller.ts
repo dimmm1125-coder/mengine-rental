@@ -29,7 +29,7 @@ export class GovernanceController {
     const page = Math.max(1, Number(pageStr || 1));
     const pageSize = Math.min(100, Math.max(1, Number(pageSizeStr || 20)));
     const { items, total } = await this.governanceService.listApprovals(
-      tenant.companyId,
+      tenant,
       { bizScene, auditStatus },
       page,
       pageSize,
@@ -40,13 +40,13 @@ export class GovernanceController {
   @Get('approvals/scene-counts')
   @RequirePermission(AUTH_CODES.APPROVAL_BUSINESS_VIEW)
   getApprovalSceneCounts(@CurrentTenant() tenant: TenantContext) {
-    return this.governanceService.getApprovalSceneCounts(tenant.companyId);
+    return this.governanceService.getApprovalSceneCounts(tenant);
   }
 
   @Get('approvals/:approvalId')
   @RequirePermission(AUTH_CODES.APPROVAL_BUSINESS_VIEW)
   getApprovalDetail(@CurrentTenant() tenant: TenantContext, @Param('approvalId', ParseUUIDPipe) approvalId: string) {
-    return this.governanceService.getApprovalDetail(tenant.companyId, approvalId);
+    return this.governanceService.getApprovalDetail(tenant, approvalId);
   }
 
   @Post('approvals/:approvalId/decision')

@@ -3,10 +3,10 @@ import * as fs from 'node:fs';
 import path from 'node:path';
 import { HttpStatus, Injectable } from '@nestjs/common';
 import { ERROR_CODES } from '@mengine/contracts';
-import { buildRoomDataScopeWhere } from '@mengine/domain-rules';
 import { Prisma } from '@mengine/database';
 import * as jwt from 'jsonwebtoken';
 import { getJwtSecret } from '../../common/auth.guards';
+import { assertRoomOperationalInScope } from '../../common/data-scope.helper';
 import { DomainHttpException } from '../../common/http-envelope';
 import { appendAuditLog } from '../../common/outbox.service';
 import type { TenantContext } from '../../common/tenant.context';
@@ -200,11 +200,16 @@ export class RoomMediaService {
     const absPath = path.join(this.uploadsRoot, relStoragePath);
 
     return this.prisma.withTenant(companyId, async (tx) => {
-      const scopeWhere = enforceScopeTenant
-        ? (buildRoomDataScopeWhere(enforceScopeTenant) as Prisma.RoomWhereInput)
-        : ({ deletedAt: null } as Prisma.RoomWhereInput);
+      if (enforceScopeTenant) {
+        await assertRoomOperationalInScope(
+          tx as unknown as Prisma.TransactionClient,
+          enforceScopeTenant,
+          roomId,
+          '房间不存在或无权操作',
+        );
+      }
       const room = await tx.room.findFirst({
-        where: { AND: [scopeWhere, { id: roomId, deletedAt: null }] },
+        where: { id: roomId, deletedAt: null },
         select: { id: true, housingId: true },
       });
       if (!room) {
@@ -295,6 +300,12 @@ export class RoomMediaService {
     input: { spaceTag?: string; isCover?: boolean },
   ) {
     return this.prisma.withTenant(tenant.companyId, async (tx) => {
+      await assertRoomOperationalInScope(
+        tx as unknown as Prisma.TransactionClient,
+        tenant,
+        roomId,
+        '房间不存在或无权操作',
+      );
       const existing = await tx.roomMediaAsset.findFirst({ where: { id: mediaId, roomId } });
       if (!existing) {
         throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, '媒体资产不存在');
@@ -322,6 +333,12 @@ export class RoomMediaService {
     input: { mediaCategory: 'PHOTO' | 'VIDEO' | 'DOC'; orderedIds: string[] },
   ) {
     return this.prisma.withTenant(tenant.companyId, async (tx) => {
+      await assertRoomOperationalInScope(
+        tx as unknown as Prisma.TransactionClient,
+        tenant,
+        roomId,
+        '房间不存在或无权操作',
+      );
       const items = await tx.roomMediaAsset.findMany({
         where: { roomId, mediaCategory: input.mediaCategory },
         orderBy: [{ sortOrder: 'asc' }, { createdAt: 'asc' }],
@@ -346,6 +363,12 @@ export class RoomMediaService {
 
   async deleteRoomMedia(tenant: TenantContext, roomId: string, mediaId: string): Promise<void> {
     await this.prisma.withTenant(tenant.companyId, async (tx) => {
+      await assertRoomOperationalInScope(
+        tx as unknown as Prisma.TransactionClient,
+        tenant,
+        roomId,
+        '房间不存在或无权操作',
+      );
       const existing = await tx.roomMediaAsset.findFirst({ where: { id: mediaId, roomId } });
       if (!existing) {
         throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, '媒体资产不存在');
@@ -386,9 +409,14 @@ export class RoomMediaService {
 
   async createQrUploadToken(tenant: TenantContext, roomId: string) {
     return this.prisma.withTenant(tenant.companyId, async (tx) => {
-      const scopeWhere = buildRoomDataScopeWhere(tenant) as Prisma.RoomWhereInput;
+      await assertRoomOperationalInScope(
+        tx as unknown as Prisma.TransactionClient,
+        tenant,
+        roomId,
+        '房间不存在或无权操作',
+      );
       const room = await tx.room.findFirst({
-        where: { AND: [scopeWhere, { id: roomId, deletedAt: null }] },
+        where: { id: roomId, deletedAt: null },
         include: { housing: { include: { community: true } } },
       });
       if (!room) {

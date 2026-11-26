@@ -39,7 +39,7 @@ export class MarketingBusinessController {
     @Query('status') status?: string,
     @Query('keyword') keyword?: string,
   ) {
-    return this.service.listCouponsOverview(tenant.companyId, { campaignId, issueStatus, status, keyword });
+    return this.service.listCouponsOverview(tenant, { campaignId, issueStatus, status, keyword });
   }
 
   @Post('marketing/coupons/campaigns')
@@ -66,7 +66,7 @@ export class MarketingBusinessController {
   @Delete('marketing/coupons/campaigns/:id')
   @RequirePermission(AUTH_CODES.LEASE_HOUSING_WRITE)
   deleteCouponCampaign(@CurrentTenant() tenant: TenantContext, @Param('id', ParseUUIDPipe) id: string) {
-    return this.service.deleteCouponCampaign(tenant.companyId, id);
+    return this.service.deleteCouponCampaign(tenant, id);
   }
 
   @Get('marketing/coupons/issues/export')
@@ -78,7 +78,7 @@ export class MarketingBusinessController {
     @Query('issueStatus') issueStatus?: string,
     @Query('keyword') keyword?: string,
   ) {
-    const buffer = await this.service.exportCouponIssuesXlsx(tenant.companyId, { campaignId, issueStatus, keyword });
+    const buffer = await this.service.exportCouponIssuesXlsx(tenant, { campaignId, issueStatus, keyword });
     const fileName = encodeURIComponent(`代金券发放核销明细_${new Date().toISOString().slice(0, 10)}.xlsx`);
     reply
       .header('Content-Type', EXCEL_MIME_XLSX)
@@ -126,7 +126,7 @@ export class MarketingBusinessController {
     @Query('publishStatus') publishStatus?: string,
     @Query('keyword') keyword?: string,
   ) {
-    return this.service.listPromotionOverview(tenant.companyId, { channelCode, publishStatus, keyword });
+    return this.service.listPromotionOverview(tenant, { channelCode, publishStatus, keyword });
   }
 
   @Put('marketing/promotion/channels/:channelCode')
@@ -179,7 +179,7 @@ export class MarketingBusinessController {
   @Delete('marketing/promotion/listings/:id')
   @RequirePermission(AUTH_CODES.LEASE_HOUSING_WRITE)
   deleteListing(@CurrentTenant() tenant: TenantContext, @Param('id', ParseUUIDPipe) id: string) {
-    return this.service.deletePromotionListing(tenant.companyId, id);
+    return this.service.deletePromotionListing(tenant, id);
   }
 
   // ============================================================================
@@ -193,7 +193,7 @@ export class MarketingBusinessController {
     @Query('orderStatus') orderStatus?: string,
     @Query('keyword') keyword?: string,
   ) {
-    const buffer = await this.service.exportTenant58OrdersXlsx(tenant.companyId, { orderStatus, keyword });
+    const buffer = await this.service.exportTenant58OrdersXlsx(tenant, { orderStatus, keyword });
     const fileName = encodeURIComponent(`58租客直签订单_${new Date().toISOString().slice(0, 10)}.xlsx`);
     reply
       .header('Content-Type', EXCEL_MIME_XLSX)
@@ -208,7 +208,7 @@ export class MarketingBusinessController {
     @Query('orderStatus') orderStatus?: string,
     @Query('keyword') keyword?: string,
   ) {
-    return this.service.listTenant58Orders(tenant.companyId, { orderStatus, keyword });
+    return this.service.listTenant58Orders(tenant, { orderStatus, keyword });
   }
 
   @Post('marketing/tenant58/orders')
@@ -235,7 +235,7 @@ export class MarketingBusinessController {
   @Delete('marketing/tenant58/orders/:id')
   @RequirePermission(AUTH_CODES.LEASE_HOUSING_WRITE)
   deleteTenant58Order(@CurrentTenant() tenant: TenantContext, @Param('id', ParseUUIDPipe) id: string) {
-    return this.service.deleteTenant58Order(tenant.companyId, id);
+    return this.service.deleteTenant58Order(tenant, id);
   }
 
   // ============================================================================
@@ -250,7 +250,7 @@ export class MarketingBusinessController {
     @Query('cityName') cityName?: string,
     @Query('keyword') keyword?: string,
   ) {
-    const buffer = await this.service.exportCapitalSupervisionsXlsx(tenant.companyId, { reportStatus, cityName, keyword });
+    const buffer = await this.service.exportCapitalSupervisionsXlsx(tenant, { reportStatus, cityName, keyword });
     const fileName = encodeURIComponent(`资金监管台账_${new Date().toISOString().slice(0, 10)}.xlsx`);
     reply
       .header('Content-Type', EXCEL_MIME_XLSX)
@@ -266,7 +266,7 @@ export class MarketingBusinessController {
     @Query('cityName') cityName?: string,
     @Query('keyword') keyword?: string,
   ) {
-    return this.service.listCapitalSupervisions(tenant.companyId, { reportStatus, cityName, keyword });
+    return this.service.listCapitalSupervisions(tenant, { reportStatus, cityName, keyword });
   }
 
   @Post('marketing/supervisions')
@@ -306,7 +306,7 @@ export class MarketingBusinessController {
   @Delete('marketing/supervisions/:id')
   @RequirePermission(AUTH_CODES.LEASE_HOUSING_WRITE)
   deleteSupervision(@CurrentTenant() tenant: TenantContext, @Param('id', ParseUUIDPipe) id: string) {
-    return this.service.deleteCapitalSupervision(tenant.companyId, id);
+    return this.service.deleteCapitalSupervision(tenant, id);
   }
 
   // ============================================================================
@@ -350,7 +350,7 @@ export class MarketingBusinessController {
   @Delete('business/orders/:id')
   @RequirePermission(AUTH_CODES.SYSTEM_RULES_MANAGE)
   deleteBusinessOrder(@CurrentTenant() tenant: TenantContext, @Param('id', ParseUUIDPipe) id: string) {
-    return this.service.deleteBusinessOrder(tenant.companyId, id);
+    return this.service.deleteBusinessOrder(tenant, id);
   }
 
   @Post('business/apps/:appCode/toggle')

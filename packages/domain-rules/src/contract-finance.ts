@@ -14,9 +14,21 @@ function formatIsoDate(d: Date): string {
   return d.toISOString().slice(0, 10);
 }
 
-function addMonthsUtc(date: Date, months: number): Date {
-  const res = new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth() + months, date.getUTCDate()));
-  return res;
+function addMonthsClampedUtc(date: Date, months: number): Date {
+  const targetYear = date.getUTCFullYear();
+  const targetMonthIndex = date.getUTCMonth() + months;
+  const desiredDay = date.getUTCDate();
+  const firstOfMonth = new Date(Date.UTC(targetYear, targetMonthIndex, 1));
+  const lastDayOfMonth = new Date(
+    Date.UTC(firstOfMonth.getUTCFullYear(), firstOfMonth.getUTCMonth() + 1, 0),
+  ).getUTCDate();
+  return new Date(
+    Date.UTC(
+      firstOfMonth.getUTCFullYear(),
+      firstOfMonth.getUTCMonth(),
+      Math.min(desiredDay, lastDayOfMonth),
+    ),
+  );
 }
 
 function addDaysUtc(date: Date, days: number): Date {
@@ -53,12 +65,13 @@ export function generateContractRentStages(input: {
   const annualRate = input.annualEscalationPct ? new Decimal(input.annualEscalationPct).div(100) : new Decimal(0);
   const stages: RentStagePreview[] = [];
   let cursor = start;
+  let periodIndex = 0;
   let payCount = 1;
   let elapsedMonths = 0;
   let remainingFreeDays = input.freeRentDays ?? 0;
 
   while (cursor <= end && payCount <= 120) {
-    const nextCursor = addMonthsUtc(cursor, periodMonths);
+    const nextCursor = addMonthsClampedUtc(start, (periodIndex + 1) * periodMonths);
     const stageEnd = addDaysUtc(nextCursor, -1);
     const actualEnd = stageEnd > end ? end : stageEnd;
 
@@ -68,7 +81,13 @@ export function generateContractRentStages(input: {
 
     const yearIndex = Math.floor(elapsedMonths / 12);
     const escalationFactor = annualRate.gt(0) && yearIndex > 0 ? new Decimal(1).plus(annualRate).pow(yearIndex) : new Decimal(1);
-    const grossAmount = monthlyRent.mul(escalationFactor).mul(periodMonths);
+    const monthsEquivalent =
+      actualEnd.getTime() === stageEnd.getTime()
+        ? new Decimal(periodMonths)
+        : new Decimal(totalStageDays).div(30);
+    const grossAmount = new Decimal(
+      monthlyRent.mul(escalationFactor).mul(monthsEquivalent).toFixed(2, Decimal.ROUND_HALF_UP),
+    );
     const discountRatio = stageFree > 0 ? new Decimal(totalStageDays - stageFree).div(totalStageDays) : new Decimal(1);
     const stageAmount = toMoneyStr(grossAmount.mul(discountRatio));
 
@@ -82,6 +101,7 @@ export function generateContractRentStages(input: {
     });
 
     cursor = nextCursor;
+    periodIndex += 1;
     elapsedMonths += periodMonths;
     payCount += 1;
   }

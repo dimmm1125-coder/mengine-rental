@@ -1,4 +1,5 @@
 import { Body, Controller, Delete, Get, HttpCode, HttpStatus, Param, ParseUUIDPipe, Patch, Post, Put, Query } from '@nestjs/common';
+import { z } from 'zod';
 import {
   AUTH_CODES,
   BatchBindSmartDevicesRequestSchema,
@@ -6,15 +7,39 @@ import {
   CreateMeterRecordRequestSchema,
   CreateSmartDeviceRequestSchema,
   DispatchIotCommandRequestSchema,
+  ERROR_CODES,
   IssueLockPasswordRequestSchema,
   RunIotEnforcementRequestSchema,
   UpdateSmartDeviceRequestSchema,
   UpsertUtilityRuleRequestSchema,
 } from '@mengine/contracts';
-import { paginated } from '../../common/http-envelope';
+import { DomainHttpException, paginated } from '../../common/http-envelope';
 import { CurrentTenant, Public, RequirePermission, type TenantContext } from '../../common/tenant.context';
-import { ZodValidationPipe } from '../../common/zod-validation.pipe';
+import { ParseOptionalUuidPipe, ZodValidationPipe } from '../../common/zod-validation.pipe';
 import { IotService } from './iot.service';
+
+function parsePositiveIntQuery(raw: string | undefined, defaultValue: number, fieldName: string): number {
+  if (raw === undefined || raw.trim() === '') return defaultValue;
+  const trimmed = raw.trim();
+  if (!/^\d+$/.test(trimmed)) {
+    throw new DomainHttpException(HttpStatus.BAD_REQUEST, ERROR_CODES.VALIDATION_ERROR, `${fieldName} 必须为正整数`);
+  }
+  const parsed = Number(trimmed);
+  if (!Number.isSafeInteger(parsed) || parsed < 1) {
+    throw new DomainHttpException(HttpStatus.BAD_REQUEST, ERROR_CODES.VALIDATION_ERROR, `${fieldName} 必须为正整数`);
+  }
+  return parsed;
+}
+
+const AbnormalNotifyRolesSchema = z.array(z.enum(['BUTLER', 'IN_SALESMAN', 'OUT_SALESMAN']));
+
+const ExtendedCreateSmartDeviceRequestSchema = CreateSmartDeviceRequestSchema.extend({
+  abnormalNotifyRoles: AbnormalNotifyRolesSchema.optional(),
+});
+
+const ExtendedUpsertUtilityRuleRequestSchema = UpsertUtilityRuleRequestSchema.extend({
+  abnormalNotifyRoles: AbnormalNotifyRolesSchema.optional(),
+});
 
 @Controller('api/v1/iot')
 export class IotController {
@@ -45,7 +70,38 @@ export class IotController {
   @Get('devices/summary')
   @RequirePermission(AUTH_CODES.IOT_DEVICE_MANAGE)
   getDeviceSummary(@CurrentTenant() tenant: TenantContext, @Query('deviceType') deviceType?: string) {
-    return this.iotService.getDeviceSummary(tenant.companyId, deviceType);
+    return this.iotService.getDeviceSummary(tenant, deviceType);
+  }
+
+  @Get('devices/abnormal-stats')
+  @RequirePermission(AUTH_CODES.IOT_DEVICE_MANAGE)
+  getAbnormalStats(@CurrentTenant() tenant: TenantContext) {
+    return this.iotService.getAbnormalStats(tenant);
+  }
+
+  @Get('unified/:deviceType')
+  @RequirePermission(AUTH_CODES.SMART_DEVICE_UNIFIED_VIEW)
+  listUnifiedDevices(
+    @CurrentTenant() tenant: TenantContext,
+    @Param('deviceType') deviceType: string,
+    @Query('abnormalOnly') abnormalOnlyStr?: string,
+    @Query('brandNo') brandNo?: string,
+    @Query('storeId', new ParseOptionalUuidPipe('storeId')) storeId?: string,
+    @Query('keyword') keyword?: string,
+    @Query('relayState') relayStateStr?: string,
+    @Query('page') pageStr?: string,
+    @Query('pageSize') pageSizeStr?: string,
+  ) {
+    const page = parsePositiveIntQuery(pageStr, 1, 'page');
+    const pageSize = Math.min(100, parsePositiveIntQuery(pageSizeStr, 30, 'pageSize'));
+    const relayState = relayStateStr === '0' || relayStateStr === '1' ? Number(relayStateStr) : undefined;
+    return this.iotService.listUnifiedDevices(
+      tenant,
+      deviceType,
+      { abnormalOnly: abnormalOnlyStr === 'true', brandNo, storeId, keyword, relayState },
+      page,
+      pageSize,
+    );
   }
 
   @Get('devices')
@@ -55,17 +111,17 @@ export class IotController {
     @Query('deviceType') deviceType?: string,
     @Query('abnormalOnly') abnormalOnlyStr?: string,
     @Query('brandNo') brandNo?: string,
-    @Query('storeId') storeId?: string,
+    @Query('storeId', new ParseOptionalUuidPipe('storeId')) storeId?: string,
     @Query('keyword') keyword?: string,
     @Query('relayState') relayStateStr?: string,
     @Query('page') pageStr?: string,
     @Query('pageSize') pageSizeStr?: string,
   ) {
-    const page = Math.max(1, Number(pageStr || 1));
-    const pageSize = Math.min(100, Math.max(1, Number(pageSizeStr || 30)));
+    const page = parsePositiveIntQuery(pageStr, 1, 'page');
+    const pageSize = Math.min(100, parsePositiveIntQuery(pageSizeStr, 30, 'pageSize'));
     const relayState = relayStateStr === '0' || relayStateStr === '1' ? Number(relayStateStr) : undefined;
     const { items, total } = await this.iotService.listDevices(
-      tenant.companyId,
+      tenant,
       { deviceType, abnormalOnly: abnormalOnlyStr === 'true', brandNo, storeId, keyword, relayState },
       page,
       pageSize,
@@ -87,10 +143,19 @@ export class IotController {
   @RequirePermission(AUTH_CODES.IOT_DEVICE_MANAGE)
   createDevice(
     @CurrentTenant() tenant: TenantContext,
-    @Body(new ZodValidationPipe(CreateSmartDeviceRequestSchema))
-    body: ReturnType<typeof CreateSmartDeviceRequestSchema.parse>,
+    @Body(new ZodValidationPipe(ExtendedCreateSmartDeviceRequestSchema))
+    body: z.infer<typeof ExtendedCreateSmartDeviceRequestSchema>,
   ) {
     return this.iotService.createDevice(tenant, body);
+  }
+
+  @Get('devices/:deviceId/notify-targets')
+  @RequirePermission(AUTH_CODES.IOT_DEVICE_MANAGE)
+  getDeviceNotifyTargets(
+    @CurrentTenant() tenant: TenantContext,
+    @Param('deviceId', ParseUUIDPipe) deviceId: string,
+  ) {
+    return this.iotService.getDeviceNotifyTargets(tenant, deviceId);
   }
 
   @Patch('devices/:deviceId')
@@ -107,7 +172,7 @@ export class IotController {
   @Get('devices/:deviceId/records')
   @RequirePermission(AUTH_CODES.IOT_DEVICE_MANAGE)
   listMeterRecords(@CurrentTenant() tenant: TenantContext, @Param('deviceId', ParseUUIDPipe) deviceId: string) {
-    return this.iotService.listMeterRecords(tenant.companyId, deviceId);
+    return this.iotService.listMeterRecords(tenant, deviceId);
   }
 
   @Post('devices/:deviceId/records')
@@ -136,7 +201,7 @@ export class IotController {
   @Get('devices/:deviceId/passwords')
   @RequirePermission(AUTH_CODES.IOT_DEVICE_MANAGE)
   listLockPasswords(@CurrentTenant() tenant: TenantContext, @Param('deviceId', ParseUUIDPipe) deviceId: string) {
-    return this.iotService.listLockPasswords(tenant.companyId, deviceId);
+    return this.iotService.listLockPasswords(tenant, deviceId);
   }
 
   @Post('devices/:deviceId/passwords')
@@ -154,23 +219,23 @@ export class IotController {
   @HttpCode(HttpStatus.OK)
   @RequirePermission(AUTH_CODES.IOT_DEVICE_MANAGE)
   togglePasswordFreeze(@CurrentTenant() tenant: TenantContext, @Param('passwordId', ParseUUIDPipe) passwordId: string) {
-    return this.iotService.toggleLockPasswordFreeze(tenant.companyId, passwordId);
+    return this.iotService.toggleLockPasswordFreeze(tenant, passwordId);
   }
 
   @Get('utility-rules')
   @RequirePermission(AUTH_CODES.IOT_DEVICE_MANAGE)
   listUtilityRules(@CurrentTenant() tenant: TenantContext) {
-    return this.iotService.listUtilityRules(tenant.companyId);
+    return this.iotService.listUtilityRules(tenant);
   }
 
   @Put('utility-rules')
   @RequirePermission(AUTH_CODES.IOT_DEVICE_MANAGE)
   upsertUtilityRule(
     @CurrentTenant() tenant: TenantContext,
-    @Body(new ZodValidationPipe(UpsertUtilityRuleRequestSchema))
-    body: ReturnType<typeof UpsertUtilityRuleRequestSchema.parse>,
+    @Body(new ZodValidationPipe(ExtendedUpsertUtilityRuleRequestSchema))
+    body: z.infer<typeof ExtendedUpsertUtilityRuleRequestSchema>,
   ) {
-    return this.iotService.upsertUtilityRule(tenant.companyId, body);
+    return this.iotService.upsertUtilityRule(tenant, body);
   }
 
   @Post('utility-rules/enforce')
@@ -188,7 +253,7 @@ export class IotController {
   @HttpCode(HttpStatus.OK)
   @RequirePermission(AUTH_CODES.IOT_DEVICE_MANAGE)
   unbindDevice(@CurrentTenant() tenant: TenantContext, @Param('deviceId', ParseUUIDPipe) deviceId: string) {
-    return this.iotService.unbindDevice(tenant.companyId, deviceId);
+    return this.iotService.unbindDevice(tenant, deviceId);
   }
 
   @Public()

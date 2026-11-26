@@ -13,6 +13,7 @@ import {
   ChevronRight,
   ClipboardCheck,
   FileText,
+  Headphones,
   HelpCircle,
   Home,
   LogOut,
@@ -174,7 +175,10 @@ function AppShellInner({ children }: { children: React.ReactNode }) {
         p.startsWith('/iot') ||
         p.startsWith('/patrol') ||
         p.startsWith('/property-verify') ||
-        p.startsWith('/hotel-orders'),
+        p.startsWith('/hotel-orders') ||
+        p.startsWith('/decorate-report') ||
+        p.startsWith('/suppliers') ||
+        p.startsWith('/assets'),
       subItems: [
         {
           label: '整租管理',
@@ -215,16 +219,6 @@ function AppShellInner({ children }: { children: React.ReactNode }) {
           label: '智能硬件',
           href: '/iot',
           match: (p) => p.startsWith('/iot'),
-        },
-        {
-          label: '批量核验',
-          href: '/property-verify',
-          match: (p) => p.startsWith('/property-verify'),
-        },
-        {
-          label: '酒店订单',
-          href: '/hotel-orders',
-          match: (p) => p.startsWith('/hotel-orders'),
         },
       ],
     },
@@ -625,18 +619,22 @@ function AppShellInner({ children }: { children: React.ReactNode }) {
   const flyoutModule = flyout ? modules.find((m) => m.key === flyout.key) : null;
 
   return (
-    <div className="mw-workspace-bg flex min-h-screen flex-col text-[#191b2e]">
-      {/* Top Full-Width QFT AppHeader */}
-      <header className="mw-glass-header sticky top-0 z-30 flex h-[48px] shrink-0 items-center">
-        {/* Left Logo Slot aligned with Sidebar Width */}
+    <div className="mw-workspace-bg flex min-h-screen text-[#191b2e]">
+      {/* Left Full-Height QFT Navigation Rail (Mengine Light Glass Style) */}
+      <aside
+        className={`sticky top-0 z-40 flex h-screen shrink-0 flex-col justify-between border-r border-[#dce4ec]/85 bg-white/90 backdrop-blur-xl transition-[width] duration-200 ${
+          sidebarCollapsed ? 'w-[60px]' : 'w-[188px]'
+        }`}
+      >
+        {/* Top Brand Logo Slot inside Full-Height Rail */}
         <Link
           href="/dashboard"
           title="Mengine 租住 · 回到首页"
-          className={`flex h-full shrink-0 items-center border-r border-[#dce4ec]/70 transition-[width] duration-200 hover:bg-white/50 ${
-            sidebarCollapsed ? 'w-[64px] justify-center' : 'w-[188px] gap-2.5 px-3.5'
+          className={`flex h-[46px] shrink-0 items-center border-b border-[#edf1f7] transition hover:bg-[#f4f7fc] ${
+            sidebarCollapsed ? 'justify-center px-0' : 'gap-2.5 px-3.5'
           }`}
         >
-          <MengineLogo className="h-[30px] w-[30px] shrink-0" />
+          <MengineLogo className="h-[28px] w-[28px] shrink-0" />
           {!sidebarCollapsed && (
             <div className="min-w-0 leading-tight">
               <div className="truncate text-[13.5px] font-semibold tracking-tight text-[#191b2e]">Mengine 租住</div>
@@ -645,402 +643,402 @@ function AppShellInner({ children }: { children: React.ReactNode }) {
           )}
         </Link>
 
-        {/* Center Multi-Tab Strip (HeaderTabs) */}
-        <div className="relative flex min-w-0 flex-1 items-center gap-1 px-2">
-          <div
-            ref={tabStripRef}
-            className="mw-no-scrollbar flex min-w-0 flex-1 items-center gap-1 overflow-x-auto py-1 pr-6"
-          >
-            {tabs.map((t) => {
-              const isActive = t.key === activeKey;
+        {/* Primary Module Rail */}
+        <nav className="mw-no-scrollbar flex-1 space-y-0.5 overflow-y-auto px-1.5 py-2">
+          {modules.map((mod) => {
+            const Icon = mod.icon;
+            const isModuleActive = mod.key === activeModule?.key;
+            const isOpen = openModuleKeys.includes(mod.key);
+
+            if (sidebarCollapsed) {
               return (
                 <div
-                  key={t.key}
-                  data-tab-key={t.key}
-                  onClick={() => router.push(t.href)}
-                  onContextMenu={(e) => {
-                    e.preventDefault();
-                    e.stopPropagation();
-                    const x = Math.min(e.clientX, window.innerWidth - 170);
-                    const y = Math.min(e.clientY, window.innerHeight - 180);
-                    setContextMenu({ key: t.key, x, y });
-                  }}
-                  title={t.title}
-                  className={`group mw-tab-item ${isActive ? 'mw-tab-item-active' : ''}`}
+                  key={mod.key}
+                  onMouseEnter={(e) => showFlyout(mod.key, e.currentTarget)}
+                  onMouseLeave={scheduleHideFlyout}
+                  className="flex justify-center"
                 >
-                  {t.system ? (
-                    <Home className={`h-3.5 w-3.5 shrink-0 ${isActive ? 'text-[#245ce5]' : 'text-[#647189]'}`} />
-                  ) : t.pinned ? (
-                    <Pin className={`h-3 w-3 shrink-0 ${isActive ? 'text-[#245ce5]' : 'text-[#8b8fa3]'}`} />
-                  ) : null}
-                  <span>{t.title}</span>
-                  {!t.system && (
-                    <button
-                      type="button"
-                      aria-label={`关闭 ${t.title}`}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        closeTab(t.key);
-                      }}
-                      className={`rounded p-0.5 transition ${
-                        isActive
-                          ? 'text-[#647189] hover:bg-[#e4eeff] hover:text-[#185bb1]'
-                          : 'text-[#8b8fa3] opacity-70 hover:bg-[#dce4ec]/60 hover:text-[#191b2e] group-hover:opacity-100'
-                      }`}
-                    >
-                      <X className="h-3 w-3" />
-                    </button>
-                  )}
-                </div>
-              );
-            })}
-          </div>
-
-          <div className="pointer-events-none absolute right-10 top-0 bottom-0 w-7 bg-gradient-to-l from-white/95 to-transparent" />
-
-          {/* Tab Actions Dropdown */}
-          <div className="relative shrink-0">
-            <button
-              type="button"
-              aria-label="页签操作菜单"
-              onClick={(e) => {
-                e.stopPropagation();
-                setTabActionsOpen((v) => !v);
-                setContextMenu(null);
-                setUserMenuOpen(false);
-              }}
-              className="flex h-7 w-7 items-center justify-center rounded-lg border border-[#dce4ec]/70 bg-white/70 text-[#526077] transition hover:bg-white hover:text-[#191b2e]"
-            >
-              <ChevronDown className="h-3.5 w-3.5" />
-            </button>
-
-            {tabActionsOpen && (
-              <div
-                onClick={(e) => e.stopPropagation()}
-                className="mw-popover absolute right-0 top-9 z-50 w-48 p-1.5 text-[12px]"
-              >
-                <div className="px-2.5 py-1 text-[11px] font-medium text-[#8b8fa3]">已打开页签 ({tabs.length})</div>
-                <div className="max-h-48 overflow-y-auto">
-                  {tabs.map((t) => (
-                    <button
-                      key={t.key}
-                      type="button"
-                      onClick={() => {
-                        setTabActionsOpen(false);
-                        router.push(t.href);
-                      }}
-                      className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left transition ${
-                        t.key === activeKey
-                          ? 'bg-[#e4eeff] font-semibold text-[#185bb1]'
-                          : 'text-[#4f5368] hover:bg-[#f3f6fa]'
-                      }`}
-                    >
-                      <span className="truncate">{t.title}</span>
-                      {t.pinned && <Pin className="h-3 w-3 shrink-0 text-[#8b8fa3]" />}
-                    </button>
-                  ))}
-                </div>
-                <div className="my-1 border-t border-[#e8eef5]" />
-                <button
-                  type="button"
-                  onClick={() => {
-                    setTabActionsOpen(false);
-                    closeOtherTabs(activeKey);
-                  }}
-                  className="flex w-full rounded-lg px-2.5 py-1.5 text-left text-[#4f5368] hover:bg-[#f3f6fa]"
-                >
-                  关闭其他页签
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setTabActionsOpen(false);
-                    closeAllTabs();
-                  }}
-                  className="flex w-full rounded-lg px-2.5 py-1.5 text-left text-[#a43e42] hover:bg-[#fff6f5]"
-                >
-                  关闭全部页签
-                </button>
-              </div>
-            )}
-          </div>
-        </div>
-
-        {/* Right HeaderToolbar (QFT-Aligned Compact Utilities) */}
-        <div className="flex shrink-0 items-center gap-1.5 pr-3">
-          <button
-            type="button"
-            onClick={() => setQrModalOpen(true)}
-            className="hidden h-[32px] items-center gap-1 rounded-[9px] border border-[#dce4ec]/80 bg-white/80 px-2.5 text-[12px] font-medium text-[#293746] transition hover:bg-white md:inline-flex"
-          >
-            <QrCode className="h-3.5 w-3.5 text-[#245ce5]" />
-            <span>收款码</span>
-          </button>
-
-          {hasPermission(AUTH_CODES.FINANCE_BILL_VIEW) && (
-            <Link
-              href="/finance?tab=wallets"
-              className="hidden h-[32px] items-center gap-1 rounded-[9px] border border-[#dce4ec]/80 bg-white/80 px-2.5 text-[12px] font-medium text-[#293746] transition hover:bg-white md:inline-flex"
-            >
-              <Wallet className="h-3.5 w-3.5 text-[#245ce5]" />
-              <span>我的钱包</span>
-            </Link>
-          )}
-
-          <Link
-            href="/dashboard?openHomeSettings=1"
-            className="hidden h-[32px] items-center gap-1 rounded-[9px] border border-[#dce4ec]/80 bg-white/80 px-2.5 text-[12px] font-medium text-[#293746] transition hover:bg-white lg:inline-flex"
-          >
-            <Settings className="h-3.5 w-3.5 text-[#245ce5]" />
-            <span>首页设置</span>
-          </Link>
-
-          <button
-            type="button"
-            onClick={() => setHelpModalOpen(true)}
-            className="hidden h-[32px] items-center gap-1 rounded-[9px] border border-[#dce4ec]/80 bg-white/80 px-2.5 text-[12px] font-medium text-[#293746] transition hover:bg-white xl:inline-flex"
-          >
-            <HelpCircle className="h-3.5 w-3.5 text-[#245ce5]" />
-            <span>帮助中心</span>
-          </button>
-
-          {canAckAlerts && (
-            <button
-              type="button"
-              onClick={() => setAlertDrawerOpen(true)}
-              className="inline-flex h-[32px] items-center gap-1 rounded-[9px] border border-[#dce4ec]/80 bg-white/80 px-2.5 text-[12px] font-medium text-[#293746] transition hover:bg-white"
-            >
-              <Bell className="h-3.5 w-3.5 text-[#9a5b10]" />
-              <span className="hidden sm:inline">消息</span>
-              {unackedCount > 0 && (
-                <span className="rounded-full bg-[#a43e42] px-1.5 py-0 text-[10px] font-semibold text-white tabular-nums">
-                  {unackedCount > 99 ? '99+' : unackedCount}
-                </span>
-              )}
-            </button>
-          )}
-
-          {/* City Switcher */}
-          <MwSelect
-            aria-label="城市切换"
-            size="sm"
-            leadingIcon={<MapPin className="h-3.5 w-3.5 text-[#245ce5]" />}
-            value={selectedCityId}
-            onChange={(e) => {
-              const val = e.target.value;
-              setSelectedCityId(val);
-              try {
-                window.localStorage.setItem(`mw_city_${profile.companyId}`, val);
-              } catch {
-                // ignore storage write failure
-              }
-            }}
-            className="hidden w-[112px] xl:block"
-          >
-            <option value="">全部城市</option>
-            {(citiesList || []).map((c) => (
-              <option key={c.id} value={c.id}>
-                {c.cityName}
-              </option>
-            ))}
-          </MwSelect>
-
-          {/* Compact Company Switcher */}
-          <MwSelect
-            aria-label="切换企业"
-            size="sm"
-            leadingIcon={<Building2 className="h-3.5 w-3.5 text-[#245ce5]" />}
-            value={profile.companyId}
-            onChange={(e) => void switchCompany(e.target.value)}
-            className="w-[184px]"
-          >
-            {profile.availableCompanies.map((c) => (
-              <option key={c.companyId} value={c.companyId}>
-                {c.companyName}
-              </option>
-            ))}
-          </MwSelect>
-
-          {/* User Profile Menu */}
-          <div className="relative">
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                setUserMenuOpen((v) => !v);
-                setTabActionsOpen(false);
-                setContextMenu(null);
-              }}
-              className="flex h-[32px] items-center gap-1.5 rounded-[9px] border border-[#dce4ec]/85 bg-white/85 px-2 text-[12px] transition hover:bg-white"
-            >
-              <span className="flex h-5 w-5 items-center justify-center rounded-full bg-[#e4eeff] text-[11px] font-semibold text-[#185bb1]">
-                {profile.displayName.slice(0, 1)}
-              </span>
-              <span className="hidden max-w-[84px] truncate font-medium text-[#191b2e] xl:inline">
-                {profile.displayName}
-              </span>
-              <ChevronDown className="h-3 w-3 text-[#647189]" />
-            </button>
-
-            {userMenuOpen && (
-              <div
-                onClick={(e) => e.stopPropagation()}
-                className="mw-popover absolute right-0 top-9 z-50 w-56 p-2 text-[12px]"
-              >
-                <div className="rounded-lg bg-[#f3f6fa]/80 px-3 py-2">
-                  <div className="font-semibold text-[#191b2e]">{profile.displayName}</div>
-                  <div className="mt-0.5 text-[11px] text-[#647189] tabular-nums">{profile.phoneMasked}</div>
-                  <div className="mt-1 text-[11px] text-[#526077]">
-                    权限：{profile.isSuperManager ? '全企业管理' : DATA_RANGE_LABELS[profile.dataRange] || profile.dataRange}
-                  </div>
-                </div>
-                <div className="my-1.5 border-t border-[#e8eef5]" />
-                <button
-                  type="button"
-                  onClick={() => void logout().then(() => router.push('/login'))}
-                  className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-[#a43e42] transition hover:bg-[#fff6f5]"
-                >
-                  <LogOut className="h-3.5 w-3.5" />
-                  退出登录
-                </button>
-              </div>
-            )}
-          </div>
-        </div>
-      </header>
-
-      {/* Body Row: Single Collapsible Left Accordion Sidebar + Fluid Main Canvas */}
-      <div className="flex min-h-[calc(100vh-48px)] flex-1">
-        <aside
-          className={`sticky top-[48px] flex h-[calc(100vh-48px)] shrink-0 flex-col justify-between border-r border-[#dce4ec]/80 bg-white/85 backdrop-blur-xl transition-[width] duration-200 ${
-            sidebarCollapsed ? 'w-[64px]' : 'w-[188px]'
-          }`}
-        >
-          <nav className="flex-1 space-y-0.5 overflow-y-auto px-2 py-2.5">
-            {modules.map((mod) => {
-              const Icon = mod.icon;
-              const isModuleActive = mod.key === activeModule?.key;
-              const isOpen = openModuleKeys.includes(mod.key);
-
-              if (sidebarCollapsed) {
-                return (
-                  <div
-                    key={mod.key}
-                    onMouseEnter={(e) => showFlyout(mod.key, e.currentTarget)}
-                    onMouseLeave={scheduleHideFlyout}
-                    className="flex justify-center"
-                  >
-                    <Link
-                      href={mod.defaultHref}
-                      title={mod.label}
-                      className={`group flex h-11 w-12 flex-col items-center justify-center gap-0.5 rounded-[12px] text-[10px] font-medium transition ${
-                        isModuleActive
-                          ? 'bg-[#e4eeff] text-[#185bb1] shadow-[0_2px_10px_rgba(36,92,229,0.14)] ring-1 ring-[#245ce5]/15'
-                          : 'text-[#4f5368] hover:bg-white hover:text-[#191b2e]'
-                      }`}
-                    >
-                      <Icon className="h-[16px] w-[16px] transition-transform duration-150 group-hover:scale-110" />
-                      <span>{mod.shortLabel}</span>
-                    </Link>
-                  </div>
-                );
-              }
-
-              return (
-                <div key={mod.key} className="space-y-0.5">
-                  <button
-                    type="button"
-                    onClick={() => toggleModuleOpen(mod)}
-                    className={`flex w-full items-center justify-between rounded-[10px] px-2.5 py-2 text-left text-[13px] transition ${
+                  <Link
+                    href={mod.defaultHref}
+                    title={mod.label}
+                    className={`group flex h-[46px] w-[46px] flex-col items-center justify-center gap-0.5 rounded-[10px] text-[10.5px] font-medium transition ${
                       isModuleActive
-                        ? 'bg-[#eef4ff] font-semibold text-[#185bb1]'
-                        : 'font-medium text-[#3b4459] hover:bg-white/80 hover:text-[#191b2e]'
+                        ? 'bg-[#e4eeff] font-semibold text-[#185bb1] shadow-[0_2px_8px_rgba(36,92,229,0.14)] ring-1 ring-[#245ce5]/15'
+                        : 'text-[#4f5368] hover:bg-[#f2f5fb] hover:text-[#191b2e]'
                     }`}
                   >
-                    <span className="flex items-center gap-2">
-                      <Icon className={`h-4 w-4 shrink-0 ${isModuleActive ? 'text-[#245ce5]' : 'text-[#647189]'}`} />
-                      <span className="truncate">{mod.label}</span>
-                    </span>
-                    {mod.subItems.length > 1 && (
-                      <ChevronRight
-                        className={`h-3.5 w-3.5 shrink-0 text-[#8b8fa3] transition-transform duration-150 ${
-                          isOpen ? 'rotate-90 text-[#245ce5]' : ''
-                        }`}
-                      />
-                    )}
-                  </button>
-
-                  {isOpen && mod.subItems.length > 1 && (
-                    <div className="ml-3 space-y-0.5 border-l border-[#dce4ec]/80 pl-2 py-0.5">
-                      {mod.subItems.map((sub) => {
-                        const subActive = sub.match(pathname, searchParams);
-                        return (
-                          <Link
-                            key={sub.href}
-                            href={sub.href}
-                            className={`flex items-center justify-between rounded-[8px] px-2.5 py-1.5 text-[12px] transition ${
-                              subActive
-                                ? 'bg-white font-semibold text-[#185bb1] shadow-[0_2px_8px_rgba(36,92,229,0.1)] ring-1 ring-[#245ce5]/10'
-                                : 'text-[#526077] hover:bg-white/75 hover:text-[#191b2e]'
-                            }`}
-                          >
-                            <span className="truncate">{sub.label}</span>
-                            {subActive && <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[#245ce5]" />}
-                          </Link>
-                        );
-                      })}
-                    </div>
-                  )}
+                    <Icon className="h-[16px] w-[16px] transition-transform duration-150 group-hover:scale-110" />
+                    <span className="leading-none">{mod.shortLabel}</span>
+                  </Link>
                 </div>
               );
-            })}
-          </nav>
+            }
 
-          {/* Bottom SidebarToggle Bar */}
-          <div className="border-t border-[#e2e8f0]/80 p-2">
+            return (
+              <div key={mod.key} className="space-y-0.5">
+                <button
+                  type="button"
+                  onClick={() => toggleModuleOpen(mod)}
+                  className={`flex w-full items-center justify-between rounded-[9px] px-2.5 py-1.5 text-left text-[12.5px] transition ${
+                    isModuleActive
+                      ? 'bg-[#eef4ff] font-semibold text-[#185bb1]'
+                      : 'font-medium text-[#3b4459] hover:bg-[#f4f7fc] hover:text-[#191b2e]'
+                  }`}
+                >
+                  <span className="flex items-center gap-2">
+                    <Icon className={`h-4 w-4 shrink-0 ${isModuleActive ? 'text-[#245ce5]' : 'text-[#647189]'}`} />
+                    <span className="truncate">{mod.label}</span>
+                  </span>
+                  {mod.subItems.length > 1 && (
+                    <ChevronRight
+                      className={`h-3.5 w-3.5 shrink-0 text-[#8b8fa3] transition-transform duration-150 ${
+                        isOpen ? 'rotate-90 text-[#245ce5]' : ''
+                      }`}
+                    />
+                  )}
+                </button>
+
+                {isOpen && mod.subItems.length > 1 && (
+                  <div className="ml-3 space-y-0.5 border-l border-[#dce4ec]/80 py-0.5 pl-2">
+                    {mod.subItems.map((sub) => {
+                      const subActive = sub.match(pathname, searchParams);
+                      return (
+                        <Link
+                          key={sub.href}
+                          href={sub.href}
+                          className={`flex items-center justify-between rounded-[7px] px-2.5 py-1.5 text-[12px] transition ${
+                            subActive
+                              ? 'bg-white font-semibold text-[#185bb1] shadow-[0_2px_8px_rgba(36,92,229,0.1)] ring-1 ring-[#245ce5]/10'
+                              : 'text-[#526077] hover:bg-white/75 hover:text-[#191b2e]'
+                          }`}
+                        >
+                          <span className="truncate">{sub.label}</span>
+                          {subActive && <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[#245ce5]" />}
+                        </Link>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </nav>
+
+        {/* Bottom SidebarToggle Bar */}
+        <div className="border-t border-[#edf1f7] p-1.5">
+          <button
+            type="button"
+            onClick={toggleSidebar}
+            aria-label={sidebarCollapsed ? '展开导航菜单' : '收起导航菜单'}
+            title={sidebarCollapsed ? '展开导航菜单' : '收起导航菜单'}
+            className={`flex items-center rounded-[8px] text-[12px] font-medium text-[#526077] transition hover:bg-[#f2f5fb] hover:text-[#191b2e] ${
+              sidebarCollapsed ? 'mx-auto h-8 w-8 justify-center' : 'w-full justify-between px-2.5 py-1.5'
+            }`}
+          >
+            {!sidebarCollapsed && <span>收起导航</span>}
+            {sidebarCollapsed ? <PanelLeftOpen className="h-4 w-4" /> : <PanelLeftClose className="h-4 w-4" />}
+          </button>
+        </div>
+      </aside>
+
+      {/* Right Column: Top QFT Header Strip + Full-Viewport Workspace Canvas */}
+      <div className="flex min-w-0 flex-1 flex-col">
+        <header className="mw-glass-header sticky top-0 z-30 flex h-[46px] shrink-0 items-center justify-between gap-2 px-2.5">
+          {/* Left Multi-Tab Strip (HeaderTabs) */}
+          <div className="relative flex min-w-0 flex-1 items-center gap-1">
+            <div
+              ref={tabStripRef}
+              className="mw-no-scrollbar flex min-w-0 flex-1 items-center gap-1 overflow-x-auto py-1 pr-6"
+            >
+              {tabs.map((t) => {
+                const isActive = t.key === activeKey;
+                return (
+                  <div
+                    key={t.key}
+                    data-tab-key={t.key}
+                    onClick={() => router.push(t.href)}
+                    onContextMenu={(e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      const x = Math.min(e.clientX, window.innerWidth - 170);
+                      const y = Math.min(e.clientY, window.innerHeight - 180);
+                      setContextMenu({ key: t.key, x, y });
+                    }}
+                    title={t.title}
+                    className={`group mw-tab-item ${isActive ? 'mw-tab-item-active' : ''}`}
+                  >
+                    {t.system ? (
+                      <Home className={`h-3.5 w-3.5 shrink-0 ${isActive ? 'text-[#245ce5]' : 'text-[#647189]'}`} />
+                    ) : t.pinned ? (
+                      <Pin className={`h-3 w-3 shrink-0 ${isActive ? 'text-[#245ce5]' : 'text-[#8b8fa3]'}`} />
+                    ) : null}
+                    <span>{t.title}</span>
+                    {!t.system && (
+                      <button
+                        type="button"
+                        aria-label={`关闭 ${t.title}`}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          closeTab(t.key);
+                        }}
+                        className={`rounded p-0.5 transition ${
+                          isActive
+                            ? 'text-[#647189] hover:bg-[#e4eeff] hover:text-[#185bb1]'
+                            : 'text-[#8b8fa3] opacity-70 hover:bg-[#dce4ec]/60 hover:text-[#191b2e] group-hover:opacity-100'
+                        }`}
+                      >
+                        <X className="h-3 w-3" />
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+
+            <div className="pointer-events-none absolute bottom-0 right-8 top-0 w-6 bg-gradient-to-l from-white/95 to-transparent" />
+
+            {/* Tab Actions Dropdown */}
+            <div className="relative shrink-0">
+              <button
+                type="button"
+                aria-label="页签操作菜单"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setTabActionsOpen((v) => !v);
+                  setContextMenu(null);
+                  setUserMenuOpen(false);
+                }}
+                className="flex h-7 w-7 items-center justify-center rounded-lg border border-[#dce4ec]/70 bg-white/70 text-[#526077] transition hover:bg-white hover:text-[#191b2e]"
+              >
+                <ChevronDown className="h-3.5 w-3.5" />
+              </button>
+
+              {tabActionsOpen && (
+                <div
+                  onClick={(e) => e.stopPropagation()}
+                  className="mw-popover absolute right-0 top-9 z-50 w-48 p-1.5 text-[12px]"
+                >
+                  <div className="px-2.5 py-1 text-[11px] font-medium text-[#8b8fa3]">已打开页签 ({tabs.length})</div>
+                  <div className="max-h-48 overflow-y-auto">
+                    {tabs.map((t) => (
+                      <button
+                        key={t.key}
+                        type="button"
+                        onClick={() => {
+                          setTabActionsOpen(false);
+                          router.push(t.href);
+                        }}
+                        className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left transition ${
+                          t.key === activeKey
+                            ? 'bg-[#e4eeff] font-semibold text-[#185bb1]'
+                            : 'text-[#4f5368] hover:bg-[#f3f6fa]'
+                        }`}
+                      >
+                        <span className="truncate">{t.title}</span>
+                        {t.pinned && <Pin className="h-3 w-3 shrink-0 text-[#8b8fa3]" />}
+                      </button>
+                    ))}
+                  </div>
+                  <div className="my-1 border-t border-[#e8eef5]" />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setTabActionsOpen(false);
+                      closeOtherTabs(activeKey);
+                    }}
+                    className="flex w-full rounded-lg px-2.5 py-1.5 text-left text-[#4f5368] hover:bg-[#f3f6fa]"
+                  >
+                    关闭其他页签
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setTabActionsOpen(false);
+                      closeAllTabs();
+                    }}
+                    className="flex w-full rounded-lg px-2.5 py-1.5 text-left text-[#a43e42] hover:bg-[#fff6f5]"
+                  >
+                    关闭全部页签
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* Right HeaderToolbar (QFT 1:1 Compact Utilities in Mengine Style) */}
+          <div className="flex shrink-0 items-center gap-1">
             <button
               type="button"
-              onClick={toggleSidebar}
-              aria-label={sidebarCollapsed ? '展开导航菜单' : '收起导航菜单'}
-              title={sidebarCollapsed ? '展开导航菜单' : '收起导航菜单'}
-              className={`flex items-center rounded-[9px] text-[12px] font-medium text-[#526077] transition hover:bg-[#f2f5fb] hover:text-[#191b2e] ${
-                sidebarCollapsed ? 'mx-auto h-8 w-8 justify-center' : 'w-full justify-between px-2.5 py-2'
-              }`}
+              onClick={() => setQrModalOpen(true)}
+              className="hidden h-[30px] items-center gap-1 rounded-[7px] px-2 text-[12px] font-medium text-[#4f5368] transition hover:bg-[#eef4ff] hover:text-[#245ce5] md:inline-flex"
             >
-              {!sidebarCollapsed && <span>收起导航</span>}
-              {sidebarCollapsed ? <PanelLeftOpen className="h-4 w-4" /> : <PanelLeftClose className="h-4 w-4" />}
+              <QrCode className="h-3.5 w-3.5 text-[#245ce5]" />
+              <span>收款码</span>
             </button>
-          </div>
-        </aside>
 
-        {/* Right Main Content Area */}
-        <main key={pathname} className="mw-page-enter flex min-w-0 flex-1 flex-col p-2.5">
-          <div className="flex-1">{children}</div>
-          <footer className="mt-2 flex flex-wrap items-center justify-end gap-4 px-1 text-[11px] text-[#8b8fa3]">
-            <span>服务热线：400-880-2026</span>
-            <button type="button" onClick={() => setHelpModalOpen(true)} className="hover:text-[#245ce5]">
-              使用帮助
-            </button>
-            <Link href="/settings?tab=rules" className="hover:text-[#245ce5]">
-              业态规则设置
+            {hasPermission(AUTH_CODES.FINANCE_BILL_VIEW) && (
+              <Link
+                href="/finance?tab=wallets"
+                className="hidden h-[30px] items-center gap-1 rounded-[7px] px-2 text-[12px] font-medium text-[#4f5368] transition hover:bg-[#eef4ff] hover:text-[#245ce5] md:inline-flex"
+              >
+                <Wallet className="h-3.5 w-3.5 text-[#245ce5]" />
+                <span>我的钱包</span>
+              </Link>
+            )}
+
+            <Link
+              href="/dashboard?openHomeSettings=1"
+              className="hidden h-[30px] items-center gap-1 rounded-[7px] px-2 text-[12px] font-medium text-[#4f5368] transition hover:bg-[#eef4ff] hover:text-[#245ce5] lg:inline-flex"
+            >
+              <Settings className="h-3.5 w-3.5 text-[#245ce5]" />
+              <span>首页设置</span>
             </Link>
-          </footer>
+
+            <button
+              type="button"
+              onClick={() => setHelpModalOpen(true)}
+              className="hidden h-[30px] items-center gap-1 rounded-[7px] px-2 text-[12px] font-medium text-[#4f5368] transition hover:bg-[#eef4ff] hover:text-[#245ce5] xl:inline-flex"
+            >
+              <HelpCircle className="h-3.5 w-3.5 text-[#245ce5]" />
+              <span>帮助中心</span>
+            </button>
+
+            {canAckAlerts && (
+              <button
+                type="button"
+                onClick={() => setAlertDrawerOpen(true)}
+                className="relative inline-flex h-[30px] items-center gap-1 rounded-[7px] px-2 text-[12px] font-medium text-[#4f5368] transition hover:bg-[#eef4ff] hover:text-[#245ce5]"
+              >
+                <Bell className="h-3.5 w-3.5 text-[#9a5b10]" />
+                <span className="hidden sm:inline">消息</span>
+                {unackedCount > 0 && (
+                  <span className="rounded-full bg-[#e11d48] px-1.5 py-0 text-[10px] font-semibold text-white tabular-nums">
+                    {unackedCount > 99 ? '99+' : unackedCount}
+                  </span>
+                )}
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={() => setHelpModalOpen(true)}
+              className="hidden h-[30px] items-center gap-1 rounded-[7px] px-2 text-[12px] font-medium text-[#4f5368] transition hover:bg-[#eef4ff] hover:text-[#245ce5] xl:inline-flex"
+            >
+              <Headphones className="h-3.5 w-3.5 text-[#245ce5]" />
+              <span>客服</span>
+            </button>
+
+            <div className="mx-0.5 hidden h-4 w-px bg-[#dce4ec] lg:block" />
+
+            {/* User Profile Menu */}
+            <div className="relative">
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setUserMenuOpen((v) => !v);
+                  setTabActionsOpen(false);
+                  setContextMenu(null);
+                }}
+                className="flex h-[30px] items-center gap-1.5 rounded-[8px] border border-[#dce4ec]/80 bg-white/85 px-2 text-[12px] transition hover:bg-white"
+              >
+                <span className="flex h-5 w-5 items-center justify-center rounded-full bg-[#e4eeff] text-[11px] font-semibold text-[#185bb1]">
+                  {profile.displayName.slice(0, 1)}
+                </span>
+                <span className="hidden max-w-[76px] truncate font-medium text-[#191b2e] lg:inline">
+                  {profile.displayName}
+                </span>
+                <ChevronDown className="h-3 w-3 text-[#647189]" />
+              </button>
+
+              {userMenuOpen && (
+                <div
+                  onClick={(e) => e.stopPropagation()}
+                  className="mw-popover absolute right-0 top-9 z-50 w-56 p-2 text-[12px]"
+                >
+                  <div className="rounded-lg bg-[#f3f6fa]/80 px-3 py-2">
+                    <div className="font-semibold text-[#191b2e]">{profile.displayName}</div>
+                    <div className="mt-0.5 text-[11px] text-[#647189] tabular-nums">{profile.phoneMasked}</div>
+                    <div className="mt-1 text-[11px] text-[#526077]">
+                      权限：{profile.isSuperManager ? '全企业管理' : DATA_RANGE_LABELS[profile.dataRange] || profile.dataRange}
+                    </div>
+                  </div>
+                  <div className="my-1.5 border-t border-[#e8eef5]" />
+                  <button
+                    type="button"
+                    onClick={() => void logout().then(() => router.push('/login'))}
+                    className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-[#a43e42] transition hover:bg-[#fff6f5]"
+                  >
+                    <LogOut className="h-3.5 w-3.5" />
+                    退出登录
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {/* City Switcher */}
+            <MwSelect
+              aria-label="城市切换"
+              size="xs"
+              leadingIcon={<MapPin className="h-3.5 w-3.5 text-[#245ce5]" />}
+              value={selectedCityId}
+              onChange={(e) => {
+                const val = e.target.value;
+                setSelectedCityId(val);
+                try {
+                  window.localStorage.setItem(`mw_city_${profile.companyId}`, val);
+                } catch {
+                  // ignore storage write failure
+                }
+              }}
+              className="hidden w-[104px] xl:block"
+            >
+              <option value="">全部城市</option>
+              {(citiesList || []).map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.cityName}
+                </option>
+              ))}
+            </MwSelect>
+
+            {/* Compact Company Switcher */}
+            <MwSelect
+              aria-label="切换企业"
+              size="xs"
+              leadingIcon={<Building2 className="h-3.5 w-3.5 text-[#245ce5]" />}
+              value={profile.companyId}
+              onChange={(e) => void switchCompany(e.target.value)}
+              className="w-[160px]"
+            >
+              {profile.availableCompanies.map((c) => (
+                <option key={c.companyId} value={c.companyId}>
+                  {c.companyName}
+                </option>
+              ))}
+            </MwSelect>
+          </div>
+        </header>
+
+        {/* Main Content Canvas (Edge-to-edge tight padding matching QFT viewport fit) */}
+        <main key={pathname} className="mw-page-enter flex min-w-0 flex-1 flex-col p-2">
+          <div className="flex min-h-0 flex-1 flex-col">{children}</div>
         </main>
       </div>
 
-      {/* Collapsed Sidebar Hover Flyout Submenu */}
+      {/* Collapsed Sidebar Hover Flyout Submenu (Auto 2-column for 8+ items like 租赁管理) */}
       {sidebarCollapsed && flyoutModule && flyout && (
         <div
           onMouseEnter={cancelHideFlyout}
           onMouseLeave={scheduleHideFlyout}
-          style={{ left: 64, top: flyout.top }}
-          className="fixed z-40 pl-1.5"
+          style={{ left: 60, top: Math.min(flyout.top, window.innerHeight - (flyoutModule.subItems.length > 7 ? 310 : 260)) }}
+          className="fixed z-50 pl-1.5"
         >
-          <div className="mw-popover w-44 p-1.5 text-[12px]">
-            <div className="px-2.5 py-1.5 text-[11px] font-semibold text-[#191b2e] border-b border-[#f0f4f9] mb-1">
-              {flyoutModule.label}
+          <div className={`mw-popover p-2 text-[12px] ${flyoutModule.subItems.length > 7 ? 'w-[272px]' : 'w-44'}`}>
+            <div className="mb-1.5 flex items-center justify-between border-b border-[#edf1f7] px-2 pb-1.5 text-[11.5px] font-semibold text-[#191b2e]">
+              <span>{flyoutModule.label}</span>
+              <span className="text-[10.5px] font-normal text-[#8b8fa3]">{flyoutModule.subItems.length} 项</span>
             </div>
-            <div className="space-y-0.5">
+            <div className={flyoutModule.subItems.length > 7 ? 'grid grid-cols-2 gap-1' : 'space-y-0.5'}>
               {flyoutModule.subItems.map((sub) => {
                 const subActive = sub.match(pathname, searchParams);
                 return (
@@ -1048,13 +1046,13 @@ function AppShellInner({ children }: { children: React.ReactNode }) {
                     key={sub.href}
                     href={sub.href}
                     onClick={() => setFlyout(null)}
-                    className={`flex items-center justify-between rounded-lg px-2.5 py-1.5 transition ${
+                    className={`flex items-center justify-between rounded-[7px] px-2.5 py-1.5 transition ${
                       subActive
                         ? 'bg-[#e4eeff] font-semibold text-[#185bb1]'
                         : 'text-[#4f5368] hover:bg-[#f3f6fa] hover:text-[#191b2e]'
                     }`}
                   >
-                    <span>{sub.label}</span>
+                    <span className="truncate">{sub.label}</span>
                   </Link>
                 );
               })}

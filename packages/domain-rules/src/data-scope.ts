@@ -1,7 +1,7 @@
 import type { CoreBizType, CoreField3BizMatrix, VisibleRangePolicyDto } from '@mengine/contracts';
 import { AUTH_CODES } from '@mengine/contracts';
 import { toMoneyStr } from './money';
-import { maskPersonName, maskPhone } from './crypto';
+import { maskBankAccount, maskPersonName, maskPhone } from './crypto';
 
 export interface MemberScopeContext {
   memberId: string;
@@ -22,16 +22,56 @@ export function buildRoomDataScopeWhere(ctx: MemberScopeContext): Record<string,
   }
 
   const p = ctx.visibleRangePolicy;
+  const allowedStoreIds = Array.isArray(p.canSeeStoreIds) ? p.canSeeStoreIds : [];
+  const primaryStoreIds =
+    ctx.dataRange === 'CITY'
+      ? Array.from(new Set([ctx.storeId, ...(ctx.cityStoreIds || []), ...allowedStoreIds]))
+      : ctx.dataRange === 'STORE'
+        ? Array.from(new Set([ctx.storeId, ...allowedStoreIds]))
+        : [ctx.storeId];
+  const primaryStoreFilter =
+    primaryStoreIds.length === 1 ? { storeId: primaryStoreIds[0] } : { storeId: { in: primaryStoreIds } };
+
   const orBranches: Record<string, unknown>[] = [
-    // Always see rooms directly assigned as salesman or butler
-    { salesmanMemberId: ctx.memberId },
-    { butlerMemberId: ctx.memberId },
+    // Always see rooms directly assigned within primary store scope
+    // (Do NOT put housing.* here so frozen-room exclusion invariants hold.)
+    {
+      ...primaryStoreFilter,
+      OR: [
+        { salesmanMemberId: ctx.memberId },
+        { helperMemberId: ctx.memberId },
+        { butlerMemberId: ctx.memberId },
+        { roomButlerMemberId: ctx.memberId },
+      ],
+    },
   ];
+
+  // Branch 1b: SELF dataRange housing-level visibility with store + frozen/state policy enforcement
+  if (ctx.dataRange === 'SELF') {
+    const selfHousingMatcher =
+      p.viewRefineDataMode === 3
+        ? { OR: [{ housing: { salesmanMemberId: ctx.memberId } }, { housing: { helperMemberId: ctx.memberId } }] }
+        : p.viewRefineDataMode === 2
+          ? { housing: { butlerMemberId: ctx.memberId } }
+          : {
+              OR: [
+                { housing: { butlerMemberId: ctx.memberId } },
+                { housing: { salesmanMemberId: ctx.memberId } },
+                { housing: { helperMemberId: ctx.memberId } },
+              ],
+            };
+    const selfHousingAnd: Record<string, unknown>[] = [{ storeId: ctx.storeId }, selfHousingMatcher];
+    if (!p.canSeeOtherDepositStatus) selfHousingAnd.push({ leaseState: { not: 'RESERVED' } });
+    if (!p.canSeeOtherTreatCheckOut) selfHousingAnd.push({ treatCheckOut: false });
+    if (!p.canSeeOtherTreatBarter) selfHousingAnd.push({ treatBarter: false });
+    if (!p.canSeeOtherTreatSublease) selfHousingAnd.push({ treatSublease: false });
+    if (!p.canSeeRoomIsFreeze) selfHousingAnd.push({ isFrozen: false });
+    orBranches.push({ AND: selfHousingAnd });
+  }
 
   // Branch 2: Same group / same store / same city
   if (ctx.dataRange === 'GROUP' || ctx.dataRange === 'STORE' || ctx.dataRange === 'CITY') {
     const scopeAndConditions: Record<string, unknown>[] = [];
-    const allowedStoreIds = Array.isArray(p.canSeeStoreIds) ? p.canSeeStoreIds : [];
     if (ctx.dataRange === 'GROUP') {
       const allowedGroups = Array.from(
         new Set([...(ctx.groupId ? [ctx.groupId] : []), ...p.canSeeStoreGroupIds]),
@@ -41,28 +81,25 @@ export function buildRoomDataScopeWhere(ctx: MemberScopeContext): Record<string,
       } else {
         scopeAndConditions.push({ storeId: ctx.storeId, salesmanMemberId: ctx.memberId });
       }
-    } else if (ctx.dataRange === 'STORE') {
-      if (allowedStoreIds.length > 0) {
-        scopeAndConditions.push({ storeId: { in: Array.from(new Set([ctx.storeId, ...allowedStoreIds])) } });
-      } else {
-        scopeAndConditions.push({ storeId: ctx.storeId });
-      }
-    } else if (ctx.dataRange === 'CITY') {
-      const cityStores = Array.from(new Set([...(ctx.cityStoreIds || []), ...allowedStoreIds]));
-      if (cityStores.length > 0) {
-        scopeAndConditions.push({ storeId: { in: cityStores } });
-      } else {
-        scopeAndConditions.push({ storeId: ctx.storeId });
-      }
+    } else {
+      scopeAndConditions.push(primaryStoreFilter);
     }
 
     if (p.primaryScopeMode === 'SELF_RELATED') {
       if (p.viewRefineDataMode === 2) {
         scopeAndConditions.push({
-          OR: [{ butlerMemberId: ctx.memberId }, { salesmanMemberId: ctx.memberId }],
+          OR: [
+            { butlerMemberId: ctx.memberId },
+            { roomButlerMemberId: ctx.memberId },
+            { salesmanMemberId: ctx.memberId },
+            { helperMemberId: ctx.memberId },
+            { housing: { butlerMemberId: ctx.memberId } },
+          ],
         });
       } else if (p.viewRefineDataMode === 3) {
-        scopeAndConditions.push({ housing: { salesmanMemberId: ctx.memberId } });
+        scopeAndConditions.push({
+          OR: [{ housing: { salesmanMemberId: ctx.memberId } }, { housing: { helperMemberId: ctx.memberId } }],
+        });
       }
     }
 
@@ -91,13 +128,21 @@ export function buildRoomDataScopeWhere(ctx: MemberScopeContext): Record<string,
     crossSubConditions.push({ leaseState: 'VACANT', isFrozen: false });
   }
   if (p.otherStoreOneselfDepositStatus) {
-    crossSubConditions.push({ leaseState: 'RESERVED', salesmanMemberId: ctx.memberId });
+    crossSubConditions.push({
+      leaseState: 'RESERVED',
+      OR: [{ salesmanMemberId: ctx.memberId }, { helperMemberId: ctx.memberId }],
+    });
   }
   if (p.otherStoreOneselfAlreadyRented) {
-    crossSubConditions.push({ leaseState: 'LEASED', salesmanMemberId: ctx.memberId });
+    crossSubConditions.push({
+      leaseState: 'LEASED',
+      OR: [{ salesmanMemberId: ctx.memberId }, { helperMemberId: ctx.memberId }],
+    });
   }
   if (p.otherStoreOneselfAlreadyRecv) {
-    crossSubConditions.push({ housing: { salesmanMemberId: ctx.memberId } });
+    crossSubConditions.push({
+      OR: [{ housing: { salesmanMemberId: ctx.memberId } }, { housing: { helperMemberId: ctx.memberId } }],
+    });
   }
   if (p.otherStoreOtherTreatCheckOut) {
     crossSubConditions.push({ treatCheckOut: true });
@@ -151,6 +196,14 @@ export function evaluateRoomAvailableActions(room: RoomActionInput, authCodes: s
     if (has(AUTH_CODES.CONTRACT_TREATY_SIGN)) actions.push('e_contract');
     if (has(AUTH_CODES.CONTRACT_TREATY_CHECKOUT)) actions.push('checkout', 'transfer', 'exchange');
     if (has(AUTH_CODES.CONTRACT_TREATY_CREATE)) actions.push('renew', 'extend');
+    if (
+      has(AUTH_CODES.WHOLE_TENANT_UPDATE) ||
+      has(AUTH_CODES.JOINT_TENANT_UPDATE) ||
+      has(AUTH_CODES.FOCUS_TENANT_UPDATE) ||
+      has(AUTH_CODES.CONTRACT_TREATY_CREATE)
+    ) {
+      actions.push('edit_tenant');
+    }
     if (has(AUTH_CODES.FINANCE_BILL_CREATE)) actions.push('cash_coupon', 'add_arrears');
   }
 
@@ -159,6 +212,22 @@ export function evaluateRoomAvailableActions(room: RoomActionInput, authCodes: s
   }
   if (has(AUTH_CODES.LEASE_HOUSING_WRITE)) {
     actions.push('edit_room');
+  }
+  if (
+    has(AUTH_CODES.ADD_WHOLE_BURLER) ||
+    has(AUTH_CODES.ADD_JOINT_BURLER) ||
+    has(AUTH_CODES.ADD_FOCUS_BURLER) ||
+    has(AUTH_CODES.LEASE_HOUSING_WRITE)
+  ) {
+    actions.push('assign_butler', 'assign_room_butler');
+  }
+  if (
+    has(AUTH_CODES.WHOLE_EDIT_HOUSING_SALEMAN) ||
+    has(AUTH_CODES.JOINT_EDIT_HOUSING_SALEMAN) ||
+    has(AUTH_CODES.FOCUS_EDIT_HOUSING_SALEMAN) ||
+    has(AUTH_CODES.LEASE_HOUSING_WRITE)
+  ) {
+    actions.push('batch_salesman');
   }
   if (has(AUTH_CODES.WORKORDER_REPAIR_MANAGE)) {
     actions.push('repair', 'clean');
@@ -181,6 +250,14 @@ export interface RawRoomProjectionInput {
   businessType: 'CENTRALIZED' | 'WHOLE' | 'JOINT';
   houseCode: string;
   roomNumber: string;
+  roomTypeName?: string | null;
+  floorNumber?: number | null;
+  insideAreaSqm?: { toString(): string } | null;
+  orientation?: string | null;
+  hasPrivateBath?: boolean;
+  hasBalcony?: boolean;
+  hasAirConditioner?: boolean;
+  houseTags?: unknown;
   leaseState: 'VACANT' | 'RESERVED' | 'LEASED' | 'EXPIRED';
   isDirty: boolean;
   isConfiguring: boolean;
@@ -193,8 +270,21 @@ export interface RawRoomProjectionInput {
   ownerFloorPrice: { toString(): string } | null;
   vacantDays: number;
   version: number;
+  salesmanMemberId?: string | null;
+  helperMemberId?: string | null;
+  butlerMemberId?: string | null;
+  roomButlerMemberId?: string | null;
   activeTenantName?: string | null;
   activeTenantPhoneMasked?: string | null;
+  activeSalesmanName?: string | null;
+  activeHelperName?: string | null;
+  activeTenantOtherPhone?: string | null;
+  activeTenantIdAddress?: string | null;
+  landlordName?: string | null;
+  landlordPhoneMasked?: string | null;
+  landlordPayeeName?: string | null;
+  landlordBankAccountMasked?: string | null;
+  landlordBankName?: string | null;
 }
 
 export function evaluateFieldPermissions(ctx: MemberScopeContext): Record<string, boolean> {
@@ -210,6 +300,22 @@ export function evaluateFieldPermissions(ctx: MemberScopeContext): Record<string
     viewLeasePrice: allow('viewLeasePrice'),
     viewTenantsDepositMoney: allow('viewTenantsDepositMoney'),
     viewHouseDepositMoney: allow('viewHouseDepositMoney'),
+    viewHouseName: allow('viewHouseName'),
+    viewHousePhone: allow('viewHousePhone'),
+    viewTransferBank: allow('viewTransferBank'),
+    viewAccountNumber: allow('viewAccountNumber'),
+    viewTransferAccounts: allow('viewTransferAccounts'),
+    viewTenantsHelperName: allow('viewTenantsHelperName'),
+    viewTenantsSalesmanName: allow('viewTenantsSalesmanName'),
+    viewTenantsOtherPhone: allow('viewTenantsOtherPhone'),
+    viewIdAddress: allow('viewIdAddress'),
+    viewPayInfo: allow('viewPayInfo'),
+    viewCohabit: allow('viewCohabit'),
+    viewTenantsChannelDicName: allow('viewTenantsChannelDicName'),
+    viewTenantsContractNature: allow('viewTenantsContractNature'),
+    viewLeaseStarttime: allow('viewLeaseStarttime'),
+    viewLeaseEndtime: allow('viewLeaseEndtime'),
+    viewGiveDays: allow('viewGiveDays'),
   };
 }
 
@@ -223,6 +329,17 @@ export function projectRoomWithFieldMasking(room: RawRoomProjectionInput, ctx: M
     businessType: room.businessType,
     houseCode: room.houseCode,
     roomNumber: room.roomNumber,
+    roomTypeName: room.roomTypeName ?? null,
+    floorNumber: room.floorNumber ?? null,
+    insideAreaSqm:
+      room.insideAreaSqm != null && String(room.insideAreaSqm).trim() !== ''
+        ? toMoneyStr(room.insideAreaSqm)
+        : null,
+    orientation: room.orientation ?? null,
+    hasPrivateBath: Boolean(room.hasPrivateBath),
+    hasBalcony: Boolean(room.hasBalcony),
+    hasAirConditioner: Boolean(room.hasAirConditioner),
+    houseTags: Array.isArray(room.houseTags) ? (room.houseTags as string[]) : [],
     leaseState: room.leaseState,
     isDirty: room.isDirty,
     isConfiguring: room.isConfiguring,
@@ -230,6 +347,10 @@ export function projectRoomWithFieldMasking(room: RawRoomProjectionInput, ctx: M
     treatCheckOut: room.treatCheckOut,
     treatSublease: room.treatSublease,
     treatBarter: room.treatBarter,
+    salesmanMemberId: room.salesmanMemberId ?? null,
+    helperMemberId: room.helperMemberId ?? null,
+    butlerMemberId: room.butlerMemberId ?? null,
+    roomButlerMemberId: room.roomButlerMemberId ?? null,
     pricingAmount: toMoneyStr(room.pricingAmount),
     lowPriceAmount: room.lowPriceAmount ? toMoneyStr(room.lowPriceAmount) : null,
     // Physically stripped on server when unauthorized
@@ -244,6 +365,43 @@ export function projectRoomWithFieldMasking(room: RawRoomProjectionInput, ctx: M
         ? room.activeTenantPhoneMasked
         : maskPhone(room.activeTenantPhoneMasked)
       : null,
+    activeSalesmanName: room.activeSalesmanName
+      ? fp.viewTenantsSalesmanName
+        ? room.activeSalesmanName
+        : maskPersonName(room.activeSalesmanName)
+      : null,
+    activeHelperName: room.activeHelperName
+      ? fp.viewTenantsHelperName
+        ? room.activeHelperName
+        : maskPersonName(room.activeHelperName)
+      : null,
+    activeTenantOtherPhoneMasked: room.activeTenantOtherPhone
+      ? fp.viewTenantsOtherPhone
+        ? room.activeTenantOtherPhone
+        : maskPhone(room.activeTenantOtherPhone)
+      : null,
+    activeTenantIdAddress: fp.viewIdAddress ? (room.activeTenantIdAddress ?? null) : null,
+    landlordNameMasked: room.landlordName
+      ? fp.viewHouseName
+        ? room.landlordName
+        : maskPersonName(room.landlordName)
+      : null,
+    landlordPhoneMasked: room.landlordPhoneMasked
+      ? fp.viewHousePhone
+        ? room.landlordPhoneMasked
+        : maskPhone(room.landlordPhoneMasked)
+      : null,
+    landlordPayeeNameMasked: room.landlordPayeeName
+      ? fp.viewTransferAccounts
+        ? room.landlordPayeeName
+        : maskPersonName(room.landlordPayeeName)
+      : null,
+    landlordBankAccountMasked: room.landlordBankAccountMasked
+      ? fp.viewAccountNumber
+        ? room.landlordBankAccountMasked
+        : maskBankAccount(room.landlordBankAccountMasked)
+      : null,
+    landlordBankName: fp.viewTransferBank ? (room.landlordBankName ?? null) : null,
     vacantDays: room.vacantDays,
     availableActions: evaluateRoomAvailableActions(room, ctx.authCodes, ctx.isSuperManager),
     _fieldPermissions: fp,

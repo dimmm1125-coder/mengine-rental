@@ -62,6 +62,57 @@ VALUES
   ('lease', 'lease:iot:view',                '查看智能门锁与水电表读数',     'MENU',   NULL, 47),
   ('lease', 'lease:iot:operate',             '下发密码与远程通断电水',       'ACTION', NULL, 48),
   ('lease', 'lease:iot:modify_delete',       '解绑硬件设备与调整单价',       'ACTION', NULL, 49),
+  ('lease', 'whole_add_housing',             '整租登记房东/录房',           'ACTION', NULL, 221),
+  ('lease', 'joint_add_housing',             '合租登记房东/录房',           'ACTION', NULL, 222),
+  ('lease', 'focus_add_housing',             '集中式登记项目与房东',         'ACTION', NULL, 223),
+  ('lease', 'focus_housing_add_room',        '集中式项目分配添加房间',       'ACTION', NULL, 224),
+  ('lease', 'whole_housing_tenant_update',   '修改/完善整租房东信息',       'ACTION', NULL, 225),
+  ('lease', 'joint_housing_tenant_update',   '修改/完善合租房东信息',       'ACTION', NULL, 226),
+  ('lease', 'focus_housing_tenant_update',   '修改/完善集中式项目房东信息', 'ACTION', NULL, 227),
+  ('lease', 'whole_tenant_update',           '修改/完善整租租客信息',       'ACTION', NULL, 228),
+  ('lease', 'joint_tenant_update',           '修改/完善合租租客信息',       'ACTION', NULL, 229),
+  ('lease', 'focus_tenant_update',           '修改/完善集中式租客信息',     'ACTION', NULL, 230),
+  ('lease', 'whole_look__housing_info',      '查看整租房东信息详情',         'ACTION', NULL, 231),
+  ('lease', 'joint_look__housing_info',      '查看合租房东信息详情',         'ACTION', NULL, 232),
+  ('lease', 'focus_look_housing_info',       '查看集中式项目/房东详情',     'ACTION', NULL, 233),
+  ('lease', 'whole_look_tenant_info',        '查看整租租客信息详情',         'ACTION', NULL, 234),
+  ('lease', 'joint_look_tenant_info',        '查看合租租客信息详情',         'ACTION', NULL, 235),
+  ('lease', 'focus_look_tenant_info',        '查看集中式租客信息详情',       'ACTION', NULL, 236),
+  ('lease', 'whole_modify_phone',            '修改整租房东手机号',           'ACTION', NULL, 237),
+  ('lease', 'joint_modify_phone',            '修改合租房东手机号',           'ACTION', NULL, 238),
+  ('lease', 'focus_modify_phone',            '修改集中式房东手机号',         'ACTION', NULL, 239),
+  ('lease', 'whole_modify_phone_tenant',     '修改整租租客手机号',           'ACTION', NULL, 240),
+  ('lease', 'joint_modify_phone_tenant',     '修改合租租客手机号',           'ACTION', NULL, 241),
+  ('lease', 'focus_modify_tenant_phone',     '修改集中式租客手机号',         'ACTION', NULL, 242),
+  ('lease', 'whole_edit_housing_saleman',    '整租修改与批量转移业务员',     'ACTION', NULL, 243),
+  ('lease', 'joint_edit_housing_saleman',    '合租修改与批量转移业务员',     'ACTION', NULL, 244),
+  ('lease', 'focus_edit_housing_saleman',    '集中式修改与批量转移业务员',   'ACTION', NULL, 245),
+  ('lease', 'add_whole_burler',              '整租分配/调整管家',           'ACTION', NULL, 246),
+  ('lease', 'add_joint_burler',              '合租分配/调整管家',           'ACTION', NULL, 247),
+  ('lease', 'add_focus_burler',              '集中式分配/调整管家',         'ACTION', NULL, 248),
+  ('lease', 'lease:housing:transfer_store',  '门店与分组房源批量转移',       'ACTION', NULL, 249),
+  ('lease', 'reserve_bacth_editsalesman',    '批量转移储备客源业务员',       'ACTION', NULL, 250),
+  ('lease', 'reserve_housing_batch_saleman', '批量转移储备房源业务员',       'ACTION', NULL, 251),
+  ('lease', 'patrol_house_change_user',      '巡房任务指派与更换巡房人',     'ACTION', NULL, 252),
+  ('lease', 'decorate_report',               '查看房源装修报表与进度明细',   'MENU',   '/decorate-report', 253),
+  ('lease', 'decorate_report:operate',       '新建/编辑装修计划与提交审核', 'ACTION', NULL, 254),
+  ('lease', 'decorate_report:audit',         '装修报表初审、复核与财务入账', 'ACTION', NULL, 255),
+  ('lease', 'supplier_view',                 '查看维修/装修供应商及工人名录','MENU',   '/suppliers', 256),
+  ('lease', 'supplier_add',                  '新增供应商与指派工人',         'ACTION', NULL, 257),
+  ('lease', 'supplier_edit',                 '编辑供应商结算账户与资料',     'ACTION', NULL, 258),
+  ('lease', 'supplier_enable',               '启用或停用供应商与工人',       'ACTION', NULL, 259),
+  ('lease', 'asset_view',                    '查看房间资产与物品台账',       'MENU',   '/assets', 260),
+  ('lease', 'asset_import',                  '批量导入房间资产配置',         'ACTION', NULL, 261),
+  ('lease', 'asset_export',                  '导出房间资产盘点台账',         'ACTION', NULL, 262),
+  ('lease', 'asset_delete',                  '报废或删除资产台账记录',       'ACTION', NULL, 263),
+  ('lease', 'goods_work_order_view',         '查看集中物品增减置换工单报表', 'MENU',   '/assets?tab=goods-orders', 264),
+  ('lease', 'goods_work_order_operate',      '发起与完结物品增配/搬出/置换工单','ACTION', NULL, 265),
+  ('lease', 'goods_work_order_export',       '导出物品工单报表',             'ACTION', NULL, 266),
+  ('lease', 'smart_device_unified',          '进入智能硬件统一管理控制台',   'MENU',   '/iot?tab=unified', 267),
+  ('lease', 'lease:batch_check:view',        '查看房源批量核验与备案记录',   'MENU',   '/property-verify', 268),
+  ('lease', 'lease:batch_check:operate',     '发起批量核验与提交官方备案',   'ACTION', NULL, 269),
+  ('lease', 'lease:hotel_order:view',        '查看日租短租酒店订单',         'MENU',   '/hotel-orders', 270),
+  ('lease', 'lease:hotel_order:operate',     '办理入住、退房结算与下发临时密码','ACTION', NULL, 271),
 
   -- 财务管理
   ('finance', 'finance:flow:view',           '查看实收付资金流水',           'MENU',   '/finance/flows', 51),
@@ -341,11 +392,16 @@ BEGIN
     (p_company_id, v_cat_wechat, 'landlord_join_state', 'entrust_host', '全权委托托管', 1, true),
     (p_company_id, v_cat_wechat, 'landlord_join_progress_result', 'intent_confirmed', '已约上门勘房', 1, true),
 
-    -- Other Admin (4 dict_codes)
+    -- Other Admin (dict_codes)
     (p_company_id, v_cat_other, 'register_return', 'inspection_trip', '外勤看房/巡房', 1, true),
     (p_company_id, v_cat_other, 'storage_goods_type', 'appliance', '家用电器', 1, true),
     (p_company_id, v_cat_other, 'storage_goods_source', 'central_purchase', '集中采购', 1, true),
-    (p_company_id, v_cat_other, 'storage_name', 'main_warehouse', '中心总库房', 1, true)
+    (p_company_id, v_cat_other, 'storage_name', 'main_warehouse', '中心总库房', 1, true),
+    (p_company_id, v_cat_lease, 'decorate_type', 'hard_decorate', '精装改造', 1, true),
+    (p_company_id, v_cat_lease, 'decorate_type', 'soft_furnishing', '软装配齐', 2, true),
+    (p_company_id, v_cat_repair, 'supplier_type', 'repair_service', '维修服务商', 1, true),
+    (p_company_id, v_cat_repair, 'supplier_type', 'cleaning_service', '保洁服务商', 2, true),
+    (p_company_id, v_cat_repair, 'supplier_type', 'decorate_team', '装修工程队', 3, true)
   ON CONFLICT ("company_id", "dict_code", "item_key") DO NOTHING;
 
   -- 3.3 Standard 7-Group Fee Subject Tree (121, 104, 57, 56, 122, 38, 102)
@@ -378,9 +434,9 @@ BEGIN
   -- 3.4 Default Company-Wide Business Rules (Inheritance Root Layer)
   INSERT INTO "business_rule_configs" ("company_id", "scope_type", "scope_id", "rule_domain", "business_type", "rule_key", "rule_payload")
   VALUES
-    (p_company_id, 'COMPANY', p_company_id, 'RENTAL_DEFAULT', 'CENTRALIZED', 'rental_defaults:CENTRALIZED', '{"tenantsAdvanceDays": 15, "landlordAdvanceDays": 7, "defaultDepositMonths": 1, "alignLandlordExpireDate": false, "burnHouseWarnDays": 30}'::jsonb),
-    (p_company_id, 'COMPANY', p_company_id, 'RENTAL_DEFAULT', 'WHOLE',       'rental_defaults:WHOLE',       '{"tenantsAdvanceDays": 15, "landlordAdvanceDays": 7, "defaultDepositMonths": 1, "alignLandlordExpireDate": false, "burnHouseWarnDays": 30}'::jsonb),
-    (p_company_id, 'COMPANY', p_company_id, 'RENTAL_DEFAULT', 'JOINT',       'rental_defaults:JOINT',       '{"tenantsAdvanceDays": 15, "landlordAdvanceDays": 7, "defaultDepositMonths": 1, "alignLandlordExpireDate": true, "burnHouseWarnDays": 21}'::jsonb),
+    (p_company_id, 'COMPANY', p_company_id, 'RENTAL_DEFAULT', 'CENTRALIZED', 'rental_defaults:CENTRALIZED', '{"tenantsAdvanceDays": 15, "landlordAdvanceDays": 7, "defaultDepositMonths": 1, "alignLandlordExpireDate": false, "burnHouseWarnDays": 30, "houseCodePrefix": "FY-", "tenantAgeLimitEnabled": false}'::jsonb),
+    (p_company_id, 'COMPANY', p_company_id, 'RENTAL_DEFAULT', 'WHOLE',       'rental_defaults:WHOLE',       '{"tenantsAdvanceDays": 15, "landlordAdvanceDays": 7, "defaultDepositMonths": 1, "alignLandlordExpireDate": false, "burnHouseWarnDays": 30, "houseCodePrefix": "FY-", "tenantAgeLimitEnabled": false}'::jsonb),
+    (p_company_id, 'COMPANY', p_company_id, 'RENTAL_DEFAULT', 'JOINT',       'rental_defaults:JOINT',       '{"tenantsAdvanceDays": 15, "landlordAdvanceDays": 7, "defaultDepositMonths": 1, "alignLandlordExpireDate": true, "burnHouseWarnDays": 21, "houseCodePrefix": "FY-", "tenantAgeLimitEnabled": false}'::jsonb),
     (p_company_id, 'COMPANY', p_company_id, 'AUDIT_GATE',     NULL,          'contract_gates',  '{"tenantsBefore": false, "tenantsAfter": true, "housingBefore": false, "housingAfter": true, "reserveTakeRoomApprove": false}'::jsonb),
     (p_company_id, 'COMPANY', p_company_id, 'FINANCE_POLICY', NULL,          'finance_controls','{"reviewRequired": true, "auditRequired": true, "cashierRequired": true, "finalAuditRequired": true, "forbidModifyReceivable": true, "forbidDirectDeleteFlow": true, "requireReceiptImage": true}'::jsonb)
   ON CONFLICT ("company_id", "scope_type", "scope_id", "rule_domain", "rule_key") DO NOTHING;

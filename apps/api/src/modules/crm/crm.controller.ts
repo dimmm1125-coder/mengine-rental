@@ -1,17 +1,24 @@
 import { Body, Controller, Delete, Get, HttpCode, HttpStatus, Param, ParseUUIDPipe, Patch, Post, Put, Query } from '@nestjs/common';
 import {
   AUTH_CODES,
+  BatchTransferCrmSalesmanSchema,
   ConvertReserveHousingRequestSchema,
   CreateReserveCustomerRequestSchema,
   CreateReserveHousingRequestSchema,
+  ERROR_CODES,
   UpdateReserveCustomerRequestSchema,
   UpdateReserveHousingRequestSchema,
   UpsertCrmProtectRuleSchema,
+  uuidSchema,
 } from '@mengine/contracts';
-import { paginated } from '../../common/http-envelope';
+import { DomainHttpException, paginated } from '../../common/http-envelope';
 import { CurrentTenant, RequirePermission, type TenantContext } from '../../common/tenant.context';
-import { ZodValidationPipe } from '../../common/zod-validation.pipe';
+import { ParseOptionalUuidPipe, ZodValidationPipe } from '../../common/zod-validation.pipe';
 import { CrmService } from './crm.service';
+
+const BatchCrmSalesmanBodySchema = BatchTransferCrmSalesmanSchema.extend({
+  oldSalesmanMemberId: uuidSchema.optional(),
+});
 
 @Controller('api/v1/crm')
 export class CrmController {
@@ -24,19 +31,43 @@ export class CrmController {
     @Query('plateType') plateType?: string,
     @Query('auditStatus') auditStatus?: string,
     @Query('businessType') businessType?: string,
-    @Query('storeId') storeId?: string,
+    @Query('storeId', new ParseOptionalUuidPipe('storeId')) storeId?: string,
     @Query('page') pageStr?: string,
     @Query('pageSize') pageSizeStr?: string,
   ) {
     const page = Math.max(1, Number(pageStr || 1));
     const pageSize = Math.min(100, Math.max(1, Number(pageSizeStr || 20)));
     const { items, total } = await this.crmService.listReserveHousings(
-      tenant.companyId,
+      tenant,
       { plateType, auditStatus, businessType, storeId },
       page,
       pageSize,
     );
     return paginated(items, page, pageSize, total);
+  }
+
+  @Post('reserve-housings/batch-salesman')
+  @HttpCode(HttpStatus.OK)
+  @RequirePermission(AUTH_CODES.RESERVE_HOUSING_BATCH_SALEMAN)
+  batchTransferReserveHousingSalesman(
+    @CurrentTenant() tenant: TenantContext,
+    @Body(new ZodValidationPipe(BatchCrmSalesmanBodySchema))
+    body: ReturnType<typeof BatchCrmSalesmanBodySchema.parse>,
+  ) {
+    if (body.targetType !== 'RESERVE_HOUSING') {
+      throw new DomainHttpException(
+        HttpStatus.BAD_REQUEST,
+        ERROR_CODES.VALIDATION_ERROR,
+        'targetType 必须为 RESERVE_HOUSING',
+      );
+    }
+    return this.crmService.batchTransferReserveSalesman(tenant, 'HOUSING', {
+      targetType: body.targetType,
+      ids: body.ids,
+      newSalesmanMemberId: body.newSalesmanMemberId,
+      newFollowerMemberId: body.newFollowerMemberId,
+      oldSalesmanMemberId: body.oldSalesmanMemberId,
+    });
   }
 
   @Post('reserve-housings')
@@ -64,7 +95,7 @@ export class CrmController {
   @HttpCode(HttpStatus.NO_CONTENT)
   @RequirePermission(AUTH_CODES.LEASE_HOUSING_WRITE)
   async deleteReserveHousing(@CurrentTenant() tenant: TenantContext, @Param('id', ParseUUIDPipe) id: string) {
-    await this.crmService.deleteReserveHousing(tenant.companyId, id);
+    await this.crmService.deleteReserveHousing(tenant, id);
   }
 
   @Post('reserve-housings/:id/submit-approval')
@@ -102,7 +133,7 @@ export class CrmController {
     const pageSize = Math.min(100, Math.max(1, Number(pageSizeStr || 20)));
     const publicOrPrivate = publicOrPrivateStr ? Number(publicOrPrivateStr) : undefined;
     const { items, total } = await this.crmService.listReserveCustomers(
-      tenant.companyId,
+      tenant,
       {
         publicOrPrivate,
         clientState,
@@ -119,7 +150,7 @@ export class CrmController {
   @Get('rankings')
   @RequirePermission(AUTH_CODES.LEASE_HOUSING_VIEW)
   getRankings(@CurrentTenant() tenant: TenantContext) {
-    return this.crmService.getCrmRankings(tenant.companyId);
+    return this.crmService.getCrmRankings(tenant);
   }
 
   @Get('protect-rules')
@@ -129,13 +160,37 @@ export class CrmController {
   }
 
   @Put('protect-rules')
-  @RequirePermission(AUTH_CODES.LEASE_HOUSING_WRITE)
+  @RequirePermission(AUTH_CODES.SYSTEM_RULES_MANAGE)
   upsertProtectRules(
     @CurrentTenant() tenant: TenantContext,
     @Body(new ZodValidationPipe(UpsertCrmProtectRuleSchema))
     body: ReturnType<typeof UpsertCrmProtectRuleSchema.parse>,
   ) {
     return this.crmService.upsertProtectRuleConfig(tenant, body);
+  }
+
+  @Post('reserve-customers/batch-salesman')
+  @HttpCode(HttpStatus.OK)
+  @RequirePermission(AUTH_CODES.RESERVE_BACTH_EDITSALESMAN)
+  batchTransferReserveCustomerSalesman(
+    @CurrentTenant() tenant: TenantContext,
+    @Body(new ZodValidationPipe(BatchCrmSalesmanBodySchema))
+    body: ReturnType<typeof BatchCrmSalesmanBodySchema.parse>,
+  ) {
+    if (body.targetType !== 'RESERVE_CUSTOMER') {
+      throw new DomainHttpException(
+        HttpStatus.BAD_REQUEST,
+        ERROR_CODES.VALIDATION_ERROR,
+        'targetType 必须为 RESERVE_CUSTOMER',
+      );
+    }
+    return this.crmService.batchTransferReserveSalesman(tenant, 'CUSTOMER', {
+      targetType: body.targetType,
+      ids: body.ids,
+      newSalesmanMemberId: body.newSalesmanMemberId,
+      newFollowerMemberId: body.newFollowerMemberId,
+      oldSalesmanMemberId: body.oldSalesmanMemberId,
+    });
   }
 
   @Post('reserve-customers')
@@ -163,6 +218,6 @@ export class CrmController {
   @HttpCode(HttpStatus.NO_CONTENT)
   @RequirePermission(AUTH_CODES.LEASE_HOUSING_VIEW)
   async deleteReserveCustomer(@CurrentTenant() tenant: TenantContext, @Param('id', ParseUUIDPipe) id: string) {
-    await this.crmService.deleteReserveCustomer(tenant.companyId, id);
+    await this.crmService.deleteReserveCustomer(tenant, id);
   }
 }

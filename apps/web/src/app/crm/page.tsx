@@ -20,9 +20,11 @@ import {
   ShieldCheck,
   Trash2,
   Trophy,
+  UserCheck,
   Users,
   X,
 } from 'lucide-react';
+import { AUTH_CODES } from '@mengine/contracts';
 import { AppShell } from '@/components/app-shell';
 import { useAuth } from '@/components/auth-provider';
 import { MwConfirmDialog } from '@/components/mw-confirm-dialog';
@@ -35,20 +37,11 @@ import {
   AUDIT_GATE_LABELS,
   BUSINESS_TYPE_LABELS,
   CLIENT_STATE_BADGES,
+  CRM_DEMAND_TYPE_LABELS,
+  CRM_SOURCE_CHANNEL_LABELS,
   RESERVE_PLATE_BADGES,
   URGENCY_LABELS,
 } from '@/lib/labels';
-
-const SOURCE_CHANNEL_LABELS: Record<string, string> = {
-  mini_program: '微信小程序',
-  miniapp: '微信小程序',
-  '58': '58同城',
-  intermediary: '中介合作',
-  friend_referral: '老客转介绍',
-  online: '线上推广',
-  walk_in: '上门咨询',
-  other: '其他渠道',
-};
 
 interface FollowUpLogEntry {
   id: string;
@@ -70,6 +63,8 @@ interface ReserveHousingRow {
   sourceChannelCode: string | null;
   renovationState: string | null;
   expectedPrice: string | null;
+  salesmanMemberId?: string | null;
+  followerMemberId?: string | null;
   followUpAt: string | null;
   followUpLogs?: FollowUpLogEntry[];
 }
@@ -84,17 +79,20 @@ interface ReserveCustomerRow {
   seekRentAddress: string | null;
   businessType: string | null;
   demandTypeCode?: string | null;
+  sourceChannelCode?: string | null;
   minMoney: string | null;
   maxMoney: string | null;
   urgencyLevel: string | null;
   clientState: string;
   publicOrPrivate: number;
+  salesmanMemberId?: string | null;
+  followerMemberId?: string | null;
   followUpAt: string | null;
   followUpLogs?: FollowUpLogEntry[];
 }
 
 function CrmContent() {
-  const { profile } = useAuth();
+  const { profile, hasPermission } = useAuth();
   const router = useRouter();
   const searchParams = useSearchParams();
   const queryClient = useQueryClient();
@@ -144,6 +142,7 @@ function CrmContent() {
     propertyAddress: '',
     ownerSurname: '',
     ownerPhone: '',
+    sourceChannelCode: 'walk_in',
     renovationState: '',
     expectedPrice: '',
   });
@@ -155,6 +154,7 @@ function CrmContent() {
     propertyAddress: '',
     ownerSurname: '',
     ownerPhone: '',
+    sourceChannelCode: 'walk_in',
     renovationState: '',
     expectedPrice: '',
   });
@@ -179,6 +179,7 @@ function CrmContent() {
     seekRentAddress: '',
     businessType: 'JOINT' as 'CENTRALIZED' | 'WHOLE' | 'JOINT',
     demandTypeCode: 'join_demand',
+    sourceChannelCode: 'mini_program',
     minMoney: '',
     maxMoney: '',
     urgencyLevel: 'HIGH',
@@ -193,10 +194,20 @@ function CrmContent() {
     seekRentAddress: '',
     businessType: 'JOINT' as 'CENTRALIZED' | 'WHOLE' | 'JOINT',
     demandTypeCode: 'join_demand',
+    sourceChannelCode: 'mini_program',
     minMoney: '',
     maxMoney: '',
     urgencyLevel: 'HIGH',
     publicOrPrivate: 1 as 1 | 2,
+  });
+  const [selectedHousingIds, setSelectedHousingIds] = useState<string[]>([]);
+  const [selectedCustomerIds, setSelectedCustomerIds] = useState<string[]>([]);
+  const [batchSalesmanOpen, setBatchSalesmanOpen] = useState(false);
+  const [batchSalesmanSaving, setBatchSalesmanSaving] = useState(false);
+  const [batchSalesmanForm, setBatchSalesmanForm] = useState({
+    oldSalesmanMemberId: '',
+    newSalesmanMemberId: '',
+    newFollowerMemberId: '',
   });
   const [followCustomerTarget, setFollowCustomerTarget] = useState<ReserveCustomerRow | null>(null);
   const [followNote, setFollowNote] = useState('');
@@ -278,7 +289,7 @@ function CrmContent() {
 
   const { data: protectRuleData } = useQuery({
     queryKey: ['crm-protect-rules', profile?.companyId],
-    enabled: Boolean(profile && protectModalOpen),
+    enabled: Boolean(profile),
     queryFn: async () =>
       (
         await apiRequest<{
@@ -290,6 +301,20 @@ function CrmContent() {
         }>('/api/v1/crm/protect-rules')
       ).data,
   });
+
+  const { data: members } = useQuery({
+    queryKey: ['crm-members', profile?.companyId],
+    enabled: Boolean(profile),
+    queryFn: async () =>
+      (await apiRequest<Array<{ id: string; displayName: string; positionName?: string }>>('/api/v1/org/members?pageSize=100'))
+        .data,
+  });
+
+  const memberMap = useMemo(() => {
+    const m = new Map<string, string>();
+    for (const mem of members ?? []) m.set(mem.id, mem.displayName);
+    return m;
+  }, [members]);
 
   useEffect(() => {
     if (protectRuleData) setProtectForm(protectRuleData);
@@ -412,6 +437,7 @@ function CrmContent() {
           propertyAddress: rhForm.propertyAddress.trim(),
           ownerSurname: rhForm.ownerSurname.trim() || null,
           ownerPhone: rhForm.ownerPhone.trim() || null,
+          sourceChannelCode: rhForm.sourceChannelCode || null,
           renovationState: rhForm.renovationState.trim() || null,
           expectedPrice: rhForm.expectedPrice.trim() ? normalizeMoneyInput(rhForm.expectedPrice) : null,
         },
@@ -438,6 +464,7 @@ function CrmContent() {
           propertyAddress: editRhForm.propertyAddress.trim(),
           ownerSurname: editRhForm.ownerSurname.trim() || null,
           ...(editRhForm.ownerPhone.trim() ? { ownerPhone: editRhForm.ownerPhone.trim() } : {}),
+          sourceChannelCode: editRhForm.sourceChannelCode || null,
           renovationState: editRhForm.renovationState.trim() || null,
           expectedPrice: editRhForm.expectedPrice.trim() ? normalizeMoneyInput(editRhForm.expectedPrice) : null,
         },
@@ -498,12 +525,17 @@ function CrmContent() {
   };
 
   const handleTogglePlate = async (rh: ReserveHousingRow) => {
-    await apiRequest(`/api/v1/crm/reserve-housings/${rh.id}`, {
-      method: 'PATCH',
-      body: { plateType: rh.plateType === 'PRIVATE' ? 'PUBLIC' : 'PRIVATE', followUpNow: true },
-    });
-    setStatusNotice(`已切换盘源为${rh.plateType === 'PRIVATE' ? '公盘共享' : '私盘保护'}`);
-    await refreshCrm();
+    setErrorMsg(null);
+    try {
+      await apiRequest(`/api/v1/crm/reserve-housings/${rh.id}`, {
+        method: 'PATCH',
+        body: { plateType: rh.plateType === 'PRIVATE' ? 'PUBLIC' : 'PRIVATE', followUpNow: true },
+      });
+      setStatusNotice(`已切换盘源为${rh.plateType === 'PRIVATE' ? '公盘共享' : '私盘保护'}`);
+      await refreshCrm();
+    } catch (err) {
+      setErrorMsg((err as Error).message);
+    }
   };
 
   const handleConvert = async (e: React.FormEvent) => {
@@ -543,6 +575,7 @@ function CrmContent() {
           clientSurname: rcForm.clientSurname.trim(),
           phone: rcForm.phone.trim(),
           seekRentAddress: rcForm.seekRentAddress.trim() || null,
+          sourceChannelCode: rcForm.sourceChannelCode || null,
           minMoney: rcForm.minMoney.trim() ? normalizeMoneyInput(rcForm.minMoney) : null,
           maxMoney: rcForm.maxMoney.trim() ? normalizeMoneyInput(rcForm.maxMoney) : null,
         },
@@ -569,7 +602,6 @@ function CrmContent() {
           ...(editRcForm.phone.trim() ? { phone: editRcForm.phone.trim() } : {}),
           seekRentAddress: editRcForm.seekRentAddress.trim() || null,
           businessType: editRcForm.businessType,
-          demandTypeCode: editRcForm.demandTypeCode,
           minMoney: editRcForm.minMoney.trim() ? normalizeMoneyInput(editRcForm.minMoney) : null,
           maxMoney: editRcForm.maxMoney.trim() ? normalizeMoneyInput(editRcForm.maxMoney) : null,
           urgencyLevel: editRcForm.urgencyLevel,
@@ -623,9 +655,100 @@ function CrmContent() {
   };
 
   const handleCustomerTransition = async (rc: ReserveCustomerRow, patch: { clientState?: string; publicOrPrivate?: number; followUpNow?: boolean }) => {
-    await apiRequest(`/api/v1/crm/reserve-customers/${rc.id}`, { method: 'PATCH', body: patch });
-    setStatusNotice(`已更新客源 ${rc.clientSurname}${rc.salutation || ''} 状态`);
-    await refreshCrm();
+    setErrorMsg(null);
+    try {
+      await apiRequest(`/api/v1/crm/reserve-customers/${rc.id}`, { method: 'PATCH', body: patch });
+      setStatusNotice(`已更新客源 ${rc.clientSurname}${rc.salutation || ''} 状态`);
+      await refreshCrm();
+    } catch (err) {
+      setErrorMsg((err as Error).message);
+    }
+  };
+
+  const canBatchHousingSalesman =
+    hasPermission(AUTH_CODES.RESERVE_HOUSING_BATCH_SALEMAN) || hasPermission(AUTH_CODES.LEASE_HOUSING_WRITE);
+  const canBatchCustomerSalesman =
+    hasPermission(AUTH_CODES.RESERVE_BACTH_EDITSALESMAN) || hasPermission(AUTH_CODES.LEASE_HOUSING_VIEW);
+
+  const openBatchSalesmanModal = () => {
+    setModalError(null);
+    const selectedRows =
+      tab === 'housings'
+        ? filteredHousings.filter((r) => selectedHousingIds.includes(r.id))
+        : filteredCustomers.filter((r) => selectedCustomerIds.includes(r.id));
+    const uniqueOldIds = Array.from(
+      new Set(selectedRows.map((r) => r.salesmanMemberId).filter((id): id is string => Boolean(id))),
+    );
+    const defaultOld = uniqueOldIds.length === 1 ? uniqueOldIds[0] : '';
+    const defaultNew = members?.find((m) => m.id !== defaultOld)?.id || members?.[0]?.id || '';
+    setBatchSalesmanForm({
+      oldSalesmanMemberId: defaultOld,
+      newSalesmanMemberId: defaultNew,
+      newFollowerMemberId: '',
+    });
+    setBatchSalesmanOpen(true);
+  };
+
+  const handleSubmitBatchSalesman = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setModalError(null);
+    const selectedIds = tab === 'housings' ? selectedHousingIds : selectedCustomerIds;
+    if (!batchSalesmanForm.newSalesmanMemberId) {
+      setModalError('请选择目标新业务员');
+      return;
+    }
+    if (selectedIds.length === 0 && !batchSalesmanForm.oldSalesmanMemberId) {
+      setModalError('请至少勾选一条记录或指定原业务员');
+      return;
+    }
+    if (
+      batchSalesmanForm.oldSalesmanMemberId &&
+      batchSalesmanForm.oldSalesmanMemberId === batchSalesmanForm.newSalesmanMemberId
+    ) {
+      setModalError('新业务员不可与原业务员相同');
+      return;
+    }
+    const ids =
+      selectedIds.length > 0
+        ? selectedIds
+        : (tab === 'housings' ? filteredHousings : filteredCustomers)
+            .filter((row) => row.salesmanMemberId === batchSalesmanForm.oldSalesmanMemberId)
+            .map((row) => row.id);
+    if (ids.length === 0) {
+      setModalError('当前列表下未找到该原业务员的可转移线索，请先勾选目标记录或切换筛选条件');
+      return;
+    }
+    setBatchSalesmanSaving(true);
+    try {
+      const endpoint =
+        tab === 'housings'
+          ? '/api/v1/crm/reserve-housings/batch-salesman'
+          : '/api/v1/crm/reserve-customers/batch-salesman';
+      const targetType = tab === 'housings' ? 'RESERVE_HOUSING' : 'RESERVE_CUSTOMER';
+      const res = await apiRequest<{ updatedCount: number }>(endpoint, {
+        method: 'POST',
+        body: {
+          targetType,
+          ids,
+          ...(batchSalesmanForm.oldSalesmanMemberId
+            ? { oldSalesmanMemberId: batchSalesmanForm.oldSalesmanMemberId }
+            : {}),
+          newSalesmanMemberId: batchSalesmanForm.newSalesmanMemberId,
+          ...(batchSalesmanForm.newFollowerMemberId
+            ? { newFollowerMemberId: batchSalesmanForm.newFollowerMemberId }
+            : {}),
+        },
+      });
+      setBatchSalesmanOpen(false);
+      if (tab === 'housings') setSelectedHousingIds([]);
+      else setSelectedCustomerIds([]);
+      setStatusNotice(`批量修改业务员成功：已转移 ${res.data.updatedCount} 条${tab === 'housings' ? '储备房源' : '储备客源'}`);
+      await refreshCrm();
+    } catch (err) {
+      setModalError((err as Error).message);
+    } finally {
+      setBatchSalesmanSaving(false);
+    }
   };
 
   const activeHousingForMenu =
@@ -635,11 +758,11 @@ function CrmContent() {
 
   return (
     <AppShell>
-      <div className="space-y-3">
+      <div className="flex min-h-0 flex-1 flex-col">
       <div className="mw-saas-sheet flex flex-col">
-        <h1 className="sr-only">储备房源与客源</h1>
+        <h1 className="sr-only">{tab === 'housings' ? '储备房源' : '储备客源'}</h1>
 
-        {/* QFT Underline Module Tabs & Right Action Bar */}
+        {/* QFT 1:1 储备房源 / 储备客源 Toolbar */}
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#e5eaf2] bg-white px-4">
           <div className="flex items-center gap-6">
             <button
@@ -652,7 +775,7 @@ function CrmContent() {
               }`}
             >
               <Building2 className="h-3.5 w-3.5" />
-              储备房源 ({housings?.length ?? 0})
+              储备房源
             </button>
             <button
               type="button"
@@ -664,11 +787,24 @@ function CrmContent() {
               }`}
             >
               <Users className="h-3.5 w-3.5" />
-              储备客源 ({customers?.length ?? 0})
+              储备客源
             </button>
           </div>
 
           <div className="flex flex-wrap items-center gap-2 py-1.5">
+            {((tab === 'housings' && canBatchHousingSalesman) ||
+              (tab === 'customers' && canBatchCustomerSalesman)) && (
+              <button
+                type="button"
+                onClick={openBatchSalesmanModal}
+                className="mw-btn-secondary inline-flex h-[32px] items-center gap-1 px-2.5 text-[12px]"
+              >
+                <UserCheck className="h-3.5 w-3.5 text-[#245ce5]" />
+                批量修改业务员
+                {(tab === 'housings' ? selectedHousingIds.length : selectedCustomerIds.length) > 0 &&
+                  ` (${tab === 'housings' ? selectedHousingIds.length : selectedCustomerIds.length})`}
+              </button>
+            )}
             <button
               type="button"
               onClick={() => {
@@ -678,7 +814,7 @@ function CrmContent() {
               className="mw-btn-secondary inline-flex h-[32px] items-center gap-1 px-2.5 text-[12px]"
             >
               <ShieldCheck className="h-3.5 w-3.5 text-[#245ce5]" />
-              保护规则
+              偏好设置
             </button>
 
             <button
@@ -687,7 +823,7 @@ function CrmContent() {
               className="mw-btn-secondary inline-flex h-[32px] items-center gap-1 px-2.5 text-[12px]"
             >
               <Trophy className="h-3.5 w-3.5 text-[#eb9b12]" />
-              业绩排行榜
+              数据统计
             </button>
 
             {tab === 'housings' ? (
@@ -700,7 +836,7 @@ function CrmContent() {
                 className="mw-btn-primary inline-flex h-[32px] items-center gap-1.5 px-3 text-[12px] font-medium"
               >
                 <Plus className="h-3.5 w-3.5" />
-                录入储备房源
+                录入房源
               </button>
             ) : (
               <button
@@ -712,7 +848,7 @@ function CrmContent() {
                 className="mw-btn-primary inline-flex h-[32px] items-center gap-1.5 px-3 text-[12px] font-medium"
               >
                 <Plus className="h-3.5 w-3.5" />
-                新增储备客源
+                录入求租
               </button>
             )}
           </div>
@@ -757,24 +893,24 @@ function CrmContent() {
                   <option value="">全部</option>
                   <option value="JOINT">合租</option>
                   <option value="WHOLE">整租</option>
-                  <option value="CENTRALIZED">集中式</option>
+                  <option value="CENTRALIZED">集中</option>
                 </MwSelect>
               </div>
               <div className="flex items-center gap-1">
-                <span className="text-[#647189]">公私盘：</span>
+                <span className="text-[#647189]">盘源：</span>
                 <MwSelect
-                  aria-label="公私盘筛选"
+                  aria-label="盘源筛选"
                   size="xs"
                   value={plateFilter}
                   onChange={(e) => {
                     setPlateFilter(e.target.value);
                     setPage(1);
                   }}
-                  className="min-w-[104px]"
+                  className="min-w-[96px]"
                 >
-                  <option value="">全部盘源</option>
-                  <option value="PRIVATE">私盘保护</option>
-                  <option value="PUBLIC">公盘共享</option>
+                  <option value="">全部</option>
+                  <option value="PRIVATE">私盘</option>
+                  <option value="PUBLIC">公盘</option>
                 </MwSelect>
               </div>
               <div className="flex items-center gap-1">
@@ -789,10 +925,10 @@ function CrmContent() {
                   }}
                   className="min-w-[104px]"
                 >
-                  <option value="">全部状态</option>
-                  <option value="PENDING">待审核</option>
-                  <option value="APPROVED">已过审</option>
-                  <option value="REJECTED">已驳回</option>
+                  <option value="">全部</option>
+                  <option value="PENDING">审核中</option>
+                  <option value="APPROVED">审核通过</option>
+                  <option value="REJECTED">审核驳回</option>
                 </MwSelect>
               </div>
               <div className="relative flex items-center">
@@ -804,7 +940,7 @@ function CrmContent() {
                     setKeyword(e.target.value);
                     setPage(1);
                   }}
-                  placeholder="搜物业地址 / 业主 / 电话"
+                  placeholder="搜物业地址 / 业主姓氏 / 联系电话"
                   className="h-[28px] w-52 rounded-[6px] border border-[#dce4ec] bg-white pl-8 pr-2.5 text-[12px] text-[#191b2e] focus:border-[#245ce5] focus:outline-none"
                 />
               </div>
@@ -841,9 +977,9 @@ function CrmContent() {
                   </MwSelect>
                 </div>
                 <div className="flex items-center gap-1">
-                  <span className="text-[#647189]">客池：</span>
+                  <span className="text-[#647189]">客源归属：</span>
                   <MwSelect
-                    aria-label="公私客池筛选"
+                    aria-label="客源归属筛选"
                     size="xs"
                     value={poolFilter}
                     onChange={(e) => {
@@ -852,9 +988,9 @@ function CrmContent() {
                     }}
                     className="min-w-[96px]"
                   >
-                    <option value="">全部客源</option>
-                    <option value="1">私客池</option>
-                    <option value="2">公客池</option>
+                    <option value="">全部</option>
+                    <option value="1">私客</option>
+                    <option value="2">公客</option>
                   </MwSelect>
                 </div>
                 <div className="flex items-center gap-1">
@@ -867,31 +1003,31 @@ function CrmContent() {
                       setClientStateFilter(e.target.value);
                       setPage(1);
                     }}
-                    className="min-w-[104px]"
+                    className="min-w-[100px]"
                   >
-                    <option value="">全部状态</option>
-                    <option value="FOLLOWING">跟进中</option>
-                    <option value="BOOKED">已约看房</option>
-                    <option value="SIGNED">已成交签约</option>
-                    <option value="LOST">已流失</option>
+                    <option value="">全部</option>
+                    <option value="FOLLOWING">有效</option>
+                    <option value="BOOKED">已定</option>
+                    <option value="SIGNED">我租</option>
+                    <option value="LOST">无效</option>
                   </MwSelect>
                 </div>
                 <div className="flex items-center gap-1">
                   <span className="text-[#647189]">着急程度：</span>
                   <MwSelect
-                    aria-label="筛选急切度"
+                    aria-label="着急程度"
                     size="xs"
                     value={urgencyFilter}
                     onChange={(e) => {
                       setUrgencyFilter(e.target.value);
                       setPage(1);
                     }}
-                    className="min-w-[112px]"
+                    className="min-w-[96px]"
                   >
                     <option value="">全部</option>
-                    <option value="HIGH">紧急 (1周内)</option>
-                    <option value="MEDIUM">一般 (1个月内)</option>
-                    <option value="LOW">观望储备</option>
+                    <option value="HIGH">着急</option>
+                    <option value="MEDIUM">一般</option>
+                    <option value="LOW">不着急</option>
                   </MwSelect>
                 </div>
                 <div className="relative flex items-center">
@@ -903,7 +1039,7 @@ function CrmContent() {
                       setKeyword(e.target.value);
                       setPage(1);
                     }}
-                    placeholder="搜客户称谓 / 电话 / 商圈"
+                    placeholder="搜客户姓氏 / 电话 / 求租位置"
                     className="h-[28px] w-52 rounded-[6px] border border-[#dce4ec] bg-white pl-8 pr-2.5 text-[12px] text-[#191b2e] focus:border-[#245ce5] focus:outline-none"
                   />
                 </div>
@@ -919,10 +1055,10 @@ function CrmContent() {
 
               <div className="flex flex-wrap items-center gap-1.5 text-[11.5px]">
                 {[
-                  { k: '', l: '全部需求' },
-                  { k: 'join_demand', l: '合租求租' },
-                  { k: 'whole_demand', l: '整租求租' },
-                  { k: 'buy_demand', l: '买房求购' },
+                  { k: '', l: '全部' },
+                  { k: 'join_demand', l: '合租' },
+                  { k: 'whole_demand', l: '整租' },
+                  { k: 'buy_demand', l: '求购' },
                 ].map((d) => (
                   <button
                     key={d.k || 'ALL'}
@@ -949,8 +1085,14 @@ function CrmContent() {
                       setPage(1);
                     }}
                   />
-                  仅看我的客源
+                  我的客源
                 </label>
+                {protectRuleData && (
+                  <span className="ml-auto text-[11px] text-[#647189] tabular-nums">
+                    私客保护 {protectRuleData.privateProtectDays} 天 · 掉公 {protectRuleData.autoReleasePublicDays} 天 · 上限{' '}
+                    {protectRuleData.maxPrivateCustomersPerStaff} 人
+                  </span>
+                )}
               </div>
             </>
           )}
@@ -969,19 +1111,34 @@ function CrmContent() {
 
         {/* TAB 1: RESERVE HOUSINGS (10 data cols + Sticky Operation) */}
         {tab === 'housings' && (
-          <div className="flex flex-1 flex-col">
-            <div className="mw-saas-sheet-body max-h-[calc(100vh-310px)] overflow-auto">
+          <div className="flex min-h-0 flex-1 flex-col">
+            <div className="mw-saas-sheet-body">
               <table className="mw-qft-table">
                 <thead>
                   <tr>
+                    <th className="w-9 px-3">
+                      <input
+                        type="checkbox"
+                        aria-label="全选当前页储备房源"
+                        checked={
+                          pagedHousings.length > 0 &&
+                          pagedHousings.every((rh) => selectedHousingIds.includes(rh.id))
+                        }
+                        onChange={(e) =>
+                          setSelectedHousingIds(e.target.checked ? pagedHousings.map((rh) => rh.id) : [])
+                        }
+                      />
+                    </th>
                     <th>店面</th>
                     <th>业务类型</th>
-                    <th>拟收物业地址 (私盘脱敏)</th>
+                    <th>物业地址</th>
                     <th>业主姓氏</th>
-                    <th>业主电话</th>
-                    <th>装修状况</th>
-                    <th>预期拿房价</th>
-                    <th>公私盘</th>
+                    <th>联系电话</th>
+                    <th>来源渠道</th>
+                    <th>业务员</th>
+                    <th>装修情况</th>
+                    <th>业主报价（元）</th>
+                    <th>盘源</th>
                     <th>拿房审核</th>
                     <th>最新跟进</th>
                     <th className="mw-qft-sticky-right">操作</th>
@@ -990,15 +1147,28 @@ function CrmContent() {
                 <tbody>
                   {pagedHousings.length === 0 ? (
                     <tr>
-                      <td colSpan={11} className="px-4 py-12 text-center text-[12.5px] text-[#8b8fa3]">
+                      <td colSpan={14} className="px-4 py-12 text-center text-[12.5px] text-[#8b8fa3]">
                         暂无符合条件的储备房源线索
                       </td>
                     </tr>
                   ) : (
                     pagedHousings.map((rh) => {
                       const plate = RESERVE_PLATE_BADGES[rh.plateType] || RESERVE_PLATE_BADGES.PRIVATE;
+                      const salesmanName = rh.salesmanMemberId ? memberMap.get(rh.salesmanMemberId) : null;
                       return (
                         <tr key={rh.id}>
+                          <td className="px-3">
+                            <input
+                              type="checkbox"
+                              aria-label={`选择储备房源 ${rh.propertyAddress}`}
+                              checked={selectedHousingIds.includes(rh.id)}
+                              onChange={(e) =>
+                                setSelectedHousingIds((prev) =>
+                                  e.target.checked ? [...prev, rh.id] : prev.filter((id) => id !== rh.id),
+                                )
+                              }
+                            />
+                          </td>
                           <td className="font-medium text-[#191b2e]">{rh.storeName}</td>
                           <td className="whitespace-nowrap px-3 py-2 text-[#4f5368]">
                             {BUSINESS_TYPE_LABELS[rh.businessType] || rh.businessType}
@@ -1008,6 +1178,14 @@ function CrmContent() {
                           </td>
                           <td className="whitespace-nowrap px-3 py-2 text-[#4f5368]">{rh.ownerSurname || '—'}</td>
                           <td className="whitespace-nowrap px-3 py-2 font-mono text-[#647189]">{rh.ownerPhoneMasked || '—'}</td>
+                          <td className="whitespace-nowrap px-3 py-2 text-[#4f5368]">
+                            {rh.sourceChannelCode
+                              ? CRM_SOURCE_CHANNEL_LABELS[rh.sourceChannelCode] || rh.sourceChannelCode
+                              : '线下开发'}
+                          </td>
+                          <td className="whitespace-nowrap px-3 py-2 font-medium text-[#185bb1]">
+                            {salesmanName || '未分配'}
+                          </td>
                           <td className="whitespace-nowrap px-3 py-2 text-[#4f5368]">{rh.renovationState || '未填'}</td>
                           <td className="whitespace-nowrap px-3 py-2 font-mono font-semibold text-[#191b2e] tabular-nums">
                             {rh.expectedPrice ? `¥${rh.expectedPrice}` : '—'}
@@ -1134,29 +1312,44 @@ function CrmContent() {
 
         {/* TAB 2: RESERVE CUSTOMERS (11 data cols + Sticky Operation) */}
         {tab === 'customers' && (
-          <div className="flex flex-1 flex-col">
-            <div className="mw-saas-sheet-body max-h-[calc(100vh-330px)] overflow-auto">
+          <div className="flex min-h-0 flex-1 flex-col">
+            <div className="mw-saas-sheet-body">
               <table className="mw-qft-table">
                 <thead>
                   <tr>
+                    <th className="w-9 px-3">
+                      <input
+                        type="checkbox"
+                        aria-label="全选当前页储备客源"
+                        checked={
+                          pagedCustomers.length > 0 &&
+                          pagedCustomers.every((rc) => selectedCustomerIds.includes(rc.id))
+                        }
+                        onChange={(e) =>
+                          setSelectedCustomerIds(e.target.checked ? pagedCustomers.map((rc) => rc.id) : [])
+                        }
+                      />
+                    </th>
                     <th>店面</th>
-                    <th>客户称谓</th>
+                    <th>客户姓氏</th>
                     <th>联系电话</th>
-                    <th>需求类型</th>
-                    <th>意向商圈 / 区域</th>
+                    <th>求租类型</th>
+                    <th>客户来源</th>
+                    <th>业务员</th>
+                    <th>求租位置</th>
                     <th>业务类型</th>
-                    <th>预算区间（元）</th>
+                    <th>价格区间（元）</th>
                     <th>着急程度</th>
-                    <th>公私客池</th>
+                    <th>客源归属</th>
                     <th>客户状态</th>
-                    <th>最新跟进</th>
+                    <th>跟进</th>
                     <th className="mw-qft-sticky-right">操作</th>
                   </tr>
                 </thead>
                 <tbody>
                   {pagedCustomers.length === 0 ? (
                     <tr>
-                      <td colSpan={12} className="px-4 py-12 text-center text-[12.5px] text-[#8b8fa3]">
+                      <td colSpan={15} className="px-4 py-12 text-center text-[12.5px] text-[#8b8fa3]">
                         暂无符合条件的储备客源线索
                       </td>
                     </tr>
@@ -1164,8 +1357,22 @@ function CrmContent() {
                     pagedCustomers.map((rc) => {
                       const stBadge = CLIENT_STATE_BADGES[rc.clientState] || CLIENT_STATE_BADGES.FOLLOWING;
                       const urgencyLabel = rc.urgencyLevel ? URGENCY_LABELS[rc.urgencyLevel] || rc.urgencyLevel : '一般';
+                      const salesmanName = rc.salesmanMemberId ? memberMap.get(rc.salesmanMemberId) : null;
+                      const signUrl = `/property?action=registerTenant&reserveCustomerId=${encodeURIComponent(rc.id)}&prefillName=${encodeURIComponent(rc.clientSurname + (rc.salutation || ''))}&channelDicId=${encodeURIComponent(rc.sourceChannelCode || '')}&salesmanMemberId=${encodeURIComponent(rc.salesmanMemberId || '')}`;
                       return (
                         <tr key={rc.id}>
+                          <td className="px-3">
+                            <input
+                              type="checkbox"
+                              aria-label={`选择储备客源 ${rc.clientSurname}`}
+                              checked={selectedCustomerIds.includes(rc.id)}
+                              onChange={(e) =>
+                                setSelectedCustomerIds((prev) =>
+                                  e.target.checked ? [...prev, rc.id] : prev.filter((id) => id !== rc.id),
+                                )
+                              }
+                            />
+                          </td>
                           <td className="text-[#4f5368]">{rc.storeName}</td>
                           <td className="whitespace-nowrap px-3 py-2 font-semibold text-[#191b2e]">
                             {rc.clientSurname}
@@ -1174,12 +1381,16 @@ function CrmContent() {
                           <td className="whitespace-nowrap px-3 py-2 font-mono text-[#647189] tabular-nums">{rc.phoneMasked || '—'}</td>
                           <td className="whitespace-nowrap px-3 py-2">
                             <span className="rounded bg-[#eef4ff] px-2 py-0.5 text-[11px] font-medium text-[#185bb1]">
-                              {rc.demandTypeCode === 'buy_demand'
-                                ? '买房求购'
-                                : rc.demandTypeCode === 'whole_demand'
-                                  ? '整租求租'
-                                  : '合租求租'}
+                              {CRM_DEMAND_TYPE_LABELS[rc.demandTypeCode || 'join_demand'] || '合租求租'}
                             </span>
+                          </td>
+                          <td className="whitespace-nowrap px-3 py-2 text-[#4f5368]">
+                            {rc.sourceChannelCode
+                              ? CRM_SOURCE_CHANNEL_LABELS[rc.sourceChannelCode] || rc.sourceChannelCode
+                              : '自然到访'}
+                          </td>
+                          <td className="whitespace-nowrap px-3 py-2 font-medium text-[#185bb1]">
+                            {salesmanName || '未分配'}
                           </td>
                           <td className="max-w-[180px] truncate px-3 py-2 text-[#191b2e]" title={rc.seekRentAddress || ''}>
                             {rc.seekRentAddress || '不限商圈'}
@@ -1226,7 +1437,7 @@ function CrmContent() {
                                 查看
                               </button>
                               <Link
-                                href={`/property?prefillName=${encodeURIComponent(rc.clientSurname + (rc.salutation || ''))}`}
+                                href={signUrl}
                                 className="mw-qft-btn-view"
                               >
                                 选房签约
@@ -1316,6 +1527,7 @@ function CrmContent() {
                   propertyAddress: activeHousingForMenu.propertyAddress,
                   ownerSurname: activeHousingForMenu.ownerSurname || '',
                   ownerPhone: '',
+                  sourceChannelCode: activeHousingForMenu.sourceChannelCode || 'walk_in',
                   renovationState: activeHousingForMenu.renovationState || '',
                   expectedPrice: activeHousingForMenu.expectedPrice || '',
                 });
@@ -1371,6 +1583,7 @@ function CrmContent() {
                   seekRentAddress: activeCustomerForMenu.seekRentAddress || '',
                   businessType: (activeCustomerForMenu.businessType as 'CENTRALIZED' | 'WHOLE' | 'JOINT') || 'JOINT',
                   demandTypeCode: activeCustomerForMenu.demandTypeCode || 'join_demand',
+                  sourceChannelCode: activeCustomerForMenu.sourceChannelCode || 'mini_program',
                   minMoney: activeCustomerForMenu.minMoney || '',
                   maxMoney: activeCustomerForMenu.maxMoney || '',
                   urgencyLevel: activeCustomerForMenu.urgencyLevel || 'MEDIUM',
@@ -1453,7 +1666,21 @@ function CrmContent() {
                 <input placeholder="业主手机" value={rhForm.ownerPhone} onChange={(e) => setRhForm({ ...rhForm, ownerPhone: e.target.value })} className="h-[36px] rounded border border-[#dce4ec] px-2 text-[12px]" />
                 <input placeholder="预期底价 (元)" value={rhForm.expectedPrice} onChange={(e) => setRhForm({ ...rhForm, expectedPrice: e.target.value })} className="h-[36px] rounded border border-[#dce4ec] px-2 font-mono text-[12px]" />
               </div>
-              <input placeholder="装修状况（选填，如精装修拎包）" value={rhForm.renovationState} onChange={(e) => setRhForm({ ...rhForm, renovationState: e.target.value })} className="h-[36px] w-full rounded border border-[#dce4ec] px-2.5 text-[12px]" />
+              <div className="grid grid-cols-2 gap-2">
+                <MwSelect
+                  size="md"
+                  value={rhForm.sourceChannelCode}
+                  onChange={(e) => setRhForm({ ...rhForm, sourceChannelCode: e.target.value })}
+                  className="w-full"
+                >
+                  {Object.entries(CRM_SOURCE_CHANNEL_LABELS).map(([k, l]) => (
+                    <option key={k} value={k}>
+                      来源：{l}
+                    </option>
+                  ))}
+                </MwSelect>
+                <input placeholder="装修状况（选填，如精装修拎包）" value={rhForm.renovationState} onChange={(e) => setRhForm({ ...rhForm, renovationState: e.target.value })} className="h-[36px] w-full rounded border border-[#dce4ec] px-2.5 text-[12px]" />
+              </div>
               <div className="flex justify-end gap-2 pt-2">
                 <button type="button" onClick={() => setNewHousingOpen(false)} className="mw-btn-secondary px-3.5 py-2 text-[12px]">取消</button>
                 <button type="submit" className="mw-btn-primary px-4 py-2 text-[12px]">保存线索</button>
@@ -1494,7 +1721,21 @@ function CrmContent() {
                 <input placeholder="新手机号(留空不变)" value={editRhForm.ownerPhone} onChange={(e) => setEditRhForm({ ...editRhForm, ownerPhone: e.target.value })} className="h-[36px] rounded border border-[#dce4ec] px-2 text-[12px]" />
                 <input placeholder="预期底价" value={editRhForm.expectedPrice} onChange={(e) => setEditRhForm({ ...editRhForm, expectedPrice: e.target.value })} className="h-[36px] rounded border border-[#dce4ec] px-2 font-mono text-[12px]" />
               </div>
-              <input placeholder="装修状况" value={editRhForm.renovationState} onChange={(e) => setEditRhForm({ ...editRhForm, renovationState: e.target.value })} className="h-[36px] w-full rounded border border-[#dce4ec] px-2.5 text-[12px]" />
+              <div className="grid grid-cols-2 gap-2">
+                <MwSelect
+                  size="md"
+                  value={editRhForm.sourceChannelCode}
+                  onChange={(e) => setEditRhForm({ ...editRhForm, sourceChannelCode: e.target.value })}
+                  className="w-full"
+                >
+                  {Object.entries(CRM_SOURCE_CHANNEL_LABELS).map(([k, l]) => (
+                    <option key={k} value={k}>
+                      来源：{l}
+                    </option>
+                  ))}
+                </MwSelect>
+                <input placeholder="装修状况" value={editRhForm.renovationState} onChange={(e) => setEditRhForm({ ...editRhForm, renovationState: e.target.value })} className="h-[36px] w-full rounded border border-[#dce4ec] px-2.5 text-[12px]" />
+              </div>
               <div className="flex justify-end gap-2 pt-2">
                 <button type="button" onClick={() => setEditHousingTarget(null)} className="mw-btn-secondary px-3.5 py-2 text-[12px]">取消</button>
                 <button type="submit" className="mw-btn-primary px-4 py-2 text-[12px]">保存修改</button>
@@ -1589,6 +1830,30 @@ function CrmContent() {
                 </MwSelect>
                 <MwSelect
                   size="md"
+                  value={rcForm.businessType}
+                  onChange={(e) => setRcForm({ ...rcForm, businessType: e.target.value as typeof rcForm.businessType })}
+                  className="w-full"
+                >
+                  <option value="JOINT">合租</option>
+                  <option value="WHOLE">整租</option>
+                  <option value="CENTRALIZED">集中</option>
+                </MwSelect>
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                <MwSelect
+                  size="md"
+                  value={rcForm.sourceChannelCode}
+                  onChange={(e) => setRcForm({ ...rcForm, sourceChannelCode: e.target.value })}
+                  className="w-full"
+                >
+                  {Object.entries(CRM_SOURCE_CHANNEL_LABELS).map(([k, l]) => (
+                    <option key={k} value={k}>
+                      来源：{l}
+                    </option>
+                  ))}
+                </MwSelect>
+                <MwSelect
+                  size="md"
                   value={String(rcForm.publicOrPrivate)}
                   onChange={(e) => setRcForm({ ...rcForm, publicOrPrivate: Number(e.target.value) as 1 | 2 })}
                   className="w-full"
@@ -1631,16 +1896,48 @@ function CrmContent() {
               </div>
               <input placeholder="意向区域地址" value={editRcForm.seekRentAddress} onChange={(e) => setEditRcForm({ ...editRcForm, seekRentAddress: e.target.value })} className="h-[36px] w-full rounded border border-[#dce4ec] px-2.5 text-[12px]" />
               <div className="grid grid-cols-2 gap-2">
+                <div className="space-y-1">
+                  <MwSelect
+                    size="md"
+                    disabled={Boolean(editCustomerTarget)}
+                    value={editRcForm.demandTypeCode}
+                    onChange={(e) => setEditRcForm({ ...editRcForm, demandTypeCode: e.target.value })}
+                    className="w-full cursor-not-allowed bg-[#f4f6fb] text-[#8b8fa3]"
+                  >
+                    <option value="join_demand">合租求租</option>
+                    <option value="whole_demand">整租求租</option>
+                    <option value="buy_demand">买房求购</option>
+                  </MwSelect>
+                  <span className="block text-[10.5px] text-[#8b8fa3]">需求类型创建后暂不支持变更</span>
+                </div>
                 <MwSelect
                   size="md"
-                  value={editRcForm.demandTypeCode}
-                  onChange={(e) => setEditRcForm({ ...editRcForm, demandTypeCode: e.target.value })}
+                  value={editRcForm.businessType}
+                  onChange={(e) => setEditRcForm({ ...editRcForm, businessType: e.target.value as typeof editRcForm.businessType })}
                   className="w-full"
                 >
-                  <option value="join_demand">合租求租</option>
-                  <option value="whole_demand">整租求租</option>
-                  <option value="buy_demand">买房求购</option>
+                  <option value="JOINT">合租</option>
+                  <option value="WHOLE">整租</option>
+                  <option value="CENTRALIZED">集中</option>
                 </MwSelect>
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                <div className="space-y-1">
+                  <MwSelect
+                    size="md"
+                    disabled={Boolean(editCustomerTarget)}
+                    value={editRcForm.sourceChannelCode}
+                    onChange={(e) => setEditRcForm({ ...editRcForm, sourceChannelCode: e.target.value })}
+                    className="w-full cursor-not-allowed bg-[#f4f6fb] text-[#8b8fa3]"
+                  >
+                    {Object.entries(CRM_SOURCE_CHANNEL_LABELS).map(([k, l]) => (
+                      <option key={k} value={k}>
+                        来源：{l}
+                      </option>
+                    ))}
+                  </MwSelect>
+                  <span className="block text-[10.5px] text-[#8b8fa3]">来源渠道创建后暂不支持变更</span>
+                </div>
                 <MwSelect
                   size="md"
                   value={String(editRcForm.publicOrPrivate)}
@@ -1747,7 +2044,7 @@ function CrmContent() {
         {protectModalOpen && (
           <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#191b2e]/35 p-4">
             <form onSubmit={(e) => void handleSaveProtectRules(e)} className="w-full max-w-md space-y-3 rounded-[20px] bg-white p-6 shadow-2xl text-[12.5px]">
-              <h3 className="text-[15.5px] font-semibold text-[#191b2e]">私盘 / 私客储备保护规则设置</h3>
+              <h3 className="text-[15.5px] font-semibold text-[#191b2e]">偏好设置</h3>
               <div className="grid grid-cols-2 gap-3">
                 <label className="space-y-1">
                   <span className="text-[#526077]">私客保护期 (天)</span>
@@ -1953,8 +2250,14 @@ function CrmContent() {
               <span className="text-[#647189]">来源渠道：</span>
               <span className="text-[#191b2e]">
                 {detailHousing.sourceChannelCode
-                  ? SOURCE_CHANNEL_LABELS[detailHousing.sourceChannelCode] || detailHousing.sourceChannelCode
+                  ? CRM_SOURCE_CHANNEL_LABELS[detailHousing.sourceChannelCode] || detailHousing.sourceChannelCode
                   : '线下开发'}
+              </span>
+            </div>
+            <div>
+              <span className="text-[#647189]">归属业务员：</span>
+              <span className="font-medium text-[#185bb1]">
+                {detailHousing.salesmanMemberId ? memberMap.get(detailHousing.salesmanMemberId) || '已指派' : '未分配'}
               </span>
             </div>
             <div>
@@ -2051,7 +2354,7 @@ function CrmContent() {
         headerActions={
           detailCustomer && (
             <Link
-              href={`/property?prefillName=${encodeURIComponent(detailCustomer.clientSurname + (detailCustomer.salutation || ''))}`}
+              href={`/property?action=registerTenant&reserveCustomerId=${encodeURIComponent(detailCustomer.id)}&prefillName=${encodeURIComponent(detailCustomer.clientSurname + (detailCustomer.salutation || ''))}&channelDicId=${encodeURIComponent(detailCustomer.sourceChannelCode || '')}&salesmanMemberId=${encodeURIComponent(detailCustomer.salesmanMemberId || '')}`}
               className="mw-btn-primary px-3 py-1.5 text-[12px] font-medium"
             >
               带客选房签约
@@ -2123,6 +2426,20 @@ function CrmContent() {
             <div>
               <span className="text-[#647189]">归属门店：</span>
               <span className="text-[#191b2e]">{detailCustomer.storeName}</span>
+            </div>
+            <div>
+              <span className="text-[#647189]">来源渠道：</span>
+              <span className="text-[#191b2e]">
+                {detailCustomer.sourceChannelCode
+                  ? CRM_SOURCE_CHANNEL_LABELS[detailCustomer.sourceChannelCode] || detailCustomer.sourceChannelCode
+                  : '自然到访'}
+              </span>
+            </div>
+            <div>
+              <span className="text-[#647189]">归属业务员：</span>
+              <span className="font-medium text-[#185bb1]">
+                {detailCustomer.salesmanMemberId ? memberMap.get(detailCustomer.salesmanMemberId) || '已指派' : '未分配'}
+              </span>
             </div>
             <div>
               <span className="text-[#647189]">最近跟进时间：</span>
@@ -2199,6 +2516,96 @@ function CrmContent() {
           </div>
         )}
       </QftDetailModal>
+
+      {/* Batch Change Salesman Modal */}
+      {batchSalesmanOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#191b2e]/35 p-4">
+          <form
+            onSubmit={(e) => void handleSubmitBatchSalesman(e)}
+            className="w-full max-w-md space-y-3 rounded-[16px] border border-[#dce4ec] bg-white p-6 text-[12.5px] shadow-2xl"
+          >
+            <div className="flex items-center justify-between border-b border-[#edf1f7] pb-2">
+              <h3 className="text-[15.5px] font-semibold text-[#191b2e]">
+                批量修改{tab === 'housings' ? '储备房源' : '储备客源'}业务员
+              </h3>
+              <button type="button" onClick={() => setBatchSalesmanOpen(false)} className="rounded p-1 text-[#8b8fa3]">
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            {modalError && (
+              <div className="rounded-[10px] border border-[#f3c9cb] bg-[#fff6f5] px-3 py-2 text-[12px] text-[#a43e42]">
+                {modalError}
+              </div>
+            )}
+
+            <div className="rounded-[10px] border border-[#bfd6ff] bg-[#e4eeff]/50 px-3 py-2 text-[12px] text-[#185bb1] tabular-nums">
+              当前已勾选 <strong>{tab === 'housings' ? selectedHousingIds.length : selectedCustomerIds.length}</strong>{' '}
+              条记录；若未勾选则自动选中当前列表中所选「原业务员」的全部线索。
+            </div>
+
+            <label className="block space-y-1">
+              <span className="text-[11.5px] text-[#526077]">原业务员（选填，未勾选时按当前列表该业务员线索转移）</span>
+              <MwSelect
+                size="sm"
+                value={batchSalesmanForm.oldSalesmanMemberId}
+                onChange={(e) => setBatchSalesmanForm({ ...batchSalesmanForm, oldSalesmanMemberId: e.target.value })}
+                className="w-full"
+              >
+                <option value="">不限原业务员（按勾选 ID 转移）</option>
+                {(members ?? []).map((m) => (
+                  <option key={m.id} value={m.id}>
+                    {m.displayName} {m.positionName ? `(${m.positionName})` : ''}
+                  </option>
+                ))}
+              </MwSelect>
+            </label>
+
+            <label className="block space-y-1">
+              <span className="text-[11.5px] text-[#526077]">目标新业务员 *</span>
+              <MwSelect
+                size="sm"
+                value={batchSalesmanForm.newSalesmanMemberId}
+                onChange={(e) => setBatchSalesmanForm({ ...batchSalesmanForm, newSalesmanMemberId: e.target.value })}
+                className="w-full"
+              >
+                <option value="">请选择新业务员</option>
+                {(members ?? []).map((m) => (
+                  <option key={m.id} value={m.id}>
+                    {m.displayName} {m.positionName ? `(${m.positionName})` : ''}
+                  </option>
+                ))}
+              </MwSelect>
+            </label>
+
+            <label className="block space-y-1">
+              <span className="text-[11.5px] text-[#526077]">目标跟进人（选填，留空跟随新业务员）</span>
+              <MwSelect
+                size="sm"
+                value={batchSalesmanForm.newFollowerMemberId}
+                onChange={(e) => setBatchSalesmanForm({ ...batchSalesmanForm, newFollowerMemberId: e.target.value })}
+                className="w-full"
+              >
+                <option value="">跟随新业务员</option>
+                {(members ?? []).map((m) => (
+                  <option key={m.id} value={m.id}>
+                    {m.displayName}
+                  </option>
+                ))}
+              </MwSelect>
+            </label>
+
+            <div className="flex justify-end gap-2 pt-2">
+              <button type="button" onClick={() => setBatchSalesmanOpen(false)} className="mw-btn mw-btn-outline">
+                取消
+              </button>
+              <button type="submit" disabled={batchSalesmanSaving} className="mw-btn mw-btn-primary">
+                {batchSalesmanSaving ? '转移中...' : '确认批量修改'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
       </div>
     </AppShell>
   );

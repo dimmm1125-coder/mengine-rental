@@ -87,10 +87,10 @@ export function QftDetailModal({
         className={`flex max-h-[88vh] w-[96vw] ${maxWidthClass} flex-col overflow-hidden rounded-[16px] border border-[#dce4ec] bg-white shadow-2xl`}
       >
         {/* Top Header */}
-        <header className="flex flex-wrap items-center justify-between gap-3 border-b border-[#edf1f7] bg-white px-5 py-3.5">
+        <header className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[#edf1f7] bg-white px-4 py-2.5">
           <div className="min-w-0 flex-1">
             <div className="flex flex-wrap items-center gap-2">
-              <h2 className="truncate text-[16px] font-bold text-[#191b2e]">{title}</h2>
+              <h2 className="truncate text-[15.5px] font-bold text-[#191b2e]">{title}</h2>
               {renderedBadges}
             </div>
             {subtitle && <div className="mt-0.5 text-[12px] text-[#647189]">{subtitle}</div>}
@@ -112,7 +112,7 @@ export function QftDetailModal({
 
         {/* Scrollable Underline Sub-Tab Strip */}
         {tabs && tabs.length > 0 && (
-          <div className="flex items-center gap-5 overflow-x-auto border-b border-[#e5eaf2] bg-[#fafbfd] px-5">
+          <div className="mw-no-scrollbar flex shrink-0 items-center gap-5 overflow-x-auto border-b border-[#e5eaf2] bg-[#fafbfd] px-4">
             {tabs.map((t) => {
               const active = activeTab === t.key;
               return (
@@ -120,7 +120,7 @@ export function QftDetailModal({
                   key={t.key}
                   type="button"
                   onClick={() => onTabChange?.(t.key)}
-                  className={`relative shrink-0 whitespace-nowrap py-2.5 text-[13px] transition ${
+                  className={`relative shrink-0 whitespace-nowrap py-2.5 text-[12.5px] transition ${
                     active
                       ? 'font-semibold text-[#245ce5] after:absolute after:inset-x-0 after:bottom-0 after:h-[2px] after:bg-[#245ce5]'
                       : 'text-[#526077] hover:text-[#191b2e]'

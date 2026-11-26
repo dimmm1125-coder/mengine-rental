@@ -1,17 +1,16 @@
-import { Body, Controller, Delete, Get, HttpCode, HttpStatus, Param, ParseUUIDPipe, Patch, Post, Query, Res } from '@nestjs/common';
+import { Body, Controller, Delete, Get, HttpCode, HttpStatus, Param, ParseUUIDPipe, Patch, Post, Put, Query, Res } from '@nestjs/common';
 import type { FastifyReply } from 'fastify';
+import { z } from 'zod';
 import {
   AUTH_CODES,
   ContractSignRequestSchema,
   CreateBlacklistRequestSchema,
   CreateCaChannelRequestSchema,
-  CreateContractRequestSchema,
   CreateContractTemplateRequestSchema,
   CreateEnterpriseContractRequestSchema,
   ExchangeContractRequestSchema,
   ExecuteCheckoutRequestSchema,
   ExtendContractRequestSchema,
-  PreviewContractBillsRequestSchema,
   RenewContractRequestSchema,
   RentTypeSchema,
   SubleaseContractRequestSchema,
@@ -20,8 +19,10 @@ import {
 import { sendExcelReply } from '../../common/excel.util';
 import { paginated } from '../../common/http-envelope';
 import { CurrentTenant, RequirePermission, type TenantContext } from '../../common/tenant.context';
-import { ZodValidationPipe } from '../../common/zod-validation.pipe';
+import { ParseOptionalUuidPipe, ZodValidationPipe } from '../../common/zod-validation.pipe';
 import { ContractService } from './contract.service';
+
+const FlexibleContractBodySchema = z.object({}).passthrough();
 
 @Controller('api/v1')
 export class ContractController {
@@ -36,7 +37,7 @@ export class ContractController {
     @Query('contractStatus') contractStatus?: string,
     @Query('contractType') contractType?: string,
     @Query('contractNature') contractNature?: string,
-    @Query('storeId') storeId?: string,
+    @Query('storeId', new ParseOptionalUuidPipe('storeId')) storeId?: string,
     @Query('startDate') startDate?: string,
     @Query('endDate') endDate?: string,
     @Query('keyword') keyword?: string,
@@ -64,6 +65,9 @@ export class ContractController {
     @Query('contractStatus') contractStatus?: string,
     @Query('contractType') contractType?: string,
     @Query('contractNature') contractNature?: string,
+    @Query('storeId', new ParseOptionalUuidPipe('storeId')) storeId?: string,
+    @Query('startDate') startDate?: string,
+    @Query('endDate') endDate?: string,
     @Query('keyword') keyword?: string,
   ) {
     const file = await this.contractService.exportContractsExcel(tenant, {
@@ -72,6 +76,9 @@ export class ContractController {
       contractStatus,
       contractType,
       contractNature,
+      storeId,
+      startDate,
+      endDate,
       keyword,
     });
     sendExcelReply(reply, file.filename, file.buffer);
@@ -82,18 +89,35 @@ export class ContractController {
   @RequirePermission(AUTH_CODES.CONTRACT_TREATY_CREATE)
   previewContractBills(
     @CurrentTenant() tenant: TenantContext,
-    @Body(new ZodValidationPipe(PreviewContractBillsRequestSchema))
-    body: ReturnType<typeof PreviewContractBillsRequestSchema.parse>,
+    @Body(new ZodValidationPipe(FlexibleContractBodySchema)) body: Record<string, unknown>,
   ) {
     return this.contractService.previewContractBills(tenant, body);
+  }
+
+  @Post('contracts/register-tenant/check')
+  @HttpCode(HttpStatus.OK)
+  @RequirePermission(AUTH_CODES.CONTRACT_TREATY_CREATE)
+  registerTenantCheck(
+    @CurrentTenant() tenant: TenantContext,
+    @Body(new ZodValidationPipe(FlexibleContractBodySchema)) body: Record<string, unknown>,
+  ) {
+    return this.contractService.registerTenantCheck(tenant, body);
+  }
+
+  @Post('contracts/register-tenant')
+  @RequirePermission(AUTH_CODES.CONTRACT_TREATY_CREATE)
+  registerTenant(
+    @CurrentTenant() tenant: TenantContext,
+    @Body(new ZodValidationPipe(FlexibleContractBodySchema)) body: Record<string, unknown>,
+  ) {
+    return this.contractService.createContract(tenant, body);
   }
 
   @Post('contracts')
   @RequirePermission(AUTH_CODES.CONTRACT_TREATY_CREATE)
   createContract(
     @CurrentTenant() tenant: TenantContext,
-    @Body(new ZodValidationPipe(CreateContractRequestSchema))
-    body: ReturnType<typeof CreateContractRequestSchema.parse>,
+    @Body(new ZodValidationPipe(FlexibleContractBodySchema)) body: Record<string, unknown>,
   ) {
     return this.contractService.createContract(tenant, body);
   }
@@ -104,7 +128,7 @@ export class ContractController {
     @CurrentTenant() tenant: TenantContext,
     @Query('rentType', new ZodValidationPipe(RentTypeSchema)) rentType: ReturnType<typeof RentTypeSchema.parse>,
   ) {
-    return this.contractService.getSummaryCounts(tenant.companyId, rentType);
+    return this.contractService.getSummaryCounts(tenant, rentType);
   }
 
   @Get('contracts/blacklist')
@@ -134,6 +158,26 @@ export class ContractController {
   @RequirePermission(AUTH_CODES.CONTRACT_TREATY_VIEW)
   getContractDetail(@CurrentTenant() tenant: TenantContext, @Param('contractId', ParseUUIDPipe) contractId: string) {
     return this.contractService.getContractDetail(tenant, contractId);
+  }
+
+  @Patch('contracts/:contractId')
+  @RequirePermission(AUTH_CODES.CONTRACT_TREATY_CREATE)
+  updateContract(
+    @CurrentTenant() tenant: TenantContext,
+    @Param('contractId', ParseUUIDPipe) contractId: string,
+    @Body(new ZodValidationPipe(FlexibleContractBodySchema)) body: Record<string, unknown>,
+  ) {
+    return this.contractService.updateTenantContract(tenant, contractId, body);
+  }
+
+  @Put('contracts/:contractId/tenant')
+  @RequirePermission(AUTH_CODES.CONTRACT_TREATY_CREATE)
+  updateTenantContract(
+    @CurrentTenant() tenant: TenantContext,
+    @Param('contractId', ParseUUIDPipe) contractId: string,
+    @Body(new ZodValidationPipe(FlexibleContractBodySchema)) body: Record<string, unknown>,
+  ) {
+    return this.contractService.updateTenantContract(tenant, contractId, body);
   }
 
   @Post('contracts/:contractId/sign')
@@ -166,7 +210,7 @@ export class ContractController {
     @Query('actualCheckoutDate') actualCheckoutDate?: string,
   ) {
     const date = actualCheckoutDate || new Date().toISOString().slice(0, 10);
-    return this.contractService.previewCheckout(tenant.companyId, contractId, date);
+    return this.contractService.previewCheckout(tenant, contractId, date);
   }
 
   @Post('contracts/:contractId/checkout')

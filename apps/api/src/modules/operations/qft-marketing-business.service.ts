@@ -1,7 +1,16 @@
 import { HttpStatus, Injectable } from '@nestjs/common';
 import { ERROR_CODES } from '@mengine/contracts';
 import { addMoney, compareMoney, encryptPii, maskPhone, subMoney, toDecimal, toMoneyStr } from '@mengine/domain-rules';
-import type { Prisma, QuotaType } from '@prisma/client';
+import type { Prisma, QuotaType } from '@mengine/database';
+import {
+  assertContractOperationalInScope,
+  assertRoomOperationalInScope,
+  assertStoreIdInTenantScope,
+  buildContractOperationalScopeWhere,
+  buildPrimaryRoomOperationalScopeWhere,
+  isStoreIdInTenantScope,
+  isUnrestrictedScope,
+} from '../../common/data-scope.helper';
 import { buildQftExcelBuffer } from '../../common/excel.util';
 import { DomainHttpException } from '../../common/http-envelope';
 import { appendAuditLog } from '../../common/outbox.service';
@@ -330,28 +339,131 @@ function fmtDate(val: Date | null | undefined): string | null {
 export class QftMarketingBusinessService {
   constructor(private readonly prisma: TenantPrismaService) {}
 
+  private assertUnrestrictedForCompanyTemplate(tenant: TenantContext, message: string): void {
+    if (!isUnrestrictedScope(tenant)) {
+      throw new DomainHttpException(HttpStatus.FORBIDDEN, ERROR_CODES.FORBIDDEN, message);
+    }
+  }
+
+  private async getAccessibleRoomIdSet(
+    tx: Prisma.TransactionClient,
+    tenant: TenantContext,
+    roomIds: Array<string | null | undefined>,
+  ): Promise<Set<string>> {
+    const unique = Array.from(new Set(roomIds.filter((id): id is string => Boolean(id))));
+    if (unique.length === 0) return new Set();
+    if (isUnrestrictedScope(tenant)) return new Set(unique);
+    const rows = await tx.room.findMany({
+      where: { AND: [buildPrimaryRoomOperationalScopeWhere(tenant), { id: { in: unique } }] },
+      select: { id: true },
+    });
+    return new Set(rows.map((r) => r.id));
+  }
+
+  private async getAccessibleContractIdSet(
+    tx: Prisma.TransactionClient,
+    tenant: TenantContext,
+    contractIds: Array<string | null | undefined>,
+  ): Promise<Set<string>> {
+    const unique = Array.from(new Set(contractIds.filter((id): id is string => Boolean(id))));
+    if (unique.length === 0) return new Set();
+    if (isUnrestrictedScope(tenant)) return new Set(unique);
+    const rows = await tx.contractTreaty.findMany({
+      where: { AND: [buildContractOperationalScopeWhere(tenant), { id: { in: unique } }] },
+      select: { id: true },
+    });
+    return new Set(rows.map((c) => c.id));
+  }
+
+  private isRecordInScope(
+    tenant: TenantContext,
+    record: { storeId?: string | null; creatorMemberId?: string | null; roomId?: string | null; contractId?: string | null },
+    accessibleRoomIds: Set<string>,
+    accessibleContractIds: Set<string>,
+  ): boolean {
+    if (isUnrestrictedScope(tenant)) return true;
+    if (record.roomId) {
+      return accessibleRoomIds.has(record.roomId);
+    }
+    if (record.contractId) {
+      return accessibleContractIds.has(record.contractId);
+    }
+    if (tenant.dataRange === 'SELF' || tenant.visibleRangePolicy?.primaryScopeMode === 'SELF_RELATED') {
+      return (
+        record.creatorMemberId === tenant.memberId &&
+        (tenant.dataRange !== 'SELF' || !record.storeId || record.storeId === tenant.storeId)
+      );
+    }
+    if (tenant.dataRange === 'GROUP') {
+      return (
+        Boolean(record.storeId && isStoreIdInTenantScope(tenant, record.storeId)) &&
+        record.creatorMemberId === tenant.memberId
+      );
+    }
+    if (record.storeId) {
+      return isStoreIdInTenantScope(tenant, record.storeId);
+    }
+    return record.creatorMemberId === tenant.memberId;
+  }
+
+  private async assertScopedRecordAccess(
+    tx: Prisma.TransactionClient,
+    tenant: TenantContext,
+    record: { storeId?: string | null; creatorMemberId?: string | null; roomId?: string | null; contractId?: string | null },
+    notFoundMessage: string,
+  ): Promise<void> {
+    if (isUnrestrictedScope(tenant)) return;
+    if (record.roomId) {
+      await assertRoomOperationalInScope(tx, tenant, record.roomId, notFoundMessage);
+      return;
+    }
+    if (record.contractId) {
+      await assertContractOperationalInScope(tx, tenant, record.contractId, notFoundMessage);
+      return;
+    }
+    const ok = this.isRecordInScope(tenant, record, new Set(), new Set());
+    if (!ok) {
+      throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, notFoundMessage);
+    }
+  }
+
   // ============================================================================
   // 1. 营销推广 · 代金券 (活动台账 + 发放核销 + Excel导出)
   // ============================================================================
 
   async listCouponsOverview(
-    companyId: string,
+    tenant: TenantContext,
     query: { campaignId?: string; issueStatus?: string; status?: string; keyword?: string },
   ) {
-    return this.prisma.withTenant(companyId, async (tx) => {
-      const [campaigns, allIssues, rooms] = await Promise.all([
+    return this.prisma.withTenant(tenant.companyId, async (tx) => {
+      const unrestricted = isUnrestrictedScope(tenant);
+      const roomScopeWhere = buildPrimaryRoomOperationalScopeWhere(tenant);
+      const [allCampaigns, allIssuesRaw, rooms] = await Promise.all([
         tx.marketingCouponCampaign.findMany({ orderBy: [{ createdAt: 'desc' }] }),
         tx.marketingCouponIssue.findMany({
           include: { campaign: { select: { campaignName: true, couponType: true, campaignCode: true } } },
           orderBy: [{ issuedAt: 'desc' }],
         }),
         tx.room.findMany({
-          where: { deletedAt: null },
+          where: unrestricted ? { deletedAt: null } : roomScopeWhere,
           include: { housing: { select: { doorNumber: true, community: { select: { communityName: true } } } } },
           orderBy: [{ houseCode: 'asc' }, { roomNumber: 'asc' }],
           take: 100,
         }),
       ]);
+
+      const campaigns = unrestricted
+        ? allCampaigns
+        : allCampaigns.filter((c) => !c.storeId || isStoreIdInTenantScope(tenant, c.storeId));
+      const accessibleRoomIds = await this.getAccessibleRoomIdSet(
+        tx as unknown as Prisma.TransactionClient,
+        tenant,
+        allIssuesRaw.map((i) => i.roomId),
+      );
+      const emptyContracts = new Set<string>();
+      const allIssues = allIssuesRaw.filter((i) =>
+        this.isRecordInScope(tenant, i, accessibleRoomIds, emptyContracts),
+      );
 
       const kw = query.keyword?.trim().toLowerCase() ?? '';
       const filteredCampaigns = campaigns.filter((c) => {
@@ -458,6 +570,7 @@ export class QftMarketingBusinessService {
     if (input.validTo < input.validFrom) {
       throw new DomainHttpException(HttpStatus.BAD_REQUEST, ERROR_CODES.VALIDATION_ERROR, '有效期截止日期不能早于开始日期');
     }
+    this.assertUnrestrictedForCompanyTemplate(tenant, '仅企业级管理员可创建全公司代金券活动模板');
     return this.prisma.withTenant(tenant.companyId, async (tx) => {
       const code = input.campaignCode?.trim() || `DJQ-${Date.now().toString().slice(-8)}`;
       const created = await tx.marketingCouponCampaign.create({
@@ -509,6 +622,7 @@ export class QftMarketingBusinessService {
       remark?: string | null;
     },
   ) {
+    this.assertUnrestrictedForCompanyTemplate(tenant, '仅企业级管理员可修改全公司代金券活动模板');
     return this.prisma.withTenant(tenant.companyId, async (tx) => {
       const existing = await tx.marketingCouponCampaign.findFirst({ where: { id } });
       if (!existing) {
@@ -546,8 +660,9 @@ export class QftMarketingBusinessService {
     });
   }
 
-  async deleteCouponCampaign(companyId: string, id: string) {
-    return this.prisma.withTenant(companyId, async (tx) => {
+  async deleteCouponCampaign(tenant: TenantContext, id: string) {
+    this.assertUnrestrictedForCompanyTemplate(tenant, '仅企业级管理员可删除全公司代金券活动模板');
+    return this.prisma.withTenant(tenant.companyId, async (tx) => {
       const existing = await tx.marketingCouponCampaign.findFirst({ where: { id } });
       if (!existing) {
         throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, '代金券活动不存在');
@@ -570,6 +685,7 @@ export class QftMarketingBusinessService {
       campaignId: string;
       recipientName: string;
       recipientPhone: string;
+      storeId?: string | null;
       roomId?: string | null;
       roomAddress: string;
       remark?: string | null;
@@ -579,6 +695,9 @@ export class QftMarketingBusinessService {
       const campaign = await tx.marketingCouponCampaign.findFirst({ where: { id: input.campaignId } });
       if (!campaign) {
         throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, '代金券活动不存在');
+      }
+      if (!isUnrestrictedScope(tenant) && campaign.storeId && !isStoreIdInTenantScope(tenant, campaign.storeId)) {
+        throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, '代金券活动不存在或超出门店数据权限范围');
       }
       if (campaign.status !== 'ACTIVE') {
         throw new DomainHttpException(
@@ -591,11 +710,35 @@ export class QftMarketingBusinessService {
         throw new DomainHttpException(HttpStatus.BAD_REQUEST, ERROR_CODES.QUOTA_EXCEEDED, '该代金券活动发放配额已满');
       }
 
+      let resolvedStoreId: string | null = input.storeId ?? null;
+      if (input.roomId) {
+        await assertRoomOperationalInScope(
+          tx as unknown as Prisma.TransactionClient,
+          tenant,
+          input.roomId,
+          '目标房间不存在或超出数据权限范围',
+        );
+        const room = await tx.room.findFirst({
+          where: { id: input.roomId, deletedAt: null },
+          select: { storeId: true },
+        });
+        if (room && !resolvedStoreId) {
+          resolvedStoreId = room.storeId;
+        }
+      }
+      if (resolvedStoreId) {
+        assertStoreIdInTenantScope(tenant, resolvedStoreId, '目标门店不存在或超出数据权限范围');
+      } else {
+        resolvedStoreId = tenant.storeId ?? null;
+      }
+
       const couponCode = `CPN-${new Date().toISOString().slice(2, 7).replace('-', '')}-${Math.floor(1000 + Math.random() * 9000)}-${Date.now().toString().slice(-3)}`;
       const issue = await tx.marketingCouponIssue.create({
         data: {
           companyId: tenant.companyId,
           campaignId: campaign.id,
+          storeId: resolvedStoreId,
+          creatorMemberId: tenant.memberId,
           couponCode,
           recipientName: input.recipientName.trim(),
           recipientPhoneEncrypted: encryptPii(input.recipientPhone.trim()),
@@ -638,6 +781,12 @@ export class QftMarketingBusinessService {
       if (!issue) {
         throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, '代金券发放记录不存在');
       }
+      await this.assertScopedRecordAccess(
+        tx as unknown as Prisma.TransactionClient,
+        tenant,
+        issue,
+        '代金券发放记录不存在',
+      );
       if (issue.issueStatus !== 'UNUSED') {
         throw new DomainHttpException(
           HttpStatus.CONFLICT,
@@ -678,6 +827,12 @@ export class QftMarketingBusinessService {
       if (!issue) {
         throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, '代金券发放记录不存在');
       }
+      await this.assertScopedRecordAccess(
+        tx as unknown as Prisma.TransactionClient,
+        tenant,
+        issue,
+        '代金券发放记录不存在',
+      );
       if (issue.issueStatus !== 'UNUSED') {
         throw new DomainHttpException(
           HttpStatus.CONFLICT,
@@ -702,8 +857,8 @@ export class QftMarketingBusinessService {
     });
   }
 
-  async exportCouponIssuesXlsx(companyId: string, query: { campaignId?: string; issueStatus?: string; keyword?: string }) {
-    const data = await this.listCouponsOverview(companyId, query);
+  async exportCouponIssuesXlsx(tenant: TenantContext, query: { campaignId?: string; issueStatus?: string; keyword?: string }) {
+    const data = await this.listCouponsOverview(tenant, query);
     const statusMap: Record<string, string> = { UNUSED: '未使用', USED: '已核销', EXPIRED: '已过期', VOIDED: '已作废' };
     const headers = ['券码', '活动名称', '面额(元)', '领券人', '联系电话', '绑定房源', '状态', '发放人', '发放时间', '核销账单号', '备注'];
     const rows = data.issues.map((i) => [
@@ -727,20 +882,32 @@ export class QftMarketingBusinessService {
   // ============================================================================
 
   async listPromotionOverview(
-    companyId: string,
+    tenant: TenantContext,
     query: { channelCode?: string; publishStatus?: string; keyword?: string },
   ) {
-    return this.prisma.withTenant(companyId, async (tx) => {
-      const [dbChannels, listings, rooms] = await Promise.all([
+    return this.prisma.withTenant(tenant.companyId, async (tx) => {
+      const unrestricted = isUnrestrictedScope(tenant);
+      const roomScopeWhere = buildPrimaryRoomOperationalScopeWhere(tenant);
+      const [dbChannels, allListingsRaw, rooms] = await Promise.all([
         tx.marketingPromotionChannel.findMany({ orderBy: [{ createdAt: 'asc' }] }),
         tx.marketingPromotionListing.findMany({ orderBy: [{ createdAt: 'desc' }] }),
         tx.room.findMany({
-          where: { deletedAt: null },
+          where: unrestricted ? { deletedAt: null } : roomScopeWhere,
           include: { housing: { select: { doorNumber: true, community: { select: { communityName: true } } } } },
           orderBy: [{ houseCode: 'asc' }, { roomNumber: 'asc' }],
           take: 100,
         }),
       ]);
+
+      const accessibleRoomIds = await this.getAccessibleRoomIdSet(
+        tx as unknown as Prisma.TransactionClient,
+        tenant,
+        allListingsRaw.map((l) => l.roomId),
+      );
+      const emptyContracts = new Set<string>();
+      const listings = allListingsRaw.filter((l) =>
+        this.isRecordInScope(tenant, l, accessibleRoomIds, emptyContracts),
+      );
 
       const channelByCode = new Map(dbChannels.map((c) => [c.channelCode, c]));
       const channels = PROMOTION_CHANNEL_CATALOG.map((meta) => {
@@ -823,6 +990,7 @@ export class QftMarketingBusinessService {
       autoOffShelfWhenRented: boolean;
     },
   ) {
+    this.assertUnrestrictedForCompanyTemplate(tenant, '仅企业级管理员可配置全公司推广渠道');
     const meta = PROMOTION_CHANNEL_CATALOG.find((c) => c.channelCode === channelCode);
     if (!meta) {
       throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, `未识别的推广渠道 ${channelCode}`);
@@ -862,6 +1030,7 @@ export class QftMarketingBusinessService {
   }
 
   async syncPromotionChannel(tenant: TenantContext, channelCode: string) {
+    this.assertUnrestrictedForCompanyTemplate(tenant, '仅企业级管理员可触发全公司推广渠道同步');
     const meta = PROMOTION_CHANNEL_CATALOG.find((c) => c.channelCode === channelCode);
     if (!meta) {
       throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, `未识别的推广渠道 ${channelCode}`);
@@ -915,6 +1084,7 @@ export class QftMarketingBusinessService {
   async createPromotionListing(
     tenant: TenantContext,
     input: {
+      storeId?: string | null;
       roomId?: string | null;
       channelCode: string;
       title: string;
@@ -930,11 +1100,34 @@ export class QftMarketingBusinessService {
       throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, `未识别的推广渠道 ${input.channelCode}`);
     }
     return this.prisma.withTenant(tenant.companyId, async (tx) => {
+      let resolvedStoreId: string | null = input.storeId ?? null;
+      if (input.roomId) {
+        await assertRoomOperationalInScope(
+          tx as unknown as Prisma.TransactionClient,
+          tenant,
+          input.roomId,
+          '目标房间不存在或超出数据权限范围',
+        );
+        const room = await tx.room.findFirst({
+          where: { id: input.roomId, deletedAt: null },
+          select: { storeId: true },
+        });
+        if (room && !resolvedStoreId) {
+          resolvedStoreId = room.storeId;
+        }
+      }
+      if (resolvedStoreId) {
+        assertStoreIdInTenantScope(tenant, resolvedStoreId, '目标门店不存在或超出数据权限范围');
+      } else {
+        resolvedStoreId = tenant.storeId ?? null;
+      }
       const now = new Date();
       const extId = `EXT-${input.channelCode.slice(0, 3)}-${Date.now().toString().slice(-6)}`;
       const created = await tx.marketingPromotionListing.create({
         data: {
           companyId: tenant.companyId,
+          storeId: resolvedStoreId,
+          creatorMemberId: tenant.memberId,
           roomId: input.roomId ?? null,
           channelCode: input.channelCode,
           channelName: meta.channelName,
@@ -963,6 +1156,12 @@ export class QftMarketingBusinessService {
       if (!existing) {
         throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, '推广发房记录不存在');
       }
+      await this.assertScopedRecordAccess(
+        tx as unknown as Prisma.TransactionClient,
+        tenant,
+        existing,
+        '推广发房记录不存在',
+      );
       const now = new Date();
       const updated = await tx.marketingPromotionListing.update({
         where: { id },
@@ -992,6 +1191,12 @@ export class QftMarketingBusinessService {
       if (!existing) {
         throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, '推广发房记录不存在');
       }
+      await this.assertScopedRecordAccess(
+        tx as unknown as Prisma.TransactionClient,
+        tenant,
+        existing,
+        '推广发房记录不存在',
+      );
       const updated = await tx.marketingPromotionListing.update({
         where: { id },
         data: { publishStatus: 'OFFLINE', lastSyncedAt: new Date() },
@@ -1000,12 +1205,18 @@ export class QftMarketingBusinessService {
     });
   }
 
-  async deletePromotionListing(companyId: string, id: string) {
-    return this.prisma.withTenant(companyId, async (tx) => {
+  async deletePromotionListing(tenant: TenantContext, id: string) {
+    return this.prisma.withTenant(tenant.companyId, async (tx) => {
       const existing = await tx.marketingPromotionListing.findFirst({ where: { id } });
       if (!existing) {
         throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, '推广发房记录不存在');
       }
+      await this.assertScopedRecordAccess(
+        tx as unknown as Prisma.TransactionClient,
+        tenant,
+        existing,
+        '推广发房记录不存在',
+      );
       await tx.marketingPromotionListing.delete({ where: { id } });
       return { deleted: true, id };
     });
@@ -1015,17 +1226,29 @@ export class QftMarketingBusinessService {
   // 3. 营销推广 · 58 租客直签订单
   // ============================================================================
 
-  async listTenant58Orders(companyId: string, query: { orderStatus?: string; keyword?: string }) {
-    return this.prisma.withTenant(companyId, async (tx) => {
-      const [allOrders, rooms] = await Promise.all([
+  async listTenant58Orders(tenant: TenantContext, query: { orderStatus?: string; keyword?: string }) {
+    return this.prisma.withTenant(tenant.companyId, async (tx) => {
+      const unrestricted = isUnrestrictedScope(tenant);
+      const roomScopeWhere = buildPrimaryRoomOperationalScopeWhere(tenant);
+      const [allOrdersRaw, rooms] = await Promise.all([
         tx.marketingTenant58Order.findMany({ orderBy: [{ createdAt: 'desc' }] }),
         tx.room.findMany({
-          where: { deletedAt: null },
+          where: unrestricted ? { deletedAt: null } : roomScopeWhere,
           include: { housing: { select: { doorNumber: true, community: { select: { communityName: true } } } } },
           orderBy: [{ houseCode: 'asc' }, { roomNumber: 'asc' }],
           take: 100,
         }),
       ]);
+
+      const accessibleRoomIds = await this.getAccessibleRoomIdSet(
+        tx as unknown as Prisma.TransactionClient,
+        tenant,
+        allOrdersRaw.map((o) => o.roomId),
+      );
+      const emptyContracts = new Set<string>();
+      const allOrders = allOrdersRaw.filter((o) =>
+        this.isRecordInScope(tenant, o, accessibleRoomIds, emptyContracts),
+      );
 
       const kw = query.keyword?.trim().toLowerCase() ?? '';
       const filtered = allOrders.filter((o) => {
@@ -1072,6 +1295,7 @@ export class QftMarketingBusinessService {
   async createTenant58Order(
     tenant: TenantContext,
     input: {
+      storeId?: string | null;
       roomId?: string | null;
       roomAddress: string;
       tenantName: string;
@@ -1083,10 +1307,33 @@ export class QftMarketingBusinessService {
     },
   ) {
     return this.prisma.withTenant(tenant.companyId, async (tx) => {
+      let resolvedStoreId: string | null = input.storeId ?? null;
+      if (input.roomId) {
+        await assertRoomOperationalInScope(
+          tx as unknown as Prisma.TransactionClient,
+          tenant,
+          input.roomId,
+          '目标房间不存在或超出数据权限范围',
+        );
+        const room = await tx.room.findFirst({
+          where: { id: input.roomId, deletedAt: null },
+          select: { storeId: true },
+        });
+        if (room && !resolvedStoreId) {
+          resolvedStoreId = room.storeId;
+        }
+      }
+      if (resolvedStoreId) {
+        assertStoreIdInTenantScope(tenant, resolvedStoreId, '目标门店不存在或超出数据权限范围');
+      } else {
+        resolvedStoreId = tenant.storeId ?? null;
+      }
       const orderNo = `WB58-${new Date().toISOString().slice(0, 10).replaceAll('-', '')}-${Date.now().toString().slice(-4)}`;
       const created = await tx.marketingTenant58Order.create({
         data: {
           companyId: tenant.companyId,
+          storeId: resolvedStoreId,
+          creatorMemberId: tenant.memberId,
           orderNo,
           channelName: '58租客',
           roomId: input.roomId ?? null,
@@ -1115,6 +1362,12 @@ export class QftMarketingBusinessService {
       if (!existing) {
         throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, '58租客直签订单不存在');
       }
+      await this.assertScopedRecordAccess(
+        tx as unknown as Prisma.TransactionClient,
+        tenant,
+        existing,
+        '58租客直签订单不存在',
+      );
       const updated = await tx.marketingTenant58Order.update({
         where: { id },
         data: {
@@ -1136,19 +1389,25 @@ export class QftMarketingBusinessService {
     });
   }
 
-  async deleteTenant58Order(companyId: string, id: string) {
-    return this.prisma.withTenant(companyId, async (tx) => {
+  async deleteTenant58Order(tenant: TenantContext, id: string) {
+    return this.prisma.withTenant(tenant.companyId, async (tx) => {
       const existing = await tx.marketingTenant58Order.findFirst({ where: { id } });
       if (!existing) {
         throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, '58租客直签订单不存在');
       }
+      await this.assertScopedRecordAccess(
+        tx as unknown as Prisma.TransactionClient,
+        tenant,
+        existing,
+        '58租客直签订单不存在',
+      );
       await tx.marketingTenant58Order.delete({ where: { id } });
       return { deleted: true, id };
     });
   }
 
-  async exportTenant58OrdersXlsx(companyId: string, query: { orderStatus?: string; keyword?: string }) {
-    const data = await this.listTenant58Orders(companyId, query);
+  async exportTenant58OrdersXlsx(tenant: TenantContext, query: { orderStatus?: string; keyword?: string }) {
+    const data = await this.listTenant58Orders(tenant, query);
     const statusMap: Record<string, string> = {
       PENDING: '待确认',
       CONFIRMED: '已确认',
@@ -1176,9 +1435,18 @@ export class QftMarketingBusinessService {
   // 4. 营销推广 · 资金监管台账 (监管报送回执 + 资金解冻守恒 + Excel导出)
   // ============================================================================
 
-  async listCapitalSupervisions(companyId: string, query: { reportStatus?: string; cityName?: string; keyword?: string }) {
-    return this.prisma.withTenant(companyId, async (tx) => {
-      const all = await tx.marketingCapitalSupervision.findMany({ orderBy: [{ createdAt: 'desc' }] });
+  async listCapitalSupervisions(tenant: TenantContext, query: { reportStatus?: string; cityName?: string; keyword?: string }) {
+    return this.prisma.withTenant(tenant.companyId, async (tx) => {
+      const allRaw = await tx.marketingCapitalSupervision.findMany({ orderBy: [{ createdAt: 'desc' }] });
+      const accessibleContractIds = await this.getAccessibleContractIdSet(
+        tx as unknown as Prisma.TransactionClient,
+        tenant,
+        allRaw.map((s) => s.contractId),
+      );
+      const emptyRooms = new Set<string>();
+      const all = allRaw.filter((s) =>
+        this.isRecordInScope(tenant, s, emptyRooms, accessibleContractIds),
+      );
       const kw = query.keyword?.trim().toLowerCase() ?? '';
       const filtered = all.filter((s) => {
         if (query.reportStatus && s.reportStatus !== query.reportStatus) return false;
@@ -1238,6 +1506,7 @@ export class QftMarketingBusinessService {
       regulatorName: string;
       bankName: string;
       escrowAccountMasked: string;
+      storeId?: string | null;
       contractId?: string | null;
       contractNo?: string | null;
       roomAddress: string;
@@ -1247,11 +1516,34 @@ export class QftMarketingBusinessService {
     },
   ) {
     return this.prisma.withTenant(tenant.companyId, async (tx) => {
+      let resolvedStoreId: string | null = input.storeId ?? null;
+      if (input.contractId) {
+        await assertContractOperationalInScope(
+          tx as unknown as Prisma.TransactionClient,
+          tenant,
+          input.contractId,
+          '关联合同不存在或超出数据权限范围',
+        );
+        const contract = await tx.contractTreaty.findFirst({
+          where: { id: input.contractId, deletedAt: null },
+          select: { storeId: true },
+        });
+        if (contract && !resolvedStoreId) {
+          resolvedStoreId = contract.storeId;
+        }
+      }
+      if (resolvedStoreId) {
+        assertStoreIdInTenantScope(tenant, resolvedStoreId, '目标门店不存在或超出数据权限范围');
+      } else {
+        resolvedStoreId = tenant.storeId ?? null;
+      }
       const amount = toMoneyStr(input.supervisedAmount);
       const supervisionNo = `ZJJG-${new Date().toISOString().slice(2, 7).replace('-', '')}-${Date.now().toString().slice(-4)}`;
       const created = await tx.marketingCapitalSupervision.create({
         data: {
           companyId: tenant.companyId,
+          storeId: resolvedStoreId,
+          creatorMemberId: tenant.memberId,
           supervisionNo,
           cityName: input.cityName.trim(),
           regulatorName: input.regulatorName.trim(),
@@ -1278,6 +1570,12 @@ export class QftMarketingBusinessService {
       if (!existing) {
         throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, '资金监管台账不存在');
       }
+      await this.assertScopedRecordAccess(
+        tx as unknown as Prisma.TransactionClient,
+        tenant,
+        existing,
+        '资金监管台账不存在',
+      );
       if (!['PENDING_REPORT', 'EXCEPTION'].includes(existing.reportStatus)) {
         throw new DomainHttpException(
           HttpStatus.CONFLICT,
@@ -1318,6 +1616,12 @@ export class QftMarketingBusinessService {
       if (!existing) {
         throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, '资金监管台账不存在');
       }
+      await this.assertScopedRecordAccess(
+        tx as unknown as Prisma.TransactionClient,
+        tenant,
+        existing,
+        '资金监管台账不存在',
+      );
       if (!['SUPERVISING', 'REPORTED'].includes(existing.reportStatus)) {
         throw new DomainHttpException(
           HttpStatus.CONFLICT,
@@ -1373,12 +1677,18 @@ export class QftMarketingBusinessService {
     });
   }
 
-  async deleteCapitalSupervision(companyId: string, id: string) {
-    return this.prisma.withTenant(companyId, async (tx) => {
+  async deleteCapitalSupervision(tenant: TenantContext, id: string) {
+    return this.prisma.withTenant(tenant.companyId, async (tx) => {
       const existing = await tx.marketingCapitalSupervision.findFirst({ where: { id } });
       if (!existing) {
         throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, '资金监管台账不存在');
       }
+      await this.assertScopedRecordAccess(
+        tx as unknown as Prisma.TransactionClient,
+        tenant,
+        existing,
+        '资金监管台账不存在',
+      );
       if (existing.reportStatus === 'SUPERVISING' && compareMoney(existing.pendingAmount, '0') > 0) {
         throw new DomainHttpException(
           HttpStatus.CONFLICT,
@@ -1391,8 +1701,8 @@ export class QftMarketingBusinessService {
     });
   }
 
-  async exportCapitalSupervisionsXlsx(companyId: string, query: { reportStatus?: string; cityName?: string; keyword?: string }) {
-    const data = await this.listCapitalSupervisions(companyId, query);
+  async exportCapitalSupervisionsXlsx(tenant: TenantContext, query: { reportStatus?: string; cityName?: string; keyword?: string }) {
+    const data = await this.listCapitalSupervisions(tenant, query);
     const statusMap: Record<string, string> = {
       PENDING_REPORT: '待报送',
       REPORTED: '已报送',
@@ -1627,6 +1937,7 @@ export class QftMarketingBusinessService {
       remark?: string | null;
     },
   ) {
+    this.assertUnrestrictedForCompanyTemplate(tenant, '仅企业级管理员可创建全公司商务订单');
     const sku = [...ONLINE_STORE_SKUS, ...RECHARGE_SKUS].find((s) => s.skuCode === input.skuCode);
     if (!sku) {
       throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, `未找到商品或充值套餐：${input.skuCode}`);
@@ -1676,6 +1987,7 @@ export class QftMarketingBusinessService {
     id: string,
     input: { payChannel?: 'ALIPAY' | 'WECHAT_PAY' | 'BANK_TRANSFER' | 'SANDBOX_BALANCE' },
   ) {
+    this.assertUnrestrictedForCompanyTemplate(tenant, '仅企业级管理员可支付结算全公司商务订单');
     return this.prisma.withTenant(tenant.companyId, async (tx) => {
       const existing = await tx.businessServiceOrder.findFirst({ where: { id } });
       if (!existing) {
@@ -1693,6 +2005,7 @@ export class QftMarketingBusinessService {
   }
 
   async requestOrderInvoice(tenant: TenantContext, id: string) {
+    this.assertUnrestrictedForCompanyTemplate(tenant, '仅企业级管理员可为全公司商务订单申请开票');
     return this.prisma.withTenant(tenant.companyId, async (tx) => {
       const existing = await tx.businessServiceOrder.findFirst({ where: { id } });
       if (!existing) {
@@ -1713,8 +2026,9 @@ export class QftMarketingBusinessService {
     });
   }
 
-  async deleteBusinessOrder(companyId: string, id: string) {
-    return this.prisma.withTenant(companyId, async (tx) => {
+  async deleteBusinessOrder(tenant: TenantContext, id: string) {
+    this.assertUnrestrictedForCompanyTemplate(tenant, '仅企业级管理员可删除全公司商务订单');
+    return this.prisma.withTenant(tenant.companyId, async (tx) => {
       const existing = await tx.businessServiceOrder.findFirst({ where: { id } });
       if (!existing) {
         throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, '商务订单不存在');
@@ -1732,6 +2046,7 @@ export class QftMarketingBusinessService {
     appCode: string,
     input: { subStatus: 'TRIAL' | 'ACTIVE' | 'DISABLED' },
   ) {
+    this.assertUnrestrictedForCompanyTemplate(tenant, '仅企业级管理员可启停全公司SaaS应用订阅');
     const meta = APP_MARKET_CATALOG.find((a) => a.appCode === appCode);
     if (!meta) {
       throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, `应用市场未收录插件：${appCode}`);

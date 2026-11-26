@@ -2,6 +2,12 @@ import { HttpStatus, Injectable } from '@nestjs/common';
 import { ERROR_CODES } from '@mengine/contracts';
 import { Prisma } from '@mengine/database';
 import { toDecimal, toMoneyStr } from '@mengine/domain-rules';
+import {
+  buildFinanceBillScopeWhere,
+  buildFinanceFlowScopeWhere,
+  buildPrimaryRoomOperationalScopeWhere,
+  resolveAllowedStoreIds,
+} from '../../common/data-scope.helper';
 import { buildQftExcelBuffer, normalizeExcelDateString, parseUploadedExcelRows } from '../../common/excel.util';
 import { DomainHttpException } from '../../common/http-envelope';
 import { appendAuditLog } from '../../common/outbox.service';
@@ -246,23 +252,23 @@ export class FinanceExcelService {
 
       const kw = (query.keyword || '').trim();
       const where: Prisma.FinanceBillWhereInput = {
-        deletedAt: null,
-        ...quickWhere,
-        ...(query.storeId ? { storeId: query.storeId } : {}),
-        ...(kw
-          ? {
-              AND: [
+        AND: [
+          buildFinanceBillScopeWhere(tenant),
+          quickWhere,
+          ...(query.storeId ? [{ storeId: query.storeId }] : []),
+          ...(kw
+            ? [
                 {
                   OR: [
-                    { billCode: { contains: kw, mode: 'insensitive' } },
-                    { counterpartyName: { contains: kw, mode: 'insensitive' } },
-                    { propertyAddressSnapshot: { contains: kw, mode: 'insensitive' } },
-                    { houseCodeSnapshot: { contains: kw, mode: 'insensitive' } },
+                    { billCode: { contains: kw, mode: 'insensitive' as const } },
+                    { counterpartyName: { contains: kw, mode: 'insensitive' as const } },
+                    { propertyAddressSnapshot: { contains: kw, mode: 'insensitive' as const } },
+                    { houseCodeSnapshot: { contains: kw, mode: 'insensitive' as const } },
                   ],
                 },
-              ],
-            }
-          : {}),
+              ]
+            : []),
+        ],
       };
 
       const bills = await tx.financeBill.findMany({
@@ -421,13 +427,16 @@ export class FinanceExcelService {
     return this.prisma.withTenant(tenant.companyId, async (tx) => {
       const flows = await tx.financeFlowRecord.findMany({
         where: {
-          ...(query.finalAuditStatus
-            ? { finalAuditStatus: query.finalAuditStatus as Prisma.EnumFlowAuditStageStatusFilter }
-            : {}),
-          ...(query.storeId ? { storeId: query.storeId } : {}),
-          ...(query.tradeDirection
-            ? { tradeDirection: query.tradeDirection as Prisma.EnumTradeDirectionFilter }
-            : {}),
+          AND: [
+            buildFinanceFlowScopeWhere(tenant),
+            ...(query.finalAuditStatus
+              ? [{ finalAuditStatus: query.finalAuditStatus as Prisma.EnumFlowAuditStageStatusFilter }]
+              : []),
+            ...(query.storeId ? [{ storeId: query.storeId }] : []),
+            ...(query.tradeDirection
+              ? [{ tradeDirection: query.tradeDirection as Prisma.EnumTradeDirectionFilter }]
+              : []),
+          ],
         },
         include: {
           store: { include: { city: true } },
@@ -581,7 +590,7 @@ export class FinanceExcelService {
   }
 
   async exportArrearsExcel(tenant: TenantContext, counterpartyType?: string): Promise<{ filename: string; buffer: Buffer }> {
-    const report = await this.financeService.getArrearsReport(tenant.companyId, { counterpartyType });
+    const report = await this.financeService.getArrearsReport(tenant, { counterpartyType });
     const headers = ['账单编号', '交易方向', '欠款人身份', '欠款人姓名', '物业地址', '应收付日', '逾期天数', '应收金额', '已结金额', '待结欠款', '状态'];
     const rows = report.items.map((b) => [
       b.billCode,
@@ -604,7 +613,7 @@ export class FinanceExcelService {
   }
 
   async exportPlanExcel(tenant: TenantContext, hasHousing?: string): Promise<{ filename: string; buffer: Buffer }> {
-    const plans = await this.financeService.getFinancePlan(tenant.companyId, hasHousing);
+    const plans = await this.financeService.getFinancePlan(tenant, hasHousing);
     const headers = ['账期月份', '计划应收', '已收金额', '待收余额', '计划应付', '已付金额', '待付余额', '计划净现金流', '账单笔数'];
     const rows = plans.map((m) => [
       m.month,
@@ -625,7 +634,7 @@ export class FinanceExcelService {
   }
 
   async exportPayoutsExcel(tenant: TenantContext): Promise<{ filename: string; buffer: Buffer }> {
-    const { items } = await this.financeService.listPayouts(tenant.companyId, {}, 1, 3000);
+    const { items } = await this.financeService.listPayouts(tenant, {}, 1, 3000);
     const headers = ['代付单号', '批次号', '收款人', '银行名称', '收款账号', '应代付金额', '平台服务费', '渠道手续费', '最终实付净额', '状态', '通道回执'];
     const rows = items.map((p) => [
       p.orderNo,
@@ -688,12 +697,19 @@ export class FinanceExcelService {
 
   async importBillsFromExcel(tenant: TenantContext, input: { fileName: string; dataBase64: string }) {
     const { rows } = parseUploadedExcelRows(input.dataBase64, 1000);
+    const allowedStores = resolveAllowedStoreIds(tenant);
     const { subjects, stores, rooms } = await this.prisma.withTenant(tenant.companyId, async (tx) => {
       const [s, st, r] = await Promise.all([
         tx.feeSubject.findMany({ where: { isActive: true }, orderBy: { sortOrder: 'asc' } }),
-        tx.storeFront.findMany({ where: { deletedAt: null }, orderBy: { sortOrder: 'asc' } }),
+        tx.storeFront.findMany({
+          where: {
+            deletedAt: null,
+            ...(allowedStores ? { id: allowedStores.length === 1 ? allowedStores[0] : { in: allowedStores } } : {}),
+          },
+          orderBy: { sortOrder: 'asc' },
+        }),
         tx.room.findMany({
-          where: { deletedAt: null },
+          where: buildPrimaryRoomOperationalScopeWhere(tenant),
           include: { housing: { include: { community: true } } },
         }),
       ]);
@@ -833,7 +849,9 @@ export class FinanceExcelService {
         const remark = (values['备注'] || '').trim();
         if (!serial || serial.startsWith('示例：')) continue;
 
-        const existing = await tx.financeFlowRecord.findFirst({ where: { serialNumber: serial } });
+        const existing = await tx.financeFlowRecord.findFirst({
+          where: { AND: [buildFinanceFlowScopeWhere(tenant), { serialNumber: serial }] },
+        });
         if (!existing) {
           notFoundSerials.push(serial);
           continue;
@@ -876,7 +894,9 @@ export class FinanceExcelService {
     const { rows } = parseUploadedExcelRows(input.dataBase64, 1000);
     const { flows, wallets } = await this.prisma.withTenant(tenant.companyId, async (tx) => {
       const [fl, wl] = await Promise.all([
-        tx.financeFlowRecord.findMany({ where: { isReversed: false } }),
+        tx.financeFlowRecord.findMany({
+          where: { AND: [buildFinanceFlowScopeWhere(tenant), { isReversed: false }] },
+        }),
         tx.paymentMerchantWallet.findMany({ where: { isActive: true } }),
       ]);
       return { flows: fl, wallets: wl };
