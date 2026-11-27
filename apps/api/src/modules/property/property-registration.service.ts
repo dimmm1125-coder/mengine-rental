@@ -80,46 +80,48 @@ function parseProjectRegistrationDraft(raw: unknown): ProjectRegistrationDraft |
   return d;
 }
 
+/** 租属托管草稿/继续登记补填条款字段（与 buildHostingContractTermsDraft 一致） */
+const HOSTING_CONTRACT_TERMS_DRAFT_KEYS = [
+  'hostingStartTime',
+  'hostingEndTime',
+  'joePrice',
+  'ownerFloorPrice',
+  'depositMoney',
+  'paymentMethod',
+  'beforePostpone',
+  'advanceDay',
+  'advanceDays',
+  'fixedDay',
+  'priceUnit',
+  'freeRentType',
+  'freeRentYear',
+  'freeRentMonth',
+  'freeRentDay',
+  'annualFreeRentDays',
+  'irregularFreeRentList',
+  'externalPreFreeRentDays',
+  'addType',
+  'escalationType',
+  'escalationValues',
+  'irregularIncreaseList',
+  'extendType',
+  'extendLeaseDay',
+  'extendRepairAmount',
+  'limitYear',
+  'limitMonth',
+  'limitDay',
+  'contractType',
+  'templateId',
+  'coverWithdraw',
+  'withdraw',
+  'partners',
+  'contractRemark',
+  'expendBillList',
+] as const;
+
 function buildHostingContractTermsDraft(rawInput: Record<string, unknown>): Record<string, unknown> {
-  const keys = [
-    'hostingStartTime',
-    'hostingEndTime',
-    'joePrice',
-    'ownerFloorPrice',
-    'depositMoney',
-    'paymentMethod',
-    'beforePostpone',
-    'advanceDay',
-    'advanceDays',
-    'fixedDay',
-    'priceUnit',
-    'freeRentType',
-    'freeRentYear',
-    'freeRentMonth',
-    'freeRentDay',
-    'annualFreeRentDays',
-    'irregularFreeRentList',
-    'externalPreFreeRentDays',
-    'addType',
-    'escalationType',
-    'escalationValues',
-    'irregularIncreaseList',
-    'extendType',
-    'extendLeaseDay',
-    'extendRepairAmount',
-    'limitYear',
-    'limitMonth',
-    'limitDay',
-    'contractType',
-    'templateId',
-    'coverWithdraw',
-    'withdraw',
-    'partners',
-    'contractRemark',
-    'expendBillList',
-  ] as const;
   const terms: Record<string, unknown> = {};
-  for (const key of keys) {
+  for (const key of HOSTING_CONTRACT_TERMS_DRAFT_KEYS) {
     if (rawInput[key] !== undefined) {
       terms[key] = rawInput[key];
     }
@@ -145,8 +147,9 @@ function buildProjectRegistrationDraft(
 
 const FINALIZE_PROJECT_NOT_FOUND = '房源不存在';
 
+/** 继续登记请求可补填草稿缺失项；草稿已有值优先，空串/0.00/脱敏不覆盖。 */
 const FINALIZE_HOSTING_TERM_KEYS = new Set<string>([
-  ...(Object.keys(buildHostingContractTermsDraft({})) as string[]),
+  ...HOSTING_CONTRACT_TERMS_DRAFT_KEYS,
   'landlordPhone',
   'landlordName',
   'landlordIdCard',
@@ -1664,6 +1667,33 @@ export class PropertyRegistrationService {
     const id = assertRequiredUuid(housingId, 'housingId');
     return this.registerOrCreateHousing(tenant, stripUntrustedRegistrationBodyFlags(rawInput), {
       finalizeExistingHousingId: id,
+    });
+  }
+
+  async previewCompleteCentralizedRegistration(
+    tenant: TenantContext,
+    housingId: string,
+    rawInput: Record<string, unknown>,
+  ) {
+    const id = assertRequiredUuid(housingId, 'housingId');
+    const body = stripUntrustedRegistrationBodyFlags(rawInput);
+    return this.prisma.withTenant(tenant.companyId, async (tx) => {
+      const boot = await this.bootstrapFinalizeCentralizedInTx(tenant, tx, id, body);
+      if (boot.kind === 'idempotent') {
+        throw new DomainHttpException(
+          HttpStatus.BAD_REQUEST,
+          ERROR_CODES.VALIDATION_ERROR,
+          '该项目已完成登记，无需预览账单',
+        );
+      }
+      if (boot.trustType === 'SELF_OWNED') {
+        throw new DomainHttpException(
+          HttpStatus.BAD_REQUEST,
+          ERROR_CODES.VALIDATION_ERROR,
+          '自持集中式项目无需房东应付账单预览',
+        );
+      }
+      return this.previewLandlordExpendBills(tenant, boot.rawInput);
     });
   }
 

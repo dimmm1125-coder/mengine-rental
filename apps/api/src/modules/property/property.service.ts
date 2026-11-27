@@ -483,6 +483,14 @@ export class PropertyService {
     );
   }
 
+  previewCompleteCentralizedRegistration(
+    tenant: TenantContext,
+    housingId: string,
+    input: Record<string, unknown>,
+  ) {
+    return this.regHelper.previewCompleteCentralizedRegistration(tenant, housingId, input);
+  }
+
   async getHousingDetail(tenant: TenantContext, housingId: string) {
     return this.prisma.withTenant(tenant.companyId, async (tx) => {
       const h = await tx.housing.findFirst({

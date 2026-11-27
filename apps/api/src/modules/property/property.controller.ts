@@ -474,6 +474,17 @@ export class PropertyController {
     return this.propertyService.registerCentralizedProjectOnly(tenant, body);
   }
 
+  @Post('housings/:housingId/complete-centralized-registration/preview')
+  @HttpCode(HttpStatus.OK)
+  @RequirePermission(AUTH_CODES.LEASE_HOUSING_WRITE)
+  previewCompleteCentralizedRegistration(
+    @CurrentTenant() tenant: TenantContext,
+    @Param('housingId', ParseUUIDPipe) housingId: string,
+    @Body(new ZodValidationPipe(FlexibleBodySchema)) body: Record<string, unknown>,
+  ) {
+    return this.propertyService.previewCompleteCentralizedRegistration(tenant, housingId, body);
+  }
+
   @Post('housings/:housingId/complete-centralized-registration')
   @RequirePermission(AUTH_CODES.LEASE_HOUSING_WRITE)
   completeCentralizedProjectRegistration(

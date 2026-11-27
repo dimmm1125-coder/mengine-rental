@@ -1218,6 +1218,20 @@ describe('M2 Backend Leasing Core (F1-F9 + M3 Sync)', () => {
     const leasedHousingId = leasedProject.json.data.id as string;
     createdHousingIds.push(leasedHousingId);
 
+    const leasedPreview = await req(
+      'POST',
+      `/api/v1/housings/${leasedHousingId}/complete-centralized-registration/preview`,
+      {
+        token: adminToken,
+        body: {
+          roomTypes: [{ roomTypeName: '大床房', pricingAmount: '3200.00', roomNumbers: ['808'] }],
+        },
+      },
+    );
+    expect(leasedPreview.status).toBe(200);
+    expect(leasedPreview.json.data.stages?.length).toBeGreaterThan(0);
+    expect(String(leasedPreview.json.data.totalDeposit)).toBe('3100.00');
+
     const completeLeased = await req('POST', `/api/v1/housings/${leasedHousingId}/complete-centralized-registration`, {
       token: adminToken,
       body: {
@@ -1625,11 +1639,28 @@ describe('M2 Backend Leasing Core (F1-F9 + M3 Sync)', () => {
     });
     expect(missingRt.status).toBe(400);
 
-    const finDenied = await req('POST', `/api/v1/housings/${emptyId}/complete-centralized-registration`, {
-      token: financeToken,
+    await tenantPrisma.withTenant(DEMO_IDS.companyAlpha, async (tx) => {
+      await tx.housing.update({
+        where: { id: emptyId },
+        data: { salesmanMemberId: DEMO_IDS.memberAlphaMgr },
+      });
+    });
+    const mgrLogin = await req('POST', '/api/v1/auth/login', {
+      body: { account: 'manager@demo.local', password: 'DemoPass123!', companyId: DEMO_IDS.companyAlpha },
+    });
+    expect(mgrLogin.status).toBe(200);
+    const mgrToken = mgrLogin.json.data.tokens.accessToken as string;
+    const mgrScope = await req('PUT', '/api/v1/auth/work-context', {
+      token: mgrToken,
+      body: { mode: 'CITY', cityId: DEMO_IDS.cityShanghai },
+    });
+    expect(mgrScope.status).toBe(200);
+    const readOnlyWriteDenied = await req('POST', `/api/v1/housings/${emptyId}/complete-centralized-registration`, {
+      token: mgrToken,
       body: { roomTypes: [{ roomTypeName: '房', pricingAmount: '2700.00', roomNumbers: ['Z9'] }] },
     });
-    expect([403, 404]).toContain(finDenied.status);
+    expect(readOnlyWriteDenied.status).toBe(403);
+    expect(readOnlyWriteDenied.json.error?.message).toContain('无权');
   });
 
   it('F7/F8: Room sign-precheck + AUDIT_GATE requirePropertyVerifyBeforeSign + Tenant Registration + Profile CENTRALIZED vs WHOLE gating', async () => {

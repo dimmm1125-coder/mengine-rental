@@ -1715,10 +1715,15 @@ export function RegisterLandlordModal({
         return;
       }
 
-      const previewRes = await apiRequest<ExpendBillPreviewResp>('/api/v1/housings/expend-bill-preview', {
-        method: 'POST',
-        body: payload,
-      });
+      const previewRes = await (continueCentralizedProject && housingId
+        ? apiRequest<ExpendBillPreviewResp>(
+            `/api/v1/housings/${housingId}/complete-centralized-registration/preview`,
+            { method: 'POST', body: payload },
+          )
+        : apiRequest<ExpendBillPreviewResp>('/api/v1/housings/expend-bill-preview', {
+            method: 'POST',
+            body: payload,
+          }));
       setBillPreview(previewRes.data);
       setBillPreviewOpen(true);
     } catch (e) {
