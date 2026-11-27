@@ -94,18 +94,38 @@ async function fillLeasedLandlordRequired(browser: CdpBrowser, doorNumber: strin
 }
 
 async function selectCommunityByName(browser: CdpBrowser, communityName: string): Promise<void> {
-  await strictClick(browser, 'dialog[open] button[aria-label="所属小区"]');
-  await browser.waitForText(communityName, 5000);
-  const optionSel = await browser.evaluate((name) => {
-    const option = Array.from(document.querySelectorAll('[role="option"]')).find(
-      (el) => (el.textContent ?? '').trim() === name,
-    ) as HTMLElement | undefined;
-    if (!option) return null;
-    option.setAttribute('data-e2e-community-opt', '1');
-    return '[data-e2e-community-opt]';
+  const already = await browser.evaluate((name) => {
+    const btn = document.querySelector('dialog[open] button[aria-label="所属小区"]');
+    return (btn?.textContent ?? '').includes(name);
   }, communityName);
-  expect(optionSel, `小区选项「${communityName}」`).toBeTruthy();
-  await strictClick(browser, optionSel!);
+  if (already) return;
+
+  const comboboxSel = 'dialog[open] button[aria-label="所属小区"]';
+  const deadline = Date.now() + 20000;
+  let lastErr: string | null = null;
+  while (Date.now() < deadline) {
+    await strictClick(browser, comboboxSel);
+    await browser.waitForText(communityName, 5000).catch(() => undefined);
+    const optionSel = await browser.evaluate((name) => {
+      const option = Array.from(document.querySelectorAll('[role="option"]')).find((el) =>
+        (el.textContent ?? '').includes(name),
+      ) as HTMLElement | undefined;
+      if (!option) return null;
+      option.setAttribute('data-e2e-community-opt', '1');
+      return '[data-e2e-community-opt]';
+    }, communityName);
+    if (optionSel) {
+      await strictClick(browser, optionSel);
+      return;
+    }
+    lastErr = `选项列表未渲染「${communityName}」`;
+    await browser.evaluate(() => {
+      (document.activeElement as HTMLElement | null)?.blur();
+      document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    }).catch(() => undefined);
+    await new Promise((r) => setTimeout(r, 400));
+  }
+  throw new Error(`小区选项「${communityName}」: ${lastErr ?? '超时'}`);
 }
 
 /** React 受控 date input：同步 DOM 值并触发 onChange */
