@@ -341,17 +341,17 @@ describe('Tier 4: 登记大表单二级弹窗可点通（CDP 真实点击）', (
       }, billHouseCode);
       expect(rowSel, `应找到测试房源 ${billHouseCode}`).toBeTruthy();
       await strictClick(browser, rowSel!);
-      await browser.waitForText('修改房东', 8000);
+      await browser.waitForText('房东管理', 8000);
       const editSel = await browser.evaluate(() => {
-        const menu = document.querySelector('[aria-label="更多行操作"]');
-        const btn = Array.from(menu?.querySelectorAll('button') ?? []).find(
-          (b) => (b.textContent ?? '').trim() === '修改房东',
+        const pop = document.querySelector('.mw-popover.fixed');
+        const btn = Array.from(pop?.querySelectorAll('button') ?? []).find((b) =>
+          (b.textContent ?? '').includes('修改房东'),
         ) as HTMLButtonElement | undefined;
         if (!btn) return null;
         btn.setAttribute('data-e2e-edit-landlord', '1');
         return 'button[data-e2e-edit-landlord]';
       });
-      expect(editSel).toBeTruthy();
+      expect(editSel, '房东信息行操作菜单应含「修改房东」').toBeTruthy();
       await strictClick(browser, editSel!);
       await browser.waitForSelector(ACTIVE_FORM_DIALOG, 10000);
 
@@ -367,7 +367,7 @@ describe('Tier 4: 登记大表单二级弹窗可点通（CDP 真实点击）', (
       });
       expect(hostingEndSel).toBeTruthy();
       await browser.fill(hostingEndSel!, '2031-06-30');
-      await clickDialogButtonByText(browser, '核对账单');
+      await clickDialogButtonByText(browser, '核对账单后保存');
       await browser.waitForText('核对房东应付账单明细', 20000);
       await clickDialogButtonByText(browser, '确认保存修改');
       await browser.waitForText('是否重新生成未结账单', 15000);
