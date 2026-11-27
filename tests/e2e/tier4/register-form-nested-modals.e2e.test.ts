@@ -115,8 +115,19 @@ describe('Tier 4: 登记大表单二级弹窗可点通（CDP 真实点击）', (
         return 'dialog[open] input[data-e2e-owner-name]';
       });
       await browser.fill(ownerInputSel, 'E2E产权测试');
+      const certNoSel = await browser.evaluate(() => {
+        const dlg = document.querySelector('dialog[open]');
+        const label = Array.from(dlg?.querySelectorAll('label') ?? []).find((l) =>
+          (l.textContent ?? '').includes('产权证编号'),
+        );
+        const input = label?.parentElement?.querySelector('input') as HTMLInputElement | null;
+        if (!input) throw new Error('产权证编号输入框未找到');
+        input.setAttribute('data-e2e-cert-no', '1');
+        return 'dialog[open] input[data-e2e-cert-no]';
+      });
+      await browser.fill(certNoSel, `E2E-CERT-${Date.now()}`);
       await clickDialogButtonByText(browser, '确认暂存');
-      await browser.waitForText('已录产权信息', 8000);
+      await browser.waitForText('已录产权信息 (点击编辑)', 8000);
 
       await closeTopRegisterDialog(browser);
       await browser.waitForSelector('.mw-qft-table', 8000);
@@ -210,7 +221,7 @@ describe('Tier 4: 登记大表单二级弹窗可点通（CDP 真实点击）', (
             });
             expect(keepBills).toBeTruthy();
             await browser.click(keepBills!);
-            await browser.waitForText('已更新房东', 15000);
+            await browser.waitForText('已更新房东及托管合同条款', 15000);
           } catch {
             // 部分种子房条款未变时不弹重算确认
           }
