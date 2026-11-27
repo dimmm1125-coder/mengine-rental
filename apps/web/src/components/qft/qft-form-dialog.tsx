@@ -18,6 +18,8 @@ interface QftFormDialogProps {
   closeConfirmMessage?: string;
   closeConfirmContinueLabel?: string;
   closeConfirmDiscardLabel?: string;
+  /** 叠在 dialog 内部的二级弹窗（产权信息、同住人、确认框等） */
+  overlays?: ReactNode;
 }
 
 export function QftFormDialog(props: QftFormDialogProps) {
@@ -37,6 +39,7 @@ function QftFormDialogSession({
   closeConfirmMessage = '关闭后，本次填写的内容将丢失。',
   closeConfirmContinueLabel = '继续编辑',
   closeConfirmDiscardLabel = '放弃更改',
+  overlays,
 }: QftFormDialogProps) {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const continueRef = useRef<HTMLButtonElement>(null);
@@ -98,6 +101,7 @@ function QftFormDialogSession({
           <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-5 py-4">{children}</div>
           {actions && <footer className="flex shrink-0 justify-end gap-2 border-t border-[var(--mw-border)] px-5 py-3">{actions(requestClose)}</footer>}
         </div>
+        {overlays}
         {confirming && (
           <div className="absolute inset-0 grid place-items-center bg-[#191b2e]/30 p-4">
             <div className="mw-card w-full max-w-md space-y-3 bg-white p-5">

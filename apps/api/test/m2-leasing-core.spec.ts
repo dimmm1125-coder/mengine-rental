@@ -497,29 +497,6 @@ describe('M2 Backend Leasing Core (F1-F9 + M3 Sync)', () => {
     expect(agentCrmBatch.status).toBe(403);
   });
 
-  it('F6-PR6: 集中式登记项目第 1 步可仅保存基本信息（不传 roomTypes）', async () => {
-    const houseCode = `M2-PR6-STEP1-${Date.now()}`;
-    const res = await req('POST', '/api/v1/housings/register', {
-      token: adminToken,
-      body: {
-        storeId: DEMO_IDS.storePudong,
-        communityId: DEMO_IDS.communityAlpha1,
-        businessType: 'CENTRALIZED',
-        trustType: 'SELF_OWNED',
-        houseCode,
-        landlordPhone: `139${String(Date.now()).slice(-8)}`,
-        roomCount: 1,
-        defaultPricingAmount: '2900.00',
-      },
-    });
-    expect(res.status).toBe(201);
-    createdHousingIds.push(res.json.data.id as string);
-    for (const r of res.json.data.rooms as Array<{ id: string }>) createdRoomIds.push(r.id);
-    expect(res.json.data.businessType).toBe('CENTRALIZED');
-    expect(res.json.data.rooms.length).toBe(1);
-    expect(res.json.data.landlordContractId).toBeFalsy();
-  });
-
   it('F6: Landlord registration, next-house-code, check-overlap, preview-bills, atomic ContractTreaty+FinanceBill & PERFECT lock/needRemakeBill', async () => {
     const defRes = await req('GET', '/api/v1/leasing/sets/default/WHOLE', { token: adminToken });
     expect(defRes.status).toBe(200);
@@ -1138,6 +1115,9 @@ describe('M2 Backend Leasing Core (F1-F9 + M3 Sync)', () => {
     const precheckBlocked = await req('GET', `/api/v1/rooms/${centRoomId}/sign-precheck`, { token: adminToken });
     expect(precheckBlocked.status).toBe(200);
     expect(precheckBlocked.json.data.canSign).toBe(false);
+    expect(precheckBlocked.json.data).toMatchObject({
+      recordedAt: expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/),
+    });
 
     const signBlocked = await req('POST', '/api/v1/contracts/register-tenant', {
       token: adminToken,

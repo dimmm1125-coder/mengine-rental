@@ -14,6 +14,8 @@ interface MwConfirmDialogProps {
   error?: string | null;
   onConfirm: () => void | Promise<void>;
   onCancel: () => void;
+  /** stacked：叠在 QftFormDialog 内部；默认 fixed 全屏 */
+  position?: 'fixed' | 'stacked';
 }
 
 /**
@@ -30,6 +32,7 @@ export function MwConfirmDialog({
   error = null,
   onConfirm,
   onCancel,
+  position = 'fixed',
 }: MwConfirmDialogProps) {
   useEffect(() => {
     if (!open) return;
@@ -44,7 +47,11 @@ export function MwConfirmDialog({
 
   return (
     <div
-      className="fixed inset-0 z-[70] flex items-center justify-center bg-[#191b2e]/40 p-4"
+      className={
+        position === 'stacked'
+          ? 'absolute inset-0 z-40 flex items-center justify-center bg-[#191b2e]/40 p-4'
+          : 'fixed inset-0 z-[70] flex items-center justify-center bg-[#191b2e]/40 p-4'
+      }
       onClick={() => {
         if (!loading) onCancel();
       }}

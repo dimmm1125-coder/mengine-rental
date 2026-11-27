@@ -3737,14 +3737,20 @@ export class PropertyRegistrationService {
         warnings.push(`关联房东合同到期日为 ${landlordEndTime}`);
       }
 
+      const housing = room.housing;
+      const insideArea = room.insideAreaSqm;
+
       return {
         roomId: room.id,
         housingId: room.housingId,
         businessType: room.businessType,
         houseCode: room.houseCode,
         roomNumber: room.roomNumber,
-        communityName: room.housing.community.communityName,
-        doorNumber: room.housing.doorNumber,
+        huxing: housing.huxing?.trim() || null,
+        insideAreaSqm: insideArea != null ? toMoneyStr(insideArea) : null,
+        recordedAt: formatDateOnly(room.createdAt),
+        communityName: housing.community.communityName,
+        doorNumber: housing.doorNumber,
         leaseState: room.leaseState,
         isFrozen: room.isFrozen,
         canSign: blockers.length === 0,

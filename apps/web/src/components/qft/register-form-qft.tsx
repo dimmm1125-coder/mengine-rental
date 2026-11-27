@@ -2,7 +2,7 @@
 
 import React, { type ReactNode, useCallback, useEffect, useState } from 'react';
 
-/** 全房通登记项目向导步骤条（规格 3.4；第 2、3 步字段未采集，仅展示步骤） */
+/** 全房通登记项目向导步骤条（规格 3.4） */
 export const QFT_REGISTER_PROJECT_STEPS = [
   { step: 1 as const, label: '录入项目基本信息' },
   { step: 2 as const, label: '房型配置' },
@@ -52,7 +52,7 @@ export function RegisterUncollectedStepPlaceholder(props: { step: 2 | 3; title: 
       <p className="max-w-md text-sm text-[var(--mw-ink-2)]">
         该步骤在全房通实机调研中尚未采集完整字段，本版本仅保留步骤条入口。规格补齐后再开放表单与保存。
       </p>
-      <p className="text-xs text-[var(--mw-ink-3)]">当前：第 {props.step} 步占位（PR6）</p>
+      <p className="text-xs text-[var(--mw-ink-3)]">当前：第 {props.step} 步占位</p>
     </div>
   );
 }
