@@ -12,6 +12,30 @@ async function strictClick(browser: CdpBrowser, selector: string): Promise<void>
   await browser.click(selector, STRICT_CLICK);
 }
 
+async function waitForHostingStartInDialog(browser: CdpBrowser, expectedStart: string, timeoutMs = 20000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const current = await browser.evaluate(() => {
+      const dlg = document.querySelector('dialog[open]');
+      const label = Array.from(dlg?.querySelectorAll('label') ?? []).find((l) =>
+        (l.textContent ?? '').includes('托管开始'),
+      );
+      const input = label?.parentElement?.querySelector('input[type="date"]') as HTMLInputElement | null;
+      return input?.value ?? '';
+    });
+    if (current === expectedStart) return;
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  const actual = await browser.evaluate(() => {
+    const dlg = document.querySelector('dialog[open]');
+    const label = Array.from(dlg?.querySelectorAll('label') ?? []).find((l) =>
+      (l.textContent ?? '').includes('托管开始'),
+    );
+    return (label?.parentElement?.querySelector('input[type="date"]') as HTMLInputElement | null)?.value ?? '';
+  });
+  throw new Error(`托管开始日未回填为 ${expectedStart}，当前 ${actual}`);
+}
+
 async function clickDialogButtonByText(browser: CdpBrowser, text: string): Promise<void> {
   const selector = await browser.evaluate((needle: string) => {
     const dlg = document.querySelector('dialog[open]');
@@ -395,6 +419,7 @@ describe('Tier 4: 登记大表单二级弹窗可点通（CDP 真实点击）', (
       expect(editSel, '房东信息行操作菜单应含「修改房东」').toBeTruthy();
       await strictClick(browser, editSel!);
       await browser.waitForSelector(ACTIVE_FORM_DIALOG, 10000);
+      await waitForHostingStartInDialog(browser, '2026-01-01', 20000);
 
       const fiveYearChipSel = await browser.evaluate(() => {
         const dlg = document.querySelector('dialog[open]');
