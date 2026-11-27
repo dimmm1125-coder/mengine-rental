@@ -186,6 +186,72 @@ export interface FlowAuditSnapshot {
   finalAuditStatus: FlowStageStatus;
 }
 
+/** After QFT-visible 出纳通过，隐藏终审并标记为 SKIPPED，保持三级审批链的产品表面。 */
+export function applyQftCashierAutoFinalSkip(state: FlowAuditSnapshot): FlowAuditSnapshot {
+  if (state.cashierStatus === 'APPROVED' && state.finalAuditStatus === 'PENDING') {
+    return { ...state, finalAuditStatus: 'SKIPPED' };
+  }
+  return state;
+}
+
+export interface QftBillBalanceRow {
+  tradeDirection: 'RECEIVABLE' | 'PAYABLE';
+  receivableAmount: string;
+  realAmount: string;
+  debtAmount: string;
+  serviceFeeAmount?: string;
+  offsetAmount?: string;
+}
+
+export interface QftFinanceBalanceSummary {
+  income: {
+    pendingRecv: string;
+    receivable: string;
+    offset: string;
+    serviceFee: string;
+    received: string;
+  };
+  expense: {
+    pendingPay: string;
+    payable: string;
+    offset: string;
+    serviceFee: string;
+    paid: string;
+  };
+}
+
+export function computeQftFinanceBalanceSummary(rows: QftBillBalanceRow[]): QftFinanceBalanceSummary {
+  const zero = new Decimal(0);
+  const income = { pending: zero, recv: zero, offset: zero, fee: zero, real: zero };
+  const expense = { pending: zero, recv: zero, offset: zero, fee: zero, real: zero };
+
+  for (const row of rows) {
+    const bucket = row.tradeDirection === 'RECEIVABLE' ? income : expense;
+    bucket.recv = bucket.recv.plus(row.receivableAmount || 0);
+    bucket.real = bucket.real.plus(row.realAmount || 0);
+    bucket.pending = bucket.pending.plus(row.debtAmount || 0);
+    bucket.fee = bucket.fee.plus(row.serviceFeeAmount || 0);
+    bucket.offset = bucket.offset.plus(row.offsetAmount || 0);
+  }
+
+  return {
+    income: {
+      pendingRecv: toMoneyStr(income.pending),
+      receivable: toMoneyStr(income.recv),
+      offset: toMoneyStr(income.offset),
+      serviceFee: toMoneyStr(income.fee),
+      received: toMoneyStr(income.real),
+    },
+    expense: {
+      pendingPay: toMoneyStr(expense.pending),
+      payable: toMoneyStr(expense.recv),
+      offset: toMoneyStr(expense.offset),
+      serviceFee: toMoneyStr(expense.fee),
+      paid: toMoneyStr(expense.real),
+    },
+  };
+}
+
 export function evaluateFlowAuditTransition(
   current: FlowAuditSnapshot,
   stage: FlowAuditStageName,
