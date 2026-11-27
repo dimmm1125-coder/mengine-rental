@@ -189,30 +189,19 @@ describe('mengine-rental Core 5-Domain NestJS Fastify E2E (Live PostgreSQL 16 FO
     });
     expect(cRes.status).toBe(201);
     const contractId = cRes.json.data.id;
-    expect(cRes.json.data.contractStatus).toBe('TO_BE_SIGNED');
+    expect(cRes.json.data).toMatchObject({
+      lifecycleVersion: 2, contractStatus: 'TO_BE_SIGNED', tabStatus: '待签字', displayStatus: '待签字',
+      allowedActions: { checkout: true, exchange: true, renew: true },
+    });
 
-    // 3. Sign contract -> transitions room to LEASED (and triggers after-audit approval per COMPANY rule)
     const signRes = await req('POST', `/api/v1/contracts/${contractId}/sign`, {
       token: adminAlphaToken,
       body: { signMode: 'ELECTRONIC_CA', paperFileUrls: [] },
     });
     expect(signRes.status).toBe(200);
+    expect(signRes.json.data).toMatchObject({ contractStatus: 'ACTIVE', afterAuditStatus: 'NOT_REQUIRED' });
     const roomAfterSign = await req('GET', `/api/v1/rooms/${roomId}`, { token: adminAlphaToken });
-    expect(roomAfterSign.json.data.leaseState).toBe('LEASED');
-
-    // Complete after-audit approval if required
-    if (signRes.json.data.contractStatus === 'PENDING_AFTER_AUDIT') {
-      const approvals = await req('GET', '/api/v1/approvals?bizScene=TENANT_AFTER_SIGN&auditStatus=PENDING', {
-        token: adminAlphaToken,
-      });
-      const targetApproval = approvals.json.data.find((a: { bizEntityId: string }) => a.bizEntityId === contractId);
-      expect(targetApproval).toBeTruthy();
-      const decRes = await req('POST', `/api/v1/approvals/${targetApproval.id}/decision`, {
-        token: adminAlphaToken,
-        body: { decision: 'APPROVE', comment: 'E2E 签后复核通过', version: targetApproval.version },
-      });
-      expect(decRes.status).toBe(200);
-    }
+    expect(roomAfterSign.json.data).toMatchObject({ leaseState: 'LEASED', activeContract: { id: contractId } });
 
     // 4. Find contract bill & test idempotent settle
     const billsRes = await req('GET', '/api/v1/finance/bills?pageSize=50', { token: adminAlphaToken });
@@ -314,6 +303,27 @@ describe('mengine-rental Core 5-Domain NestJS Fastify E2E (Live PostgreSQL 16 FO
 
     const roomAfterCheckout = await req('GET', `/api/v1/rooms/${roomId}`, { token: adminAlphaToken });
     expect(roomAfterCheckout.json.data.leaseState).toBe('VACANT');
+    const countsUrl = '/api/v1/contracts/summary-counts?rentType=TENANT_RECEIVABLE';
+    const countsBefore = await req('GET', countsUrl, { token: adminAlphaToken });
+    const recycled = await req('POST', `/api/v1/housings/${hRes.json.data.id}/soft-delete`, { token: adminAlphaToken });
+    expect(recycled.status).toBe(200);
+
+    const query = new URLSearchParams({
+      rentType: 'TENANT_RECEIVABLE', tabStatus: '已退房', contractStatus: 'SETTLED_CLOSED',
+      keyword: checkoutRes.json.data.contractNo,
+    });
+    const list = await req('GET', `/api/v1/contracts?${query}`, { token: adminAlphaToken });
+    expect(list.status).toBe(200);
+    expect(list.json.data).toEqual([expect.objectContaining({
+      id: contractId, tabStatus: '已退房', displayStatus: '房源已删除',
+    })]);
+    const countsAfter = await req('GET', countsUrl, { token: adminAlphaToken });
+    expect(countsAfter.json.data).toMatchObject({
+      allCount: countsBefore.json.data.allCount, settledCount: countsBefore.json.data.settledCount,
+    });
+    const counts = countsAfter.json.data;
+    expect(counts.allCount).toBe(counts.toBeSignCount + counts.activeCount + counts.renewedCount + counts.settledCount);
+
   });
 
   it('enforces 4-stage entrust payout math, propagates before-sign approval, and transfers assets on resign', async () => {
@@ -807,13 +817,37 @@ describe('mengine-rental Core 5-Domain NestJS Fastify E2E (Live PostgreSQL 16 FO
         },
       });
       expect(cCheckout.status).toBe(200);
-      expect(cCheckout.json.data.contractStatus).toBe('CHECKING_OUT');
+      expect(cCheckout.json.data).toMatchObject({
+        lifecycleVersion: 2,
+        contractStatus: 'CHECKING_OUT',
+        allowedActions: { renew: false, exchange: false, sublease: false, extend: false },
+      });
+
+      const version = cCheckout.json.data.version;
+      for (const [action, body] of [
+        ['renew', { newContractEnd: '2028-06-30', newRentPrice: '2800.00' }],
+        ['exchange', {
+          targetRoomId: DEMO_IDS.roomAlphaJointA, exchangeDate: '2026-11-22',
+          newRentPrice: '2800.00', newDepositMoney: '2800.00',
+        }],
+        ['sublease', { subleaseDate: '2026-11-22', markOnly: true }],
+        ['extend', { newContractEnd: '2027-07-31', extendRentPrice: '2800.00' }],
+        ['checkout', { actualCheckoutDate: '2026-11-22', checkoutTypeCode: 'normal_expire', bypassApprovalGate: true }],
+      ] as const) {
+        const blocked = await req('POST', `/api/v1/contracts/${contractId}/${action}`, {
+          token: adminAlphaToken,
+          body: { ...body, version },
+        });
+        expect(blocked.status, action).toBe(409);
+        expect(blocked.json.error.code, action).toBe('STATE_TRANSITION_INVALID');
+      }
 
       const pendingCoApprovals = await req('GET', '/api/v1/approvals?bizScene=TENANT_CHECKOUT&auditStatus=PENDING', {
         token: adminAlphaToken,
       });
       const coAppr = pendingCoApprovals.json.data.find((a: { bizEntityId: string }) => a.bizEntityId === contractId);
       expect(coAppr).toBeTruthy();
+      expect(coAppr.payloadSnapshot.preview.depositHeld).toBe('0.00');
       const approveCo = await req('POST', `/api/v1/approvals/${coAppr.id}/decision`, {
         token: adminAlphaToken,
         body: { decision: 'APPROVE', comment: 'E2E 退房审批通过', version: coAppr.version },
@@ -853,6 +887,55 @@ describe('mengine-rental Core 5-Domain NestJS Fastify E2E (Live PostgreSQL 16 FO
       }
       const cleanRoomCheck = await req('GET', `/api/v1/rooms/${room.id}`, { token: adminAlphaToken });
       expect(cleanRoomCheck.json.data.isDirty).toBe(false);
+
+      for (const rentType of ['LANDLORD_PAYABLE', 'TENANT_RECEIVABLE'] as const) {
+        const counterpartyName = `虚构零实付-${rentType}-${suffix}`;
+        const date = '2027-08-01';
+        const unsigned = await req('POST', '/api/v1/contracts', {
+          token: adminAlphaToken,
+          body: {
+            rentType,
+            businessType: 'WHOLE',
+            housingId: room.housingId,
+            ...(rentType === 'TENANT_RECEIVABLE' ? { roomId: room.id } : {}),
+            counterpartyName,
+            counterpartyPhone: '00000000000',
+            contractStart: date,
+            contractEnd: '2028-07-31',
+            rentPrice: '1000.00',
+            depositMoney: '12000.00',
+            paymentMethodCode: 'monthly',
+          },
+        });
+        expect(unsigned.status, rentType).toBe(201);
+        expect(unsigned.json.data).toMatchObject({ lifecycleVersion: 2, signStatus: 'PENDING_SIGN' });
+        const { id, version: unsignedVersion } = unsigned.json.data;
+        const preview = await req('GET', `/api/v1/contracts/${id}/checkout-preview?actualCheckoutDate=${date}`, {
+          token: adminAlphaToken,
+        });
+        expect(preview.status, rentType).toBe(200);
+        expect(preview.json.data.depositHeld, rentType).toBe('0.00');
+
+        const checkout = await req('POST', `/api/v1/contracts/${id}/checkout`, {
+          token: adminAlphaToken,
+          body: { actualCheckoutDate: date, checkoutTypeCode: 'normal_expire', bypassApprovalGate: true, version: unsignedVersion },
+        });
+        expect(checkout.status, rentType).toBe(200);
+        expect(checkout.json.data.contractStatus).toBe('SETTLED_CLOSED');
+
+        const bills = await req(
+          'GET',
+          `/api/v1/finance/bills?sourceType=CHECKOUT_SETTLEMENT&keyword=${encodeURIComponent(counterpartyName)}`,
+          { token: adminAlphaToken },
+        );
+        expect(bills.status, rentType).toBe(200);
+        const settlementBills = bills.json.data.filter((bill: { contractId: string }) => bill.contractId === id);
+        if (rentType === 'LANDLORD_PAYABLE') {
+          expect(settlementBills).toEqual([]);
+        } else {
+          expect(settlementBills).not.toEqual(expect.arrayContaining([expect.objectContaining({ tradeDirection: 'PAYABLE' })]));
+        }
+      }
 
       // 5. FINANCE_POLICY (finance_controls) enforcement + AuditTodoAlert + Invoice lifecycle
       const tmpBillRes = await req('POST', '/api/v1/finance/bills', {

@@ -262,6 +262,15 @@ describe('M2 Backend Leasing Core (F1-F9 + M3 Sync)', () => {
     });
   }
 
+  it('新公司引导默认关闭四项审核，种子旧合同沿用版本 1', async () => {
+    expect(origContractGates).toMatchObject({
+      tenantsBefore: false, tenantsAfter: false, housingBefore: false, housingAfter: false,
+    });
+    const legacy = await req('GET', `/api/v1/contracts/${DEMO_IDS.contractAlphaTenant1}`, { token: adminToken });
+    expect(legacy.status).toBe(200);
+    expect(legacy.json.data).toMatchObject({ lifecycleVersion: 1, contractStatus: 'ACTIVE', tabStatus: '在租中' });
+  });
+
   afterEach(async () => {
     await restoreSnapshottedRules();
   });
@@ -3999,7 +4008,13 @@ describe('M2 Backend Leasing Core (F1-F9 + M3 Sync)', () => {
     });
     expect(patchStaffRes.status).toBe(200);
 
-    // 2. Create paper tenant contract with otherPhone + idAddress + helper, sign & renew so activeContractId is non-null
+    // 本用例显式打开租客审核，其他用例继续使用新公司默认配置。
+    await tenantPrisma.withTenant(DEMO_IDS.companyAlpha, async (tx) => {
+      await tx.businessRuleConfig.updateMany({
+        where: { ruleDomain: 'AUDIT_GATE', scopeType: 'COMPANY', ruleKey: 'contract_gates' },
+        data: { rulePayload: { tenantsBefore: true, tenantsAfter: true, housingBefore: false, housingAfter: false } },
+      });
+    });
     const createTenantRes = await req('POST', '/api/v1/contracts', {
       token: adminToken,
       body: {
@@ -4025,18 +4040,43 @@ describe('M2 Backend Leasing Core (F1-F9 + M3 Sync)', () => {
     const tcId = createTenantRes.json.data.id as string;
     createdContractIds.push(tcId);
 
+    expect(createTenantRes.json.data).toMatchObject({
+      lifecycleVersion: 2, contractStatus: 'PENDING_BEFORE_AUDIT', tabStatus: '待签字',
+      displayBadge: '租前审核中', allowedActions: { sign: false, checkout: true, exchange: true, renew: true },
+    });
+    const beforeApprovals = await req('GET', '/api/v1/approvals?bizScene=TENANT_BEFORE_SIGN&auditStatus=PENDING&pageSize=100', {
+      token: adminToken,
+    });
+    const beforeSign = (beforeApprovals.json.data as Array<{ id: string; bizEntityId: string; version: number }>)
+      .find((row) => row.bizEntityId === tcId);
+    expect(beforeSign).toBeDefined();
+    createdApprovalIds.push(beforeSign!.id);
+    const approveBefore = await req('POST', `/api/v1/approvals/${beforeSign!.id}/decision`, {
+      token: adminToken,
+      body: { decision: 'APPROVE', comment: '测试租前审核通过', version: beforeSign!.version },
+    });
+    expect(approveBefore.status).toBe(200);
+    await tenantPrisma.withTenant(DEMO_IDS.companyAlpha, async (tx) => {
+      await tx.businessRuleConfig.updateMany({
+        where: { ruleDomain: 'AUDIT_GATE', scopeType: 'COMPANY', ruleKey: 'contract_gates' },
+        data: { rulePayload: { tenantsBefore: false, tenantsAfter: true } },
+      });
+    });
+
     const signRes = await req('POST', `/api/v1/contracts/${tcId}/sign`, {
       token: adminToken,
       body: { signMode: 'PAPER_UPLOAD', paperFileUrls: [] },
     });
     expect(signRes.status).toBe(200);
-    // Seeded AUDIT_GATE.contract_gates.tenantsAfter is true, so sign stops in
-    // PENDING_AFTER_AUDIT. Renew requires ACTIVE (在租中), which the after-sign approval produces.
-    expect(signRes.json.data.contractStatus).toBe('PENDING_AFTER_AUDIT');
+    expect(signRes.json.data).toMatchObject({
+      contractStatus: 'PENDING_AFTER_AUDIT', tabStatus: '在租中', displayBadge: '租后审核中',
+      allowedActions: { checkout: true, exchange: true, renew: true },
+    });
 
     // Check activeContract masking while the signed contract (with otherPhoneMasked + idAddress + helper) is attached
     const adminSignedRoomRes = await req('GET', `/api/v1/rooms/${roomId}`, { token: adminToken });
     expect(adminSignedRoomRes.status).toBe(200);
+    expect(adminSignedRoomRes.json.data).toMatchObject({ leaseState: 'LEASED', activeContract: { id: tcId } });
     expect(adminSignedRoomRes.json.data.activeContract.counterpartyName).toBe('钱租客三密');
     expect(adminSignedRoomRes.json.data.activeContract.otherPhoneMasked).toBe('139****9999');
     expect(adminSignedRoomRes.json.data.activeContract.idAddress).toBe('上海市浦东新区绝密大道99号');
@@ -4069,6 +4109,13 @@ describe('M2 Backend Leasing Core (F1-F9 + M3 Sync)', () => {
       (row) => row.bizEntityId === tcId,
     );
     expect(afterSign).toBeTruthy();
+    createdApprovalIds.push(afterSign!.id);
+    expect(afterSign).toHaveProperty('payloadSnapshot');
+    expect(afterSign).not.toHaveProperty('payloadSnapshot.depositMoney');
+    const afterSignDetail = await req('GET', `/api/v1/approvals/${afterSign!.id}`, { token: adminToken });
+    expect(afterSignDetail.status).toBe(200);
+    expect(afterSignDetail.json.data).toHaveProperty('payloadSnapshot');
+    expect(afterSignDetail.json.data).not.toHaveProperty('payloadSnapshot.depositMoney');
     const approveAfterSign = await req('POST', `/api/v1/approvals/${afterSign!.id}/decision`, {
       token: adminToken,
       body: { decision: 'APPROVE', comment: '签后复核通过，进入在租中', version: afterSign!.version },
@@ -4077,6 +4124,8 @@ describe('M2 Backend Leasing Core (F1-F9 + M3 Sync)', () => {
     const activeContract = await req('GET', `/api/v1/contracts/${tcId}`, { token: adminToken });
     expect(activeContract.status).toBe(200);
     expect(activeContract.json.data.contractStatus).toBe('ACTIVE');
+
+    await restoreSnapshottedRules();
 
     const renewRes = await req('POST', `/api/v1/contracts/${tcId}/renew`, {
       token: adminToken,
@@ -4090,6 +4139,7 @@ describe('M2 Backend Leasing Core (F1-F9 + M3 Sync)', () => {
       },
     });
     expect(renewRes.status).toBe(201);
+    expect(renewRes.json.data.lifecycleVersion).toBe(2);
     createdContractIds.push(renewRes.json.data.id as string);
 
     // 3. Create OTHER_INCOME_EXPEND (settled immediately to generate financeFlow) & DEPOSIT_EARNEST bills
@@ -4397,7 +4447,7 @@ describe('M2 Backend Leasing Core (F1-F9 + M3 Sync)', () => {
     expect(alignUpd.json.data.contractEnd).toBe('2029-11-30');
   });
 
-  it('M6 Phase 1 Fix: masks PAYABLE bill amounts on classic-bundle & rooms/:id/profile, masks LANDLORD_PAYABLE helperName, and hides contracts of soft-deleted housings', async () => {
+  it('M6 Phase 1 Fix: masks PAYABLE bill amounts on classic-bundle & rooms/:id/profile, masks LANDLORD_PAYABLE helperName, and shows the deleted housing status on retained landlord contracts', async () => {
     const stamp = Date.now().toString().slice(-6);
     const restrictSlice = {
       landlordFields: {
@@ -4925,7 +4975,7 @@ describe('M2 Backend Leasing Core (F1-F9 + M3 Sync)', () => {
       expect.objectContaining({ costName: '门禁卡押金', costMoney: '150.00' }),
     ]);
 
-    // 5. Soft-deleted housing hides associated LANDLORD_PAYABLE contract from list & export while preserving DB record for restore
+    // 5. 房源软删后，房东合同仍出现在列表和导出中，并显示「房源已删除」
     const softHouseCode = `M6SOFT-${stamp}`;
     const softH = await req('POST', '/api/v1/housings/register', {
       token: adminToken,
@@ -4939,7 +4989,7 @@ describe('M2 Backend Leasing Core (F1-F9 + M3 Sync)', () => {
         roomCount: 1,
         defaultPricingAmount: '3500.00',
         landlordNature: 'PERSONAL',
-        landlordName: '软删过滤房东',
+        landlordName: '软删状态测试房东',
         landlordPhone: '13800009911',
         hostingStartTime: '2026-12-01',
         hostingEndTime: '2027-11-30',
@@ -4952,7 +5002,8 @@ describe('M2 Backend Leasing Core (F1-F9 + M3 Sync)', () => {
     const softHousingId = softH.json.data.id as string;
     createdHousingIds.push(softHousingId);
     createdRoomIds.push(softH.json.data.rooms[0].id as string);
-    createdContractIds.push(softH.json.data.landlordContractId as string);
+    const softContractId = softH.json.data.landlordContractId as string;
+    createdContractIds.push(softContractId);
 
     const beforeSoftList = await req(
       'GET',
@@ -4960,7 +5011,7 @@ describe('M2 Backend Leasing Core (F1-F9 + M3 Sync)', () => {
       { token: adminToken },
     );
     expect(beforeSoftList.status).toBe(200);
-    expect(beforeSoftList.json.data.length).toBe(1);
+    expect(beforeSoftList.json.data).toEqual([expect.objectContaining({ id: softContractId })]);
 
     const softDelRes = await req('POST', `/api/v1/housings/${softHousingId}/soft-delete`, { token: adminToken });
     expect(softDelRes.status).toBe(200);
@@ -4971,7 +5022,13 @@ describe('M2 Backend Leasing Core (F1-F9 + M3 Sync)', () => {
       { token: adminToken },
     );
     expect(afterSoftList.status).toBe(200);
-    expect(afterSoftList.json.data.length).toBe(0);
+    expect(afterSoftList.json.data).toEqual([
+      expect.objectContaining({
+        id: softContractId,
+        displayStatus: '房源已删除',
+        tabStatus: beforeSoftList.json.data[0].tabStatus,
+      }),
+    ]);
 
     const afterSoftExport = await app.inject({
       method: 'GET',
@@ -4983,7 +5040,10 @@ describe('M2 Backend Leasing Core (F1-F9 + M3 Sync)', () => {
     const softRows = XLSX.utils.sheet_to_json<Array<string | number>>(softWb.Sheets[softWb.SheetNames[0]!]!, {
       header: 1,
     });
-    expect(softRows.length).toBe(1);
+    expect(softRows).toHaveLength(2);
+    const contractStatusColumn = softRows[0]!.indexOf('合同状态');
+    expect(contractStatusColumn).toBeGreaterThanOrEqual(0);
+    expect(softRows[1]![contractStatusColumn]).toBe('房源已删除');
 
     const restoreRes = await req('POST', `/api/v1/recycle-bin/housings/${softHousingId}/restore`, {
       token: adminToken,
@@ -4996,7 +5056,8 @@ describe('M2 Backend Leasing Core (F1-F9 + M3 Sync)', () => {
       { token: adminToken },
     );
     expect(afterRestoreList.status).toBe(200);
-    expect(afterRestoreList.json.data.length).toBe(1);
+    expect(afterRestoreList.json.data).toEqual([expect.objectContaining({ id: softContractId })]);
+    expect(afterRestoreList.json.data[0].displayStatus).not.toBe('房源已删除');
   });
 
   it('M6 Phase 1 Fix (ENTERPRISE): masks enterpriseInfo, contractExtrasJson.enterpriseInfo, refundBank, cohabitants & landlord-detail enterpriseName', async () => {

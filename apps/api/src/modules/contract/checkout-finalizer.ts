@@ -1,12 +1,13 @@
 import { randomUUID } from 'node:crypto';
 import { HttpStatus } from '@nestjs/common';
 import { ERROR_CODES } from '@mengine/contracts';
-import { Prisma } from '@mengine/database';
+import { Prisma, type ContractTreaty } from '@mengine/database';
 import {
   addMoney,
   calculateCheckoutPreview,
   encryptPii,
   maskBankAccount,
+  NEW_CONTRACT_LIFECYCLE_VERSION,
   toDecimal,
   toMoneyStr,
   type CheckoutAdjustmentItem,
@@ -59,6 +60,31 @@ export async function computeAccruedUnpaidBills(
   });
 }
 
+export async function computeCheckoutDeposit(
+  tx: Prisma.TransactionClient,
+  contract: Pick<ContractTreaty, 'id' | 'rentType' | 'lifecycleVersion' | 'depositMoney'>,
+) {
+  if (contract.lifecycleVersion !== NEW_CONTRACT_LIFECYCLE_VERSION) return toMoneyStr(contract.depositMoney);
+
+  // 按明细分摊取实收实付金额，避免把同一张账单的租金计入押金。
+  const allocations = await tx.financeFlowAllocation.findMany({
+    where: {
+      bill: { contractId: contract.id, deletedAt: null, sourceType: { not: 'CHECKOUT_SETTLEMENT' } },
+      billItem: { level1Code: '121', level2Code: 'deposit' },
+      flow: { isReversed: false, natureCode: { not: 'REVERSAL' } },
+    },
+    select: { allocatedAmount: true, flow: { select: { tradeDirection: true } } },
+  });
+  const depositDirection = contract.rentType === 'TENANT_RECEIVABLE' ? 'RECEIVABLE' : 'PAYABLE';
+  const balance = allocations.reduce(
+    (total, allocation) => allocation.flow.tradeDirection === depositDirection
+      ? total.plus(allocation.allocatedAmount)
+      : total.minus(allocation.allocatedAmount),
+    toDecimal(0),
+  );
+  return toMoneyStr(balance.isNegative() ? 0 : balance);
+}
+
 /**
  * Shared atomic QFT checkout finalization used by both direct checkout and TENANT_CHECKOUT/LANDLORD_CHECKOUT approval execution.
  */
@@ -92,7 +118,7 @@ export async function finalizeCheckoutInTx(
   );
 
   const preview = calculateCheckoutPreview({
-    depositMoney: toMoneyStr(c.depositMoney),
+    depositMoney: await computeCheckoutDeposit(tx, c),
     monthlyRent: toMoneyStr(c.rentPrice),
     contractStart: c.contractStart.toISOString().slice(0, 10),
     actualCheckoutDate: params.actualCheckoutDate,
@@ -118,6 +144,7 @@ export async function finalizeCheckoutInTx(
   const netDec = toDecimal(preview.netRefundOrCollect);
   if (!netDec.isZero()) {
     const direction = netDec.isPositive() ? 'PAYABLE' : 'RECEIVABLE';
+    const counterpartyType = c.rentType === 'TENANT_RECEIVABLE' ? 'TENANT' : 'LANDLORD';
     const absAmt = toMoneyStr(netDec.abs());
     const subj =
       (await tx.feeSubject.findFirst({ where: { groupCode: '121', subjectCode: 'deposit' } })) ??
@@ -136,7 +163,7 @@ export async function finalizeCheckoutInTx(
           contractId: c.id,
           sourceType: 'CHECKOUT_SETTLEMENT',
           tradeDirection: direction,
-          counterpartyType: c.rentType === 'TENANT_RECEIVABLE' ? 'TENANT' : 'LANDLORD',
+          counterpartyType,
           counterpartyName: c.counterpartyNameSnapshot,
           propertyAddressSnapshot: c.propertyAddressSnapshot,
           houseCodeSnapshot: c.houseCodeSnapshot,
@@ -160,7 +187,7 @@ export async function finalizeCheckoutInTx(
           tradeDirection: direction,
           itemTradeDate: new Date(`${params.actualCheckoutDate}T00:00:00Z`),
           amount: absAmt,
-          costBearingParty: direction === 'PAYABLE' ? 'COMPANY' : 'TENANT',
+          costBearingParty: direction === 'PAYABLE' ? 'COMPANY' : counterpartyType,
           remark: `退房结算(${params.checkoutTypeCode})${adjNotes ? `｜调整项: ${adjNotes}` : ''}`.slice(0, 255),
         },
       });
@@ -184,7 +211,7 @@ export async function finalizeCheckoutInTx(
       : undefined;
 
   await tx.contractTreaty.update({
-    where: { id: c.id },
+    where: { id: c.id, version: c.version },
     data: {
       contractStatus: 'SETTLED_CLOSED',
       checkoutAt: new Date(`${params.actualCheckoutDate}T00:00:00Z`),
@@ -195,8 +222,8 @@ export async function finalizeCheckoutInTx(
   });
 
   if (c.rentType === 'TENANT_RECEIVABLE' && c.roomId) {
-    await tx.room.update({
-      where: { id: c.roomId },
+    await tx.room.updateMany({
+      where: { id: c.roomId, OR: [{ activeContractId: c.id }, { activeContractId: null }] },
       data: {
         leaseState: 'VACANT',
         activeContractId: null,
