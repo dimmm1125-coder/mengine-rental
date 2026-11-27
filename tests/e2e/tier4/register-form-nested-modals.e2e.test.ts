@@ -108,6 +108,59 @@ async function selectCommunityByName(browser: CdpBrowser, communityName: string)
   await strictClick(browser, optionSel!);
 }
 
+/** React 受控 date input：同步 DOM 值并触发 onChange */
+async function setHostingEndDateInDialog(browser: CdpBrowser, isoDate: string): Promise<void> {
+  await browser.evaluate((date: string) => {
+    const dlg = document.querySelector('dialog[open]');
+    const label = Array.from(dlg?.querySelectorAll('label') ?? []).find((l) =>
+      (l.textContent ?? '').includes('托管结束日期'),
+    );
+    const input = label?.parentElement?.querySelector('input[type="date"]') as HTMLInputElement | null;
+    if (!input) throw new Error('托管结束日期输入框未找到');
+    input.setAttribute('data-e2e-hosting-end', '1');
+    const nativeSetter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')?.set;
+    const prev = input.value;
+    nativeSetter?.call(input, date);
+    const tracker = (input as unknown as { _valueTracker?: { setValue: (v: string) => void } })._valueTracker;
+    tracker?.setValue(prev);
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+    input.blur();
+  }, isoDate);
+
+  const deadline = Date.now() + 8000;
+  while (Date.now() < deadline) {
+    const ok = await browser.evaluate(
+      (expected) => {
+        const input = document.querySelector(
+          'dialog[open] input[data-e2e-hosting-end]',
+        ) as HTMLInputElement | null;
+        return input?.value === expected;
+      },
+      isoDate,
+    );
+    if (ok) return;
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  throw new Error(`托管结束日期未写入表单: expected ${isoDate}`);
+}
+
+async function waitForRemakeBillPrompt(browser: CdpBrowser, timeoutMs = 25000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const state = await browser.evaluate(() => {
+      const text = document.body?.innerText ?? '';
+      if (text.includes('是否重新生成未结账单')) return 'prompt';
+      if (text.includes('保存房东信息失败') || text.includes('提交保存中')) return 'busy';
+      return 'wait';
+    });
+    if (state === 'prompt') return;
+    await new Promise((r) => setTimeout(r, 200));
+  }
+  const snippet = await browser.evaluate(() => (document.body?.innerText ?? '').slice(0, 400));
+  throw new Error(`未出现「是否重新生成未结账单」确认层。页面片段: ${snippet}`);
+}
+
 async function fillBuilding(browser: CdpBrowser, building: string): Promise<void> {
   const buildingSel = await browser.evaluate(() => {
     const dlg = document.querySelector('dialog[open]');
@@ -357,22 +410,11 @@ describe('Tier 4: 登记大表单二级弹窗可点通（CDP 真实点击）', (
       await strictClick(browser, editSel!);
       await browser.waitForSelector(ACTIVE_FORM_DIALOG, 10000);
 
-      const hostingEndSel = await browser.evaluate(() => {
-        const dlg = document.querySelector('dialog[open]');
-        const label = Array.from(dlg?.querySelectorAll('label') ?? []).find((l) =>
-          (l.textContent ?? '').includes('托管结束日期'),
-        );
-        const input = label?.parentElement?.querySelector('input[type="date"]') as HTMLInputElement | null;
-        if (!input) return null;
-        input.setAttribute('data-e2e-hosting-end', '1');
-        return 'dialog[open] input[data-e2e-hosting-end]';
-      });
-      expect(hostingEndSel).toBeTruthy();
-      await browser.fill(hostingEndSel!, '2031-06-30');
+      await setHostingEndDateInDialog(browser, '2031-06-30');
       await clickDialogButtonByText(browser, '核对账单后保存');
       await browser.waitForText('核对房东应付账单明细', 20000);
       await clickDialogButtonByText(browser, '确认保存修改');
-      await browser.waitForText('是否重新生成未结账单', 15000);
+      await waitForRemakeBillPrompt(browser);
       const remakeSel = await browser.evaluate(() => {
         const btn = Array.from(document.querySelectorAll('button')).find((b) =>
           (b.textContent ?? '').includes('重算未结账单并保存'),
