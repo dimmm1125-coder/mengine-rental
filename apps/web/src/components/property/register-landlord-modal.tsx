@@ -1015,7 +1015,7 @@ export function RegisterLandlordModal({
     }
   };
 
-  const buildPayload = (includePreviewStages = false, opts?: { includeRoomTypes?: boolean }) => {
+  const buildPayload = (opts?: { includeRoomTypes?: boolean }) => {
     const includeRoomTypes = opts?.includeRoomTypes !== false;
     const mappedCentralizedRoomTypes =
       businessType === 'CENTRALIZED' && includeRoomTypes
@@ -1604,7 +1604,7 @@ export function RegisterLandlordModal({
     setErrorMsg(null);
     setLoading(true);
     try {
-      const payload = buildPayload(false, { includeRoomTypes: false });
+      const payload = buildPayload({ includeRoomTypes: false });
       await apiRequest('/api/v1/housings/register-check', { method: 'POST', body: payload });
       await apiRequest('/api/v1/housings/register-project', {
         method: 'POST',
@@ -1641,7 +1641,7 @@ export function RegisterLandlordModal({
       try {
         await apiRequest('/api/v1/housings/register-check', {
           method: 'POST',
-          body: buildPayload(false, { includeRoomTypes: false }),
+          body: buildPayload({ includeRoomTypes: false }),
         });
         formUnsaved.markUnsaved();
         setWizardStep(2);
@@ -1679,7 +1679,7 @@ export function RegisterLandlordModal({
     setErrorMsg(null);
     setLoading(true);
     try {
-      const payload = buildPayload(false);
+      const payload = buildPayload();
 
       if (
         mode === 'create' &&
@@ -1712,7 +1712,7 @@ export function RegisterLandlordModal({
 
       if (trustType === 'SELF_OWNED') {
         if (mode === 'create') {
-          await executeFinalSubmit(false);
+          await executeFinalSubmit();
         } else {
           await executeEditSubmit(false);
         }
@@ -1737,11 +1737,11 @@ export function RegisterLandlordModal({
     }
   };
 
-  const executeFinalSubmit = async (includePreviewStages = true) => {
+  const executeFinalSubmit = async () => {
     setErrorMsg(null);
     setLoading(true);
     try {
-      const payload = buildPayload(includePreviewStages);
+      const payload = buildPayload();
       if (continueCentralizedProject && housingId) {
         await apiRequest(`/api/v1/housings/${housingId}/complete-centralized-registration`, {
           method: 'POST',
@@ -1809,7 +1809,7 @@ export function RegisterLandlordModal({
 
   const handleConfirmFromPreview = () => {
     if (mode === 'create') {
-      void executeFinalSubmit(true);
+      void executeFinalSubmit();
       return;
     }
     if (checkBillingTermsChanged()) {

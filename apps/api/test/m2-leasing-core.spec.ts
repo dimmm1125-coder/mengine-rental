@@ -1951,8 +1951,8 @@ describe('M2 Backend Leasing Core (F1-F9 + M3 Sync)', () => {
     expect(prev.totalPayable).toBe('***');
     expect(prev.totalDeposit).toBe('***');
     const inferredDeposit = Number(s0.netPayableOrReceivable.replace(/[^\d.]/g, '') || NaN);
-    const gross = Number(s0.grossRent);
     expect(Number.isFinite(inferredDeposit)).toBe(false);
+    expect(Number(s0.grossRent)).toBeGreaterThan(0);
 
     const forgedStage = {
       payCount: 1,
