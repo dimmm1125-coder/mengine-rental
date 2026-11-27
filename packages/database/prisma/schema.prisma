@@ -198,6 +198,7 @@ enum FlowAuditStageStatus {
 
 enum LedgerStatus {
   NONE
+  UNPOSTED
   PENDING_SPLIT
   SPLIT_SUCCESS
   SPLIT_FAILED

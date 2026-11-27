@@ -5,6 +5,8 @@ import {
   computeAndValidateFourStagePayout,
   decryptPii,
   encryptPii,
+  applyQftCashierAutoFinalSkip,
+  computeQftFinanceBalanceSummary,
   evaluateFlowAuditTransition,
   evaluateRoomAvailableActions,
   generateContractRentStages,
@@ -250,6 +252,36 @@ describe('@mengine/domain-rules', () => {
     const s3 = evaluateFlowAuditTransition(s2, 'CASHIER', 'APPROVED');
     const s4 = evaluateFlowAuditTransition(s3, 'FINAL_AUDIT', 'APPROVED');
     expect(s4.finalAuditStatus).toBe('APPROVED');
+
+    const qftAfterCashier = applyQftCashierAutoFinalSkip(s3);
+    expect(qftAfterCashier.finalAuditStatus).toBe('SKIPPED');
+    expect(qftAfterCashier.cashierStatus).toBe('APPROVED');
+  });
+
+  it('computes QFT bill balance summary buckets for bills and flows', () => {
+    const summary = computeQftFinanceBalanceSummary([
+      {
+        tradeDirection: 'RECEIVABLE',
+        receivableAmount: '1000.00',
+        realAmount: '600.00',
+        debtAmount: '400.00',
+        serviceFeeAmount: '10.00',
+        offsetAmount: '50.00',
+      },
+      {
+        tradeDirection: 'PAYABLE',
+        receivableAmount: '300.00',
+        realAmount: '100.00',
+        debtAmount: '200.00',
+        serviceFeeAmount: '5.00',
+        offsetAmount: '0.00',
+      },
+    ]);
+    expect(summary.income.pendingRecv).toBe('400.00');
+    expect(summary.income.received).toBe('600.00');
+    expect(summary.income.offset).toBe('50.00');
+    expect(summary.expense.pendingPay).toBe('200.00');
+    expect(summary.expense.paid).toBe('100.00');
   });
 
   it('supports checkout extra adjustments, power-off protection windows, and full QFT room action matrices', () => {

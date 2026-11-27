@@ -502,6 +502,11 @@ export const FlowAuditTransitionRequestSchema = z.object({
   comment: z.string().max(500).nullable().optional(),
   version: z.number().int().min(1),
 });
+export const FlowBatchAuditTransitionRequestSchema = z.object({
+  flowIds: z.array(uuidSchema).min(1).max(200),
+  targetStage: z.enum(['AUDIT', 'REVIEW', 'CASHIER']),
+  decision: z.enum(['APPROVED', 'REJECTED']).default('APPROVED'),
+});
 export const ReverseFlowRequestSchema = z.object({
   reverseReason: z.string().min(4).max(255),
   version: z.number().int().min(1),

@@ -238,7 +238,7 @@ describe('mengine-rental Core 5-Domain NestJS Fastify E2E (Live PostgreSQL 16 FO
     expect(settleReplay.status).toBe(200);
     expect(settleReplay.json.data.id).toBe(flow.id);
 
-    // 5. Advance all 4 audit stages: AUDIT -> REVIEW -> CASHIER -> FINAL_AUDIT
+    // 5. QFT 三级审批：审核 → 复核 → 出纳（出纳通过后终审自动 SKIPPED）
     const t1 = await req('POST', `/api/v1/finance/flows/${flow.id}/audit-transition`, {
       token: adminAlphaToken,
       body: { stage: 'AUDIT', decision: 'APPROVED', version: flow.version },
@@ -254,18 +254,14 @@ describe('mengine-rental Core 5-Domain NestJS Fastify E2E (Live PostgreSQL 16 FO
       body: { stage: 'CASHIER', decision: 'APPROVED', version: t2.json.data.version },
     });
     expect(t3.status).toBe(200);
-    const t4 = await req('POST', `/api/v1/finance/flows/${flow.id}/audit-transition`, {
-      token: adminAlphaToken,
-      body: { stage: 'FINAL_AUDIT', decision: 'APPROVED', version: t3.json.data.version },
-    });
-    expect(t4.status).toBe(200);
-    expect(t4.json.data.finalAuditStatus).toBe('APPROVED');
+    expect(t3.json.data.cashierStatus).toBe('APPROVED');
+    expect(t3.json.data.finalAuditStatus).toBe('SKIPPED');
 
     // 6. Reverse flow -> must reopen bill AND generate mandatory AuditTodoAlert
     const revRes = await req('POST', `/api/v1/finance/flows/${flow.id}/reverse`, {
       token: adminAlphaToken,
       headers: { 'Idempotency-Key': `e2e-rev-${randomUUID()}` },
-      body: { reverseReason: 'E2E 误入账冲正测试', version: t4.json.data.version },
+      body: { reverseReason: 'E2E 误入账冲正测试', version: t3.json.data.version },
     });
     expect(revRes.status).toBe(200);
     expect(revRes.json.data.natureCode).toBe('REVERSAL');

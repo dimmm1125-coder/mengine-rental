@@ -11,6 +11,7 @@ import {
   DeleteFinanceBillRequestSchema,
   ExcelImportPayloadSchema,
   FlowAuditTransitionRequestSchema,
+  FlowBatchAuditTransitionRequestSchema,
   ReverseFlowRequestSchema,
   SettleBillRequestSchema,
   UpdateFinanceBillRequestSchema,
@@ -104,6 +105,17 @@ export class FinanceController {
     return this.financeExcelService.importBillsFromExcel(tenant, body);
   }
 
+  @Get('bills/balance-summary')
+  @RequirePermission(AUTH_CODES.FINANCE_BILL_VIEW)
+  getBillsBalanceSummary(
+    @CurrentTenant() tenant: TenantContext,
+    @Query('storeId', new ParseOptionalUuidPipe('storeId')) storeId?: string,
+    @Query('startDate') startDate?: string,
+    @Query('endDate') endDate?: string,
+  ) {
+    return this.financeService.getBillsBalanceSummary(tenant, { storeId, startDate, endDate });
+  }
+
   @Get('bills/:billId')
   @RequirePermission(AUTH_CODES.FINANCE_BILL_VIEW)
   getBillDetail(@CurrentTenant() tenant: TenantContext, @Param('billId', ParseUUIDPipe) billId: string) {
@@ -162,6 +174,7 @@ export class FinanceController {
   async listFlows(
     @CurrentTenant() tenant: TenantContext,
     @Query('finalAuditStatus') finalAuditStatus?: string,
+    @Query('ledgerStatus') ledgerStatus?: string,
     @Query('storeId', new ParseOptionalUuidPipe('storeId')) storeId?: string,
     @Query('tradeDirection') tradeDirection?: string,
     @Query('paymentMethodCode') paymentMethodCode?: string,
@@ -176,7 +189,7 @@ export class FinanceController {
     const pageSize = Math.min(100, Math.max(1, Number(pageSizeStr || 20)));
     const { items, total } = await this.financeService.listFlows(
       tenant,
-      { finalAuditStatus, storeId, tradeDirection, paymentMethodCode, natureCode, keyword, startDate, endDate },
+      { finalAuditStatus, ledgerStatus, storeId, tradeDirection, paymentMethodCode, natureCode, keyword, startDate, endDate },
       page,
       pageSize,
     );
@@ -220,9 +233,20 @@ export class FinanceController {
     return this.financeExcelService.importFlowRemarksFromExcel(tenant, body);
   }
 
+  @Post('flows/batch-audit-transition')
+  @HttpCode(HttpStatus.OK)
+  @RequirePermission(AUTH_CODES.FINANCE_FLOW_VIEW)
+  batchTransitionFlowAudit(
+    @CurrentTenant() tenant: TenantContext,
+    @Body(new ZodValidationPipe(FlowBatchAuditTransitionRequestSchema))
+    body: ReturnType<typeof FlowBatchAuditTransitionRequestSchema.parse>,
+  ) {
+    return this.financeService.batchTransitionFlowAudit(tenant, body);
+  }
+
   @Post('flows/:flowId/audit-transition')
   @HttpCode(HttpStatus.OK)
-  @RequirePermission(AUTH_CODES.FINANCE_FLOW_AUDIT)
+  @RequirePermission(AUTH_CODES.FINANCE_FLOW_VIEW)
   transitionFlowAudit(
     @CurrentTenant() tenant: TenantContext,
     @Param('flowId', ParseUUIDPipe) flowId: string,

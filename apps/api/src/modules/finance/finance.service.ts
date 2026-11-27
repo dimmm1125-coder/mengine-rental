@@ -7,6 +7,8 @@ import {
   computeAndValidateFourStagePayout,
   contractAuditRestriction,
   encryptPii,
+  applyQftCashierAutoFinalSkip,
+  computeQftFinanceBalanceSummary,
   evaluateFlowAuditTransition,
   maskBankAccount,
   subMoney,
@@ -829,10 +831,115 @@ export class FinanceService {
     return { settledCount: generatedFlowIds.length, generatedFlowIds };
   }
 
+  private assertFlowStagePermission(tenant: TenantContext, stage: FlowAuditStageName) {
+    if (tenant.isSuperManager) return;
+    if (stage === 'AUDIT' || stage === 'REVIEW') {
+      if (!tenant.authCodes.includes(AUTH_CODES.FINANCE_FLOW_AUDIT)) {
+        throw new DomainHttpException(
+          HttpStatus.FORBIDDEN,
+          ERROR_CODES.FORBIDDEN,
+          'Missing finance:flow:audit permission for AUDIT/REVIEW stage',
+        );
+      }
+    }
+    if (stage === 'CASHIER' || stage === 'FINAL_AUDIT') {
+      if (!tenant.authCodes.includes(AUTH_CODES.FINANCE_FLOW_CASHIER_FINAL)) {
+        throw new DomainHttpException(
+          HttpStatus.FORBIDDEN,
+          ERROR_CODES.FORBIDDEN,
+          'Missing finance:flow:cashier_final permission for CASHIER/FINAL_AUDIT stage',
+        );
+      }
+    }
+  }
+
+  async getBillsBalanceSummary(
+    tenant: TenantContext,
+    filters: { storeId?: string; startDate?: string; endDate?: string },
+  ) {
+    return this.prisma.withTenant(tenant.companyId, async (tx) => {
+      const billScopeWhere = buildFinanceBillScopeWhere(tenant);
+      const where: Prisma.FinanceBillWhereInput = {
+        AND: [
+          billScopeWhere,
+          { deletedAt: null, billStatus: { not: 'CANCELLED' } },
+          workStoreWhere(tenant, filters.storeId),
+          ...(filters.startDate || filters.endDate
+            ? [
+                {
+                  tradeDate: {
+                    ...(filters.startDate ? { gte: new Date(`${filters.startDate}T00:00:00Z`) } : {}),
+                    ...(filters.endDate ? { lte: new Date(`${filters.endDate}T23:59:59Z`) } : {}),
+                  },
+                },
+              ]
+            : []),
+        ],
+      };
+      const bills = await tx.financeBill.findMany({
+        where,
+        include: { items: { select: { couponMoney: true, discountMoney: true } } },
+      });
+      const rows = bills.map((b) => {
+        const offset = b.items.reduce((sum, it) => sum.plus(it.couponMoney).plus(it.discountMoney), toDecimal(0));
+        return {
+          tradeDirection: b.tradeDirection as 'RECEIVABLE' | 'PAYABLE',
+          receivableAmount: toMoneyStr(b.receivableAmount),
+          realAmount: toMoneyStr(b.realAmount),
+          debtAmount: toMoneyStr(b.debtAmount),
+          serviceFeeAmount: toMoneyStr(b.serviceFeeAmount),
+          offsetAmount: toMoneyStr(offset),
+        };
+      });
+      return computeQftFinanceBalanceSummary(rows);
+    });
+  }
+
+  async batchTransitionFlowAudit(
+    tenant: TenantContext,
+    input: { flowIds: string[]; targetStage: 'AUDIT' | 'REVIEW' | 'CASHIER'; decision: 'APPROVED' | 'REJECTED' },
+  ) {
+    this.assertFlowStagePermission(tenant, input.targetStage);
+    let advancedCount = 0;
+    const errors: Array<{ flowId: string; message: string }> = [];
+
+    for (const flowId of input.flowIds) {
+      try {
+        const flowRow = await this.prisma.withTenant(tenant.companyId, async (tx) => {
+          const flowScopeWhere = buildFinanceFlowScopeWhere(tenant);
+          return tx.financeFlowRecord.findFirst({
+            where: { AND: [flowScopeWhere, { id: flowId }] },
+            select: { version: true, auditStatus: true, reviewStatus: true, cashierStatus: true, isReversed: true, natureCode: true },
+          });
+        });
+        if (!flowRow || flowRow.isReversed || flowRow.natureCode === 'REVERSAL') continue;
+
+        const mayAdvance =
+          (input.targetStage === 'AUDIT' && flowRow.auditStatus === 'PENDING') ||
+          (input.targetStage === 'REVIEW' && flowRow.reviewStatus === 'PENDING') ||
+          (input.targetStage === 'CASHIER' && flowRow.cashierStatus === 'PENDING');
+
+        if (!mayAdvance) continue;
+
+        await this.transitionFlowAuditStage(tenant, flowId, {
+          stage: input.targetStage,
+          decision: input.decision,
+          version: flowRow.version,
+        });
+        advancedCount += 1;
+      } catch (err) {
+        errors.push({ flowId, message: err instanceof Error ? err.message : 'Unknown error' });
+      }
+    }
+
+    return { advancedCount, errors };
+  }
+
   async listFlows(
     tenant: TenantContext,
     filters: {
       finalAuditStatus?: string;
+      ledgerStatus?: string;
       storeId?: string;
       tradeDirection?: string;
       paymentMethodCode?: string;
@@ -859,6 +966,9 @@ export class FinanceService {
           natureWhere,
           ...(filters.finalAuditStatus
             ? [{ finalAuditStatus: filters.finalAuditStatus as Prisma.EnumFlowAuditStageStatusFilter }]
+            : []),
+          ...(filters.ledgerStatus
+            ? [{ ledgerStatus: filters.ledgerStatus as Prisma.EnumLedgerStatusFilter }]
             : []),
           workStoreWhere(tenant, filters.storeId),
           ...(filters.tradeDirection ? [{ tradeDirection: filters.tradeDirection as Prisma.EnumTradeDirectionFilter }] : []),
@@ -1129,15 +1239,7 @@ export class FinanceService {
     flowId: string,
     input: { stage: FlowAuditStageName; decision: 'APPROVED' | 'REJECTED'; comment?: string | null; version: number },
   ) {
-    if ((input.stage === 'CASHIER' || input.stage === 'FINAL_AUDIT') && !tenant.isSuperManager) {
-      if (!tenant.authCodes.includes(AUTH_CODES.FINANCE_FLOW_CASHIER_FINAL)) {
-        throw new DomainHttpException(
-          HttpStatus.FORBIDDEN,
-          ERROR_CODES.FORBIDDEN,
-          'Missing finance:flow:cashier_final permission for CASHIER/FINAL_AUDIT stage',
-        );
-      }
-    }
+    this.assertFlowStagePermission(tenant, input.stage);
 
     return this.prisma.withTenant(tenant.companyId, async (tx) => {
       const flowScopeWhere = buildFinanceFlowScopeWhere(tenant);
@@ -1166,6 +1268,10 @@ export class FinanceService {
         );
       } catch (err) {
         throw new DomainHttpException(HttpStatus.CONFLICT, ERROR_CODES.STATE_TRANSITION_INVALID, (err as Error).message);
+      }
+
+      if (input.stage === 'CASHIER' && input.decision === 'APPROVED') {
+        nextState = applyQftCashierAutoFinalSkip(nextState);
       }
 
       const now = new Date();
