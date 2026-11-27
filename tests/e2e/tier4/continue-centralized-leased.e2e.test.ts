@@ -100,7 +100,15 @@ async function purgeHousingWithContracts(housingId: string): Promise<void> {
         await tx.contractRentStage.deleteMany({ where: { contractId: { in: contractIds } } });
         await tx.contractTreaty.deleteMany({ where: { id: { in: contractIds } } });
       }
-      await tx.roomDeliveryAsset.deleteMany({ where: { housingId } });
+      const roomIds = (
+        await tx.room.findMany({
+          where: { housingId },
+          select: { id: true },
+        })
+      ).map((r) => r.id);
+      if (roomIds.length > 0) {
+        await tx.roomDeliveryAsset.deleteMany({ where: { roomId: { in: roomIds } } });
+      }
       await tx.room.deleteMany({ where: { housingId } });
       const quotaTxs = await tx.tenantQuotaTransaction.findMany({
         where: { bizRefType: 'Housing', bizRefId: housingId },
