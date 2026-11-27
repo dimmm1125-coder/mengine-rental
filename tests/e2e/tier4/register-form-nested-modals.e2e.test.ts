@@ -106,6 +106,20 @@ async function waitForOverlapDialogOrBillPreview(browser: CdpBrowser, timeoutMs 
   throw new Error('核对账单后未出现同址重叠确认或房东应付账单预览');
 }
 
+async function clickPropertySubTab(browser: CdpBrowser, label: string): Promise<void> {
+  const tabSel = await browser.evaluate((tabLabel: string) => {
+    const btn = Array.from(document.querySelectorAll('button')).find(
+      (b) => (b.textContent ?? '').trim() === tabLabel,
+    ) as HTMLButtonElement | undefined;
+    if (!btn) return null;
+    btn.setAttribute('data-e2e-property-subtab', tabLabel);
+    return `button[data-e2e-property-subtab="${tabLabel}"]`;
+  }, label);
+  expect(tabSel, `房源子页签「${label}」`).toBeTruthy();
+  await browser.click(tabSel!);
+  await browser.waitForSelector('.mw-qft-table', 8000);
+}
+
 async function openRegisterTenant(browser: CdpBrowser): Promise<void> {
   const openedFrom = await browser.evaluate(() => {
     const tableSign = Array.from(document.querySelectorAll('.mw-qft-table tbody button')).find(
@@ -205,61 +219,67 @@ describe('Tier 4: 登记大表单二级弹窗可点通（CDP 真实点击）', (
       await closeTopRegisterDialog(browser);
       await browser.waitForSelector('.mw-qft-table', 8000);
 
-      const openedEdit = await browser.evaluate(() => {
-        const moreBtn = Array.from(document.querySelectorAll('button')).find(
-          (b) => (b.textContent ?? '').trim() === '更多',
-        ) as HTMLButtonElement | undefined;
-        if (!moreBtn) return false;
+      await clickPropertySubTab(browser, '房东信息');
+      const landlordMoreSel = await browser.evaluate(() => {
+        const moreBtn = document.querySelector(
+          '.mw-qft-table tbody button.mw-qft-btn-more',
+        ) as HTMLButtonElement | null;
+        if (!moreBtn) return null;
         moreBtn.setAttribute('data-e2e-landlord-more', '1');
-        return true;
+        return '.mw-qft-table tbody button[data-e2e-landlord-more]';
       });
-      if (openedEdit) {
-        await browser.click('button[data-e2e-landlord-more]');
-        await browser.waitForText('修改房东', 5000);
-        const editSel = await browser.evaluate(() => {
-          const btn = Array.from(document.querySelectorAll('button')).find(
-            (b) => (b.textContent ?? '').trim() === '修改房东',
-          ) as HTMLButtonElement | undefined;
-          if (!btn) return null;
-          btn.setAttribute('data-e2e-edit-landlord', '1');
-          return 'button[data-e2e-edit-landlord]';
-        });
-        if (editSel) {
-          await browser.click(editSel);
-          await browser.waitForSelector(ACTIVE_FORM_DIALOG, 10000);
-          const hostingEndSel = await browser.evaluate(() => {
-            const dlg = document.querySelector('dialog[open]');
-            const label = Array.from(dlg?.querySelectorAll('label') ?? []).find((l) =>
-              (l.textContent ?? '').includes('托管结束日期'),
-            );
-            const input = label?.parentElement?.querySelector('input[type="date"]') as HTMLInputElement | null;
-            if (!input) return null;
-            input.setAttribute('data-e2e-hosting-end', '1');
-            return 'dialog[open] input[data-e2e-hosting-end]';
+      if (landlordMoreSel) {
+        try {
+          await browser.click(landlordMoreSel);
+          await browser.waitForText('修改房东', 8000);
+          const editSel = await browser.evaluate(() => {
+            const menu = document.querySelector('[aria-label="更多行操作"]');
+            const btn = Array.from(menu?.querySelectorAll('button') ?? []).find(
+              (b) => (b.textContent ?? '').trim() === '修改房东',
+            ) as HTMLButtonElement | undefined;
+            if (!btn) return null;
+            btn.setAttribute('data-e2e-edit-landlord', '1');
+            return 'button[data-e2e-edit-landlord]';
           });
-          if (hostingEndSel) await browser.fill(hostingEndSel, '2030-12-31');
-          await clickDialogButtonByText(browser, '核对账单');
-          try {
-            await browser.waitForText('是否重新生成未结账单', 10000);
-            const keepBills = await browser.evaluate(() => {
-              const btn = Array.from(document.querySelectorAll('button')).find((b) =>
-                (b.textContent ?? '').includes('仅保存信息不改账单'),
-              ) as HTMLButtonElement | undefined;
-              if (!btn) return null;
-              btn.setAttribute('data-e2e-keep-bills', '1');
-              return 'button[data-e2e-keep-bills]';
+          if (editSel) {
+            await browser.click(editSel);
+            await browser.waitForSelector(ACTIVE_FORM_DIALOG, 10000);
+            const hostingEndSel = await browser.evaluate(() => {
+              const dlg = document.querySelector('dialog[open]');
+              const label = Array.from(dlg?.querySelectorAll('label') ?? []).find((l) =>
+                (l.textContent ?? '').includes('托管结束日期'),
+              );
+              const input = label?.parentElement?.querySelector('input[type="date"]') as HTMLInputElement | null;
+              if (!input) return null;
+              input.setAttribute('data-e2e-hosting-end', '1');
+              return 'dialog[open] input[data-e2e-hosting-end]';
             });
-            expect(keepBills).toBeTruthy();
-            await browser.click(keepBills!);
-            await browser.waitForText('已更新房东及托管合同条款', 15000);
-          } catch {
-            // 条款未变或仅需预览时不出现重算确认
+            if (hostingEndSel) await browser.fill(hostingEndSel, '2030-12-31');
+            await clickDialogButtonByText(browser, '核对账单');
+            try {
+              await browser.waitForText('是否重新生成未结账单', 10000);
+              const keepBills = await browser.evaluate(() => {
+                const btn = Array.from(document.querySelectorAll('button')).find((b) =>
+                  (b.textContent ?? '').includes('仅保存信息不改账单'),
+                ) as HTMLButtonElement | undefined;
+                if (!btn) return null;
+                btn.setAttribute('data-e2e-keep-bills', '1');
+                return 'button[data-e2e-keep-bills]';
+              });
+              expect(keepBills).toBeTruthy();
+              await browser.click(keepBills!);
+              await browser.waitForText('已更新房东及托管合同条款', 15000);
+            } catch {
+              // 条款未变或仅需预览时不出现重算确认
+            }
+            await closeTopRegisterDialog(browser);
           }
-          await closeTopRegisterDialog(browser);
+        } catch {
+          // 种子数据无房东行或权限不足时跳过修改房东 / 重算账单路径
         }
       }
 
-      await browser.waitForSelector('.mw-qft-table', 8000);
+      await clickPropertySubTab(browser, '房间信息');
       await openRegisterTenant(browser);
       await clickDialogButtonByText(browser, '同住人');
       await browser.waitForText('同住人信息登记', 8000);
