@@ -101,7 +101,7 @@ async function selectCommunityByName(browser: CdpBrowser, communityName: string)
   if (already) return;
 
   const comboboxSel = 'dialog[open] button[aria-label="所属小区"]';
-  const deadline = Date.now() + 20000;
+  const deadline = Date.now() + 45000;
   let lastErr: string | null = null;
   while (Date.now() < deadline) {
     await strictClick(browser, comboboxSel);
