@@ -101,7 +101,7 @@ const CENTRALIZED_DEFAULT_VISIBLE_KEYS = new Set([
 ]);
 
 export const QFT_CENTRALIZED_COLUMNS: QftRentColumnDef[] = [
-  ...QFT_JOINT_COLUMNS.filter((col) => col.key !== 'entrustMode'),
+  ...QFT_JOINT_COLUMNS,
   { key: 'huxing', label: '户型', visible: false },
   { key: 'totalAreaSqm', label: '建筑面积', visible: false },
 ]

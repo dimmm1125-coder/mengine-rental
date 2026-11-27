@@ -100,6 +100,10 @@ describe('QFT 房间详情弹窗 API', () => {
     expect(Array.isArray(data.memos)).toBe(true);
     expect(data.rightRail?.lockLabel).toMatch(/已安装|未安装/);
     expect(data.placeholderTabs).toContain('finance_flows');
+    expect(Array.isArray(data.depositBills)).toBe(true);
+    expect(Array.isArray(data.contracts)).toBe(true);
+    expect(data.placeholderTabs).not.toContain('deposits');
+    expect(data.placeholderTabs).not.toContain('contracts');
   });
 
   it('合租 A 卧账单按科目拆分，其他列不等于整笔应收', async () => {

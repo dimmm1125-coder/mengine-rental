@@ -5,7 +5,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Plus } from 'lucide-react';
 import { QftDetailModal } from '@/components/qft-detail-modal';
 import { apiRequest } from '@/lib/api';
-import { ROOM_FOLLOW_TYPE_LABELS, ROOM_LEASE_BADGES } from '@/lib/labels';
+import { BILL_STATUS_BADGES, CONTRACT_STATUS_BADGES, RENT_TYPE_LABELS, ROOM_FOLLOW_TYPE_LABELS, ROOM_LEASE_BADGES } from '@/lib/labels';
 import {
   QFT_ROOM_DETAIL_IMPLEMENTED,
   QFT_ROOM_DETAIL_ROW1,
@@ -407,6 +407,110 @@ export function QftRoomDetailModal({ roomId, initialTab = 'info', onClose }: Qft
                       <td className="px-3 py-2.5">{row.image}</td>
                     </tr>
                   ))
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {data && activeTab === 'deposits' && (
+        <div className="space-y-3">
+          <h3 className="text-[14px] font-semibold text-[#191b2e]">定金记录 ({(data.depositBills ?? []).length})</h3>
+          <div className="overflow-x-auto rounded-[14px] border border-[#e5ebf3] bg-white">
+            <table className="mw-qft-table min-w-[880px]">
+              <thead className="border-b border-[#edf1f7] bg-[#f7f9fc] text-[#526077]">
+                <tr>
+                  {['账单编号', '费用摘要', '对象', '应收日', '应收(元)', '实收(元)', '待结清', '状态'].map((h) => (
+                    <th key={h} className="px-3 py-2.5 text-left text-[12px] font-medium">
+                      {h}
+                    </th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#edf1f7]">
+                {(data.depositBills ?? []).length === 0 ? (
+                  <tr>
+                    <td colSpan={8} className="px-3 py-10 text-center text-[12.5px] text-[#8b8fa3]">
+                      该房间暂无定金收付记录
+                    </td>
+                  </tr>
+                ) : (
+                  (data.depositBills ?? []).map((b) => {
+                    const st = BILL_STATUS_BADGES[b.billStatus];
+                    return (
+                      <tr key={b.id} className="text-[12px] hover:bg-[#fafcff]">
+                        <td className="whitespace-nowrap px-3 py-2.5 font-mono">{b.billCode}</td>
+                        <td className="px-3 py-2.5">{b.itemSummary || '定金'}</td>
+                        <td className="px-3 py-2.5">{b.counterpartyName}</td>
+                        <td className="whitespace-nowrap px-3 py-2.5 font-mono">{b.tradeDate}</td>
+                        <td className="px-3 py-2.5 text-right font-mono tabular-nums">¥{b.receivableAmount}</td>
+                        <td className="px-3 py-2.5 text-right font-mono tabular-nums text-[#216c54]">¥{b.realAmount}</td>
+                        <td className="px-3 py-2.5 text-right font-mono tabular-nums">
+                          {b.debtAmount === '***' ? '¥***' : `¥${b.debtAmount}`}
+                        </td>
+                        <td className="px-3 py-2.5">
+                          <span className={st?.className || ''}>{st?.label || b.billStatus}</span>
+                        </td>
+                      </tr>
+                    );
+                  })
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {data && activeTab === 'contracts' && (
+        <div className="space-y-3">
+          <h3 className="text-[14px] font-semibold text-[#191b2e]">电子合同档案 ({(data.contracts ?? []).length})</h3>
+          <div className="overflow-x-auto rounded-[14px] border border-[#e5ebf3] bg-white">
+            <table className="mw-qft-table min-w-[920px]">
+              <thead className="border-b border-[#edf1f7] bg-[#f7f9fc] text-[#526077]">
+                <tr>
+                  {['合同编号', '合同类型', '签约对象', '租期', '月租/押金', '状态'].map((h) => (
+                    <th key={h} className="px-3 py-2.5 text-left text-[12px] font-medium">
+                      {h}
+                    </th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#edf1f7]">
+                {(data.contracts ?? []).length === 0 ? (
+                  <tr>
+                    <td colSpan={6} className="px-3 py-10 text-center text-[12.5px] text-[#8b8fa3]">
+                      该房间暂无电子合同记录
+                    </td>
+                  </tr>
+                ) : (
+                  (data.contracts ?? []).map((c) => {
+                    const st = CONTRACT_STATUS_BADGES[c.contractStatus];
+                    return (
+                      <tr key={c.id} className="text-[12px] hover:bg-[#fafcff]">
+                        <td className="whitespace-nowrap px-3 py-2.5 font-mono font-medium">{c.contractNo}</td>
+                        <td className="px-3 py-2.5">{RENT_TYPE_LABELS[c.rentType] || c.contractNature}</td>
+                        <td className="px-3 py-2.5">
+                          <span className="font-medium">{c.counterpartyName}</span>
+                          {c.counterpartyPhoneMasked ? (
+                            <span className="ml-1 text-[11px] text-[#8b8fa3]">{c.counterpartyPhoneMasked}</span>
+                          ) : null}
+                        </td>
+                        <td className="whitespace-nowrap px-3 py-2.5 font-mono">
+                          {c.contractStart} ~ {c.contractEnd}
+                        </td>
+                        <td className="whitespace-nowrap px-3 py-2.5 text-right font-mono tabular-nums">
+                          <div>{c.rentPrice !== '***' ? `¥${c.rentPrice}/月` : '无权查看'}</div>
+                          <div className="text-[11px] text-[#8b8fa3]">
+                            {c.depositMoney !== '***' ? `押 ¥${c.depositMoney}` : '押金脱敏'}
+                          </div>
+                        </td>
+                        <td className="px-3 py-2.5">
+                          <span className={st?.className || ''}>{st?.label || c.contractStatus}</span>
+                        </td>
+                      </tr>
+                    );
+                  })
                 )}
               </tbody>
             </table>

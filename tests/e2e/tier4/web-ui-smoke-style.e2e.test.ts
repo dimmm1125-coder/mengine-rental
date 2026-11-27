@@ -124,19 +124,47 @@ describe('Tier 4: Headless Chrome Web UI Smoke & mengine-rental Style Audit (S7 
       await browser.waitForSelector('div[role="listbox"]', 4000);
       await browser.click('div[role="listbox"] button[role="option"]');
 
-      // PR5：点击「查看」应打开全房通风格房间详情弹窗
+      // PR5：点击「查看」应打开全房通风格房间详情弹窗（含右栏、房间信息、可关闭）
       await browser.waitForSelector('.mw-qft-btn-view', 6000);
+      const viewContext = await browser.evaluate(() => {
+        const btn = document.querySelector<HTMLElement>('.mw-qft-btn-view');
+        const tr = btn?.closest('tr');
+        const cells = tr ? Array.from(tr.querySelectorAll('td')).map((td) => (td.textContent ?? '').trim()) : [];
+        const roomHint = cells.find((c) => /\d/.test(c) && c.length <= 24) || cells[0] || '';
+        return { roomHint, hasBtn: Boolean(btn) };
+      });
+      expect(viewContext.hasBtn).toBe(true);
       await browser.click('.mw-qft-btn-view');
       await browser.waitForSelector('div[role="dialog"][aria-modal="true"]', 8000);
+      await browser.waitForSelector('div[role="dialog"][aria-modal="true"] h3', 8000);
       const modalCheck = await browser.evaluate(() => {
         const dlg = document.querySelector('div[role="dialog"][aria-modal="true"]');
+        const aside = dlg?.querySelector('aside');
+        const text = dlg?.textContent ?? '';
+        const title = dlg?.getAttribute('aria-label') || dlg?.querySelector('h2')?.textContent?.trim() || '';
         return {
           hasDialog: Boolean(dlg),
-          label: dlg?.getAttribute('aria-label') || dlg?.textContent?.slice(0, 80) || '',
+          hasRightRail: Boolean(aside),
+          hasRoomInfoTab: text.includes('房间信息'),
+          hasBasicSection: text.includes('基本信息'),
+          hasMediaRail: text.includes('媒体 / 设备'),
+          title,
         };
       });
       expect(modalCheck.hasDialog).toBe(true);
-      expect(modalCheck.label.length).toBeGreaterThan(0);
+      expect(modalCheck.hasRightRail).toBe(true);
+      expect(modalCheck.hasRoomInfoTab).toBe(true);
+      expect(modalCheck.hasBasicSection).toBe(true);
+      expect(modalCheck.hasMediaRail).toBe(true);
+      if (viewContext.roomHint) {
+        expect(modalCheck.title.includes(viewContext.roomHint) || modalCheck.title.length > 4).toBe(true);
+      }
+      await browser.click('div[role="dialog"][aria-modal="true"] button[aria-label*="关闭"]');
+      await new Promise((r) => setTimeout(r, 200));
+      const dialogGone = await browser.evaluate(
+        () => !document.querySelector('div[role="dialog"][aria-modal="true"]'),
+      );
+      expect(dialogGone).toBe(true);
 
       // Click + 登记房东 -> opens modal cleanly -> close it
       const clickedRegister = await browser.evaluate(() => {

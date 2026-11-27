@@ -49,6 +49,7 @@ import {
   QftStatusPill,
 } from '@/components/qft/qft-list-page';
 import { QftFrozenRegisterDialog } from '@/components/qft/qft-frozen-register-dialog';
+import { buildExtendFormFromContract, buildRenewFormFromContract } from '@/lib/room-contract-renew-form';
 import {
   mergeSavedColumnConfig,
   resolveQftRentColumns,
@@ -231,11 +232,6 @@ function buildRentListFilterQuery(leaseState: string, opFilter: string, viewId?:
   return qs ? `?${qs}` : '';
 }
 
-function resolveFreezeReason(room: RoomRow): string {
-  if (room.decorationStateCode === 'NO_DECORATION_PENDING') return '未起租';
-  return '未记录';
-}
-
 function formatDoorNumberCell(r: RoomRow, businessType: string): string {
   if (businessType === 'CENTRALIZED') {
     return r.roomNumber || r.doorNumber || '—';
@@ -406,17 +402,8 @@ export function PropertyContent() {
   );
   const [frozenRegisterRoom, setFrozenRegisterRoom] = useState<RoomRow | null>(null);
   const [frozenResolveLoading, setFrozenResolveLoading] = useState(false);
-
-  const { data: frozenSignPrecheck } = useQuery({
-    queryKey: ['room-sign-precheck-frozen', frozenRegisterRoom?.id],
-    enabled: Boolean(profile && frozenRegisterRoom),
-    queryFn: async () =>
-      (
-        await apiRequest<{ blockers: Array<{ code: string; message: string }> }>(
-          `/api/v1/rooms/${frozenRegisterRoom!.id}/sign-precheck`,
-        )
-      ).data,
-  });
+  const renewFormSyncedKey = useRef<string | null>(null);
+  const extendFormSyncedKey = useRef<string | null>(null);
 
   const openRoomDetail = (room: RoomRow, initialTab?: DetailTabKey) => {
     openRoomDetailById(room.id, { initialTab: toQftRoomDetailTab(initialTab) });
@@ -656,8 +643,6 @@ export function PropertyContent() {
     newTenantPhone: '',
   });
 
-  const [billsModalRoom, setBillsModalRoom] = useState<RoomRow | null>(null);
-
   const queryParams = new URLSearchParams({ pageSize: '100' });
   if (businessType) queryParams.set('businessType', businessType);
   if (leaseState && leaseState !== 'UNLEASED') queryParams.set('leaseState', leaseState);
@@ -851,7 +836,7 @@ export function PropertyContent() {
   const activeTargetRoom =
     checkoutRoom || renewModalRoom || extendModalRoom || exchangeModalRoom || subleaseModalRoom;
   const actionContractId = activeTargetRoom?.activeContractId ?? null;
-  const { data: matchedContract } = useQuery({
+  const { data: matchedContract, isFetching: matchedContractFetching } = useQuery({
     queryKey: ['room-action-contract', profile?.companyId, actionContractId],
     enabled: Boolean(profile && actionContractId),
     queryFn: async () =>
@@ -870,6 +855,30 @@ export function PropertyContent() {
         }>(`/api/v1/contracts/${actionContractId}`)
       ).data,
   });
+
+  useEffect(() => {
+    if (!renewModalRoom) {
+      renewFormSyncedKey.current = null;
+      return;
+    }
+    if (!matchedContract || renewModalRoom.activeContractId !== matchedContract.id) return;
+    const syncKey = `${renewModalRoom.id}:${matchedContract.id}`;
+    if (renewFormSyncedKey.current === syncKey) return;
+    renewFormSyncedKey.current = syncKey;
+    setRenewForm(buildRenewFormFromContract(matchedContract));
+  }, [renewModalRoom, matchedContract]);
+
+  useEffect(() => {
+    if (!extendModalRoom) {
+      extendFormSyncedKey.current = null;
+      return;
+    }
+    if (!matchedContract || extendModalRoom.activeContractId !== matchedContract.id) return;
+    const syncKey = `${extendModalRoom.id}:${matchedContract.id}`;
+    if (extendFormSyncedKey.current === syncKey) return;
+    extendFormSyncedKey.current = syncKey;
+    setExtendForm(buildExtendFormFromContract(matchedContract));
+  }, [extendModalRoom, matchedContract]);
 
   const { data: deliveryAssetsData } = useQuery({
     queryKey: ['room-delivery-assets', deliveryModalRoom?.id],
@@ -896,27 +905,6 @@ export function PropertyContent() {
       );
     }
   }, [deliveryModalRoom, deliveryAssetsData]);
-
-  const { data: roomBillsData } = useQuery({
-    queryKey: ['room-drawer-bills', profile?.companyId, billsModalRoom?.id],
-    enabled: Boolean(profile && billsModalRoom),
-    queryFn: async () =>
-      (
-        await apiRequest<
-          Array<{ id: string; billCode: string; billTerm: string | null; propertyAddressSnapshot: string | null; tradeDate: string; receivableAmount: string; debtAmount: string; billStatus: string }>
-        >('/api/v1/finance/bills?pageSize=100')
-      ).data,
-  });
-
-  const filteredRoomBills = useMemo(() => {
-    if (!billsModalRoom || !roomBillsData) return [];
-    const matched = roomBillsData.filter(
-      (b) =>
-        b.propertyAddressSnapshot?.includes(billsModalRoom.roomNumber) &&
-        (!billsModalRoom.communityName || b.propertyAddressSnapshot?.includes(billsModalRoom.communityName)),
-    );
-    return matched.length > 0 ? matched : roomBillsData.slice(0, 5);
-  }, [billsModalRoom, roomBillsData]);
 
   const { data: checkoutPreview } = useQuery({
     queryKey: ['room-checkout-preview', matchedContract?.id, checkoutDate],
@@ -1552,7 +1540,7 @@ export function PropertyContent() {
         break;
       }
       case 'tenant_bill':
-        setBillsModalRoom(targetRoom);
+        openRoomDetailById(targetRoom.id, { initialTab: 'tenant_bills' });
         break;
       case 'checkout':
         setCheckoutStep(1);
@@ -1560,30 +1548,14 @@ export function PropertyContent() {
         setCheckoutTypeCode('normal_expire');
         setCheckoutRoom(targetRoom);
         break;
-      case 'renew': {
-        const baseEnd = matchedContract?.contractEnd || new Date().toISOString().slice(0, 10);
-        const yr = Number(baseEnd.slice(0, 4)) + 1;
-        setRenewForm({
-          newContractEnd: `${yr}${baseEnd.slice(4)}`,
-          newRentPrice: matchedContract?.rentPrice || targetRoom.pricingAmount,
-          newDepositMoney: matchedContract?.depositMoney || targetRoom.pricingAmount,
-          paymentMethodCode: 'monthly',
-          freeRentDays: 0,
-        });
+      case 'renew':
+        renewFormSyncedKey.current = null;
         setRenewModalRoom(targetRoom);
         break;
-      }
-      case 'extend': {
-        const baseEnd = matchedContract?.contractEnd || new Date().toISOString().slice(0, 10);
-        const yr = Number(baseEnd.slice(0, 4)) + 1;
-        setExtendForm({
-          newContractEnd: `${yr}${baseEnd.slice(4)}`,
-          extendRentPrice: matchedContract?.rentPrice || targetRoom.pricingAmount,
-          remark: '到期延住顺延',
-        });
+      case 'extend':
+        extendFormSyncedKey.current = null;
         setExtendModalRoom(targetRoom);
         break;
-      }
       case 'exchange': {
         const firstVacant = (roomsRaw || []).find((x) => x.leaseState === 'VACANT' && !x.isFrozen);
         setExchangeForm({
@@ -4822,38 +4794,6 @@ export function PropertyContent() {
           </div>
         )}
 
-        {/* Inline Room Tenant Bills Modal */}
-        {billsModalRoom && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#191b2e]/35 p-4">
-            <div className="w-full max-w-lg space-y-4 rounded-[20px] bg-white p-6 shadow-2xl">
-              <div className="flex items-center justify-between">
-                <h3 className="text-[16px] font-semibold text-[#191b2e]">
-                  租客账单明细 — {billsModalRoom.houseCode} · {billsModalRoom.roomNumber}
-                </h3>
-                <button type="button" onClick={() => setBillsModalRoom(null)} className="rounded p-1 text-[#8b8fa3]">
-                  <X className="h-4 w-4" />
-                </button>
-              </div>
-              <div className="max-h-72 space-y-2 overflow-y-auto">
-                {filteredRoomBills.map((b) => (
-                  <div key={b.id} className="flex items-center justify-between rounded-[10px] border border-[#dce4ec] bg-[#f8fbff] p-3 text-[12px]">
-                    <div>
-                      <div className="font-mono font-semibold text-[#245ce5]">{b.billCode} · {b.billTerm || '周期账单'}</div>
-                      <div className="text-[#647189]">{b.propertyAddressSnapshot} · 应收日 {b.tradeDate}</div>
-                    </div>
-                    <div className="text-right font-mono">
-                      <div className="text-[#191b2e]">应 ¥{b.receivableAmount}</div>
-                      <div className={Number(b.debtAmount) > 0 ? 'font-semibold text-[#a43e42]' : 'text-[#8b8fa3]'}>
-                        欠 ¥{b.debtAmount}
-                      </div>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </div>
-          </div>
-        )}
-
         {/* Refund Deposit Modal */}
         {refundDepositRoom && (
           <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#191b2e]/35 p-4">
@@ -4902,6 +4842,9 @@ export function PropertyContent() {
                 办理续约重签 — {renewModalRoom.houseCode} · {renewModalRoom.roomNumber}
               </h3>
               {renderModalError()}
+              {renewModalRoom.activeContractId && (matchedContractFetching || !matchedContract) && (
+                <p className="text-[12px] text-[#647189]">正在加载当前合同信息…</p>
+              )}
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="text-[12px] font-medium text-[#526077]">新到期日</label>
@@ -4938,7 +4881,17 @@ export function PropertyContent() {
               </div>
               <div className="flex justify-end gap-2 pt-2">
                 <button type="button" onClick={() => setRenewModalRoom(null)} className="mw-btn-secondary px-3.5 py-2 text-[13px]">取消</button>
-                <button type="submit" disabled={!matchedContract} className="mw-btn-primary px-4 py-2 text-[13px] font-medium">确认续约生成账单</button>
+                <button
+                  type="submit"
+                  disabled={
+                    !matchedContract
+                    || matchedContractFetching
+                    || Boolean(renewModalRoom.activeContractId && matchedContract?.id !== renewModalRoom.activeContractId)
+                  }
+                  className="mw-btn-primary px-4 py-2 text-[13px] font-medium"
+                >
+                  确认续约生成账单
+                </button>
               </div>
             </form>
           </div>
@@ -4952,6 +4905,9 @@ export function PropertyContent() {
                 合同延期 — {extendModalRoom.houseCode} · {extendModalRoom.roomNumber}
               </h3>
               {renderModalError()}
+              {extendModalRoom.activeContractId && (matchedContractFetching || !matchedContract) && (
+                <p className="text-[12px] text-[#647189]">正在加载当前合同信息…</p>
+              )}
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="text-[12px] font-medium text-[#526077]">延期新到期日</label>
@@ -4968,7 +4924,17 @@ export function PropertyContent() {
               </div>
               <div className="flex justify-end gap-2 pt-2">
                 <button type="button" onClick={() => setExtendModalRoom(null)} className="mw-btn-secondary px-3.5 py-2 text-[13px]">取消</button>
-                <button type="submit" disabled={!matchedContract} className="mw-btn-primary px-4 py-2 text-[13px] font-medium">确认延期并顺延门锁</button>
+                <button
+                  type="submit"
+                  disabled={
+                    !matchedContract
+                    || matchedContractFetching
+                    || Boolean(extendModalRoom.activeContractId && matchedContract?.id !== extendModalRoom.activeContractId)
+                  }
+                  className="mw-btn-primary px-4 py-2 text-[13px] font-medium"
+                >
+                  确认延期并顺延门锁
+                </button>
               </div>
             </form>
           </div>
@@ -5160,10 +5126,7 @@ export function PropertyContent() {
 
         <QftFrozenRegisterDialog
           open={Boolean(frozenRegisterRoom)}
-          freezeReason={
-            frozenSignPrecheck?.blockers.find((b) => b.code === 'ROOM_FROZEN')?.message
-            || (frozenRegisterRoom ? resolveFreezeReason(frozenRegisterRoom) : null)
-          }
+          freezeReason={null}
           resolving={frozenResolveLoading}
           onCancel={() => setFrozenRegisterRoom(null)}
           onResolve={() => {

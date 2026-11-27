@@ -11,4 +11,11 @@ describe('qft-rent-columns', () => {
     const visibleLabels = cols.filter((c) => c.visible).map((c) => c.label).sort();
     expect(visibleLabels).toEqual([...QFT_SPEC_VISIBLE_LABELS[key]].sort());
   });
+
+  it('集中列表保留委托模式为可选列', () => {
+    const cols = resolveQftRentColumns('CENTRALIZED');
+    const entrust = cols.find((c) => c.key === 'entrustMode');
+    expect(entrust).toBeTruthy();
+    expect(entrust?.visible).toBe(false);
+  });
 });
