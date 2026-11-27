@@ -26,6 +26,7 @@ async function closeTopRegisterDialog(browser: CdpBrowser): Promise<void> {
       btn?.click();
     });
   } catch {
+    // 未弹出脏数据确认层时直接继续
   }
 
   const deadline = Date.now() + 10000;
