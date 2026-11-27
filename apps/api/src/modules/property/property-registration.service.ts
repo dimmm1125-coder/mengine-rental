@@ -253,14 +253,6 @@ function isMaskedMoneyToken(val: unknown): boolean {
   return typeof val === 'string' && val.trim() === LANDLORD_EXPEND_PREVIEW_AMOUNT_MASK;
 }
 
-function containsMaskMarker(val: unknown): boolean {
-  return isMaskedMoneyToken(val);
-}
-
-function containsMaskMarkerDeep(val: unknown): boolean {
-  return containsMaskedMoneyDeep(val);
-}
-
 function containsMaskedMoneyDeep(val: unknown): boolean {
   if (isMaskedMoneyToken(val)) return true;
   if (Array.isArray(val)) return val.some((item) => containsMaskedMoneyDeep(item));

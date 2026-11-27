@@ -141,11 +141,13 @@ async function selectCommunityByName(browser: CdpBrowser, communityName: string)
     await strictClick(browser, comboboxSel);
     const optionListVisibleDeadline = Date.now() + 5000;
     while (Date.now() < optionListVisibleDeadline) {
-      const hasOption = await browser.evaluate((name) =>
-        Array.from(document.querySelectorAll('[role="option"]')).some(
-          (el) => (el.textContent ?? '').trim() === name,
-        ),
-      , communityName);
+      const hasOption = await browser.evaluate(
+        (name) =>
+          Array.from(document.querySelectorAll('[role="option"]')).some(
+            (el) => (el.textContent ?? '').trim() === name,
+          ),
+        communityName,
+      );
       if (hasOption) break;
       await new Promise((r) => setTimeout(r, 120));
     }
