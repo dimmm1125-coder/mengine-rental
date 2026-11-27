@@ -378,7 +378,7 @@ describe('集中式租赁项目继续登记', () => {
             depositMoney?: string;
             rentPrice?: string;
             rentStages: Array<{ payCount: number; stageAmount: string }>;
-            bills: Array<{ billTerm: number; receivableAmount: string }>;
+            bills: Array<{ billTerm: string; receivableAmount: string }>;
           } | null;
           roomCount?: number;
         }>(`/api/v1/housings/${housingId}/landlord-detail`),
@@ -396,7 +396,7 @@ describe('集中式租赁项目继续登记', () => {
         const previewStage = previewAmounts.stages.find((p) => p.payCount === st.payCount);
         expect(previewStage, `预览第 ${st.payCount} 期`).toBeTruthy();
         expect(st.stageAmount).toBe(previewStage!.stageAmount);
-        const bill = bills.find((b) => b.billTerm === st.payCount);
+        const bill = bills.find((b) => b.billTerm === `第${st.payCount}期`);
         expect(bill?.receivableAmount).toBe(st.stageAmount);
         expect(Number(st.stageAmount)).toBeGreaterThan(0);
       }
