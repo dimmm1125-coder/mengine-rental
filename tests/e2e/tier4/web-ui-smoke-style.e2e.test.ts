@@ -64,6 +64,9 @@ async function assertMengineVisualStyle(browser: CdpBrowser, contextLabel: strin
   ).toBeLessThanOrEqual(styleAudit.innerWidth + 1);
 }
 
+/** PR6+ 大表单使用 QftFormDialog（原生 dialog），详情等仍可能为 div[role=dialog] */
+const ACTIVE_MODAL_SELECTOR = 'dialog[open], div[role="dialog"][aria-modal="true"]';
+
 async function openLeasingMenu(browser: CdpBrowser) {
   const selector = 'nav[aria-label="租赁管理"]';
   await browser.click('button[aria-label="租赁管理"]');
@@ -170,22 +173,28 @@ describe('Tier 4: Headless Chrome Web UI Smoke & mengine-rental Style Audit (S7 
         return true;
       });
       expect(clickedRegister).toBe(true);
-      await new Promise((r) => setTimeout(r, 250));
+      await browser.waitForSelector(ACTIVE_MODAL_SELECTOR, 8000);
       const registerModalOpened = await browser.evaluate(() => {
         const dlg =
-          document.querySelector('div[role="dialog"][aria-modal="true"]') ??
-          document.querySelector('div.fixed.inset-0');
+          document.querySelector('dialog[open]') ??
+          document.querySelector('div[role="dialog"][aria-modal="true"]');
         const txt = dlg?.textContent ?? '';
         return Boolean(
-          dlg && (txt.includes('登记房东') || txt.includes('项目基本信息') || txt.includes('录入新房源') || txt.includes('取消')),
+          dlg &&
+            (txt.includes('登记房东') ||
+              txt.includes('项目基本信息') ||
+              txt.includes('登记租客信息录入') ||
+              txt.includes('录入新房源') ||
+              txt.includes('核对账单') ||
+              txt.includes('取消')),
         );
       });
       expect(registerModalOpened).toBe(true);
       // Close register modal cleanly
       await browser.evaluate(() => {
         const dlg =
-          document.querySelector('div[role="dialog"][aria-modal="true"]') ??
-          document.querySelector('div.fixed.inset-0');
+          document.querySelector('dialog[open]') ??
+          document.querySelector('div[role="dialog"][aria-modal="true"]');
         const closeBtn = Array.from(dlg?.querySelectorAll('button') ?? []).find((b) => {
           const t = (b.textContent ?? '').trim();
           const al = b.getAttribute('aria-label') ?? '';
