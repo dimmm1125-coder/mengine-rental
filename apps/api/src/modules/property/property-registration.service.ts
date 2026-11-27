@@ -1,10 +1,12 @@
 import { randomUUID } from 'node:crypto';
 import { HttpStatus } from '@nestjs/common';
 import {
+  ContractRentStageInputSchema,
   ERROR_CODES,
   normalizeCoreField3BizMatrix,
   type CoreField3BizMatrix,
 } from '@mengine/contracts';
+import type { z } from 'zod';
 import type { Prisma, TenantTxClient } from '@mengine/database';
 import {
   automaticallySignedContract,
@@ -44,6 +46,16 @@ function maskIdCard(val: string): string {
 }
 
 const LANDLORD_EXPEND_PREVIEW_AMOUNT_MASK = '***';
+
+type ContractRentStageInput = z.infer<typeof ContractRentStageInputSchema>;
+
+const IRREGULAR_PAY_AMOUNT_FIELD_KEYS = new Set([
+  'stageAmount',
+  'amount',
+  'grossRent',
+  'netPayableOrReceivable',
+  'depositAmount',
+]);
 
 type LandlordExpendPreviewPayload = ReturnType<typeof previewLandlordPayableBills> & {
   annualFreeRentDays?: number[];
@@ -99,6 +111,12 @@ function maskLandlordExpendPreviewAmounts(
 /** 客户端不可伪造的内部开关；若出现在 body 中应在入口剥离。 */
 export const PROJECT_SAVE_ONLY_BODY_KEY = '__projectSaveOnly';
 
+function parsePaymentMethodFromBody(rawInput: Record<string, unknown>): number {
+  return rawInput.paymentMethod !== undefined && rawInput.paymentMethod !== null
+    ? parseStrictInt(rawInput.paymentMethod, 'paymentMethod', { min: -1, max: 120 })
+    : 1;
+}
+
 export function stripUntrustedRegistrationBodyFlags(rawInput: Record<string, unknown>): Record<string, unknown> {
   const withoutSaveOnly = Object.prototype.hasOwnProperty.call(rawInput, PROJECT_SAVE_ONLY_BODY_KEY)
     ? (() => {
@@ -106,6 +124,10 @@ export function stripUntrustedRegistrationBodyFlags(rawInput: Record<string, unk
         return rest;
       })()
     : rawInput;
+  const paymentMethod = parsePaymentMethodFromBody(withoutSaveOnly);
+  if (paymentMethod === -1) {
+    return withoutSaveOnly;
+  }
   const { expendBillList: _expendIgnored, ...rest } = withoutSaveOnly;
   return rest;
 }
@@ -227,38 +249,176 @@ const FINALIZE_HOSTING_TERM_KEYS = new Set<string>([
   'channelDicId',
 ]);
 
+function isMaskedMoneyToken(val: unknown): boolean {
+  return typeof val === 'string' && val.trim() === LANDLORD_EXPEND_PREVIEW_AMOUNT_MASK;
+}
+
 function containsMaskMarker(val: unknown): boolean {
-  return typeof val === 'string' && val.includes('*');
+  return isMaskedMoneyToken(val);
 }
 
 function containsMaskMarkerDeep(val: unknown): boolean {
-  if (containsMaskMarker(val)) return true;
-  if (Array.isArray(val)) return val.some((item) => containsMaskMarkerDeep(item));
+  return containsMaskedMoneyDeep(val);
+}
+
+function containsMaskedMoneyDeep(val: unknown): boolean {
+  if (isMaskedMoneyToken(val)) return true;
+  if (Array.isArray(val)) return val.some((item) => containsMaskedMoneyDeep(item));
   if (val && typeof val === 'object') {
-    return Object.values(val as Record<string, unknown>).some((item) => containsMaskMarkerDeep(item));
+    for (const [key, item] of Object.entries(val as Record<string, unknown>)) {
+      if (IRREGULAR_PAY_AMOUNT_FIELD_KEYS.has(key) && isMaskedMoneyToken(item)) return true;
+      if (Array.isArray(item) || (item && typeof item === 'object')) {
+        if (containsMaskedMoneyDeep(item)) return true;
+      }
+    }
   }
   return false;
 }
 
-function clientIrregularPayListFromInput(
+function supplementValueRejectedByMask(key: string, val: unknown): boolean {
+  if (key === 'withdraw' || key === 'coverWithdraw') {
+    return containsMaskedMoneyDeep(val);
+  }
+  if (typeof val === 'string' && val.includes('*')) return true;
+  if (isMaskedMoneyToken(val)) return true;
+  if (Array.isArray(val) || (val && typeof val === 'object')) {
+    return containsMaskedMoneyDeep(val);
+  }
+  return false;
+}
+
+function assertCentralizedIrregularPaymentRejected(
   rawInput: Record<string, unknown>,
+  phase: '保存并结束' | '继续登记',
+): void {
+  if (rawInput.businessType !== 'CENTRALIZED') return;
+  const paymentMethod = parsePaymentMethodFromBody(rawInput);
+  if (paymentMethod !== -1) return;
+  throw new DomainHttpException(
+    HttpStatus.BAD_REQUEST,
+    ERROR_CODES.VALIDATION_ERROR,
+    `集中式项目${phase}暂不支持不规则付款(paymentMethod=-1)；「集中式支持不规则分期，对齐全房通」列入后续迭代`,
+  );
+}
+
+function normalizeRawIrregularPayRow(row: Record<string, unknown>): Record<string, unknown> {
+  const dueDate =
+    row.dueDate ??
+    row.payDate ??
+    row.startDate;
+  const stageAmount = row.stageAmount ?? row.amount ?? row.grossRent;
+  return {
+    payCount: row.payCount,
+    startDate: row.startDate,
+    endDate: row.endDate,
+    dueDate,
+    freeRentDays: row.freeRentDays ?? 0,
+    stageAmount,
+  };
+}
+
+function parseContractRentStageInputs(
+  rawList: unknown[],
+  fieldLabel: string,
+): ContractRentStageInput[] {
+  const out: ContractRentStageInput[] = [];
+  for (let i = 0; i < rawList.length; i += 1) {
+    const raw = rawList[i];
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+      throw new DomainHttpException(
+        HttpStatus.BAD_REQUEST,
+        ERROR_CODES.VALIDATION_ERROR,
+        `${fieldLabel}[${i}] 必须为对象`,
+      );
+    }
+    const parsed = ContractRentStageInputSchema.safeParse(
+      normalizeRawIrregularPayRow(raw as Record<string, unknown>),
+    );
+    if (!parsed.success) {
+      const msg = parsed.error.issues.map((iss) => iss.message).join('; ');
+      throw new DomainHttpException(
+        HttpStatus.BAD_REQUEST,
+        ERROR_CODES.VALIDATION_ERROR,
+        `不规则付款分期${fieldLabel}[${i}] 无效: ${msg}`,
+      );
+    }
+    out.push(parsed.data);
+  }
+  return out;
+}
+
+function resolveIrregularPayTermsFromInput(
+  rawInput: Record<string, unknown>,
+  options?: { required?: boolean },
 ): LandlordBillPreviewInput['irregularPayList'] | undefined {
-  const paymentMethod =
-    rawInput.paymentMethod !== undefined && rawInput.paymentMethod !== null
-      ? parseStrictInt(rawInput.paymentMethod, 'paymentMethod', { min: -1, max: 120 })
-      : 1;
+  const paymentMethod = parsePaymentMethodFromBody(rawInput);
   if (paymentMethod !== -1) return undefined;
-  const raw = rawInput.irregularPayList;
-  if (!Array.isArray(raw)) return undefined;
-  if (containsMaskMarkerDeep(raw)) {
+  const irregular = Array.isArray(rawInput.irregularPayList) ? rawInput.irregularPayList : null;
+  const expend = Array.isArray(rawInput.expendBillList) ? rawInput.expendBillList : null;
+  const rawList =
+    irregular && irregular.length > 0 ? irregular : expend && expend.length > 0 ? expend : null;
+  if (!rawList || rawList.length === 0) {
+    if (options?.required === false) return undefined;
+    throw new DomainHttpException(
+      HttpStatus.BAD_REQUEST,
+      ERROR_CODES.VALIDATION_ERROR,
+      '不规则付款(paymentMethod=-1)须提供 irregularPayList 或 expendBillList 分期条款',
+    );
+  }
+  if (containsMaskedMoneyDeep(rawList)) {
     throw new DomainHttpException(
       HttpStatus.BAD_REQUEST,
       ERROR_CODES.VALIDATION_ERROR,
       '不规则付款分期含非法掩码，不可作为登记依据',
     );
   }
-  return raw as LandlordBillPreviewInput['irregularPayList'];
+  const label = irregular && irregular.length > 0 ? 'irregularPayList' : 'expendBillList';
+  return parseContractRentStageInputs(rawList, label);
 }
+
+function normalizeStoredIrregularPayTerms(
+  stored: unknown[] | undefined,
+  depositMoney: string,
+): LandlordBillPreviewInput['irregularPayList'] | undefined {
+  if (!stored || stored.length === 0) return undefined;
+  const depositDec = toDecimal(depositMoney);
+  const rows: Record<string, unknown>[] = [];
+  for (let i = 0; i < stored.length; i += 1) {
+    const raw = stored[i];
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue;
+    const row = raw as Record<string, unknown>;
+    if (row.stageAmount != null && row.startDate && row.endDate && row.dueDate) {
+      rows.push(row);
+      continue;
+    }
+    const gross = row.grossRent ?? row.stageAmount;
+    let stageAmount: unknown = gross;
+    if (stageAmount == null && row.netPayableOrReceivable != null) {
+      const net = toDecimal(String(row.netPayableOrReceivable));
+      const dep =
+        i === 0 && row.depositAmount != null
+          ? toDecimal(String(row.depositAmount))
+          : i === 0
+            ? depositDec
+            : toDecimal('0');
+      stageAmount = toMoneyStr(net.gte(dep) ? net.minus(dep) : toDecimal('0'));
+    }
+    rows.push({
+      payCount: row.payCount ?? i + 1,
+      startDate: row.startDate,
+      endDate: row.endDate,
+      dueDate: row.dueDate ?? row.startDate,
+      freeRentDays: row.freeRentDays ?? 0,
+      stageAmount,
+    });
+  }
+  try {
+    return parseContractRentStageInputs(rows, 'irregularPayConfig');
+  } catch {
+    return undefined;
+  }
+}
+
 
 function isWeakMoneySupplement(val: unknown): boolean {
   if (val === undefined || val === null) return true;
@@ -272,7 +432,7 @@ function isWeakMoneySupplement(val: unknown): boolean {
 
 function isFinalizeSupplementValueUsable(key: string, val: unknown): boolean {
   if (val === undefined || val === null) return false;
-  if (containsMaskMarkerDeep(val)) return false;
+  if (supplementValueRejectedByMask(key, val)) return false;
   if (key === 'joePrice' || key === 'ownerFloorPrice' || key === 'depositMoney') {
     if (isWeakMoneySupplement(val)) return false;
   }
@@ -1703,7 +1863,8 @@ export class PropertyRegistrationService {
       withdraw: Array.isArray(rawInput.withdraw)
         ? (rawInput.withdraw as LandlordBillPreviewInput['withdraw'])
         : undefined,
-      irregularPayList: clientIrregularPayListFromInput(rawInput),
+      irregularPayList:
+        paymentMethod === -1 ? resolveIrregularPayTermsFromInput(rawInput) : undefined,
     };
 
     const result = previewLandlordPayableBills(previewInput);
@@ -1748,7 +1909,9 @@ export class PropertyRegistrationService {
         '仅集中式项目支持保存并结束（不含房间）',
       );
     }
-    return this.registerOrCreateHousing(tenant, stripUntrustedRegistrationBodyFlags(rawInput), {
+    const body = stripUntrustedRegistrationBodyFlags(rawInput);
+    assertCentralizedIrregularPaymentRejected(body, '保存并结束');
+    return this.registerOrCreateHousing(tenant, body, {
       projectSaveOnly: true,
     });
   }
@@ -1759,7 +1922,9 @@ export class PropertyRegistrationService {
     rawInput: Record<string, unknown>,
   ) {
     const id = assertRequiredUuid(housingId, 'housingId');
-    return this.registerOrCreateHousing(tenant, stripUntrustedRegistrationBodyFlags(rawInput), {
+    const body = stripUntrustedRegistrationBodyFlags(rawInput);
+    assertCentralizedIrregularPaymentRejected({ ...body, businessType: 'CENTRALIZED' }, '继续登记');
+    return this.registerOrCreateHousing(tenant, body, {
       finalizeExistingHousingId: id,
     });
   }
@@ -1971,6 +2136,11 @@ export class PropertyRegistrationService {
       rawInput.extendRepairAmount,
     );
 
+    assertCentralizedIrregularPaymentRejected(
+      { ...rawInput, businessType: 'CENTRALIZED' },
+      '继续登记',
+    );
+
     return {
       kind: 'proceed',
       housing,
@@ -2045,6 +2215,7 @@ export class PropertyRegistrationService {
     if (!finalizeExistingHousingId) {
       businessType = rawInput.businessType as BizType;
       rawHouseCode = typeof rawInput.houseCode === 'string' ? rawInput.houseCode.trim() : '';
+      assertCentralizedIrregularPaymentRejected(rawInput, '保存并结束');
 
       if (!['CENTRALIZED', 'WHOLE', 'JOINT'].includes(businessType)) {
         throw new DomainHttpException(
@@ -2730,6 +2901,8 @@ export class PropertyRegistrationService {
           rawInput.paymentMethod !== undefined && rawInput.paymentMethod !== null
             ? parseStrictInt(rawInput.paymentMethod, 'paymentMethod', { min: -1, max: 120 })
             : 1;
+        const storedIrregularPayTerms =
+          parsedPaymentMethod === -1 ? resolveIrregularPayTermsFromInput(rawInput) : [];
         const rawCreateAdvType =
           rawInput.beforePostpone !== undefined ? rawInput.beforePostpone : rawInput.advanceType;
         const parsedAdvanceType =
@@ -2938,7 +3111,7 @@ export class PropertyRegistrationService {
               escalationValues: parsedEscalationValues,
               irregularIncreaseList: parsedIrregularIncreaseList,
             } as Prisma.InputJsonValue,
-            irregularPayConfig: preview.stages as unknown as Prisma.InputJsonValue,
+            irregularPayConfig: storedIrregularPayTerms as unknown as Prisma.InputJsonValue,
             repairPlanType: extendType,
             repairPlanDays: extendLeaseDay,
             repairPlanAmount: extendRepairAmount,
@@ -4059,6 +4232,29 @@ export class PropertyRegistrationService {
           ? (landlordContract.irregularPayConfig as unknown[])
           : undefined;
 
+        const requestedIrregularTerms =
+          nextPaymentMethod === -1
+            ? resolveIrregularPayTermsFromInput(rawInput, { required: false })
+            : undefined;
+        const irregularPayListForPreview =
+          nextPaymentMethod === -1
+            ? requestedIrregularTerms ??
+              normalizeStoredIrregularPayTerms(prevIrregularPayList, nextDeposit) ??
+              (() => {
+                throw new DomainHttpException(
+                  HttpStatus.BAD_REQUEST,
+                  ERROR_CODES.VALIDATION_ERROR,
+                  '不规则付款合同缺少有效的 irregularPayConfig 原始分期条款',
+                );
+              })()
+            : undefined;
+        const irregularConfigAfterRemake =
+          nextPaymentMethod === -1
+            ? ((requestedIrregularTerms ??
+                normalizeStoredIrregularPayTerms(prevIrregularPayList, nextDeposit) ??
+                []) as Prisma.InputJsonValue)
+            : ([] as Prisma.InputJsonValue);
+
         const preview =
           rawInput.needRemakeBill === true
             ? this.previewLandlordExpendBills(tenant, {
@@ -4094,7 +4290,7 @@ export class PropertyRegistrationService {
                   ? rawInput.coverWithdraw
                   : prevCoverWithdraw,
                 withdraw: Array.isArray(rawInput.withdraw) ? rawInput.withdraw : prevWithdraw,
-                irregularPayList: prevIrregularPayList as LandlordBillPreviewInput['irregularPayList'],
+                irregularPayList: irregularPayListForPreview,
               })
             : null;
 
@@ -4169,7 +4365,7 @@ export class PropertyRegistrationService {
             escalationType: nextEscalationType,
             escalationConfig: nextEscalationConfig as Prisma.InputJsonValue,
             ...(rawInput.needRemakeBill === true && preview
-              ? { irregularPayConfig: preview.stages as unknown as Prisma.InputJsonValue }
+              ? { irregularPayConfig: irregularConfigAfterRemake }
               : {}),
             repairPlanType: nextExtendType,
             repairPlanDays: nextExtendDays,

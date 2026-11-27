@@ -313,7 +313,8 @@ describe('集中式租赁项目继续登记', () => {
         }>(`/api/v1/housings/${housingId}/landlord-detail`),
         200,
       );
-      const paymentMonths = draftTerms.landlordContract?.paymentMethod ?? 1;
+      const paymentMonths = draftTerms.landlordContract?.paymentMethod;
+      expect(paymentMonths).toBeDefined();
       expect(paymentMonths).toBeGreaterThan(0);
 
       const projectTabSel = await browser.evaluate(() => {

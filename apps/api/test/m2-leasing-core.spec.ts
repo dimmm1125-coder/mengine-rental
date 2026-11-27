@@ -2012,7 +2012,15 @@ describe('M2 Backend Leasing Core (F1-F9 + M3 Sync)', () => {
         joePrice: '3000.00',
         depositMoney: '3000.00',
         paymentMethod: -1,
-        irregularPayList: [{ payCount: 1, startDate: '2026-06-01', endDate: '2026-08-31', amount: '***' }],
+        irregularPayList: [
+          {
+            payCount: 1,
+            startDate: '2026-06-01',
+            endDate: '2026-08-31',
+            dueDate: '2026-05-27',
+            stageAmount: '***',
+          },
+        ],
       },
     });
     expect(regMaskedIrreg.status).toBe(400);
@@ -2054,6 +2062,193 @@ describe('M2 Backend Leasing Core (F1-F9 + M3 Sync)', () => {
       const firstBill = contract!.financeBills.find((b) => b.billTerm === '第1期');
       expect(firstBill).toBeTruthy();
       expect(toMoneyStr(firstBill!.receivableAmount)).not.toBe('88888.88');
+    });
+  });
+
+  it('F6-PR6g: 不规则付款 -1 落库原始条款、缺分期 400、集中式拒绝、修改重算', async () => {
+    const suffix = Date.now().toString().slice(-6);
+    const irregularStages = [
+      {
+        payCount: 1,
+        startDate: '2026-06-01',
+        endDate: '2026-08-31',
+        dueDate: '2026-05-27',
+        freeRentDays: 0,
+        stageAmount: '9000.00',
+      },
+      {
+        payCount: 2,
+        startDate: '2026-09-01',
+        endDate: '2027-05-31',
+        dueDate: '2026-08-27',
+        freeRentDays: 0,
+        stageAmount: '27000.00',
+      },
+    ];
+
+    const regMissing = await req('POST', '/api/v1/housings/register', {
+      token: adminToken,
+      body: {
+        storeId: DEMO_IDS.storePudong,
+        communityId: DEMO_IDS.communityAlpha1,
+        businessType: 'WHOLE',
+        trustType: 'LEASED_FROM_LANDLORD',
+        houseCode: `M2-IR-MISS-${suffix}`,
+        doorNumber: `IM-${suffix}`,
+        roomCount: 1,
+        defaultPricingAmount: '3000.00',
+        landlordNature: 'PERSONAL',
+        landlordName: '缺分期房东',
+        landlordPhone: '13800139101',
+        hostingStartTime: '2026-06-01',
+        hostingEndTime: '2027-05-31',
+        joePrice: '3000.00',
+        depositMoney: '3000.00',
+        paymentMethod: -1,
+      },
+    });
+    expect(regMissing.status).toBe(400);
+
+    const centIrreg = await req('POST', '/api/v1/housings/register-project', {
+      token: adminToken,
+      body: {
+        storeId: DEMO_IDS.storePudong,
+        communityId: DEMO_IDS.communityAlpha1,
+        businessType: 'CENTRALIZED',
+        trustType: 'LEASED_FROM_LANDLORD',
+        houseCode: `M2-IR-CEN-${suffix}`,
+        landlordNature: 'PERSONAL',
+        landlordPhone: '13800139102',
+        hostingStartTime: '2026-06-01',
+        hostingEndTime: '2027-05-31',
+        joePrice: '3000.00',
+        depositMoney: '3000.00',
+        paymentMethod: -1,
+        irregularPayList: irregularStages,
+      },
+    });
+    expect(centIrreg.status).toBe(400);
+
+    const regWhole = await req('POST', '/api/v1/housings/register', {
+      token: adminToken,
+      body: {
+        storeId: DEMO_IDS.storePudong,
+        communityId: DEMO_IDS.communityAlpha1,
+        businessType: 'WHOLE',
+        trustType: 'LEASED_FROM_LANDLORD',
+        houseCode: `M2-IR-W-${suffix}`,
+        doorNumber: `IW-${suffix}`,
+        roomCount: 1,
+        defaultPricingAmount: '3000.00',
+        landlordNature: 'PERSONAL',
+        landlordName: '不规则房东',
+        landlordPhone: '13800139103',
+        hostingStartTime: '2026-06-01',
+        hostingEndTime: '2027-05-31',
+        joePrice: '3000.00',
+        depositMoney: '3000.00',
+        paymentMethod: -1,
+        irregularPayList: irregularStages,
+      },
+    });
+    expect(regWhole.status).toBe(201);
+    const wholeId = regWhole.json.data.id as string;
+    createdHousingIds.push(wholeId);
+    createdRoomIds.push(regWhole.json.data.rooms[0].id as string);
+    createdContractIds.push(regWhole.json.data.landlordContractId as string);
+
+    await tenantPrisma.withTenant(DEMO_IDS.companyAlpha, async (tx) => {
+      const contract = await tx.contractTreaty.findFirst({
+        where: { housingId: wholeId, deletedAt: null, rentType: 'LANDLORD_PAYABLE' },
+        include: { financeBills: { where: { deletedAt: null, billStatus: 'PENDING' }, orderBy: { billTerm: 'asc' } } },
+      });
+      expect(contract).toBeTruthy();
+      const cfg = contract!.irregularPayConfig as Array<{ payCount: number; stageAmount: string; startDate: string }>;
+      expect(cfg).toHaveLength(2);
+      expect(cfg[0].stageAmount).toBe('9000.00');
+      expect(cfg[0].startDate).toBe('2026-06-01');
+      expect(cfg[1].stageAmount).toBe('27000.00');
+      const depositLines = contract!.financeBills.filter((b) => b.billTerm?.includes('押金'));
+      expect(depositLines).toHaveLength(0);
+      const firstBill = contract!.financeBills.find((b) => b.billTerm === '第1期');
+      expect(firstBill).toBeTruthy();
+      expect(toMoneyStr(firstBill!.receivableAmount)).toBe('12000.00');
+      const billsTotal = contract!.financeBills.reduce(
+        (sum, b) => sum + Number(toMoneyStr(b.receivableAmount)),
+        0,
+      );
+      expect(billsTotal).toBe(9000 + 27000 + 3000);
+    });
+
+    const detail = await req('GET', `/api/v1/housings/${wholeId}/landlord-detail`, { token: adminToken });
+    expect(detail.status).toBe(200);
+
+    const remake = await req('PUT', `/api/v1/housings/${wholeId}/landlord`, {
+      token: adminToken,
+      body: {
+        version: detail.json.data.version,
+        joePrice: '3100.00',
+        needRemakeBill: true,
+      },
+    });
+    expect(remake.status).toBe(200);
+
+    await tenantPrisma.withTenant(DEMO_IDS.companyAlpha, async (tx) => {
+      const contract = await tx.contractTreaty.findFirst({
+        where: { housingId: wholeId, deletedAt: null, rentType: 'LANDLORD_PAYABLE' },
+        include: { financeBills: { where: { deletedAt: null, billStatus: 'PENDING' } } },
+      });
+      const cfg = contract!.irregularPayConfig as Array<{ stageAmount: string }>;
+      expect(cfg[0]?.stageAmount).toBe('9000.00');
+      const firstBill = contract!.financeBills.find((b) => b.billTerm === '第1期');
+      expect(firstBill).toBeTruthy();
+      expect(toMoneyStr(firstBill!.receivableAmount)).toBe('12000.00');
+    });
+
+    const regExpend = await req('POST', '/api/v1/housings/register', {
+      token: adminToken,
+      body: {
+        storeId: DEMO_IDS.storePudong,
+        communityId: DEMO_IDS.communityAlpha1,
+        businessType: 'WHOLE',
+        trustType: 'LEASED_FROM_LANDLORD',
+        houseCode: `M2-IR-E-${suffix}`,
+        doorNumber: `IE-${suffix}`,
+        roomCount: 1,
+        defaultPricingAmount: '3000.00',
+        landlordNature: 'PERSONAL',
+        landlordName: 'expendBillList约定',
+        landlordPhone: '13800139104',
+        hostingStartTime: '2026-07-01',
+        hostingEndTime: '2028-06-30',
+        joePrice: '3000.00',
+        depositMoney: '2000.00',
+        paymentMethod: -1,
+        expendBillList: [
+          {
+            payCount: 1,
+            startDate: '2026-07-01',
+            endDate: '2027-06-30',
+            dueDate: '2026-06-26',
+            freeRentDays: 0,
+            stageAmount: '36000.00',
+          },
+        ],
+      },
+    });
+    expect(regExpend.status).toBe(201);
+    createdHousingIds.push(regExpend.json.data.id as string);
+    createdRoomIds.push(regExpend.json.data.rooms[0].id as string);
+    createdContractIds.push(regExpend.json.data.landlordContractId as string);
+    await tenantPrisma.withTenant(DEMO_IDS.companyAlpha, async (tx) => {
+      const contract = await tx.contractTreaty.findFirst({
+        where: { housingId: regExpend.json.data.id as string, deletedAt: null, rentType: 'LANDLORD_PAYABLE' },
+        include: { financeBills: { where: { deletedAt: null, billStatus: 'PENDING' } } },
+      });
+      const cfg = contract!.irregularPayConfig as Array<{ stageAmount: string }>;
+      expect(cfg[0]?.stageAmount).toBe('36000.00');
+      const firstBill = contract!.financeBills.find((b) => b.billTerm === '第1期');
+      expect(toMoneyStr(firstBill!.receivableAmount)).toBe('38000.00');
     });
   });
 

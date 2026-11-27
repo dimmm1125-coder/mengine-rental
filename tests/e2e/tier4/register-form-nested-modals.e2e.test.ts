@@ -139,7 +139,16 @@ async function selectCommunityByName(browser: CdpBrowser, communityName: string)
   let lastErr: string | null = null;
   while (Date.now() < deadline) {
     await strictClick(browser, comboboxSel);
-    await browser.waitForText(communityName, 5000).catch(() => undefined);
+    const optionListVisibleDeadline = Date.now() + 5000;
+    while (Date.now() < optionListVisibleDeadline) {
+      const hasOption = await browser.evaluate((name) =>
+        Array.from(document.querySelectorAll('[role="option"]')).some(
+          (el) => (el.textContent ?? '').trim() === name,
+        ),
+      , communityName);
+      if (hasOption) break;
+      await new Promise((r) => setTimeout(r, 120));
+    }
     const optionSel = await browser.evaluate((name) => {
       const option = Array.from(document.querySelectorAll('[role="option"]')).find((el) =>
         (el.textContent ?? '').trim() === name,
@@ -156,7 +165,7 @@ async function selectCommunityByName(browser: CdpBrowser, communityName: string)
     await browser.evaluate(() => {
       (document.activeElement as HTMLElement | null)?.blur();
       document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
-    }).catch(() => undefined);
+    });
     await new Promise((r) => setTimeout(r, 400));
   }
   throw new Error(`小区选项「${communityName}」: ${lastErr ?? '超时'}`);
@@ -238,9 +247,12 @@ async function openRegisterTenant(browser: CdpBrowser): Promise<void> {
 }
 
 async function assertNestedDialogClosed(browser: CdpBrowser, nestedTitle: string): Promise<void> {
-  await browser.waitForText(nestedTitle, 5000).catch(() => {
-    /* opened */
-  });
+  const openDeadline = Date.now() + 5000;
+  while (Date.now() < openDeadline) {
+    const hasTitle = await browser.evaluate((title) => (document.body?.innerText ?? '').includes(title), nestedTitle);
+    if (hasTitle) break;
+    await new Promise((r) => setTimeout(r, 120));
+  }
   const deadline = Date.now() + 8000;
   while (Date.now() < deadline) {
     const open = await browser.evaluate((title) => {
