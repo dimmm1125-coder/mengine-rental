@@ -294,7 +294,7 @@ describe('Tier 4: 登记大表单二级弹窗可点通（CDP 真实点击）', (
       });
       await browser.fill(coNameSel, 'E2E同住人');
       await clickDialogButtonByText(browser, '确认暂存');
-      await browser.waitForText('同住人信息登记 (1 人)', 8000);
+      await browser.waitForText('网约人 / 同住人 (1)', 8000);
 
       expect(browser.getConsoleErrors()).toEqual([]);
       expect(browser.getPageErrors()).toEqual([]);
