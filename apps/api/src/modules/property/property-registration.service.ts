@@ -1948,9 +1948,7 @@ export class PropertyRegistrationService {
     if (!finalizeExistingHousingId) {
     const storeIdResolved = assertRequiredUuid(rawInput.storeId ?? defaultWorkStoreId(tenant), 'storeId');
     storeId = storeIdResolved;
-    if (tenant.workContextOptions) {
-      assertWorkStoreWritable(tenant, storeId);
-    }
+    assertWorkStoreWritable(tenant, storeId);
     communityId = assertRequiredUuid(rawInput.communityId, 'communityId');
     if (rawInput.groupId !== undefined && rawInput.groupId !== null) {
       assertOptionalUuid(rawInput.groupId, 'groupId');

@@ -1681,7 +1681,7 @@ describe('M2 Backend Leasing Core (F1-F9 + M3 Sync)', () => {
     } finally {
       await req('PUT', '/api/v1/auth/work-context', {
         token: agentToken,
-        body: { mode: 'COMPANY' },
+        body: { mode: 'STORE', storeId: DEMO_IDS.storePudong },
       });
     }
   });
