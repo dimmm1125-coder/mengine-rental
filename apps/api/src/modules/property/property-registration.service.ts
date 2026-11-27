@@ -42,6 +42,114 @@ function maskIdCard(val: string): string {
   return '****';
 }
 
+/** 客户端不可伪造的内部开关；若出现在 body 中应在入口剥离。 */
+export const PROJECT_SAVE_ONLY_BODY_KEY = '__projectSaveOnly';
+
+export function stripUntrustedRegistrationBodyFlags(rawInput: Record<string, unknown>): Record<string, unknown> {
+  if (!Object.prototype.hasOwnProperty.call(rawInput, PROJECT_SAVE_ONLY_BODY_KEY)) {
+    return rawInput;
+  }
+  const { [PROJECT_SAVE_ONLY_BODY_KEY]: _ignored, ...rest } = rawInput;
+  return rest;
+}
+
+export type RegisterOrCreateHousingOptions = {
+  projectSaveOnly?: boolean;
+  /** 集中式「保存并结束」后续登：在既有项目上建房并依草稿生成房东合同 */
+  finalizeExistingHousingId?: string;
+};
+
+const PROJECT_DRAFT_VERSION = 1;
+
+type ProjectRegistrationDraft = {
+  version: number;
+  incompleteProject?: boolean;
+  trustType?: string;
+  hostingContractTerms?: Record<string, unknown>;
+  roomTypesConfig?: unknown[];
+  materializedAt?: string;
+  finalizedContractId?: string;
+  finalizedAt?: string;
+};
+
+function parseProjectRegistrationDraft(raw: unknown): ProjectRegistrationDraft | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const d = raw as ProjectRegistrationDraft;
+  if (d.version !== PROJECT_DRAFT_VERSION) return null;
+  return d;
+}
+
+function buildHostingContractTermsDraft(rawInput: Record<string, unknown>): Record<string, unknown> {
+  const keys = [
+    'hostingStartTime',
+    'hostingEndTime',
+    'joePrice',
+    'ownerFloorPrice',
+    'depositMoney',
+    'paymentMethod',
+    'beforePostpone',
+    'advanceDay',
+    'advanceDays',
+    'fixedDay',
+    'priceUnit',
+    'freeRentType',
+    'freeRentYear',
+    'freeRentMonth',
+    'freeRentDay',
+    'annualFreeRentDays',
+    'irregularFreeRentList',
+    'externalPreFreeRentDays',
+    'addType',
+    'escalationType',
+    'escalationValues',
+    'irregularIncreaseList',
+    'extendType',
+    'extendLeaseDay',
+    'extendRepairAmount',
+    'limitYear',
+    'limitMonth',
+    'limitDay',
+    'contractType',
+    'templateId',
+    'coverWithdraw',
+    'withdraw',
+    'partners',
+    'contractRemark',
+    'expendBillList',
+  ] as const;
+  const terms: Record<string, unknown> = {};
+  for (const key of keys) {
+    if (rawInput[key] !== undefined) {
+      terms[key] = rawInput[key];
+    }
+  }
+  return terms;
+}
+
+function buildProjectRegistrationDraft(
+  rawInput: Record<string, unknown>,
+  trustType: string,
+): ProjectRegistrationDraft {
+  const draft: ProjectRegistrationDraft = {
+    version: PROJECT_DRAFT_VERSION,
+    incompleteProject: true,
+    trustType,
+    roomTypesConfig: Array.isArray(rawInput.roomTypes) ? (rawInput.roomTypes as unknown[]) : [],
+  };
+  if (trustType === 'LEASED_FROM_LANDLORD') {
+    draft.hostingContractTerms = buildHostingContractTermsDraft(rawInput);
+  }
+  return draft;
+}
+
+function mergeDraftIntoRegistrationInput(
+  rawInput: Record<string, unknown>,
+  draft: ProjectRegistrationDraft | null,
+): Record<string, unknown> {
+  if (!draft?.hostingContractTerms) return rawInput;
+  return { ...draft.hostingContractTerms, ...rawInput };
+}
+
 export interface CoreFieldAccessContext {
   companyCoreConfig: CoreField3BizMatrix;
   positionCorePerms: CoreField3BizMatrix;
@@ -1207,11 +1315,29 @@ export class PropertyRegistrationService {
         '仅集中式项目支持保存并结束（不含房间）',
       );
     }
-    return this.registerOrCreateHousing(tenant, { ...rawInput, __projectSaveOnly: true });
+    return this.registerOrCreateHousing(tenant, stripUntrustedRegistrationBodyFlags(rawInput), {
+      projectSaveOnly: true,
+    });
   }
 
-  async registerOrCreateHousing(tenant: TenantContext, rawInput: Record<string, unknown>) {
-    const projectSaveOnly = rawInput.__projectSaveOnly === true;
+  async completeCentralizedProjectRegistration(
+    tenant: TenantContext,
+    housingId: string,
+    rawInput: Record<string, unknown>,
+  ) {
+    const id = assertRequiredUuid(housingId, 'housingId');
+    return this.registerOrCreateHousing(tenant, stripUntrustedRegistrationBodyFlags(rawInput), {
+      finalizeExistingHousingId: id,
+    });
+  }
+
+  async registerOrCreateHousing(
+    tenant: TenantContext,
+    rawInput: Record<string, unknown>,
+    options?: RegisterOrCreateHousingOptions,
+  ) {
+    const projectSaveOnly = options?.projectSaveOnly === true;
+    const finalizeExistingHousingId = options?.finalizeExistingHousingId;
     const businessType = rawInput.businessType as BizType;
     const rawHouseCode = typeof rawInput.houseCode === 'string' ? rawInput.houseCode.trim() : '';
 
@@ -1436,7 +1562,7 @@ export class PropertyRegistrationService {
       }
     }
 
-    if (roomSeeds.length === 0 && !projectSaveOnly) {
+    if (roomSeeds.length === 0 && !projectSaveOnly && !finalizeExistingHousingId) {
       throw new DomainHttpException(
         HttpStatus.BAD_REQUEST,
         ERROR_CODES.VALIDATION_ERROR,
@@ -1444,7 +1570,78 @@ export class PropertyRegistrationService {
       );
     }
 
-    return this.prisma.withTenant(tenant.companyId, async (tx) => {
+  return this.prisma.withTenant(tenant.companyId, async (tx) => {
+      if (finalizeExistingHousingId) {
+        const earlyHousing = await tx.housing.findFirst({
+          where: { id: finalizeExistingHousingId, companyId: tenant.companyId, deletedAt: null },
+          include: {
+            rooms: { where: { deletedAt: null }, select: { id: true, roomNumber: true, roomTypeName: true, pricingAmount: true } },
+            contractTreaties: {
+              where: { deletedAt: null, rentType: 'LANDLORD_PAYABLE' },
+              orderBy: { createdAt: 'desc' },
+              take: 1,
+            },
+          },
+        });
+        if (!earlyHousing) {
+          throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, '房源不存在');
+        }
+        if (earlyHousing.businessType !== 'CENTRALIZED') {
+          throw new DomainHttpException(
+            HttpStatus.BAD_REQUEST,
+            ERROR_CODES.VALIDATION_ERROR,
+            '仅集中式项目支持继续登记',
+          );
+        }
+        const earlyDraft = parseProjectRegistrationDraft(earlyHousing.projectRegistrationDraft);
+        const existingContract = earlyHousing.contractTreaties[0] ?? null;
+        if (earlyHousing.rooms.length > 0 && existingContract) {
+          const payableBills = await tx.financeBill.count({
+            where: {
+              contractId: existingContract.id,
+              deletedAt: null,
+              tradeDirection: 'PAYABLE',
+            },
+          });
+          if (!earlyDraft?.incompleteProject || earlyDraft.finalizedContractId) {
+            return {
+              id: earlyHousing.id,
+              storeId: earlyHousing.storeId,
+              groupId: earlyHousing.groupId,
+              communityId: earlyHousing.communityId,
+              businessType: earlyHousing.businessType,
+              trustType: earlyHousing.trustType,
+              houseCode: earlyHousing.houseCode,
+              doorNumber: earlyHousing.doorNumber,
+              huxing: earlyHousing.huxing,
+              ownerFloorPrice: earlyHousing.ownerFloorPrice ? toMoneyStr(earlyHousing.ownerFloorPrice) : null,
+              salesmanMemberId: earlyHousing.salesmanMemberId,
+              helperMemberId: earlyHousing.helperMemberId,
+              butlerMemberId: earlyHousing.butlerMemberId,
+              roomCount: earlyHousing.rooms.length,
+              rooms: earlyHousing.rooms.map((r) => ({
+                id: r.id,
+                roomNumber: r.roomNumber,
+                roomTypeName: r.roomTypeName,
+                pricingAmount: toMoneyStr(r.pricingAmount),
+              })),
+              landlordContractId: existingContract.id,
+              billCount: payableBills,
+              version: earlyHousing.version,
+              idempotent: true,
+            };
+          }
+        }
+        rawInput = {
+          ...mergeDraftIntoRegistrationInput(rawInput, earlyDraft),
+          businessType: 'CENTRALIZED',
+          storeId: rawInput.storeId ?? earlyHousing.storeId,
+          communityId: rawInput.communityId ?? earlyHousing.communityId,
+          houseCode: earlyHousing.houseCode,
+          trustType: rawInput.trustType ?? earlyHousing.trustType,
+        };
+      }
+
       const [store, community, ledger] = await Promise.all([
         tx.storeFront.findFirst({
           where: { id: storeId, companyId: tenant.companyId, deletedAt: null },
@@ -1470,10 +1667,12 @@ export class PropertyRegistrationService {
         rawHouseCode || (await this.resolveNextHouseCodeInTx(tx, tenant.companyId, storeId, businessType)).houseCode;
       const doorNumber = doorNumberRaw || houseCode;
 
-      const duplicateHousing = await tx.housing.findFirst({
-        where: { companyId: tenant.companyId, houseCode, deletedAt: null },
-        select: { id: true },
-      });
+      const duplicateHousing =
+        !finalizeExistingHousingId &&
+        (await tx.housing.findFirst({
+          where: { companyId: tenant.companyId, houseCode, deletedAt: null },
+          select: { id: true },
+        }));
       if (duplicateHousing) {
         throw new DomainHttpException(
           HttpStatus.CONFLICT,
@@ -1582,14 +1781,26 @@ export class PropertyRegistrationService {
         delete ownershipInfo.ownerPhone;
       }
 
-      const housing = await tx.housing.create({
-        data: {
-          companyId: tenant.companyId,
-          storeId,
-          groupId,
-          communityId,
-          businessType,
-          houseCode,
+      let housing =
+        finalizeExistingHousingId
+          ? await tx.housing.findFirst({
+              where: { id: finalizeExistingHousingId, companyId: tenant.companyId, deletedAt: null },
+              include: { community: { select: { communityName: true, address: true } } },
+            })
+          : null;
+      if (finalizeExistingHousingId && !housing) {
+        throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, '房源不存在');
+      }
+
+      if (!housing) {
+        housing = await tx.housing.create({
+          data: {
+            companyId: tenant.companyId,
+            storeId,
+            groupId,
+            communityId,
+            businessType,
+            houseCode,
           building: typeof rawInput.building === 'string' ? rawInput.building.trim() || null : null,
           unitName: typeof rawInput.unitName === 'string' ? rawInput.unitName.trim() || null : null,
           doorNumber,
@@ -1686,8 +1897,12 @@ export class PropertyRegistrationService {
             typeof rawInput.internalRemark === 'string' ? rawInput.internalRemark : null,
           attachmentUrls: (Array.isArray(rawInput.attachmentUrls) ? rawInput.attachmentUrls : []) as Prisma.InputJsonValue,
           takeoverAuditStatus: 'APPROVED',
+          projectRegistrationDraft: projectSaveOnly
+            ? (buildProjectRegistrationDraft(rawInput, trustType) as Prisma.InputJsonValue)
+            : ({} as Prisma.InputJsonValue),
         },
       });
+      }
 
       const createdRooms: Array<{
         id: string;
@@ -1695,7 +1910,24 @@ export class PropertyRegistrationService {
         roomTypeName: string | null;
         pricingAmount: string;
       }> = [];
+      if (finalizeExistingHousingId) {
+        const preexisting = await tx.room.findMany({
+          where: { housingId: housing.id, companyId: tenant.companyId, deletedAt: null },
+          select: { id: true, roomNumber: true, roomTypeName: true, pricingAmount: true },
+        });
+        for (const r of preexisting) {
+          createdRooms.push({
+            id: r.id,
+            roomNumber: r.roomNumber,
+            roomTypeName: r.roomTypeName,
+            pricingAmount: toMoneyStr(r.pricingAmount),
+          });
+        }
+      }
       for (const seed of roomSeeds) {
+        if (finalizeExistingHousingId && createdRooms.length > 0) {
+          break;
+        }
         const r = await tx.room.create({
           data: {
             companyId: tenant.companyId,
@@ -2098,6 +2330,22 @@ export class PropertyRegistrationService {
         roomCount: createdRooms.length,
         landlordContractId,
       });
+
+      if (finalizeExistingHousingId) {
+        await tx.housing.update({
+          where: { id: housing.id },
+          data: {
+            projectRegistrationDraft: {
+              version: PROJECT_DRAFT_VERSION,
+              finalizedContractId: landlordContractId,
+              finalizedAt: new Date().toISOString(),
+            } as Prisma.InputJsonValue,
+            ...(Array.isArray(rawInput.roomTypes)
+              ? { roomTypesConfig: rawInput.roomTypes as Prisma.InputJsonValue }
+              : {}),
+          },
+        });
+      }
 
       const perms = evaluateFieldPermissions(tenant);
       return {
@@ -3446,6 +3694,9 @@ export class PropertyRegistrationService {
       const canViewContract = canViewHouseDeposit || perms.viewPayInfo;
 
       const lc = h.contractTreaties[0] ?? null;
+      const projectDraft = parseProjectRegistrationDraft(h.projectRegistrationDraft);
+      const incompleteCentralizedProject = projectDraft?.incompleteProject === true;
+      const draftHostingTerms = projectDraft?.hostingContractTerms ?? null;
 
       let projectedOwnershipMeta: Record<string, unknown> | null = null;
       if (
@@ -3608,7 +3859,77 @@ export class PropertyRegistrationService {
                   }))
                 : [],
             }
-          : null,
+          : draftHostingTerms && h.trustType === 'LEASED_FROM_LANDLORD'
+            ? {
+                id: '',
+                contractNo: '',
+                contractStatus: 'DRAFT',
+                hostingStartTime:
+                  typeof draftHostingTerms.hostingStartTime === 'string' ? draftHostingTerms.hostingStartTime : null,
+                hostingEndTime:
+                  typeof draftHostingTerms.hostingEndTime === 'string' ? draftHostingTerms.hostingEndTime : null,
+                rentPrice:
+                  canViewPrice && draftHostingTerms.joePrice != null
+                    ? String(draftHostingTerms.joePrice)
+                    : canViewPrice && draftHostingTerms.ownerFloorPrice != null
+                      ? String(draftHostingTerms.ownerFloorPrice)
+                      : null,
+                depositMoney:
+                  canViewHouseDeposit && draftHostingTerms.depositMoney != null
+                    ? String(draftHostingTerms.depositMoney)
+                    : null,
+                paymentMethod:
+                  typeof draftHostingTerms.paymentMethod === 'number'
+                    ? draftHostingTerms.paymentMethod
+                    : Number(draftHostingTerms.paymentMethod ?? 1) || 1,
+                priceUnit:
+                  (draftHostingTerms.priceUnit as 'PER_MONTH' | 'PER_SQM_MONTH' | 'PER_HALF_MONTH' | 'PER_DAY') ??
+                  'PER_MONTH',
+                beforePostpone:
+                  (draftHostingTerms.beforePostpone as 'ADVANCE' | 'POSTPONE' | 'FIXED') ?? 'ADVANCE',
+                advanceType:
+                  (draftHostingTerms.beforePostpone as 'ADVANCE' | 'POSTPONE' | 'FIXED') ?? 'ADVANCE',
+                advanceDay: Number(draftHostingTerms.advanceDay ?? draftHostingTerms.advanceDays ?? 5),
+                advanceDays: Number(draftHostingTerms.advanceDay ?? draftHostingTerms.advanceDays ?? 5),
+                fixedDay:
+                  draftHostingTerms.fixedDay !== undefined && draftHostingTerms.fixedDay !== null
+                    ? Number(draftHostingTerms.fixedDay)
+                    : null,
+                extendType: Number(draftHostingTerms.extendType ?? 1) as 1 | 2 | 3 | 4 | 5,
+                extendLeaseDay: Number(draftHostingTerms.extendLeaseDay ?? 30),
+                extendRepairAmount: String(draftHostingTerms.extendRepairAmount ?? '0.00'),
+                freeRentType: Number(draftHostingTerms.freeRentType ?? 0),
+                freeRentConfig: {
+                  freeRentYear: Number(draftHostingTerms.freeRentYear ?? 0),
+                  freeRentMonth: Number(draftHostingTerms.freeRentMonth ?? 0),
+                  freeRentDay: Number(draftHostingTerms.freeRentDay ?? 0),
+                  annualFreeRentDays: Array.isArray(draftHostingTerms.annualFreeRentDays)
+                    ? (draftHostingTerms.annualFreeRentDays as number[])
+                    : [],
+                  irregularFreeRentList: Array.isArray(draftHostingTerms.irregularFreeRentList)
+                    ? draftHostingTerms.irregularFreeRentList
+                    : [],
+                },
+                addType: Number(draftHostingTerms.addType ?? draftHostingTerms.escalationType ?? 0) as 0 | 1 | 2 | 3,
+                escalationType: Number(draftHostingTerms.addType ?? draftHostingTerms.escalationType ?? 0) as 0 | 1 | 2 | 3,
+                escalationConfig: {
+                  escalationValues: Array.isArray(draftHostingTerms.escalationValues)
+                    ? (draftHostingTerms.escalationValues as number[])
+                    : [],
+                  irregularIncreaseList: Array.isArray(draftHostingTerms.irregularIncreaseList)
+                    ? draftHostingTerms.irregularIncreaseList
+                    : [],
+                },
+                rentStages: [],
+                bills: [],
+              }
+            : null,
+        incompleteCentralizedProject,
+        centralizedRoomTypesDraft: Array.isArray(projectDraft?.roomTypesConfig)
+          ? projectDraft.roomTypesConfig
+          : Array.isArray(h.roomTypesConfig)
+            ? h.roomTypesConfig
+            : [],
         version: h.version,
         _fieldPermissions: perms,
         fieldMasking: perms,

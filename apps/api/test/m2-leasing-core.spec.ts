@@ -1100,6 +1100,153 @@ describe('M2 Backend Leasing Core (F1-F9 + M3 Sync)', () => {
     });
     expect(landlordDetail.status).toBe(200);
     expect(landlordDetail.json.data.houseCode).toBe(selfCode);
+
+    const leasedDetail = await req('GET', `/api/v1/housings/${leasedRes.json.data.id}/landlord-detail`, {
+      token: adminToken,
+    });
+    expect(leasedDetail.status).toBe(200);
+    expect(leasedDetail.json.data.incompleteCentralizedProject).toBe(true);
+    expect(leasedDetail.json.data.landlordContract?.hostingStartTime).toBe('2026-06-01');
+    expect(leasedDetail.json.data.landlordContract?.hostingEndTime).toBe('2027-05-31');
+    expect(String(leasedDetail.json.data.landlordContract?.depositMoney)).toBe('2800.00');
+  });
+
+  it('F6-PR6b: 普通登记接口伪造 __projectSaveOnly 仍须建房并生成房东合同', async () => {
+    const forgedCode = `M2-FORGE-${Date.now()}`;
+    const forgedRes = await req('POST', '/api/v1/housings/register', {
+      token: adminToken,
+      body: {
+        __projectSaveOnly: true,
+        storeId: DEMO_IDS.storePudong,
+        communityId: DEMO_IDS.communityAlpha1,
+        businessType: 'WHOLE',
+        trustType: 'LEASED_FROM_LANDLORD',
+        houseCode: forgedCode,
+        doorNumber: `${Date.now().toString().slice(-4)}室`,
+        landlordNature: 'PERSONAL',
+        landlordPhone: '13800138099',
+        hostingStartTime: '2026-01-01',
+        hostingEndTime: '2027-12-31',
+        joePrice: '3000.00',
+        depositMoney: '3000.00',
+        paymentMethod: 3,
+        rooms: [{ roomNumber: '整套', pricingAmount: '3000.00' }],
+      },
+    });
+    expect(forgedRes.status).toBe(201);
+    expect(forgedRes.json.data.roomCount).toBeGreaterThan(0);
+    expect(forgedRes.json.data.landlordContractId).toBeTruthy();
+    expect(forgedRes.json.data.billCount).toBeGreaterThan(0);
+    createdHousingIds.push(forgedRes.json.data.id as string);
+    const forgedRoomId = forgedRes.json.data.rooms?.[0]?.id as string | undefined;
+    if (forgedRoomId) createdRoomIds.push(forgedRoomId);
+  });
+
+  it('F6-PR6c: 保存并结束 → 列表可见 → 继续登记 → 生成合同与账单（自持/租属他人）', async () => {
+    const base = {
+      storeId: DEMO_IDS.storePudong,
+      communityId: DEMO_IDS.communityAlpha1,
+      businessType: 'CENTRALIZED',
+      landlordNature: 'PERSONAL',
+      landlordPhone: '13800138077',
+      insideAreaSqm: '99.00',
+    };
+
+    const selfCode = `M2-CONT-SO-${Date.now()}`;
+    const selfProject = await req('POST', '/api/v1/housings/register-project', {
+      token: adminToken,
+      body: { ...base, trustType: 'SELF_OWNED', houseCode: selfCode },
+    });
+    expect(selfProject.status).toBe(201);
+    const selfHousingId = selfProject.json.data.id as string;
+    createdHousingIds.push(selfHousingId);
+
+    const listAfterSelf = await req(
+      'GET',
+      `/api/v1/housings?businessType=CENTRALIZED&pageSize=50&storeId=${DEMO_IDS.storePudong}`,
+      { token: adminToken },
+    );
+    expect(listAfterSelf.status).toBe(200);
+    expect(
+      (listAfterSelf.json.data.items as Array<{ id: string; incompleteCentralizedProject?: boolean }>).some(
+        (h) => h.id === selfHousingId && h.incompleteCentralizedProject,
+      ),
+    ).toBe(true);
+
+    const completeSelf = await req('POST', `/api/v1/housings/${selfHousingId}/complete-centralized-registration`, {
+      token: adminToken,
+      body: {
+        businessType: 'CENTRALIZED',
+        trustType: 'SELF_OWNED',
+        storeId: DEMO_IDS.storePudong,
+        communityId: DEMO_IDS.communityAlpha1,
+        houseCode: selfCode,
+        roomTypes: [{ roomTypeName: '标间', pricingAmount: '2500.00', roomNumbers: [`9${Date.now().toString().slice(-3)}`] }],
+      },
+    });
+    expect(completeSelf.status).toBe(201);
+    expect(completeSelf.json.data.roomCount).toBe(1);
+    createdRoomIds.push(completeSelf.json.data.rooms[0].id as string);
+
+    const repeatSelf = await req('POST', `/api/v1/housings/${selfHousingId}/complete-centralized-registration`, {
+      token: adminToken,
+      body: {
+        businessType: 'CENTRALIZED',
+        trustType: 'SELF_OWNED',
+        storeId: DEMO_IDS.storePudong,
+        communityId: DEMO_IDS.communityAlpha1,
+        houseCode: selfCode,
+        roomTypes: [{ roomTypeName: '标间', pricingAmount: '2500.00', roomNumbers: [completeSelf.json.data.rooms[0].roomNumber] }],
+      },
+    });
+    expect(repeatSelf.status).toBe(201);
+    expect(repeatSelf.json.data.idempotent).toBe(true);
+
+    const leasedCode = `M2-CONT-LL-${Date.now()}`;
+    const leasedProject = await req('POST', '/api/v1/housings/register-project', {
+      token: adminToken,
+      body: {
+        ...base,
+        trustType: 'LEASED_FROM_LANDLORD',
+        houseCode: leasedCode,
+        hostingStartTime: '2026-03-01',
+        hostingEndTime: '2027-02-28',
+        joePrice: '2900.00',
+        depositMoney: '2900.00',
+        paymentMethod: 3,
+      },
+    });
+    expect(leasedProject.status).toBe(201);
+    const leasedHousingId = leasedProject.json.data.id as string;
+    createdHousingIds.push(leasedHousingId);
+
+    const completeLeased = await req('POST', `/api/v1/housings/${leasedHousingId}/complete-centralized-registration`, {
+      token: adminToken,
+      body: {
+        businessType: 'CENTRALIZED',
+        trustType: 'LEASED_FROM_LANDLORD',
+        storeId: DEMO_IDS.storePudong,
+        communityId: DEMO_IDS.communityAlpha1,
+        houseCode: leasedCode,
+        hostingStartTime: '2026-03-01',
+        hostingEndTime: '2027-02-28',
+        joePrice: '2900.00',
+        depositMoney: '2900.00',
+        paymentMethod: 3,
+        roomTypes: [{ roomTypeName: '大床房', pricingAmount: '3200.00', roomNumbers: [`8${Date.now().toString().slice(-3)}`] }],
+      },
+    });
+    expect(completeLeased.status).toBe(201);
+    expect(completeLeased.json.data.landlordContractId).toBeTruthy();
+    expect(completeLeased.json.data.billCount).toBeGreaterThan(0);
+    createdRoomIds.push(completeLeased.json.data.rooms[0].id as string);
+
+    await tenantPrisma.withTenant(DEMO_IDS.companyAlpha, async (tx) => {
+      const draft = await tx.housing.findUnique({ where: { id: leasedHousingId }, select: { projectRegistrationDraft: true } });
+      const parsed = draft?.projectRegistrationDraft as Record<string, unknown> | null;
+      expect(parsed?.incompleteProject).not.toBe(true);
+      expect(parsed?.finalizedContractId).toBeTruthy();
+    });
   });
 
   it('F7/F8: Room sign-precheck + AUDIT_GATE requirePropertyVerifyBeforeSign + Tenant Registration + Profile CENTRALIZED vs WHOLE gating', async () => {
