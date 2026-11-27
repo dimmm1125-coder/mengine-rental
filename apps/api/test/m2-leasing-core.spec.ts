@@ -1232,6 +1232,28 @@ describe('M2 Backend Leasing Core (F1-F9 + M3 Sync)', () => {
     expect(leasedPreview.json.data.stages?.length).toBeGreaterThan(0);
     expect(String(leasedPreview.json.data.totalDeposit)).toBe('3100.00');
 
+    const agentContPreview = await req(
+      'POST',
+      `/api/v1/housings/${leasedHousingId}/complete-centralized-registration/preview`,
+      {
+        token: agentToken,
+        body: {
+          roomTypes: [{ roomTypeName: '大床房', pricingAmount: '3200.00', roomNumbers: ['808'] }],
+        },
+      },
+    );
+    expect(agentContPreview.status).toBe(200);
+    expect(agentContPreview.json.data.totalRent).toBe('***');
+    expect(agentContPreview.json.data.totalDeposit).toBe('***');
+    expect(agentContPreview.json.data.totalPayable).toBe('***');
+    for (const st of agentContPreview.json.data.stages) {
+      expect(st.netPayableOrReceivable).toBe('***');
+      expect(st.grossRent).toBe('***');
+      expect(st.stageAmount).toBe('***');
+    }
+    expect(JSON.stringify(agentContPreview.json.data)).not.toContain('2910.00');
+    expect(JSON.stringify(agentContPreview.json.data)).not.toContain('3100.00');
+
     const completeLeased = await req('POST', `/api/v1/housings/${leasedHousingId}/complete-centralized-registration`, {
       token: adminToken,
       body: {
@@ -1288,6 +1310,15 @@ describe('M2 Backend Leasing Core (F1-F9 + M3 Sync)', () => {
     expect(xuhuiProject.status).toBe(201);
     const xuhuiHousingId = xuhuiProject.json.data.id as string;
     createdHousingIds.push(xuhuiHousingId);
+
+    const agentCentList = await req('GET', '/api/v1/housings?businessType=CENTRALIZED&pageSize=200', {
+      token: agentToken,
+    });
+    expect(agentCentList.status).toBe(200);
+    const agentSeesXuhuiDraft = (agentCentList.json.data as Array<{ houseCode?: string }>).some(
+      (row) => row.houseCode === xuhuiCode,
+    );
+    expect(agentSeesXuhuiDraft).toBe(false);
 
     const crossComplete = await req('POST', `/api/v1/housings/${xuhuiHousingId}/complete-centralized-registration`, {
       token: agentToken,
@@ -1660,30 +1691,123 @@ describe('M2 Backend Leasing Core (F1-F9 + M3 Sync)', () => {
     expect(roProject.status).toBe(201);
     const roId = roProject.json.data.id as string;
     createdHousingIds.push(roId);
+
+    const roGroupSlice = {
+      landlordFields: {
+        landlordName: true,
+        landlordPhone: true,
+        purchasePrice: true,
+        houseDeposit: true,
+        bankCardNo: true,
+        startDate: true,
+        expireDate: true,
+      },
+      tenantFields: {
+        tenantName: true,
+        tenantPhone: true,
+        leasePrice: true,
+        tenantDeposit: true,
+        assistantName: true,
+      },
+      creatorSelfBypass: true,
+      salesmanSelfBypass: true,
+      butlerSelfBypass: true,
+    };
+    const roPosRes = await req('POST', '/api/v1/rbac/positions', {
+      token: adminToken,
+      body: {
+        roleCode: `M2-GRO-${roSuffix}`,
+        roleName: `分组白名单只读岗-${roSuffix}`,
+        dataRange: 'STORE',
+        viewHousingDataMode: 1,
+        authCodes: [
+          'lease:housing:view',
+          'lease:housing:write',
+          'whole_look__housing_info',
+          'contract:treaty:view',
+        ],
+        fieldMaskingConfig: {},
+        corePermissions: { WHOLE: roGroupSlice, JOINT: roGroupSlice, CENTRALIZED: roGroupSlice },
+        visibleRangePolicy: {
+          viewRefineDataMode: 1,
+          primaryScopeMode: 'ALL',
+          canSeeCityIds: [],
+          canSeeStoreIds: [DEMO_IDS.storePudong],
+          canSeeStoreGroupIds: [DEMO_IDS.groupXuhuiA],
+          canSeeOtherDepositStatus: false,
+          canSeeOtherTreatCheckOut: false,
+          canSeeOtherTreatBarter: false,
+          canSeeOtherTreatSublease: false,
+          canSeeRoomIsFreeze: false,
+          otherStoreCityIds: [],
+          otherStoreIds: [],
+          otherStoreGroupIds: [],
+          otherStoreNotRented: false,
+          otherStoreOneselfDepositStatus: false,
+          otherStoreOneselfAlreadyRented: false,
+          otherStoreOneselfAlreadyRecv: false,
+          otherStoreOtherTreatCheckOut: false,
+          otherStoreOtherTreatBarter: false,
+          otherStoreOtherTreatSublease: false,
+          otherStoreRoomIsFreeze: false,
+        },
+      },
+    });
+    expect(roPosRes.status).toBe(201);
+    const roPosId = roPosRes.json.data.id as string;
+    createdPositionIds.push(roPosId);
+    const roUserId = randomUUID();
+    const roMemberId = randomUUID();
+    createdUserIds.push(roUserId);
+    createdMemberIds.push(roMemberId);
+    const roAccount = `ro.group.${roSuffix}@demo.local`;
+    await prisma.userAccount.create({
+      data: {
+        id: roUserId,
+        username: roAccount,
+        realName: '分组只读写拒',
+        phoneEncrypted: 'enc-ro-group',
+        phoneHash: `ro-group-hash-${roUserId}`,
+        phoneMasked: '139****2200',
+        passwordHash: hashPassword('DemoPass123!'),
+        status: 'ACTIVE',
+      },
+    });
+    await tenantPrisma.withTenant(DEMO_IDS.companyAlpha, async (tx) => {
+      await tx.companyMember.create({
+        data: {
+          id: roMemberId,
+          companyId: DEMO_IDS.companyAlpha,
+          userId: roUserId,
+          displayName: '分组只读写拒',
+          userNumber: `M2-GRO-${roSuffix}`,
+          departmentId: DEMO_IDS.deptAlphaPudong,
+          storeId: DEMO_IDS.storePudong,
+          positionId: roPosId,
+          employmentStatus: 'ACTIVE',
+        },
+      });
+    });
+    const roLogin = await req('POST', '/api/v1/auth/login', { body: { account: roAccount, password: 'DemoPass123!' } });
+    expect(roLogin.status).toBe(200);
+    const roToken = roLogin.json.data.tokens.accessToken as string;
     await tenantPrisma.withTenant(DEMO_IDS.companyAlpha, async (tx) => {
       await tx.housing.update({
         where: { id: roId },
-        data: { salesmanMemberId: DEMO_IDS.memberAlphaAgent },
+        data: { salesmanMemberId: roMemberId },
       });
     });
-    try {
-      const agentScope = await req('PUT', '/api/v1/auth/work-context', {
-        token: agentToken,
-        body: { mode: 'STORE', storeId: DEMO_IDS.storeXuhui },
-      });
-      expect(agentScope.status).toBe(200);
-      const readOnlyWriteDenied = await req('POST', `/api/v1/housings/${roId}/complete-centralized-registration`, {
-        token: agentToken,
-        body: { roomTypes: [{ roomTypeName: '房', pricingAmount: '2700.00', roomNumbers: [`R${roSuffix}`] }] },
-      });
-      expect(readOnlyWriteDenied.status).toBe(403);
-      expect(readOnlyWriteDenied.json.error?.message).toContain('无权');
-    } finally {
-      await req('PUT', '/api/v1/auth/work-context', {
-        token: agentToken,
-        body: { mode: 'STORE', storeId: DEMO_IDS.storePudong },
-      });
-    }
+    const roScope = await req('PUT', '/api/v1/auth/work-context', {
+      token: roToken,
+      body: { mode: 'STORE', storeId: DEMO_IDS.storeXuhui },
+    });
+    expect(roScope.status).toBe(200);
+    const readOnlyWriteDenied = await req('POST', `/api/v1/housings/${roId}/complete-centralized-registration`, {
+      token: roToken,
+      body: { roomTypes: [{ roomTypeName: '房', pricingAmount: '2700.00', roomNumbers: [`R${roSuffix}`] }] },
+    });
+    expect(readOnlyWriteDenied.status).toBe(403);
+    expect(readOnlyWriteDenied.json.error?.message).toContain('无权');
   });
 
   it('F7/F8: Room sign-precheck + AUDIT_GATE requirePropertyVerifyBeforeSign + Tenant Registration + Profile CENTRALIZED vs WHOLE gating', async () => {

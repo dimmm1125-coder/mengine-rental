@@ -21,19 +21,15 @@ export function buildWorkContextOptions(
   const canSelectCity = canSelectCompany || member.dataRange === 'CITY';
   const policy = member.visibleRangePolicy;
   const primaryStores = stores.filter((store) =>
-    canSelectCompany ||
-    store.id === member.storeId ||
-    (canSelectCity && (store.cityId === member.cityId || policy.canSeeCityIds?.includes(store.cityId))) ||
+    canSelectCompany || store.id === member.storeId ||
+    (canSelectCity && store.cityId === member.cityId) ||
+    policy.canSeeCityIds?.includes(store.cityId) ||
     policy.canSeeStoreIds?.includes(store.id),
   );
   const primaryVisibleStoreIds = primaryStores.map((store) => store.id);
   const primaryIds = new Set(primaryVisibleStoreIds);
   const accessibleStores = stores.filter((store) =>
-    primaryIds.has(store.id) ||
-    store.groups.some((group) => policy.canSeeStoreGroupIds.includes(group.id)) ||
-    policy.otherStoreIds?.includes(store.id) ||
-    policy.otherStoreCityIds?.includes(store.cityId) ||
-    store.groups.some((group) => policy.otherStoreGroupIds?.includes(group.id)),
+    primaryIds.has(store.id) || store.groups.some((group) => policy.canSeeStoreGroupIds.includes(group.id)),
   );
   const options: WorkContextOptionsDto = {
     canSelectCompany,

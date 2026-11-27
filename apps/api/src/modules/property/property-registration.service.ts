@@ -43,6 +43,49 @@ function maskIdCard(val: string): string {
   return '****';
 }
 
+const LANDLORD_EXPEND_PREVIEW_AMOUNT_MASK = '***';
+
+type LandlordExpendPreviewPayload = ReturnType<typeof previewLandlordPayableBills> & {
+  annualFreeRentDays?: number[];
+  extendedEndDate?: string | null;
+  expendBillList?: ReturnType<typeof previewLandlordPayableBills>['stages'];
+};
+
+function maskLandlordExpendPreviewAmounts(
+  preview: LandlordExpendPreviewPayload,
+  canViewPrice: boolean,
+  canViewDeposit: boolean,
+): LandlordExpendPreviewPayload {
+  const maskRent = (value: string) => (canViewPrice ? value : LANDLORD_EXPEND_PREVIEW_AMOUNT_MASK);
+  const maskDeposit = (value: string) => (canViewDeposit ? value : LANDLORD_EXPEND_PREVIEW_AMOUNT_MASK);
+  const mapStage = (stage: LandlordExpendPreviewPayload['stages'][number]) => ({
+    ...stage,
+    stageAmount: maskRent(stage.netPayableOrReceivable),
+    grossRent: maskRent(stage.grossRent),
+    netPayableOrReceivable: maskRent(stage.netPayableOrReceivable),
+    freeRentDeduction: maskRent(stage.freeRentDeduction),
+    repairDeduction: maskRent(stage.repairDeduction),
+    depositAmount: maskDeposit(stage.depositAmount),
+    otherFeeAdd: maskRent(stage.otherFeeAdd),
+    otherFeeDeduct: maskRent(stage.otherFeeDeduct),
+    earnestDeduction: maskRent(stage.earnestDeduction),
+    couponDeduction: maskRent(stage.couponDeduction),
+  });
+  const stages = preview.stages.map(mapStage);
+  return {
+    ...preview,
+    totalRent: maskRent(preview.totalRent),
+    totalDeposit: maskDeposit(preview.totalDeposit),
+    totalPayable: maskRent(preview.totalPayable),
+    totalFreeRentDeduction: maskRent(preview.totalFreeRentDeduction),
+    totalRepairDeduction: maskRent(preview.totalRepairDeduction),
+    totalOtherAdd: maskRent(preview.totalOtherAdd),
+    totalOtherDeduct: maskRent(preview.totalOtherDeduct),
+    stages,
+    expendBillList: (preview.expendBillList ?? stages).map(mapStage),
+  };
+}
+
 /** 客户端不可伪造的内部开关；若出现在 body 中应在入口剥离。 */
 export const PROJECT_SAVE_ONLY_BODY_KEY = '__projectSaveOnly';
 
@@ -1435,7 +1478,11 @@ export class PropertyRegistrationService {
     });
   }
 
-  previewLandlordExpendBills(_tenant: TenantContext, rawInput: Record<string, unknown>) {
+  previewLandlordExpendBills(
+    tenant: TenantContext,
+    rawInput: Record<string, unknown>,
+    applyFieldMask = false,
+  ) {
     const trustType = rawInput.trustType === 'SELF_OWNED' ? 'SELF_OWNED' : 'LEASED_FROM_LANDLORD';
     const rawStart = rawInput.hostingStartTime ?? rawInput.contractStart ?? rawInput.leaseStarttime;
     const rawEnd = rawInput.hostingEndTime ?? rawInput.contractEnd ?? rawInput.leaseEndtime;
@@ -1638,12 +1685,21 @@ export class PropertyRegistrationService {
               vacancyDay: previewInput.freeRentDay ?? 0,
             })
         : [];
-    return {
+    const payload: LandlordExpendPreviewPayload = {
       ...result,
       annualFreeRentDays,
       extendedEndDate: result.postFreeRentEndDate ?? null,
       expendBillList: result.stages,
     };
+    if (!applyFieldMask) {
+      return payload;
+    }
+    const perms = evaluateFieldPermissions(tenant);
+    return maskLandlordExpendPreviewAmounts(
+      payload,
+      perms.viewHouseJoePrice,
+      perms.viewHouseDepositMoney,
+    );
   }
 
   async registerCentralizedProjectOnly(tenant: TenantContext, rawInput: Record<string, unknown>) {
@@ -1693,7 +1749,22 @@ export class PropertyRegistrationService {
           '自持集中式项目无需房东应付账单预览',
         );
       }
-      return this.previewLandlordExpendBills(tenant, boot.rawInput);
+      const preview = this.previewLandlordExpendBills(tenant, boot.rawInput, false);
+      const perms = evaluateFieldPermissions(tenant);
+      const coreCtx = await loadCoreFieldAccessContext(tx, tenant.companyId, tenant.positionId);
+      const h = boot.housing;
+      const selfMatch = {
+        isCreator: h.creatorMemberId === tenant.memberId,
+        isSalesman: h.salesmanMemberId === tenant.memberId,
+        isButler: h.butlerMemberId === tenant.memberId,
+      };
+      const canViewPrice =
+        perms.viewHouseJoePrice &&
+        canAccessCoreField(tenant, coreCtx, h.businessType, 'LANDLORD', 'purchasePrice', selfMatch);
+      const canViewDeposit =
+        perms.viewHouseDepositMoney &&
+        canAccessCoreField(tenant, coreCtx, h.businessType, 'LANDLORD', 'houseDeposit', selfMatch);
+      return maskLandlordExpendPreviewAmounts(preview, canViewPrice, canViewDeposit);
     });
   }
 

@@ -250,7 +250,7 @@ export class PropertyService {
     return this.regHelper.registerLandlordCheck(tenant, input);
   }
   previewLandlordExpendBills(tenant: TenantContext, input: Record<string, unknown>) {
-    return this.regHelper.previewLandlordExpendBills(tenant, input);
+    return this.regHelper.previewLandlordExpendBills(tenant, input, true);
   }
   getLandlordDetail(tenant: TenantContext, housingId: string) {
     return this.regHelper.getLandlordDetail(tenant, housingId);

@@ -1,9 +1,10 @@
 import { describe, expect, it } from 'vitest';
+import { createMigratorPrismaClient, runInTenantTx } from '../../../packages/database/src/client.js';
 import { assertApiSuccess } from '../lib/api-client.js';
 import { clientFor } from '../lib/auth.js';
 import { CdpBrowser } from '../lib/cdp-browser.js';
 import { DEMO_IDS, WEB_BASE_URL } from '../lib/env.js';
-import { ResourceTracker, uniqueTag } from '../lib/fixtures.js';
+import { uniqueTag } from '../lib/fixtures.js';
 
 const ACTIVE_FORM_DIALOG = 'dialog[open]';
 const STRICT_CLICK = { strict: true as const };
@@ -56,14 +57,92 @@ async function openCentralizedRegisterProject(browser: CdpBrowser): Promise<void
   await browser.waitForSelector(ACTIVE_FORM_DIALOG, 8000);
 }
 
+async function purgeHousingWithContracts(housingId: string): Promise<void> {
+  const prisma = createMigratorPrismaClient();
+  try {
+    await runInTenantTx(prisma, DEMO_IDS.companyAlpha, async (tx) => {
+      const contracts = await tx.contractTreaty.findMany({
+        where: { housingId, deletedAt: null },
+        select: { id: true },
+      });
+      const contractIds = contracts.map((c) => c.id);
+      if (contractIds.length > 0) {
+        const bills = await tx.financeBill.findMany({
+          where: { contractId: { in: contractIds }, deletedAt: null },
+          select: { id: true },
+        });
+        const billIds = bills.map((b) => b.id);
+        if (billIds.length > 0) {
+          await tx.financeBillItem.deleteMany({ where: { billId: { in: billIds } } });
+          await tx.financeBill.deleteMany({ where: { id: { in: billIds } } });
+        }
+        await tx.contractRentStage.deleteMany({ where: { contractId: { in: contractIds } } });
+        await tx.contractTreaty.deleteMany({ where: { id: { in: contractIds } } });
+      }
+      await tx.roomDeliveryAsset.deleteMany({ where: { housingId } });
+      await tx.room.deleteMany({ where: { housingId } });
+      const quotaTxs = await tx.tenantQuotaTransaction.findMany({
+        where: { bizRefType: 'Housing', bizRefId: housingId },
+        select: { ledgerId: true, delta: true },
+      });
+      const restoreByLedger = new Map<string, number>();
+      for (const row of quotaTxs) {
+        restoreByLedger.set(row.ledgerId, (restoreByLedger.get(row.ledgerId) ?? 0) + Math.abs(row.delta));
+      }
+      for (const [ledgerId, decCount] of restoreByLedger.entries()) {
+        await tx.tenantQuotaLedger.update({
+          where: { id: ledgerId },
+          data: { usedAmount: { decrement: decCount } },
+        });
+      }
+      await tx.tenantQuotaTransaction.deleteMany({ where: { bizRefType: 'Housing', bizRefId: housingId } });
+      await tx.housing.delete({ where: { id: housingId } });
+    });
+  } finally {
+    await prisma.$disconnect();
+  }
+}
+
+async function waitForBillPreview(browser: CdpBrowser, timeoutMs: number): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const hasPreview = await browser.evaluate(() => document.body.innerText.includes('核对房东应付账单明细'));
+    if (hasPreview) return;
+    const overlapBtn = await browser.evaluate(() => {
+      const btn = Array.from(document.querySelectorAll('button')).find(
+        (b) => (b.textContent ?? '').trim() === '继续核对账单',
+      );
+      if (!btn) return null;
+      btn.setAttribute('data-e2e-overlap-continue', '1');
+      return 'button[data-e2e-overlap-continue]';
+    });
+    if (overlapBtn) {
+      await strictClick(browser, overlapBtn);
+    }
+    await new Promise((r) => setTimeout(r, 250));
+  }
+  const snippet = await browser.evaluate(() => document.body.innerText.slice(0, 800));
+  throw new Error(`在 ${timeoutMs}ms 内未进入账单预览。页面片段：${snippet}`);
+}
+
+async function waitForNoOpenDialog(browser: CdpBrowser, timeoutMs: number): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const open = await browser.evaluate(() => Boolean(document.querySelector('dialog[open]')));
+    if (!open) return;
+    await new Promise((r) => setTimeout(r, 150));
+  }
+  throw new Error(`登记 dialog 在 ${timeoutMs}ms 内未关闭`);
+}
+
 describe('集中式租赁项目继续登记', () => {
   it('登记→保存并结束→继续登记→核对账单并完成', async () => {
-    const tracker = new ResourceTracker();
     const { client } = await clientFor('adminAlpha');
     const houseCode = uniqueTag('E2E-CONT');
     const joePrice = '2925.00';
     const depositMoney = '3450.00';
     const roomNo = `R${Date.now().toString().slice(-4)}`;
+    let housingId: string | null = null;
 
     const browser = await CdpBrowser.launch();
     try {
@@ -71,19 +150,48 @@ describe('集中式租赁项目继续登记', () => {
 
       await openCentralizedRegisterProject(browser);
 
-      await browser.evaluate(() => {
+      await browser.waitForSelector('dialog[open] input[name="landlordTrustType"]', 10000);
+      const leasedRadioSel = await browser.evaluate(() => {
         const dlg = document.querySelector('dialog[open]');
-        dlg?.querySelector<HTMLInputElement>('input[value="LEASED_FROM_LANDLORD"]')?.click();
+        const label = Array.from(dlg?.querySelectorAll('label') ?? []).find((l) =>
+          (l.textContent ?? '').includes('租赁他人物业'),
+        );
+        const input = label?.querySelector('input[type="radio"]') as HTMLInputElement | null;
+        if (!input) return null;
+        input.setAttribute('data-e2e-trust-leased-radio', '1');
+        return 'dialog[open] input[data-e2e-trust-leased-radio]';
       });
+      expect(leasedRadioSel, '应存在「租赁他人物业」选项').toBeTruthy();
+      const alreadyLeased = await browser.evaluate((sel) => {
+        const input = document.querySelector(sel) as HTMLInputElement | null;
+        return Boolean(input?.checked);
+      }, leasedRadioSel!);
+      if (!alreadyLeased) {
+        await strictClick(browser, leasedRadioSel!);
+      }
+      const trustSelection = await browser.evaluate(() => {
+        const dlg = document.querySelector('dialog[open]');
+        const labels = Array.from(dlg?.querySelectorAll('label') ?? []);
+        const leasedInput = labels
+          .find((l) => (l.textContent ?? '').includes('租赁他人物业'))
+          ?.querySelector('input[type="radio"]') as HTMLInputElement | null;
+        const selfInput = labels
+          .find((l) => (l.textContent ?? '').includes('自持物业'))
+          ?.querySelector('input[type="radio"]') as HTMLInputElement | null;
+        return { leased: Boolean(leasedInput?.checked), selfOwned: Boolean(selfInput?.checked) };
+      });
+      expect(trustSelection.leased, '应选中租赁他人物业').toBe(true);
+      expect(trustSelection.selfOwned, '不应选中自持物业').toBe(false);
 
       await selectCommunityByName(browser, '示例未来公寓');
 
       const houseCodeSel = await browser.evaluate(() => {
         const dlg = document.querySelector('dialog[open]');
-        const label = Array.from(dlg?.querySelectorAll('label') ?? []).find((l) =>
-          (l.textContent ?? '').includes('房源编号'),
-        );
-        const input = label?.parentElement?.querySelector('input') as HTMLInputElement | null;
+        const container = Array.from(dlg?.querySelectorAll('div') ?? []).find((div) => {
+          const label = div.querySelector('label');
+          return Boolean(label && (label.textContent ?? '').includes('房源编号'));
+        });
+        const input = container?.querySelector('input:not([type="hidden"])') as HTMLInputElement | null;
         if (!input) return null;
         input.setAttribute('data-e2e-house-code', '1');
         return 'dialog[open] input[data-e2e-house-code]';
@@ -147,13 +255,7 @@ describe('集中式租赁项目继续登记', () => {
 
       await clickDialogButtonByText(browser, '保存并结束');
       await browser.waitForText('已保存集中式项目', 25000);
-
-      const deadline = Date.now() + 25000;
-      while (Date.now() < deadline) {
-        const open = await browser.evaluate(() => Boolean(document.querySelector('dialog[open]')));
-        if (!open) break;
-        await new Promise((r) => setTimeout(r, 150));
-      }
+      await waitForNoOpenDialog(browser, 25000);
 
       const projectTabSel = await browser.evaluate(() => {
         const btn = Array.from(document.querySelectorAll('button')).find(
@@ -204,30 +306,30 @@ describe('集中式租赁项目继续登记', () => {
       await browser.waitForText('第 3 步：集中式项目房间分配预览', 15000);
 
       await clickDialogButtonByText(browser, '核对账单后保存');
-      const overlapContinue = await browser
-        .evaluate(() => {
-          const btn = Array.from(document.querySelectorAll('button')).find((b) =>
-            (b.textContent ?? '').includes('继续核对账单'),
-          ) as HTMLButtonElement | undefined;
-          if (!btn) return null;
-          btn.setAttribute('data-e2e-overlap-continue', '1');
-          return 'button[data-e2e-overlap-continue]';
-        })
-        .catch(() => null);
-      if (overlapContinue) {
-        await strictClick(browser, overlapContinue);
-      }
-      await browser.waitForText('核对房东应付账单明细', 60000);
+      await waitForBillPreview(browser, 90_000);
 
-      const previewDeposit = await browser.evaluate(() => {
+      const previewAmounts = await browser.evaluate(() => {
         const text = document.body.innerText;
-        const m = text.match(/押金：¥([\d.]+)/);
-        return m?.[1] ?? null;
+        const deposit = text.match(/押金：¥([\d.*]+)/)?.[1] ?? null;
+        const rentTotal = text.match(/租金总额：¥([\d.*]+)/)?.[1] ?? null;
+        const payableTotal = text.match(/应付合计：¥([\d.*]+)/)?.[1] ?? null;
+        const rows = Array.from(document.querySelectorAll('dialog[open] table tbody tr'));
+        const stages = rows.map((tr, index) => {
+          const cells = tr.querySelectorAll('td');
+          const amountText = cells[cells.length - 1]?.textContent ?? '';
+          const stageAmount = amountText.replace(/[^\d.]/g, '').trim();
+          return { payCount: index + 1, stageAmount };
+        });
+        return { deposit, rentTotal, payableTotal, stages };
       });
-      expect(previewDeposit).toBe('3450.00');
+      expect(previewAmounts.deposit).toBe(depositMoney);
+      expect(previewAmounts.rentTotal).toBeTruthy();
+      expect(previewAmounts.payableTotal).toBeTruthy();
+      expect(previewAmounts.stages.length).toBeGreaterThan(0);
 
       await clickDialogButtonByText(browser, '确认登记并生成账单');
       await browser.waitForText('已成功登记集中式项目', 45000);
+      await waitForNoOpenDialog(browser, 30000);
 
       const listRes = assertApiSuccess(
         await client.get<Array<{ id: string; houseCode: string }>>(
@@ -237,24 +339,42 @@ describe('集中式租赁项目继续登记', () => {
       );
       const housing = listRes.find((h) => h.houseCode === houseCode);
       expect(housing?.id).toBeTruthy();
-      const housingId = housing!.id;
-      tracker.trackHousing(housingId, client);
+      housingId = housing!.id;
 
       const detail = assertApiSuccess(
         await client.get<{
-          landlordContract: { id: string; depositMoney?: string; rentPrice?: string; bills: unknown[] } | null;
+          landlordContract: {
+            id: string;
+            depositMoney?: string;
+            rentPrice?: string;
+            rentStages: Array<{ payCount: number; stageAmount: string }>;
+            bills: Array<{ billTerm: number; receivableAmount: string }>;
+          } | null;
           roomCount?: number;
         }>(`/api/v1/housings/${housingId}/landlord-detail`),
         200,
       );
       expect(detail.landlordContract?.id).toBeTruthy();
-      expect(detail.landlordContract?.depositMoney).toBe('3450.00');
-      expect(detail.landlordContract?.rentPrice).toBe('2925.00');
+      expect(detail.landlordContract?.depositMoney).toBe(depositMoney);
+      expect(detail.landlordContract?.rentPrice).toBe(joePrice);
+
+      const stages = detail.landlordContract?.rentStages ?? [];
       const bills = detail.landlordContract?.bills ?? [];
-      expect(bills.length).toBeGreaterThan(0);
+      expect(stages.length).toBeGreaterThan(0);
+      expect(bills.length).toBe(stages.length);
+      for (const st of stages) {
+        const previewStage = previewAmounts.stages.find((p) => p.payCount === st.payCount);
+        expect(previewStage, `预览第 ${st.payCount} 期`).toBeTruthy();
+        expect(st.stageAmount).toBe(previewStage!.stageAmount);
+        const bill = bills.find((b) => b.billTerm === st.payCount);
+        expect(bill?.receivableAmount).toBe(st.stageAmount);
+        expect(Number(st.stageAmount)).toBeGreaterThan(0);
+      }
     } finally {
       await browser.close();
-      await tracker.cleanupAll();
+      if (housingId) {
+        await purgeHousingWithContracts(housingId);
+      }
     }
-  });
+  }, 180_000);
 });
