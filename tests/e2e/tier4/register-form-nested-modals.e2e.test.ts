@@ -61,6 +61,33 @@ async function openRegisterLandlord(browser: CdpBrowser): Promise<void> {
   await browser.waitForSelector(ACTIVE_FORM_DIALOG, 8000);
 }
 
+async function fillLeasedLandlordRequired(browser: CdpBrowser, doorNumber: string): Promise<void> {
+  await browser.fill('dialog[open] input[placeholder="如 1001室"]', doorNumber);
+  await browser.fill('dialog[open] input[placeholder="请输入真实姓名"]', 'E2E房东');
+  await browser.fill('dialog[open] input[placeholder="请输入手机号"]', '13800138901');
+}
+
+async function waitForOverlapDialogOrBillPreview(browser: CdpBrowser, timeoutMs = 20000): Promise<'overlap' | 'preview'> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const state = await browser.evaluate(() => {
+      const text = document.body?.innerText ?? '';
+      if (text.includes('检测到同址重叠托管房源')) return 'overlap';
+      if (text.includes('核对房东应付账单明细')) return 'preview';
+      const dlg = document.querySelector('dialog[open]');
+      const err = dlg?.querySelector('.bg-\\[\\#fff6f5\\] span')?.textContent?.trim();
+      if (err && (err.includes('请') || err.includes('必须'))) return `error:${err}`;
+      return null;
+    });
+    if (state === 'overlap' || state === 'preview') return state;
+    if (typeof state === 'string' && state.startsWith('error:')) {
+      throw new Error(state.slice('error:'.length));
+    }
+    await new Promise((r) => setTimeout(r, 150));
+  }
+  throw new Error('核对账单后未出现同址重叠确认或房东应付账单预览');
+}
+
 async function openRegisterTenant(browser: CdpBrowser): Promise<void> {
   const openedFrom = await browser.evaluate(() => {
     const tableSign = Array.from(document.querySelectorAll('.mw-qft-table tbody button')).find(
@@ -136,23 +163,14 @@ describe('Tier 4: 登记大表单二级弹窗可点通（CDP 真实点击）', (
       await browser.evaluate(() => {
         const dlg = document.querySelector('dialog[open]');
         dlg?.querySelector<HTMLInputElement>('input[value="LEASED_FROM_LANDLORD"]')?.click();
-        const dates = Array.from(dlg?.querySelectorAll('input[type="date"]') ?? []) as HTMLInputElement[];
-        if (dates[0]) {
-          dates[0].value = '2026-01-01';
-          dates[0].dispatchEvent(new Event('input', { bubbles: true }));
-          dates[0].dispatchEvent(new Event('change', { bubbles: true }));
-        }
-        if (dates[1]) {
-          dates[1].value = '2026-12-31';
-          dates[1].dispatchEvent(new Event('input', { bubbles: true }));
-          dates[1].dispatchEvent(new Event('change', { bubbles: true }));
-        }
+        const scrollHost = dlg?.querySelector('.overflow-y-auto') ?? dlg;
+        if (scrollHost) scrollHost.scrollTop = 0;
       });
+      await fillLeasedLandlordRequired(browser, '601室');
 
       await clickDialogButtonByText(browser, '核对账单');
-
-      try {
-        await browser.waitForText('检测到同址重叠托管房源', 5000);
+      const overlapOrPreview = await waitForOverlapDialogOrBillPreview(browser);
+      if (overlapOrPreview === 'overlap') {
         const overlapContinue = await browser.evaluate(() => {
           const btn = Array.from(document.querySelectorAll('button')).find((b) =>
             (b.textContent ?? '').includes('继续核对账单'),
@@ -163,11 +181,9 @@ describe('Tier 4: 登记大表单二级弹窗可点通（CDP 真实点击）', (
         });
         expect(overlapContinue).toBeTruthy();
         await browser.click(overlapContinue!);
-      } catch {
-        // 无重叠数据时直接进入账单预览
+        await browser.waitForText('核对房东应付账单明细', 15000);
       }
 
-      await browser.waitForText('核对房东应付账单明细', 15000);
       await closeTopRegisterDialog(browser);
       await browser.waitForSelector('.mw-qft-table', 8000);
 
@@ -193,27 +209,23 @@ describe('Tier 4: 登记大表单二级弹窗可点通（CDP 真实点击）', (
         if (editSel) {
           await browser.click(editSel);
           await browser.waitForSelector(ACTIVE_FORM_DIALOG, 10000);
-          await browser.evaluate(() => {
+          const hostingEndSel = await browser.evaluate(() => {
             const dlg = document.querySelector('dialog[open]');
-            const dates = Array.from(dlg?.querySelectorAll('input[type="date"]') ?? []) as HTMLInputElement[];
-            const end = dates[1];
-            if (end) {
-              end.value = '2030-12-31';
-              end.dispatchEvent(new Event('input', { bubbles: true }));
-              end.dispatchEvent(new Event('change', { bubbles: true }));
-            }
+            const label = Array.from(dlg?.querySelectorAll('label') ?? []).find((l) =>
+              (l.textContent ?? '').includes('托管结束日期'),
+            );
+            const input = label?.parentElement?.querySelector('input[type="date"]') as HTMLInputElement | null;
+            if (!input) return null;
+            input.setAttribute('data-e2e-hosting-end', '1');
+            return 'dialog[open] input[data-e2e-hosting-end]';
           });
+          if (hostingEndSel) await browser.fill(hostingEndSel, '2030-12-31');
           await clickDialogButtonByText(browser, '核对账单');
           try {
-            await browser.waitForText('检测到同址重叠托管房源', 3000);
-          } catch {
-            // ignore
-          }
-          try {
-            await browser.waitForText('是否重新生成未结账单', 8000);
+            await browser.waitForText('是否重新生成未结账单', 10000);
             const keepBills = await browser.evaluate(() => {
-              const btn = Array.from(document.querySelectorAll('button')).find(
-                (b) => (b.textContent ?? '').includes('仅保存信息不改账单'),
+              const btn = Array.from(document.querySelectorAll('button')).find((b) =>
+                (b.textContent ?? '').includes('仅保存信息不改账单'),
               ) as HTMLButtonElement | undefined;
               if (!btn) return null;
               btn.setAttribute('data-e2e-keep-bills', '1');
@@ -223,7 +235,7 @@ describe('Tier 4: 登记大表单二级弹窗可点通（CDP 真实点击）', (
             await browser.click(keepBills!);
             await browser.waitForText('已更新房东及托管合同条款', 15000);
           } catch {
-            // 部分种子房条款未变时不弹重算确认
+            // 条款未变或仅需预览时不出现重算确认
           }
           await closeTopRegisterDialog(browser);
         }
