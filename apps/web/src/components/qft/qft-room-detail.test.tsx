@@ -85,6 +85,36 @@ vi.mock('@tanstack/react-query', () => ({
       },
       followUps: [],
       memos: [],
+      depositBills: [
+        {
+          id: 'dep-1',
+          billCode: 'DEP-001',
+          counterpartyName: '意向客王某',
+          tradeDate: '2026-02-01',
+          receivableAmount: '1000.00',
+          realAmount: '1000.00',
+          debtAmount: '0.00',
+          billStatus: 'SETTLED',
+          sourceType: 'DEPOSIT_EARNEST',
+          itemSummary: '定金',
+        },
+      ],
+      contracts: [
+        {
+          id: 'ctr-1',
+          contractNo: 'TN-2026-001',
+          rentType: 'TENANT_RECEIVABLE',
+          contractNature: 'NEW_SIGN',
+          signStatus: 'SIGNED',
+          contractStatus: 'EFFECTIVE',
+          counterpartyName: '张三',
+          counterpartyPhoneMasked: '138****0000',
+          contractStart: '2026-01-01',
+          contractEnd: '2026-12-31',
+          rentPrice: '3000.00',
+          depositMoney: '3000.00',
+        },
+      ],
       rightRail: {
         photoCount: 0,
         videoCount: 0,
@@ -123,5 +153,23 @@ describe('全房通房间详情弹窗', () => {
     expect(html).toContain('备忘提醒');
     expect(html).toContain('示例小区A-1栋0101');
     expect(html).toContain('媒体 / 设备');
+  });
+
+  it('定金记录页签展示账单编号与金额', () => {
+    const html = renderToStaticMarkup(
+      <QftRoomDetailModal roomId="00000000-0000-4000-8000-000000000001" initialTab="deposits" onClose={vi.fn()} />,
+    );
+    expect(html).toContain('定金记录');
+    expect(html).toContain('DEP-001');
+    expect(html).toContain('¥1000.00');
+  });
+
+  it('电子合同页签展示合同编号与租期', () => {
+    const html = renderToStaticMarkup(
+      <QftRoomDetailModal roomId="00000000-0000-4000-8000-000000000001" initialTab="contracts" onClose={vi.fn()} />,
+    );
+    expect(html).toContain('电子合同档案');
+    expect(html).toContain('TN-2026-001');
+    expect(html).toContain('2026-01-01');
   });
 });

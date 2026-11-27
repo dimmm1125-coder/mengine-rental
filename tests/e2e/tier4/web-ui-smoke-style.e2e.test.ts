@@ -1,7 +1,7 @@
 import { existsSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { CdpBrowser } from '../lib/cdp-browser.js';
-import { WEB_BASE_URL } from '../lib/env.js';
+import { DEMO_IDS, WEB_BASE_URL } from '../lib/env.js';
 
 async function assertMengineVisualStyle(browser: CdpBrowser, contextLabel: string): Promise<void> {
   const styleAudit = await browser.evaluate(() => {
@@ -100,16 +100,16 @@ describe('Tier 4: Headless Chrome Web UI Smoke & mengine-rental Style Audit (S7 
       expect(leasingMenu.text.split('\n')).toContain('租赁管理');
       expect(leasingMenu.labels).toEqual(expect.arrayContaining(['整租管理', '合租管理', '集中管理']));
 
-      // 3. Visit /property?mode=WHOLE and /property?mode=JOINT
-      await browser.goto(`${WEB_BASE_URL}/property?mode=WHOLE`);
+      // 3. Visit 整租 / 合租独立列表页
+      await browser.goto(`${WEB_BASE_URL}/renting/exclusive-house`);
       await browser.waitForSelector('.mw-saas-sheet', 8000);
       await browser.waitForSelector('.mw-qft-table', 8000);
-      await assertMengineVisualStyle(browser, '/property?mode=WHOLE');
+      await assertMengineVisualStyle(browser, '/renting/exclusive-house');
 
-      await browser.goto(`${WEB_BASE_URL}/property?mode=JOINT`);
+      await browser.goto(`${WEB_BASE_URL}/renting/shared-house`);
       await browser.waitForSelector('.mw-saas-sheet', 8000);
       await browser.waitForSelector('.mw-qft-table', 8000);
-      await assertMengineVisualStyle(browser, '/property?mode=JOINT');
+      await assertMengineVisualStyle(browser, '/renting/shared-house');
 
       // Switch view modes: table -> grid (房态图) -> classic (经典模式) -> table (简约模式)
       await browser.click('button[title="房态图"]');
@@ -124,24 +124,39 @@ describe('Tier 4: Headless Chrome Web UI Smoke & mengine-rental Style Audit (S7 
       await browser.waitForSelector('div[role="listbox"]', 4000);
       await browser.click('div[role="listbox"] button[role="option"]');
 
-      // Click room 查看 -> opens <QftDetailModal /> (role="dialog") with tabs & right rail -> close
-      await browser.waitForSelector('.mw-qft-btn-view', 6000);
-      await browser.click('.mw-qft-btn-view');
-      await browser.waitForSelector('div[role="dialog"][aria-modal="true"]', 6000);
+      // PR5：点击指定房间的「查看」，弹窗 data-room-id 必须与按钮一致
+      const targetRoomId = DEMO_IDS.roomAlphaJointA;
+      const viewSelector = `button.mw-qft-btn-view[data-room-id="${targetRoomId}"]`;
+      await browser.waitForSelector(viewSelector, 12_000);
+      await browser.click(viewSelector);
+      await browser.waitForSelector('div[role="dialog"][aria-modal="true"]', 8000);
+      await browser.waitForSelector('div[role="dialog"][aria-modal="true"] h3', 8000);
       const modalCheck = await browser.evaluate(() => {
         const dlg = document.querySelector('div[role="dialog"][aria-modal="true"]');
         const aside = dlg?.querySelector('aside');
         const text = dlg?.textContent ?? '';
+        const dialogRoomId = dlg?.getAttribute('data-room-id') ?? '';
         return {
           hasDialog: Boolean(dlg),
+          dialogRoomId,
           hasRightRail: Boolean(aside),
           hasRoomInfoTab: text.includes('房间信息'),
+          hasBasicSection: text.includes('基本信息'),
+          hasMediaRail: text.includes('媒体 / 设备'),
         };
       });
       expect(modalCheck.hasDialog).toBe(true);
+      expect(modalCheck.dialogRoomId, '弹窗 data-room-id 必须与点击的房间 id 一致').toBe(targetRoomId);
       expect(modalCheck.hasRightRail).toBe(true);
       expect(modalCheck.hasRoomInfoTab).toBe(true);
+      expect(modalCheck.hasBasicSection).toBe(true);
+      expect(modalCheck.hasMediaRail).toBe(true);
       await browser.click('div[role="dialog"][aria-modal="true"] button[aria-label*="关闭"]');
+      await new Promise((r) => setTimeout(r, 200));
+      const dialogGone = await browser.evaluate(
+        () => !document.querySelector('div[role="dialog"][aria-modal="true"]'),
+      );
+      expect(dialogGone).toBe(true);
 
       // Click + 登记房东 -> opens modal cleanly -> close it
       const clickedRegister = await browser.evaluate(() => {
@@ -179,15 +194,15 @@ describe('Tier 4: Headless Chrome Web UI Smoke & mengine-rental Style Audit (S7 
         closeBtn?.click();
       });
 
-      // 4. Visit /property?mode=CENTRALIZED and verify 项目信息 sub-tab & visual style
-      await browser.goto(`${WEB_BASE_URL}/property?mode=CENTRALIZED`);
+      // 4. Visit 集中管理并验证项目信息子页签
+      await browser.goto(`${WEB_BASE_URL}/renting/centralized-house`);
       await browser.waitForSelector('.mw-saas-sheet', 8000);
       const centralizedTabCheck = await browser.evaluate(() => {
         const sheet = document.querySelector('.mw-saas-sheet');
         return (sheet?.textContent ?? '').includes('项目信息');
       });
-      expect(centralizedTabCheck, '集中管理 (/property?mode=CENTRALIZED) 必须显示「项目信息」子页签').toBe(true);
-      await assertMengineVisualStyle(browser, '/property?mode=CENTRALIZED');
+      expect(centralizedTabCheck, '集中管理必须显示「项目信息」子页签').toBe(true);
+      await assertMengineVisualStyle(browser, '/renting/centralized-house');
 
       expect(browser.getConsoleErrors()).toEqual([]);
       expect(browser.getPageErrors()).toEqual([]);

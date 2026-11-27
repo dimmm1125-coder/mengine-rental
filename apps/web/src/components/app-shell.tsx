@@ -127,9 +127,10 @@ function AppShellInner({ children }: { children: React.ReactNode }) {
       label: '租赁管理',
       shortLabel: '租赁',
       icon: Home,
-      defaultHref: '/property?mode=JOINT',
+      defaultHref: '/renting/shared-house',
       show: hasPermission(AUTH_CODES.LEASE_HOUSING_VIEW),
       matchPath: (p) =>
+        p.startsWith('/renting') ||
         p.startsWith('/property') ||
         p.startsWith('/crm') ||
         p.startsWith('/work-orders') ||
@@ -143,18 +144,18 @@ function AppShellInner({ children }: { children: React.ReactNode }) {
       subItems: [
         {
           label: '整租管理',
-          href: '/property?mode=WHOLE',
-          match: (p, sp) => p.startsWith('/property') && sp.get('mode') === 'WHOLE',
+          href: '/renting/exclusive-house',
+          match: (p) => p.startsWith('/renting/exclusive-house'),
         },
         {
           label: '合租管理',
-          href: '/property?mode=JOINT',
-          match: (p, sp) => p.startsWith('/property') && (!sp.get('mode') || sp.get('mode') === 'JOINT'),
+          href: '/renting/shared-house',
+          match: (p) => p.startsWith('/renting/shared-house'),
         },
         {
           label: '集中管理',
-          href: '/property?mode=CENTRALIZED',
-          match: (p, sp) => p.startsWith('/property') && sp.get('mode') === 'CENTRALIZED',
+          href: '/renting/centralized-house',
+          match: (p) => p.startsWith('/renting/centralized-house'),
         },
         {
           label: '储备房源',

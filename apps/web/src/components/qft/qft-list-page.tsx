@@ -121,16 +121,22 @@ export function QftListTable({
 }
 
 export function QftRowActions({
-  primary, onMore, expanded,
+  primary, onMore, expanded, roomId,
 }: {
   primary?: { kind: 'view' | 'register'; onClick: () => void };
   onMore?: React.MouseEventHandler<HTMLButtonElement>;
   expanded?: boolean;
+  roomId?: string;
 }) {
   return (
     <div className="flex items-center justify-end gap-1.5">
       {primary && (
-        <button type="button" onClick={primary.onClick} className={`mw-qft-btn-${primary.kind}`}>
+        <button
+          type="button"
+          onClick={primary.onClick}
+          className={`mw-qft-btn-${primary.kind}`}
+          data-room-id={roomId}
+        >
           {primary.kind === 'register' ? '登记' : '查看'}
         </button>
       )}

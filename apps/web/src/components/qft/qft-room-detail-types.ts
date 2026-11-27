@@ -58,6 +58,35 @@ export interface QftRoomDetailModalData {
     status: string;
     isCompleted: boolean;
   }>;
+  depositBills: Array<{
+    id: string;
+    billCode: string;
+    tradeDirection: string;
+    counterpartyName: string;
+    tradeDate: string;
+    receivableAmount: string;
+    realAmount: string;
+    debtAmount: string;
+    billStatus: string;
+    sourceType: string;
+    itemSummary?: string;
+    billTerm?: string | null;
+  }>;
+  contracts: Array<{
+    id: string;
+    contractNo: string;
+    contractType: string;
+    rentType: string;
+    contractNature: string;
+    signStatus: string;
+    contractStatus: string;
+    counterpartyName: string;
+    counterpartyPhoneMasked: string | null;
+    contractStart: string;
+    contractEnd: string;
+    rentPrice: string;
+    depositMoney: string;
+  }>;
   rightRail: {
     photoCount: number;
     videoCount: number;

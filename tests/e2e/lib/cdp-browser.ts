@@ -419,9 +419,30 @@ export class CdpBrowser {
     throw new Error(`Timed out selecting MwSelect("${ariaLabel}") option "${optionText}"`);
   }
 
+  /** Returns visible option labels for an open MwSelect trigger (scoped via aria-controls). */
+  async listMwOptions(ariaLabel: string): Promise<string[]> {
+    const triggerSelector = `button[role="combobox"][aria-label="${ariaLabel}"]`;
+    await this.click(triggerSelector);
+
+    const deadline = Date.now() + 8000;
+    while (Date.now() < deadline) {
+      const labels = await this.evaluate((selector: string) => {
+        const listboxId = document.querySelector(selector)?.getAttribute('aria-controls');
+        const listbox = listboxId ? document.getElementById(listboxId) : null;
+        if (!listbox) return null as string[] | null;
+        return Array.from(listbox.querySelectorAll('button[role="option"]'), (item) => item.textContent?.trim() ?? '');
+      }, triggerSelector);
+      if (labels) return labels;
+      await new Promise((r) => setTimeout(r, 100));
+    }
+
+    throw new Error(`Timed out listing MwSelect("${ariaLabel}") options`);
+  }
+
   async loginWebUi(
     account: string = SEED_ACCOUNTS.adminAlpha.account,
     password: string = SEED_PASSWORD,
+    waitForAuthMs = 15_000,
   ): Promise<void> {
     await this.goto(`${WEB_BASE_URL}/login`);
     await this.waitForSelector('input[placeholder="请输入用户名或手机号"]');
@@ -429,7 +450,7 @@ export class CdpBrowser {
     await this.fillInput('input[placeholder="请输入登录密码"]', password);
     await this.click('button[type="submit"].mw-btn-primary');
 
-    const deadline = Date.now() + 15000;
+    const deadline = Date.now() + waitForAuthMs;
     while (Date.now() < deadline) {
       const authState = await this.evaluate(() => ({
         pathname: window.location.pathname,
