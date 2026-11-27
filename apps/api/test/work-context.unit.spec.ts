@@ -53,9 +53,9 @@ const member: TenantContext = {
 describe('工作范围', () => {
   it.each(['SELF', 'GROUP', 'STORE'] as const)('%s 默认只能选主店，跨店房态矩阵不能授权切换', (dataRange) => {
     const { options } = buildWorkContextOptions({ ...member, dataRange }, stores, blank);
-    expect(options.stores.map((store) => store.id)).toEqual(['测试一店']);
+    expect(options.stores.map((store) => store.id)).toEqual(['测试一店', '测试四店']);
     expect(resolveWorkSelection(options, { mode: 'STORE', storeId: '测试二店' })).toBeUndefined();
-    expect(resolveWorkSelection(options, { mode: 'STORE', storeId: '测试四店' })).toBeUndefined();
+    expect(resolveWorkSelection(options, { mode: 'STORE', storeId: '测试四店' })?.currentWorkStoreId).toBe('测试四店');
     expect(resolveWorkSelection(options, { mode: 'CITY', cityId: '演示市' })).toBeUndefined();
     expect(resolveWorkSelection(options, { mode: 'COMPANY' })).toBeUndefined();
   });
@@ -69,10 +69,10 @@ describe('工作范围', () => {
     }, stores, saved);
     const tenant = { ...member, primaryVisibleStoreIds, workContextOptions: options };
     expect(primaryVisibleStoreIds).toEqual(['测试一店', '测试二店']);
-    expect(workStoresInContext(options).map((store) => store.id)).toEqual(['测试三店']);
-    expect(workStoreWhere(tenant)).toEqual({ storeId: '测试三店' });
+    expect(workStoresInContext(options).map((store) => store.id).sort()).toEqual(['测试三店', '测试四店']);
+    expect(workStoreWhere(tenant)).toEqual({ storeId: { in: ['测试三店', '测试四店'] } });
     expect(workStoreWhere(tenant, '测试三店')).toEqual({ storeId: '测试三店' });
-    expect(() => workStoreWhere(tenant, '测试四店')).toThrow('筛选门店超出当前工作范围');
+    expect(workStoreWhere(tenant, '测试四店')).toEqual({ storeId: '测试四店' });
     expect(() => workStoreWhere(tenant, '测试一店')).toThrow('筛选门店超出当前工作范围');
     expect(() => defaultWorkStoreId(tenant)).toThrow('当前工作范围没有可用门店');
     expect(tenant.storeId).toBe('测试一店');
@@ -82,15 +82,50 @@ describe('工作范围', () => {
     expect(isStoreIdInTenantScope(tenant, '测试四店')).toBe(false);
   });
 
+  it('城市可见范围不扩大可写门店，跨店房态矩阵仅扩大可选门店', () => {
+    const { options, primaryVisibleStoreIds } = buildWorkContextOptions(
+      {
+        ...member,
+        visibleRangePolicy: {
+          ...policy,
+          canSeeCityIds: ['演示市', '样例市'],
+          canSeeStoreIds: [member.storeId],
+          otherStoreIds: ['测试四店'],
+        },
+      },
+      stores,
+      blank,
+    );
+    expect(primaryVisibleStoreIds).toEqual(['测试一店']);
+    expect(options.stores.map((store) => store.id).sort()).toEqual(['测试一店', '测试四店']);
+    expect(resolveWorkSelection(options, { mode: 'STORE', storeId: '测试四店' })?.currentWorkStoreId).toBe('测试四店');
+    const tenant = {
+      ...member,
+      primaryVisibleStoreIds,
+      workContextOptions: {
+        ...options,
+        context: resolveWorkSelection(options, { mode: 'STORE', storeId: '测试四店' })!,
+      },
+    };
+    expect(resolveAllowedStoreIds(tenant)).toEqual([]);
+  });
+
   it('城市与门店白名单扩大可选门店，已撤销的会话选择回退到主店', () => {
     const saved: WorkContextDto = { workScopeMode: 'STORE', currentWorkCityId: '样例市', currentWorkStoreId: '测试三店' };
     const { options } = buildWorkContextOptions(member, stores, saved);
     expect(options.context).toEqual({ workScopeMode: 'STORE', currentWorkCityId: '演示市', currentWorkStoreId: '测试一店' });
     const { options: allowed } = buildWorkContextOptions({
       ...member,
-      visibleRangePolicy: { ...policy, canSeeCityIds: ['样例市'], canSeeStoreIds: ['测试二店'] },
+      visibleRangePolicy: {
+        ...policy,
+        canSeeCityIds: ['样例市'],
+        canSeeStoreIds: ['测试二店'],
+        canSeeStoreGroupIds: ['测试组'],
+      },
     }, stores, saved);
-    expect(allowed.stores).toHaveLength(4);
+    expect(new Set(allowed.stores.map((store) => store.id))).toEqual(
+      new Set(['测试一店', '测试二店', '测试三店', '测试四店']),
+    );
     expect(allowed.context).toEqual(saved);
   });
 
