@@ -7,7 +7,7 @@ import { NestFactory } from '@nestjs/core';
 import { FastifyAdapter, type NestFastifyApplication } from '@nestjs/platform-fastify';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { UpdateHousingLandlordSchema, UpdateTenantSchema } from '@mengine/contracts';
-import { hashPassword } from '@mengine/domain-rules';
+import { hashPassword, toMoneyStr } from '@mengine/domain-rules';
 import type { PrismaClient } from '@mengine/database';
 import { DEMO_IDS } from '@mengine/database/scripts/seed-demo';
 import { AppModule } from '../src/app.module';
@@ -1226,11 +1226,6 @@ describe('M2 Backend Leasing Core (F1-F9 + M3 Sync)', () => {
         storeId: DEMO_IDS.storePudong,
         communityId: DEMO_IDS.communityAlpha1,
         houseCode: leasedCode,
-        hostingStartTime: '2026-03-01',
-        hostingEndTime: '2027-02-28',
-        joePrice: '2900.00',
-        depositMoney: '2900.00',
-        paymentMethod: 3,
         roomTypes: [{ roomTypeName: '大床房', pricingAmount: '3200.00', roomNumbers: [`8${Date.now().toString().slice(-3)}`] }],
       },
     });
@@ -1244,7 +1239,181 @@ describe('M2 Backend Leasing Core (F1-F9 + M3 Sync)', () => {
       const parsed = draft?.projectRegistrationDraft as Record<string, unknown> | null;
       expect(parsed?.incompleteProject).not.toBe(true);
       expect(parsed?.finalizedContractId).toBeTruthy();
+      const contract = await tx.contractTreaty.findFirst({
+        where: { housingId: leasedHousingId, deletedAt: null, rentType: 'LANDLORD_PAYABLE' },
+      });
+      expect(contract?.contractStart?.toISOString().slice(0, 10)).toBe('2026-03-01');
+      expect(contract?.contractEnd?.toISOString().slice(0, 10)).toBe('2027-02-28');
+      expect(toMoneyStr(contract!.depositMoney)).toBe('2900.00');
     });
+  });
+
+  it('F6-PR6d: 继续登记跨店拒绝、多房间配额、并发幂等', async () => {
+    const suffix = Date.now().toString().slice(-5);
+    const xuhuiCode = `M2-XS-${suffix}`;
+    const xuhuiProject = await req('POST', '/api/v1/housings/register-project', {
+      token: adminToken,
+      body: {
+        storeId: DEMO_IDS.storeXuhui,
+        communityId: DEMO_IDS.communityAlpha1,
+        businessType: 'CENTRALIZED',
+        trustType: 'LEASED_FROM_LANDLORD',
+        houseCode: xuhuiCode,
+        landlordNature: 'PERSONAL',
+        landlordPhone: '13800138222',
+        hostingStartTime: '2026-07-01',
+        hostingEndTime: '2027-06-30',
+        joePrice: '3000.00',
+        depositMoney: '3000.00',
+        paymentMethod: 3,
+      },
+    });
+    expect(xuhuiProject.status).toBe(201);
+    const xuhuiHousingId = xuhuiProject.json.data.id as string;
+    createdHousingIds.push(xuhuiHousingId);
+
+    const crossComplete = await req('POST', `/api/v1/housings/${xuhuiHousingId}/complete-centralized-registration`, {
+      token: agentToken,
+      body: {
+        businessType: 'CENTRALIZED',
+        trustType: 'LEASED_FROM_LANDLORD',
+        storeId: DEMO_IDS.storeXuhui,
+        communityId: DEMO_IDS.communityAlpha1,
+        houseCode: xuhuiCode,
+        roomTypes: [{ roomTypeName: '标间', pricingAmount: '2800.00', roomNumbers: [`X${suffix}-1`] }],
+      },
+    });
+    expect(crossComplete.status).toBe(403);
+
+    const quotaBeforeRooms = await tenantPrisma.withTenant(DEMO_IDS.companyAlpha, async (tx) => {
+      const ledger = await tx.tenantQuotaLedger.findUnique({
+        where: { companyId_quotaType: { companyId: DEMO_IDS.companyAlpha, quotaType: 'ROOM_COUNT' } },
+      });
+      return ledger?.usedAmount ?? 0;
+    });
+
+    const multiCode = `M2-MR-${suffix}`;
+    const multiProject = await req('POST', '/api/v1/housings/register-project', {
+      token: adminToken,
+      body: {
+        storeId: DEMO_IDS.storePudong,
+        communityId: DEMO_IDS.communityAlpha1,
+        businessType: 'CENTRALIZED',
+        trustType: 'LEASED_FROM_LANDLORD',
+        houseCode: multiCode,
+        landlordNature: 'PERSONAL',
+        landlordPhone: '13800138333',
+        hostingStartTime: '2026-08-01',
+        hostingEndTime: '2027-07-31',
+        joePrice: '3100.00',
+        depositMoney: '3100.00',
+        paymentMethod: 3,
+      },
+    });
+    expect(multiProject.status).toBe(201);
+    const multiHousingId = multiProject.json.data.id as string;
+    createdHousingIds.push(multiHousingId);
+
+    const roomNums = [`M${suffix}-1`, `M${suffix}-2`, `M${suffix}-3`];
+    const multiComplete = await req('POST', `/api/v1/housings/${multiHousingId}/complete-centralized-registration`, {
+      token: adminToken,
+      body: {
+        businessType: 'CENTRALIZED',
+        trustType: 'LEASED_FROM_LANDLORD',
+        storeId: DEMO_IDS.storePudong,
+        communityId: DEMO_IDS.communityAlpha1,
+        houseCode: multiCode,
+        roomTypes: [{ roomTypeName: '三人间', pricingAmount: '2900.00', roomNumbers: roomNums }],
+      },
+    });
+    expect(multiComplete.status).toBe(201);
+    expect(multiComplete.json.data.roomCount).toBe(3);
+    expect(multiComplete.json.data.billCount).toBeGreaterThan(0);
+    for (const r of multiComplete.json.data.rooms as Array<{ id: string }>) {
+      createdRoomIds.push(r.id);
+    }
+
+    await tenantPrisma.withTenant(DEMO_IDS.companyAlpha, async (tx) => {
+      const roomCount = await tx.room.count({ where: { housingId: multiHousingId, deletedAt: null } });
+      expect(roomCount).toBe(3);
+      const contract = await tx.contractTreaty.findFirst({
+        where: { housingId: multiHousingId, deletedAt: null, rentType: 'LANDLORD_PAYABLE' },
+      });
+      expect(contract).toBeTruthy();
+      const billCount = await tx.financeBill.count({
+        where: { housingId: multiHousingId, deletedAt: null, tradeDirection: 'PAYABLE' },
+      });
+      expect(billCount).toBe(multiComplete.json.data.billCount);
+    });
+
+    const quotaAfterRooms = await tenantPrisma.withTenant(DEMO_IDS.companyAlpha, async (tx) => {
+      const ledger = await tx.tenantQuotaLedger.findUnique({
+        where: { companyId_quotaType: { companyId: DEMO_IDS.companyAlpha, quotaType: 'ROOM_COUNT' } },
+      });
+      return ledger?.usedAmount ?? 0;
+    });
+    expect(quotaAfterRooms - quotaBeforeRooms).toBe(3);
+
+    const concCode = `M2-CC-${suffix}`;
+    const concProject = await req('POST', '/api/v1/housings/register-project', {
+      token: adminToken,
+      body: {
+        storeId: DEMO_IDS.storePudong,
+        communityId: DEMO_IDS.communityAlpha1,
+        businessType: 'CENTRALIZED',
+        trustType: 'LEASED_FROM_LANDLORD',
+        houseCode: concCode,
+        landlordNature: 'PERSONAL',
+        landlordPhone: '13800138444',
+        hostingStartTime: '2026-09-01',
+        hostingEndTime: '2027-08-31',
+        joePrice: '3200.00',
+        depositMoney: '3200.00',
+        paymentMethod: 3,
+      },
+    });
+    expect(concProject.status).toBe(201);
+    const concHousingId = concProject.json.data.id as string;
+    createdHousingIds.push(concHousingId);
+
+    const concBody = {
+      businessType: 'CENTRALIZED',
+      trustType: 'LEASED_FROM_LANDLORD',
+      storeId: DEMO_IDS.storePudong,
+      communityId: DEMO_IDS.communityAlpha1,
+      houseCode: concCode,
+      roomTypes: [{ roomTypeName: '单间', pricingAmount: '2700.00', roomNumbers: [`C${suffix}`] }],
+    };
+    const [concA, concB] = await Promise.all([
+      req('POST', `/api/v1/housings/${concHousingId}/complete-centralized-registration`, {
+        token: adminToken,
+        body: concBody,
+      }),
+      req('POST', `/api/v1/housings/${concHousingId}/complete-centralized-registration`, {
+        token: adminToken,
+        body: concBody,
+      }),
+    ]);
+    expect(concA.status).toBe(201);
+    expect(concB.status).toBe(201);
+    const concStatuses = [concA.json.data, concB.json.data];
+    const idempotentHits = concStatuses.filter((d) => d.idempotent === true).length;
+    expect(idempotentHits).toBeGreaterThanOrEqual(1);
+    const contractIds = new Set(
+      concStatuses.map((d) => d.landlordContractId).filter((id: string | null) => Boolean(id)),
+    );
+    expect(contractIds.size).toBe(1);
+
+    await tenantPrisma.withTenant(DEMO_IDS.companyAlpha, async (tx) => {
+      const contracts = await tx.contractTreaty.count({
+        where: { housingId: concHousingId, deletedAt: null, rentType: 'LANDLORD_PAYABLE' },
+      });
+      expect(contracts).toBe(1);
+      const rooms = await tx.room.count({ where: { housingId: concHousingId, deletedAt: null } });
+      expect(rooms).toBe(1);
+    });
+    const concRoomId = (concA.json.data.rooms?.[0]?.id ?? concB.json.data.rooms?.[0]?.id) as string | undefined;
+    if (concRoomId) createdRoomIds.push(concRoomId);
   });
 
   it('F7/F8: Room sign-precheck + AUDIT_GATE requirePropertyVerifyBeforeSign + Tenant Registration + Profile CENTRALIZED vs WHOLE gating', async () => {

@@ -96,7 +96,7 @@ async function fillLeasedLandlordRequired(browser: CdpBrowser, doorNumber: strin
 async function selectCommunityByName(browser: CdpBrowser, communityName: string): Promise<void> {
   const already = await browser.evaluate((name) => {
     const btn = document.querySelector('dialog[open] button[aria-label="所属小区"]');
-    return (btn?.textContent ?? '').includes(name);
+    return (btn?.textContent ?? '').trim() === name;
   }, communityName);
   if (already) return;
 
@@ -108,7 +108,7 @@ async function selectCommunityByName(browser: CdpBrowser, communityName: string)
     await browser.waitForText(communityName, 5000).catch(() => undefined);
     const optionSel = await browser.evaluate((name) => {
       const option = Array.from(document.querySelectorAll('[role="option"]')).find((el) =>
-        (el.textContent ?? '').includes(name),
+        (el.textContent ?? '').trim() === name,
       ) as HTMLElement | undefined;
       if (!option) return null;
       option.setAttribute('data-e2e-community-opt', '1');
@@ -264,9 +264,12 @@ describe('Tier 4: 登记大表单二级弹窗可点通（CDP 真实点击）', (
     const billHousingId = createHousing.id;
 
     const billsBefore = assertApiSuccess(
-      await admin.get<{ landlordContract: { bills: Array<{ id: string; billStatus: string; billTerm: string }> } }>(
-        `/api/v1/housings/${billHousingId}/landlord-detail`,
-      ),
+      await admin.get<{
+        landlordContract: {
+          hostingEndTime?: string;
+          bills: Array<{ id: string; billStatus: string; billTerm: string }>;
+        } | null;
+      }>(`/api/v1/housings/${billHousingId}/landlord-detail`),
       200,
     );
     const pendingBefore = billsBefore.landlordContract?.bills?.filter((b) => b.billStatus === 'PENDING') ?? [];
@@ -417,7 +420,7 @@ describe('Tier 4: 登记大表单二级弹窗可点通（CDP 真实点击）', (
             return (label?.parentElement?.querySelector('input[type="date"]') as HTMLInputElement | null)?.value ?? '';
           })(),
       );
-      expect(extendedEnd > '2028-06-30', `托管结束日应延长，实际 ${extendedEnd}`).toBe(true);
+      expect(extendedEnd, `托管结束日应为 2030-12-31，实际 ${extendedEnd}`).toBe('2030-12-31');
       await clickDialogButtonByText(browser, '核对账单后保存');
       await browser.waitForText('核对房东应付账单明细', 20000);
       await clickDialogButtonByText(browser, '确认保存修改');
@@ -458,8 +461,7 @@ describe('Tier 4: 登记大表单二级弹窗可点通（CDP 真实点击）', (
         const cancelled = lc?.bills?.filter((b) => b.billStatus === 'CANCELLED') ?? [];
         const pending = lc?.bills?.filter((b) => b.billStatus === 'PENDING') ?? [];
         const freshPending = pending.filter((b) => !pendingBeforeIds.has(b.id));
-        const extended =
-          lc?.hostingEndTime && lc.hostingEndTime > '2028-06-30';
+        const extended = lc?.hostingEndTime === '2030-12-31';
         if (extended && cancelled.length > 0 && freshPending.length > 0) {
           break;
         }
@@ -467,9 +469,7 @@ describe('Tier 4: 登记大表单二级弹窗可点通（CDP 真实点击）', (
       }
       expect(billsAfter, '重算账单后 landlord-detail 应可读取').toBeTruthy();
       const lcAfter = billsAfter!.landlordContract;
-      expect(lcAfter?.hostingEndTime && lcAfter.hostingEndTime > '2028-06-30', '托管结束日应已延长').toBe(
-        true,
-      );
+      expect(lcAfter?.hostingEndTime, '托管结束日应为 2030-12-31').toBe('2030-12-31');
       const pendingAfter = lcAfter?.bills?.filter((b) => b.billStatus === 'PENDING') ?? [];
       const cancelledAfter = lcAfter?.bills?.filter((b) => b.billStatus === 'CANCELLED') ?? [];
       expect(cancelledAfter.length, '原未结账单应被作废为 CANCELLED').toBeGreaterThan(0);

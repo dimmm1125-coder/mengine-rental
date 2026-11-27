@@ -1512,7 +1512,11 @@ export function RegisterLandlordModal({
       } else if (!isNameRestricted && !landlordName.trim()) {
         return '请填写房东姓名';
       }
-      if (mode === 'create' && !landlordPhone.trim()) {
+      if (
+        mode === 'create' &&
+        !landlordPhone.trim() &&
+        !(continueCentralizedProject && maskedHints.phone)
+      ) {
         return '租赁他人物业必须填写房东联系方式';
       }
       if (!hostingStartTime || !hostingEndTime) {
@@ -2730,7 +2734,10 @@ export function RegisterLandlordModal({
                       </div>
                       <div>
                         <label className="mb-1 block text-[11.5px] text-[#526077]">
-                          {mode === 'create' && <span className="text-[#a43e42]">* </span>}房东联系电话
+                          {mode === 'create' && !(continueCentralizedProject && maskedHints.phone) && (
+                            <span className="text-[#a43e42]">* </span>
+                          )}
+                          房东联系电话
                         </label>
                         <input
                           placeholder={
