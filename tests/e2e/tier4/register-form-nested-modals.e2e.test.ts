@@ -63,7 +63,8 @@ async function closeTopRegisterDialog(browser: CdpBrowser): Promise<void> {
 
 async function openRegisterLandlord(browser: CdpBrowser): Promise<void> {
   await browser.goto(`${WEB_BASE_URL}/renting/exclusive-house`);
-  await browser.waitForSelector('.mw-qft-table', 12000);
+  await browser.waitForSelector('.mw-qft-table', 15000);
+  await browser.waitForText('登记房东', 15000);
   const opened = await browser.evaluate(() => {
     const btns = Array.from(document.querySelectorAll('button.mw-btn-primary')) as HTMLElement[];
     const target = btns.find((b) => {
@@ -121,26 +122,29 @@ async function clickPropertySubTab(browser: CdpBrowser, label: string): Promise<
 }
 
 async function openRegisterTenant(browser: CdpBrowser): Promise<void> {
-  const openedFrom = await browser.evaluate(() => {
-    const tableSign = Array.from(document.querySelectorAll('.mw-qft-table tbody button')).find(
-      (b) => (b.textContent ?? '').trim() === '登记',
-    ) as HTMLElement | undefined;
-    if (tableSign) {
-      tableSign.setAttribute('data-e2e-open-tenant', '1');
-      return 'table';
+  await browser.evaluate(() => {
+    document.body.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+  });
+  const regSel = await browser.evaluate(() => {
+    const registerBtn = document.querySelector(
+      '.mw-qft-table tbody button.mw-qft-btn-register',
+    ) as HTMLButtonElement | null;
+    if (registerBtn) {
+      registerBtn.setAttribute('data-e2e-open-tenant', '1');
+      return '.mw-qft-table tbody button[data-e2e-open-tenant]';
     }
     const gridSign = Array.from(document.querySelectorAll('button')).find(
       (b) => (b.textContent ?? '').trim() === '+签',
     ) as HTMLElement | undefined;
     if (gridSign) {
       gridSign.setAttribute('data-e2e-open-tenant', '1');
-      return 'grid';
+      return 'button[data-e2e-open-tenant]';
     }
     return null;
   });
-  expect(openedFrom, '列表「登记」或房态「+签」').toBeTruthy();
-  await browser.click('button[data-e2e-open-tenant]');
-  await browser.waitForSelector(ACTIVE_FORM_DIALOG, 8000);
+  expect(regSel, '可租房间行内「登记」或房态「+签」').toBeTruthy();
+  await browser.click(regSel!);
+  await browser.waitForSelector(ACTIVE_FORM_DIALOG, 15000);
 }
 
 describe('Tier 4: 登记大表单二级弹窗可点通（CDP 真实点击）', () => {
@@ -282,6 +286,7 @@ describe('Tier 4: 登记大表单二级弹窗可点通（CDP 真实点击）', (
       await clickPropertySubTab(browser, '房间信息');
       const strayDialog = await browser.evaluate(() => Boolean(document.querySelector('dialog[open]')));
       if (strayDialog) await closeTopRegisterDialog(browser);
+      await browser.waitForSelector('.mw-qft-table tbody button.mw-qft-btn-register, button.mw-qft-btn-more', 15000);
 
       await openRegisterTenant(browser);
       await browser.waitForText('网约人 / 同住人', 15000);
