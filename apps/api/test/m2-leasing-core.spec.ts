@@ -1642,25 +1642,24 @@ describe('M2 Backend Leasing Core (F1-F9 + M3 Sync)', () => {
     await tenantPrisma.withTenant(DEMO_IDS.companyAlpha, async (tx) => {
       await tx.housing.update({
         where: { id: emptyId },
-        data: { salesmanMemberId: DEMO_IDS.memberAlphaMgr },
+        data: { salesmanMemberId: DEMO_IDS.memberAlphaAgent },
       });
     });
-    const mgrLogin = await req('POST', '/api/v1/auth/login', {
-      body: { account: 'manager@demo.local', password: 'DemoPass123!', companyId: DEMO_IDS.companyAlpha },
+    const agentScope = await req('PUT', '/api/v1/auth/work-context', {
+      token: agentToken,
+      body: { mode: 'STORE', storeId: DEMO_IDS.storeXuhui },
     });
-    expect(mgrLogin.status).toBe(200);
-    const mgrToken = mgrLogin.json.data.tokens.accessToken as string;
-    const mgrScope = await req('PUT', '/api/v1/auth/work-context', {
-      token: mgrToken,
-      body: { mode: 'STORE', storeId: DEMO_IDS.storePudong },
-    });
-    expect(mgrScope.status).toBe(200);
+    expect(agentScope.status).toBe(200);
     const readOnlyWriteDenied = await req('POST', `/api/v1/housings/${emptyId}/complete-centralized-registration`, {
-      token: mgrToken,
+      token: agentToken,
       body: { roomTypes: [{ roomTypeName: '房', pricingAmount: '2700.00', roomNumbers: ['Z9'] }] },
     });
     expect(readOnlyWriteDenied.status).toBe(403);
     expect(readOnlyWriteDenied.json.error?.message).toContain('无权');
+    await req('PUT', '/api/v1/auth/work-context', {
+      token: agentToken,
+      body: { mode: 'COMPANY' },
+    });
   });
 
   it('F7/F8: Room sign-precheck + AUDIT_GATE requirePropertyVerifyBeforeSign + Tenant Registration + Profile CENTRALIZED vs WHOLE gating', async () => {
