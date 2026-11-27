@@ -280,9 +280,23 @@ describe('Tier 4: 登记大表单二级弹窗可点通（CDP 真实点击）', (
       }
 
       await clickPropertySubTab(browser, '房间信息');
+      const strayDialog = await browser.evaluate(() => Boolean(document.querySelector('dialog[open]')));
+      if (strayDialog) await closeTopRegisterDialog(browser);
+
       await openRegisterTenant(browser);
-      await clickDialogButtonByText(browser, '同住人');
-      await browser.waitForText('同住人信息登记', 8000);
+      await browser.waitForText('网约人 / 同住人', 15000);
+      const cohabitantOpenSel = await browser.evaluate(() => {
+        const dlg = document.querySelector('dialog[open]');
+        const btn = Array.from(dlg?.querySelectorAll('button') ?? []).find((b) =>
+          (b.textContent ?? '').includes('网约人 / 同住人'),
+        ) as HTMLButtonElement | undefined;
+        if (!btn) return null;
+        btn.setAttribute('data-e2e-open-cohabitants', '1');
+        return 'dialog[open] button[data-e2e-open-cohabitants]';
+      });
+      expect(cohabitantOpenSel, '租客表单「网约人 / 同住人」入口').toBeTruthy();
+      await browser.click(cohabitantOpenSel!);
+      await browser.waitForText('同住人信息登记', 15000);
 
       await clickDialogButtonByText(browser, '新增同住人');
       const coNameSel = await browser.evaluate(() => {
