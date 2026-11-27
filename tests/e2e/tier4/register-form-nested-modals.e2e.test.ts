@@ -93,6 +93,19 @@ async function fillLeasedLandlordRequired(browser: CdpBrowser, doorNumber: strin
   await browser.fill('dialog[open] input[placeholder="请输入手机号"]', '13800138901');
 }
 
+async function fillBuilding(browser: CdpBrowser, building: string): Promise<void> {
+  const buildingSel = await browser.evaluate(() => {
+    const dlg = document.querySelector('dialog[open]');
+    const label = Array.from(dlg?.querySelectorAll('label') ?? []).find((l) => (l.textContent ?? '').includes('楼栋'));
+    const input = label?.parentElement?.querySelector('input') as HTMLInputElement | null;
+    if (!input) return null;
+    input.setAttribute('data-e2e-building', '1');
+    return 'dialog[open] input[data-e2e-building]';
+  });
+  expect(buildingSel, '楼栋输入框').toBeTruthy();
+  await browser.fill(buildingSel!, building);
+}
+
 async function waitForOverlapDialog(browser: CdpBrowser, timeoutMs = 20000): Promise<void> {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
@@ -205,6 +218,20 @@ describe('Tier 4: 登记大表单二级弹窗可点通（CDP 真实点击）', (
     const pendingBefore = billsBefore.landlordContract?.bills?.filter((b) => b.billStatus === 'PENDING') ?? [];
     expect(pendingBefore.length).toBeGreaterThan(0);
 
+    const overlapPreCheck = assertApiSuccess(
+      await admin.get<{ hasOverlap: boolean; conflictCount: number }>(
+        `/api/v1/housings/check-overlap?${new URLSearchParams({
+          communityId: DEMO_IDS.communityAlpha1,
+          doorNumber: '1202室',
+          building: '5栋',
+          hostingStartTime: '2026-01-01',
+          hostingEndTime: '2029-01-01',
+        }).toString()}`,
+      ),
+      200,
+    );
+    expect(overlapPreCheck.hasOverlap, '种子数据应存在 5栋1202室 重叠').toBe(true);
+
     try {
       await browser.loginWebUi('admin@demo.local', 'DemoPass123!');
       await openRegisterLandlord(browser);
@@ -256,17 +283,10 @@ describe('Tier 4: 登记大表单二级弹窗可点通（CDP 真实点击）', (
         const scrollHost = dlg?.querySelector('.overflow-y-auto') ?? dlg;
         if (scrollHost) scrollHost.scrollTop = 0;
       });
-      await browser.evaluate(() => {
-        const dlg = document.querySelector('dialog[open]');
-        const input = dlg?.querySelector<HTMLInputElement>('input[placeholder*="幢"], input[placeholder*="栋"]');
-        if (input) {
-          input.value = '5栋';
-          input.dispatchEvent(new Event('input', { bubbles: true }));
-        }
-      });
+      await fillBuilding(browser, '5栋');
       await fillLeasedLandlordRequired(browser, '1202室');
 
-      await clickDialogButtonByText(browser, '核对账单');
+      await clickDialogButtonByText(browser, '核对账单后保存');
       await waitForOverlapDialog(browser);
       const overlapContinue = await browser.evaluate(() => {
         const btn = Array.from(document.querySelectorAll('button')).find((b) =>
