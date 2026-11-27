@@ -244,7 +244,6 @@ function assertFinalizeRequestProjectFieldsAbsentOrMatch(
     }
   };
   assertMatch('businessType', housing.businessType);
-  assertMatch('trustType', housing.trustType);
   assertMatch('houseCode', housing.houseCode);
   assertMatch('storeId', housing.storeId);
   assertMatch('communityId', housing.communityId);
@@ -890,10 +889,11 @@ export async function assertHousingInScope(
     butlerMemberId: string | null;
     creatorMemberId: string | null;
   },
+  notFoundMessage = '房源不存在或超出可见范围',
 ): Promise<void> {
   const { storeId } = workStoreWhere(tenant);
   if (storeId && (typeof storeId === 'string' ? storeId !== housing.storeId : !storeId.in.includes(housing.storeId))) {
-    throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, '房源不存在或超出可见范围');
+    throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, notFoundMessage);
   }
   if (tenant.isSuperManager || tenant.dataRange === 'COMPANY') return;
 
@@ -906,11 +906,7 @@ export async function assertHousingInScope(
       where: { AND: [workStoreWhere(tenant), scopeWhere, { housingId: housing.id }] },
     });
     if (accessibleCount === 0) {
-      throw new DomainHttpException(
-        HttpStatus.NOT_FOUND,
-        ERROR_CODES.NOT_FOUND,
-        '房源不存在或超出可见范围',
-      );
+      throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, notFoundMessage);
     }
     return;
   }
@@ -941,11 +937,7 @@ export async function assertHousingInScope(
     if (inPrimaryStore || inWhitelistedGroup || isSelfRelated) return;
   }
 
-  throw new DomainHttpException(
-    HttpStatus.NOT_FOUND,
-    ERROR_CODES.NOT_FOUND,
-    '房源不存在或超出可见范围',
-  );
+  throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, notFoundMessage);
 }
 
 function normalizeMode(raw: unknown): 'UPDATE' | 'PERFECT' {
@@ -1730,7 +1722,7 @@ export class PropertyRegistrationService {
     if (!housing) {
       throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, FINALIZE_PROJECT_NOT_FOUND);
     }
-    await assertHousingInScope(tx, tenant, housing);
+    await assertHousingInScope(tx, tenant, housing, FINALIZE_PROJECT_NOT_FOUND);
     if (tenant.workContextOptions) {
       assertWorkStoreWritable(tenant, housing.storeId, FINALIZE_PROJECT_NOT_FOUND);
     }
