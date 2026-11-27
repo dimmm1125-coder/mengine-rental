@@ -18,23 +18,41 @@ async function clickDialogButtonByText(browser: CdpBrowser, text: string): Promi
 }
 
 async function closeTopRegisterDialog(browser: CdpBrowser): Promise<void> {
-  await browser.click(`${ACTIVE_FORM_DIALOG} button[aria-label="关闭表单"]`);
+  const cancelSel = await browser.evaluate(() => {
+    const dlg = document.querySelector('dialog[open]');
+    const btn = Array.from(dlg?.querySelectorAll('button') ?? []).find(
+      (b) => (b.textContent ?? '').trim() === '取消',
+    ) as HTMLButtonElement | undefined;
+    if (!btn) return null;
+    btn.setAttribute('data-e2e-form-cancel', '1');
+    return 'dialog[open] button[data-e2e-form-cancel]';
+  });
+  if (cancelSel) {
+    await browser.click(cancelSel);
+  } else {
+    await browser.click(`${ACTIVE_FORM_DIALOG} button[aria-label="关闭表单"]`);
+  }
+
   try {
-    await browser.waitForText('确认关闭', 2000);
+    await browser.waitForText('放弃未保存', 2500);
     const discardSelector = await browser.evaluate(() => {
-      const btn = Array.from(document.querySelectorAll('button')).find(
-        (b) => (b.textContent ?? '').trim() === '确认关闭',
-      ) as HTMLButtonElement | undefined;
+      const btn =
+        (Array.from(document.querySelectorAll('button')).find((b) => (b.textContent ?? '').trim() === '放弃更改') as
+          | HTMLButtonElement
+          | undefined) ??
+        (Array.from(document.querySelectorAll('button')).find((b) => (b.textContent ?? '').trim() === '确认关闭') as
+          | HTMLButtonElement
+          | undefined);
       if (!btn) return null;
       btn.setAttribute('data-e2e-discard-close', '1');
       return 'button[data-e2e-discard-close]';
     });
     if (discardSelector) await browser.click(discardSelector);
   } catch {
-    // 无脏数据确认
+    // 无脏数据确认层
   }
 
-  const deadline = Date.now() + 12000;
+  const deadline = Date.now() + 20000;
   while (Date.now() < deadline) {
     const stillOpen = await browser.evaluate(() => Boolean(document.querySelector('dialog[open]')));
     if (!stillOpen) return;
