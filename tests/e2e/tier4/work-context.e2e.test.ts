@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { assertApiSuccess } from '../lib/api-client.js';
 import { clientFor } from '../lib/auth.js';
 import { CdpBrowser } from '../lib/cdp-browser.js';
-import { DEMO_IDS } from '../lib/env.js';
+import { DEMO_IDS, WEB_BASE_URL } from '../lib/env.js';
 import { ResourceTracker, uniqueTag } from '../lib/fixtures.js';
 
 describe('顶栏工作城市与门店切换', () => {
@@ -36,12 +36,10 @@ describe('顶栏工作城市与门店切换', () => {
 
       await browser.evaluate(() => localStorage.clear());
       await browser.loginWebUi('agent@demo.local');
-      await browser.waitForSelector('[aria-label="工作城市"]');
-      await browser.click('[aria-label="工作城市"]');
-      await browser.waitForSelector('[role="listbox"] [role="option"]');
-      const cityChoices = await browser.evaluate(() =>
-        Array.from(document.querySelectorAll('[role="listbox"] [role="option"]'), (item) => item.textContent?.trim()),
-      );
+      await browser.goto(`${WEB_BASE_URL}/dashboard`);
+      await browser.waitForSelector('button[role="combobox"][aria-label="工作城市"]');
+
+      const cityChoices = await browser.listMwOptions('工作城市');
       expect(cityChoices).not.toContain(cityName);
       expect(cityChoices).not.toContain('全公司');
     } finally {
