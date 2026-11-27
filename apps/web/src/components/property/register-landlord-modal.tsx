@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useAuth } from '@/components/auth-provider';
 import { useWorkStores } from '@/lib/work-stores';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
@@ -274,6 +274,8 @@ export function RegisterLandlordModal({
   const [businessType, setBusinessType] = useState<'WHOLE' | 'JOINT' | 'CENTRALIZED'>(defaultBusinessType);
   const [trustType, setTrustType] = useState<'LEASED_FROM_LANDLORD' | 'SELF_OWNED'>('LEASED_FROM_LANDLORD');
   const [wizardStep, setWizardStep] = useState<RegisterProjectWizardStep>(1);
+  /** 继续登记：房东详情异步返回时勿把用户已前进到的第 3 步打回第 2 步 */
+  const continueCentralizedHydratedRef = useRef(false);
   const formUnsaved = useRegisterFormUnsaved(open, mode === 'create');
   const [billPreviewOpen, setBillPreviewOpen] = useState(false);
   const [billPreview, setBillPreview] = useState<ExpendBillPreviewResp | null>(null);
@@ -526,7 +528,10 @@ export function RegisterLandlordModal({
 
   // Initialize defaults when opening in create mode
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      continueCentralizedHydratedRef.current = false;
+      return;
+    }
     setErrorMsg(null);
     setBillPreviewOpen(false);
     setBillPreview(null);
@@ -876,17 +881,20 @@ export function RegisterLandlordModal({
       gasCardNo: initGas,
     });
     if (continueCentralizedProject && landlordDetail.incompleteCentralizedProject) {
-      setWizardStep(2);
-      const drafts = landlordDetail.centralizedRoomTypesDraft ?? [];
-      if (drafts.length > 0) {
-        setRoomTypes(
-          drafts.map((rt) => ({
-            roomTypeName: String(rt.roomTypeName ?? '标准单间'),
-            pricingAmount: String(rt.pricingAmount ?? '2800.00'),
-            insideAreaSqm: String(rt.insideAreaSqm ?? '26.00'),
-            roomNumbersText: Array.isArray(rt.roomNumbers) ? rt.roomNumbers.join(', ') : '',
-          })),
-        );
+      if (!continueCentralizedHydratedRef.current) {
+        continueCentralizedHydratedRef.current = true;
+        setWizardStep(2);
+        const drafts = landlordDetail.centralizedRoomTypesDraft ?? [];
+        if (drafts.length > 0) {
+          setRoomTypes(
+            drafts.map((rt) => ({
+              roomTypeName: String(rt.roomTypeName ?? '标准单间'),
+              pricingAmount: String(rt.pricingAmount ?? '2800.00'),
+              insideAreaSqm: String(rt.insideAreaSqm ?? '26.00'),
+              roomNumbersText: Array.isArray(rt.roomNumbers) ? rt.roomNumbers.join(', ') : '',
+            })),
+          );
+        }
       }
     }
     // Hydrate once when the landlord record opens. `today` / `defaultEnd` are

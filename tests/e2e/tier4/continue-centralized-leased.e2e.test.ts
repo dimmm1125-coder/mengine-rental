@@ -13,6 +13,27 @@ async function strictClick(browser: CdpBrowser, selector: string): Promise<void>
   await browser.click(selector, STRICT_CLICK);
 }
 
+async function waitForDialogButtonByText(browser: CdpBrowser, text: string, timeoutMs = 20000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const found = await browser.evaluate((needle: string) => {
+      const dlg = document.querySelector('dialog[open]');
+      if (!dlg) return false;
+      return Array.from(dlg.querySelectorAll('button')).some((b) => (b.textContent ?? '').includes(needle));
+    }, text);
+    if (found) return;
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  const snapshot = await browser.evaluate(() => {
+    const dlg = document.querySelector('dialog[open]');
+    const labels = Array.from(dlg?.querySelectorAll('button') ?? [])
+      .map((b) => (b.textContent ?? '').replace(/\s+/g, ' ').trim())
+      .filter(Boolean);
+    return labels.join(' | ');
+  });
+  throw new Error(`超时未找到按钮「${text}」；当前 dialog 内按钮：${snapshot}`);
+}
+
 async function clickDialogButtonByText(browser: CdpBrowser, text: string): Promise<void> {
   const selector = await browser.evaluate((needle: string) => {
     const dlg = document.querySelector('dialog[open]');
@@ -304,6 +325,7 @@ describe('集中式租赁项目继续登记', () => {
 
       await clickDialogButtonByText(browser, '下一步：分配房间');
       await browser.waitForText('第 3 步：集中式项目房间分配预览', 15000);
+      await waitForDialogButtonByText(browser, '核对账单后保存', 20000);
 
       await clickDialogButtonByText(browser, '核对账单后保存');
       await waitForBillPreview(browser, 90_000);
