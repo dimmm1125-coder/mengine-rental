@@ -90,7 +90,7 @@ describe('E2E Test Infrastructure Smoke Suite', () => {
         expect(leasingMenuText.split('\n')).toContain(label);
       }
 
-      await browser.goto(`${WEB_BASE_URL}/property?mode=JOINT`);
+      await browser.goto(`${WEB_BASE_URL}/renting/shared-house`);
       await browser.waitForSelector('.mw-saas-sheet');
       await browser.waitForSelector('.mw-qft-table');
 

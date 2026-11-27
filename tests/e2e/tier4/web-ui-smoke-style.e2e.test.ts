@@ -100,16 +100,16 @@ describe('Tier 4: Headless Chrome Web UI Smoke & mengine-rental Style Audit (S7 
       expect(leasingMenu.text.split('\n')).toContain('租赁管理');
       expect(leasingMenu.labels).toEqual(expect.arrayContaining(['整租管理', '合租管理', '集中管理']));
 
-      // 3. Visit /property?mode=WHOLE and /property?mode=JOINT
-      await browser.goto(`${WEB_BASE_URL}/property?mode=WHOLE`);
+      // 3. Visit 整租 / 合租独立列表页
+      await browser.goto(`${WEB_BASE_URL}/renting/exclusive-house`);
       await browser.waitForSelector('.mw-saas-sheet', 8000);
       await browser.waitForSelector('.mw-qft-table', 8000);
-      await assertMengineVisualStyle(browser, '/property?mode=WHOLE');
+      await assertMengineVisualStyle(browser, '/renting/exclusive-house');
 
-      await browser.goto(`${WEB_BASE_URL}/property?mode=JOINT`);
+      await browser.goto(`${WEB_BASE_URL}/renting/shared-house`);
       await browser.waitForSelector('.mw-saas-sheet', 8000);
       await browser.waitForSelector('.mw-qft-table', 8000);
-      await assertMengineVisualStyle(browser, '/property?mode=JOINT');
+      await assertMengineVisualStyle(browser, '/renting/shared-house');
 
       // Switch view modes: table -> grid (房态图) -> classic (经典模式) -> table (简约模式)
       await browser.click('button[title="房态图"]');
@@ -124,24 +124,20 @@ describe('Tier 4: Headless Chrome Web UI Smoke & mengine-rental Style Audit (S7 
       await browser.waitForSelector('div[role="listbox"]', 4000);
       await browser.click('div[role="listbox"] button[role="option"]');
 
-      // Click room 查看 -> opens <QftDetailModal /> (role="dialog") with tabs & right rail -> close
+      // PR4：「查看」仅触发房间详情占位接口，不打开弹窗（PR5 实现弹窗）
       await browser.waitForSelector('.mw-qft-btn-view', 6000);
       await browser.click('.mw-qft-btn-view');
-      await browser.waitForSelector('div[role="dialog"][aria-modal="true"]', 6000);
-      const modalCheck = await browser.evaluate(() => {
+      await new Promise((r) => setTimeout(r, 400));
+      const stubCheck = await browser.evaluate(() => {
         const dlg = document.querySelector('div[role="dialog"][aria-modal="true"]');
-        const aside = dlg?.querySelector('aside');
-        const text = dlg?.textContent ?? '';
+        const bodyText = document.body.innerText;
         return {
           hasDialog: Boolean(dlg),
-          hasRightRail: Boolean(aside),
-          hasRoomInfoTab: text.includes('房间信息'),
+          hasStubNotice: bodyText.includes('房间详情弹窗待 PR5 接入'),
         };
       });
-      expect(modalCheck.hasDialog).toBe(true);
-      expect(modalCheck.hasRightRail).toBe(true);
-      expect(modalCheck.hasRoomInfoTab).toBe(true);
-      await browser.click('div[role="dialog"][aria-modal="true"] button[aria-label*="关闭"]');
+      expect(stubCheck.hasDialog).toBe(false);
+      expect(stubCheck.hasStubNotice).toBe(true);
 
       // Click + 登记房东 -> opens modal cleanly -> close it
       const clickedRegister = await browser.evaluate(() => {
@@ -179,15 +175,15 @@ describe('Tier 4: Headless Chrome Web UI Smoke & mengine-rental Style Audit (S7 
         closeBtn?.click();
       });
 
-      // 4. Visit /property?mode=CENTRALIZED and verify 项目信息 sub-tab & visual style
-      await browser.goto(`${WEB_BASE_URL}/property?mode=CENTRALIZED`);
+      // 4. Visit 集中管理并验证项目信息子页签
+      await browser.goto(`${WEB_BASE_URL}/renting/centralized-house`);
       await browser.waitForSelector('.mw-saas-sheet', 8000);
       const centralizedTabCheck = await browser.evaluate(() => {
         const sheet = document.querySelector('.mw-saas-sheet');
         return (sheet?.textContent ?? '').includes('项目信息');
       });
-      expect(centralizedTabCheck, '集中管理 (/property?mode=CENTRALIZED) 必须显示「项目信息」子页签').toBe(true);
-      await assertMengineVisualStyle(browser, '/property?mode=CENTRALIZED');
+      expect(centralizedTabCheck, '集中管理必须显示「项目信息」子页签').toBe(true);
+      await assertMengineVisualStyle(browser, '/renting/centralized-house');
 
       expect(browser.getConsoleErrors()).toEqual([]);
       expect(browser.getPageErrors()).toEqual([]);

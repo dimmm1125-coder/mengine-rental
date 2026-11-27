@@ -27,13 +27,22 @@ export function resolveTabForRoute(pathname: string, sp: URLSearchParams): Works
   if (pathname === '/dashboard') {
     return HOME_TAB;
   }
+  if (pathname.startsWith('/renting/exclusive-house')) {
+    return { key: '/renting/exclusive-house', title: '整租管理', href: '/renting/exclusive-house' };
+  }
+  if (pathname.startsWith('/renting/centralized-house')) {
+    return { key: '/renting/centralized-house', title: '集中管理', href: '/renting/centralized-house' };
+  }
+  if (pathname.startsWith('/renting/shared-house')) {
+    return { key: '/renting/shared-house', title: '合租管理', href: '/renting/shared-house' };
+  }
   if (pathname.startsWith('/property')) {
     const mode = sp.get('mode');
-    if (mode === 'WHOLE') return { key: '/property?mode=WHOLE', title: '整租管理', href: '/property?mode=WHOLE' };
+    if (mode === 'WHOLE') return { key: '/renting/exclusive-house', title: '整租管理', href: '/renting/exclusive-house' };
     if (mode === 'CENTRALIZED') {
-      return { key: '/property?mode=CENTRALIZED', title: '集中管理', href: '/property?mode=CENTRALIZED' };
+      return { key: '/renting/centralized-house', title: '集中管理', href: '/renting/centralized-house' };
     }
-    return { key: '/property?mode=JOINT', title: '合租管理', href: '/property?mode=JOINT' };
+    return { key: '/renting/shared-house', title: '合租管理', href: '/renting/shared-house' };
   }
   if (pathname.startsWith('/crm')) {
     const tab = sp.get('tab');

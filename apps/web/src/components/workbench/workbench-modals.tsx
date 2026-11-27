@@ -949,7 +949,13 @@ export function VacancyDetailModal({
                     <td className="px-3 py-2.5 text-[#526077]">{r.butlerName}</td>
                     <td className="px-3 py-2.5">
                       <Link
-                        href={`/property?mode=${r.businessType}`}
+                        href={
+                          r.businessType === 'WHOLE'
+                            ? '/renting/exclusive-house'
+                            : r.businessType === 'CENTRALIZED'
+                              ? '/renting/centralized-house'
+                              : '/renting/shared-house'
+                        }
                         onClick={onClose}
                         className="text-[#245ce5] hover:underline"
                       >
