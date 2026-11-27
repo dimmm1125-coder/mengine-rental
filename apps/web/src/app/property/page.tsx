@@ -2,7 +2,7 @@
 
 import React, { Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
-import { useRouter, useSearchParams } from 'next/navigation';
+import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   ArrowLeftRight,
@@ -50,6 +50,7 @@ import {
 } from '@/components/qft/qft-list-page';
 import { QftRoomGrid } from '@/components/qft/qft-room-grid';
 import { useQftRoomDetailOptional } from '@/components/qft/qft-room-detail-provider';
+import { buildUrlWithoutOpenQftRoomId } from '@/components/qft/use-open-qft-room-from-query';
 import {
   BatchTransferSalesmanModal,
   SingleStaffEditModal,
@@ -331,7 +332,8 @@ function PropertyContent() {
   const urlReserveCustomerId = searchParams.get('reserveCustomerId') || '';
   const urlRoomId = searchParams.get('roomId') || '';
   const openQftRoomId = searchParams.get('openQftRoomId') || '';
-  const qftRoomDetail = useQftRoomDetailOptional();
+  const pathname = usePathname();
+  const openRoomDetailById = useQftRoomDetailOptional()?.openRoomDetailById;
   const urlChannelDicId = searchParams.get('channelDicId') || '';
   const urlSalesmanMemberId = searchParams.get('salesmanMemberId') || '';
   const prefillName = searchParams.get('prefillName') || '';
@@ -343,9 +345,11 @@ function PropertyContent() {
   }, [urlMode]);
 
   useEffect(() => {
-    if (!openQftRoomId || !qftRoomDetail) return;
-    qftRoomDetail.openRoomDetailById(openQftRoomId);
-  }, [openQftRoomId, qftRoomDetail]);
+    if (!openQftRoomId || !openRoomDetailById) return;
+    openRoomDetailById(openQftRoomId);
+    const nextUrl = buildUrlWithoutOpenQftRoomId(pathname, new URLSearchParams(searchParams.toString()));
+    router.replace(nextUrl, { scroll: false });
+  }, [openQftRoomId, openRoomDetailById, pathname, router, searchParams]);
 
   const canAddHousingForBiz = (biz: string) => {
     if (biz === 'WHOLE') return hasPermission(AUTH_CODES.WHOLE_ADD_HOUSING);

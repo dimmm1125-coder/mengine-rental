@@ -1,17 +1,26 @@
 import 'reflect-metadata';
 import path from 'node:path';
+import { randomUUID } from 'node:crypto';
 import dotenv from 'dotenv';
 import { NestFactory } from '@nestjs/core';
 import { FastifyAdapter, type NestFastifyApplication } from '@nestjs/platform-fastify';
-import { beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { hashPassword } from '@mengine/domain-rules';
+import type { PrismaClient } from '@mengine/database';
 import { DEMO_IDS } from '@mengine/database/scripts/seed-demo';
 import { AppModule } from '../src/app.module';
+import { TenantPrismaService } from '../src/common/tenant-prisma.service';
 
 dotenv.config({ path: path.resolve(__dirname, '../../../.env') });
 
 describe('QFT 房间详情弹窗 API', () => {
   let app: NestFastifyApplication;
+  let tenantPrisma: TenantPrismaService;
+  let prisma: PrismaClient;
   let adminToken = '';
+  const createdUserIds: string[] = [];
+  const createdMemberIds: string[] = [];
+  const createdPositionIds: string[] = [];
 
   async function req(
     method: 'GET' | 'POST' | 'PUT',
@@ -38,6 +47,8 @@ describe('QFT 房间详情弹窗 API', () => {
     );
     await app.init();
     await app.getHttpAdapter().getInstance().ready();
+    tenantPrisma = app.get(TenantPrismaService);
+    prisma = tenantPrisma.runtime;
 
     const login = await req('POST', '/api/v1/auth/login', {
       body: { account: 'admin@demo.local', password: 'DemoPass123!', companyId: DEMO_IDS.companyAlpha },
@@ -49,6 +60,23 @@ describe('QFT 房间详情弹窗 API', () => {
       body: { mode: 'COMPANY' },
     });
     expect(workCtx.status).toBe(200);
+  });
+
+  afterAll(async () => {
+    for (const id of createdMemberIds) {
+      await tenantPrisma.withTenant(DEMO_IDS.companyAlpha, (tx) =>
+        tx.companyMember.deleteMany({ where: { id } }),
+      );
+    }
+    for (const id of createdUserIds) {
+      await prisma.userAccount.deleteMany({ where: { id } });
+    }
+    if (createdPositionIds.length > 0) {
+      await tenantPrisma.withTenant(DEMO_IDS.companyAlpha, (tx) =>
+        tx.positionRole.deleteMany({ where: { id: { in: createdPositionIds } } }),
+      );
+    }
+    await app?.close();
   });
 
   it('GET /qft-replica/rooms/:id/detail-modal 返回弹窗标题、四块已采面与右栏', async () => {
@@ -63,6 +91,214 @@ describe('QFT 房间详情弹窗 API', () => {
     expect(Array.isArray(data.memos)).toBe(true);
     expect(data.rightRail?.lockLabel).toMatch(/已安装|未安装/);
     expect(data.placeholderTabs).toContain('finance_flows');
+  });
+
+  it('合租 A 卧账单按科目拆分，其他列不等于整笔应收', async () => {
+    const res = await req('GET', `/api/v1/qft-replica/rooms/${DEMO_IDS.roomAlphaJointA}/detail-modal`, {
+      token: adminToken,
+    });
+    expect(res.status).toBe(200);
+    const overdue = res.json.data.tenantBills.find((b: { id: string }) => b.id === DEMO_IDS.billAlphaOverdue);
+    expect(overdue).toBeTruthy();
+    expect(overdue.rentReceivable).toBe('2800.00');
+    expect(overdue.otherReceivable).toBe('0.00');
+    expect(overdue.overdueFee).toBe('85.00');
+    expect(res.json.data.billToolbarSummary?.other).toBe('0.00');
+    expect(res.json.data.billToolbarSummary?.rent).not.toBe('0.00');
+  });
+
+  it('无 activeContractId 时不回退历史租客', async () => {
+    const resVacant = await req('GET', `/api/v1/qft-replica/rooms/${DEMO_IDS.roomAlphaXuhuiVacant}/detail-modal`, {
+      token: adminToken,
+    });
+    expect(resVacant.status).toBe(200);
+    expect(resVacant.json.data.roomInfo.tenant.tenantName).toBe('—');
+    expect(resVacant.json.data.roomInfo.lease).toBeNull();
+
+    const resLeasedNoActive = await req('GET', `/api/v1/qft-replica/rooms/${DEMO_IDS.roomAlphaXuhuiLeased}/detail-modal`, {
+      token: adminToken,
+    });
+    expect(resLeasedNoActive.status).toBe(200);
+    expect(resLeasedNoActive.json.data.roomInfo.tenant.tenantName).toBe('—');
+  });
+
+  it('有在租合同时展示租客且下期收款日为最早未收房租期', async () => {
+    const res = await req('GET', `/api/v1/qft-replica/rooms/${DEMO_IDS.roomAlphaJointA}/detail-modal`, {
+      token: adminToken,
+    });
+    expect(res.status).toBe(200);
+    expect(res.json.data.roomInfo.tenant.tenantName).not.toBe('—');
+    expect(res.json.data.roomInfo.billReminder.nextRentCollectionDate).toBe('2026-11-01');
+  });
+
+  it('无查看租金权限时逾期费与其他金额一并脱敏', async () => {
+    const stamp = Date.now();
+    const leaseRestrictSlice = {
+      landlordFields: {
+        landlordName: true,
+        landlordPhone: true,
+        purchasePrice: true,
+        houseDeposit: true,
+      },
+      tenantFields: {
+        tenantName: true,
+        tenantPhone: true,
+        leasePrice: false,
+        tenantDeposit: false,
+        assistantName: true,
+      },
+      creatorSelfBypass: false,
+      salesmanSelfBypass: false,
+      butlerSelfBypass: false,
+    };
+    const leasePosRes = await req('POST', '/api/v1/rbac/positions', {
+      token: adminToken,
+      body: {
+        roleCode: `QFTMODAL-${stamp}`,
+        roleName: `弹窗租金脱敏-${stamp}`,
+        dataRange: 'STORE',
+        viewHousingDataMode: 1,
+        authCodes: ['lease:housing:view', 'whole_look_tenant_info', 'contract:treaty:view', 'joint_look_housing_info'],
+        fieldMaskingConfig: {
+          viewHouseJoePrice: true,
+          viewTenantsHelperName: true,
+          viewHouseName: true,
+          viewHousePhone: true,
+          viewHouseDepositMoney: true,
+          viewTenantsName: true,
+          viewTenantsPhone: true,
+          viewLeasePrice: false,
+          viewTenantsDepositMoney: false,
+          viewPayInfo: true,
+        },
+        corePermissions: {
+          WHOLE: leaseRestrictSlice,
+          JOINT: leaseRestrictSlice,
+          CENTRALIZED: leaseRestrictSlice,
+        },
+        visibleRangePolicy: {
+          viewRefineDataMode: 1,
+          primaryScopeMode: 'ALL',
+          canSeeCityIds: [],
+          canSeeStoreIds: [DEMO_IDS.storePudong],
+          canSeeStoreGroupIds: [],
+          canSeeOtherDepositStatus: false,
+          canSeeOtherTreatCheckOut: false,
+          canSeeOtherTreatBarter: false,
+          canSeeOtherTreatSublease: false,
+          canSeeRoomIsFreeze: false,
+          otherStoreCityIds: [],
+          otherStoreIds: [],
+          otherStoreGroupIds: [],
+          otherStoreNotRented: false,
+          otherStoreOneselfDepositStatus: false,
+          otherStoreOneselfAlreadyRented: false,
+          otherStoreOneselfAlreadyRecv: false,
+          otherStoreOtherTreatCheckOut: false,
+          otherStoreOtherTreatBarter: false,
+          otherStoreOtherTreatSublease: false,
+          otherStoreRoomIsFreeze: false,
+        },
+      },
+    });
+    expect(leasePosRes.status).toBe(201);
+    const leasePosId = leasePosRes.json.data.id as string;
+    createdPositionIds.push(leasePosId);
+    const leaseUserId = randomUUID();
+    const leaseMemberId = randomUUID();
+    createdUserIds.push(leaseUserId);
+    createdMemberIds.push(leaseMemberId);
+    const leaseAcc = `qft-modal-lease.${stamp}@demo.local`;
+    await prisma.userAccount.create({
+      data: {
+        id: leaseUserId,
+        username: leaseAcc,
+        realName: '弹窗脱敏测试员',
+        phoneEncrypted: `enc-qft-modal-${leaseUserId}`,
+        phoneHash: `qft-modal-hash-${leaseUserId}`,
+        phoneMasked: '139****8888',
+        passwordHash: hashPassword('DemoPass123!'),
+        status: 'ACTIVE',
+      },
+    });
+    await tenantPrisma.withTenant(DEMO_IDS.companyAlpha, async (tx) => {
+      await tx.companyMember.create({
+        data: {
+          id: leaseMemberId,
+          companyId: DEMO_IDS.companyAlpha,
+          userId: leaseUserId,
+          displayName: '弹窗脱敏测试员',
+          userNumber: `QFTM-${stamp}`,
+          departmentId: DEMO_IDS.deptAlphaPudong,
+          storeId: DEMO_IDS.storePudong,
+          positionId: leasePosId,
+          employmentStatus: 'ACTIVE',
+        },
+      });
+    });
+    const leaseLogin = await req('POST', '/api/v1/auth/login', {
+      body: { account: leaseAcc, password: 'DemoPass123!', companyId: DEMO_IDS.companyAlpha },
+    });
+    expect(leaseLogin.status).toBe(200);
+    const leaseToken = leaseLogin.json.data.tokens.accessToken as string;
+    await req('PUT', '/api/v1/auth/work-context', {
+      token: leaseToken,
+      body: { mode: 'COMPANY' },
+    });
+
+    const res = await req('GET', `/api/v1/qft-replica/rooms/${DEMO_IDS.roomAlphaJointA}/detail-modal`, {
+      token: leaseToken,
+    });
+    expect(res.status).toBe(200);
+    const overdue = res.json.data.tenantBills.find((b: { id: string }) => b.id === DEMO_IDS.billAlphaOverdue);
+    expect(overdue.receivableAmount).toBe('***');
+    expect(overdue.overdueFee).toBe('***');
+    expect(overdue.rentReceivable).toBe('***');
+    expect(overdue.otherReceivable).toBe('***');
+    expect(res.json.data.billToolbarSummary).toBeNull();
+  });
+
+  it('汇总不包含已作废账单', async () => {
+    const resBaseline = await req('GET', `/api/v1/qft-replica/rooms/${DEMO_IDS.roomAlphaJointA}/detail-modal`, {
+      token: adminToken,
+    });
+    const totalBaseline = resBaseline.json.data.billToolbarSummary.totalReceivable;
+    const cancelledBillId = randomUUID();
+    await tenantPrisma.withTenant(DEMO_IDS.companyAlpha, async (tx) => {
+      await tx.financeBill.create({
+        data: {
+          id: cancelledBillId,
+          companyId: DEMO_IDS.companyAlpha,
+          billCode: `ZD-CANCEL-${Date.now()}`,
+          storeId: DEMO_IDS.storePudong,
+          housingId: DEMO_IDS.housingAlphaJoint,
+          roomId: DEMO_IDS.roomAlphaJointA,
+          contractId: DEMO_IDS.contractAlphaTenant1,
+          sourceType: 'CONTRACT_CYCLE',
+          tradeDirection: 'RECEIVABLE',
+          counterpartyType: 'TENANT',
+          counterpartyName: '李示例',
+          tradeDate: new Date('2026-08-01T00:00:00Z'),
+          receivableAmount: '9999.00',
+          realAmount: '0.00',
+          debtAmount: '9999.00',
+          billStatus: 'CANCELLED',
+          salesmanMemberId: DEMO_IDS.memberAlphaAgent,
+          butlerMemberId: DEMO_IDS.memberAlphaAgent,
+          syncStatus: 'SYNCED',
+        },
+      });
+    });
+    const resAfter = await req('GET', `/api/v1/qft-replica/rooms/${DEMO_IDS.roomAlphaJointA}/detail-modal`, {
+      token: adminToken,
+    });
+    expect(resAfter.json.data.billToolbarSummary.totalReceivable).toBe(totalBaseline);
+    expect(resAfter.json.data.tenantBills.some((b: { id: string }) => b.id === cancelledBillId)).toBe(true);
+    const listed = resAfter.json.data.tenantBills.find((b: { id: string }) => b.id === cancelledBillId);
+    expect(listed.collectionStatus).toBe('已作废');
+    await tenantPrisma.withTenant(DEMO_IDS.companyAlpha, (tx) =>
+      tx.financeBill.delete({ where: { id: cancelledBillId } }),
+    ).catch(() => undefined);
   });
 
   it('无权访问的房间返回 404', async () => {

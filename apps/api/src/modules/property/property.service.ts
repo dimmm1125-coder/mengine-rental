@@ -45,6 +45,12 @@ import {
   PropertyRegistrationService,
 } from './property-registration.service';
 import { RoomMediaService } from './room-media.service';
+import {
+  collectionStatusLabel,
+  formatBillValidityPeriod,
+  isBillExcludedFromSummary,
+  splitReceivableBillAmounts,
+} from './qft-room-detail.helpers';
 
 @Injectable()
 export class PropertyService {
@@ -4900,14 +4906,47 @@ export class PropertyService {
   /** 全房通复刻 PR5：房间详情弹窗只读聚合（基于 profile，不改库） */
   async getQftRoomDetailModal(tenant: TenantContext, roomId: string) {
     const profile = await this.getRoomProfile(tenant, roomId);
-    const billPeriodMap = await this.prisma.withTenant(tenant.companyId, async (tx) => {
+    const roomLeaseFlags = await this.prisma.withTenant(tenant.companyId, async (tx) =>
+      tx.room.findFirst({
+        where: { id: roomId, deletedAt: null },
+        select: { activeContractId: true, treatRenewal: true },
+      }),
+    );
+    const activeContractId = roomLeaseFlags?.activeContractId ?? null;
+    type BillMeta = {
+      billPeriodStart: Date | null;
+      billPeriodEnd: Date | null;
+      lateFeeAmount: unknown;
+      sourceType: string;
+      items: Array<{
+        level2Code: string | null;
+        remark: string | null;
+        amount: unknown;
+        feeSubject: { subjectName: string | null } | null;
+      }>;
+    };
+    const billMetaMap = await this.prisma.withTenant(tenant.companyId, async (tx) => {
       const ids = profile.tenantBills.map((b) => b.id);
-      if (ids.length === 0) return new Map<string, { billPeriodStart: Date | null; billPeriodEnd: Date | null; lateFeeAmount: unknown }>();
+      if (ids.length === 0) return new Map<string, BillMeta>();
       const rows = await tx.financeBill.findMany({
         where: { id: { in: ids } },
-        select: { id: true, billPeriodStart: true, billPeriodEnd: true, lateFeeAmount: true },
+        select: {
+          id: true,
+          billPeriodStart: true,
+          billPeriodEnd: true,
+          lateFeeAmount: true,
+          sourceType: true,
+          items: {
+            select: {
+              level2Code: true,
+              remark: true,
+              amount: true,
+              feeSubject: { select: { subjectName: true } },
+            },
+          },
+        },
       });
-      return new Map(rows.map((r) => [r.id, r]));
+      return new Map(rows.map((row) => [row.id, row]));
     });
 
     const r = profile.room;
@@ -4917,44 +4956,42 @@ export class PropertyService {
     const roomPart = r.roomNumber && r.businessType !== 'WHOLE' ? r.roomNumber.replace(/^[-\s]+/, '') : '';
     const modalTitle = `${r.communityName || ''}${buildingLabel}${doorPart}${roomPart}`;
 
-    const activeTenant =
-      profile.contracts.find(
-        (c) =>
-          c.rentType === 'TENANT_RECEIVABLE' &&
-          (c.contractStatus === 'ACTIVE' ||
-            c.contractStatus === 'PENDING_AFTER_AUDIT' ||
-            c.contractStatus === 'TO_BE_SIGNED' ||
-            c.contractStatus === 'CHECKING_OUT'),
-      ) ?? profile.contracts.find((c) => c.rentType === 'TENANT_RECEIVABLE');
-
-    const formatPeriod = (start: Date | null | undefined, end: Date | null | undefined) => {
-      if (!start && !end) return '—';
-      const s = start ? start.toISOString().slice(0, 10) : '?';
-      const e = end ? end.toISOString().slice(0, 10) : '?';
-      return `${s} ~ ${e}`;
-    };
-
-    const billStatusLabel = (status: string, debt: string) => {
-      if (status === 'SETTLED') return '已收款';
-      if (status === 'CANCELLED' || status === 'INVALID') return status;
-      if (debt !== '***' && Number(debt) > 0) return '未收';
-      return '未收';
-    };
+    const activeTenant = activeContractId
+      ? profile.contracts.find((c) => c.id === activeContractId) ?? null
+      : null;
 
     const tenantBills = profile.tenantBills.map((b) => {
-      const meta = billPeriodMap.get(b.id);
-      const rentPortion = b.itemSummary?.includes('租') ? b.receivableAmount : '0.00';
-      const otherPortion = b.receivableAmount === '***' ? '***' : b.receivableAmount;
+      const meta = billMetaMap.get(b.id);
+      const maskAmounts = b.receivableAmount === '***';
+      const itemSlices =
+        meta?.items.map((it) => ({
+          level2Code: it.level2Code,
+          remark: it.remark,
+          subjectName: it.feeSubject?.subjectName ?? null,
+          amount: String(it.amount),
+        })) ?? [];
+      const split = splitReceivableBillAmounts(
+        { sourceType: meta?.sourceType ?? b.sourceType, items: itemSlices },
+        maskAmounts,
+      );
+      const overdueFee = maskAmounts
+        ? '***'
+        : meta?.lateFeeAmount
+          ? toMoneyStr(meta.lateFeeAmount)
+          : '0.00';
       return {
         id: b.id,
         paymentIndex: b.billTerm || '—',
         receivableDate: b.tradeDate,
-        validityPeriod: meta ? formatPeriod(meta.billPeriodStart, meta.billPeriodEnd) : '—',
-        rentReceivable: rentPortion,
-        otherReceivable: otherPortion,
-        overdueFee: meta?.lateFeeAmount ? toMoneyStr(meta.lateFeeAmount) : '0.00',
+        validityPeriod: meta
+          ? formatBillValidityPeriod(meta.billPeriodStart, meta.billPeriodEnd)
+          : '—',
+        rentReceivable: split.rent,
+        depositReceivable: split.deposit,
+        otherReceivable: split.other,
+        overdueFee,
         receivableAmount: b.receivableAmount,
-        collectionStatus: billStatusLabel(b.billStatus, b.debtAmount),
+        collectionStatus: collectionStatusLabel(b.billStatus, b.debtAmount),
         receivedAmount: b.realAmount,
         collectionTrail: '—',
         billStatus: b.billStatus,
@@ -4964,21 +5001,31 @@ export class PropertyService {
 
     const billSummary = tenantBills.reduce(
       (acc, row) => {
+        if (isBillExcludedFromSummary(row.billStatus)) return acc;
         if (row.receivableAmount === '***') {
           acc.masked = true;
           return acc;
         }
-        const recv = Number(row.receivableAmount);
-        const paid = Number(row.receivedAmount);
-        const rentPart = row.rentReceivable === '***' ? 0 : Number(row.rentReceivable || 0);
-        acc.totalReceivable += recv;
-        acc.totalReceived += paid;
-        acc.totalUnreceived += Math.max(recv - paid, 0);
-        acc.rent += rentPart;
-        acc.deposit += Math.max(recv - rentPart, 0);
+        acc.totalReceivable = addMoney(acc.totalReceivable, row.receivableAmount);
+        acc.totalReceived = addMoney(acc.totalReceived, row.receivedAmount);
+        acc.totalUnreceived = addMoney(
+          acc.totalUnreceived,
+          toMoneyStr(Math.max(Number(row.receivableAmount) - Number(row.receivedAmount), 0)),
+        );
+        acc.rent = addMoney(acc.rent, row.rentReceivable);
+        acc.deposit = addMoney(acc.deposit, row.depositReceivable);
+        acc.other = addMoney(acc.other, row.otherReceivable);
         return acc;
       },
-      { totalReceivable: 0, totalReceived: 0, totalUnreceived: 0, rent: 0, deposit: 0, masked: false },
+      {
+        totalReceivable: '0.00',
+        totalReceived: '0.00',
+        totalUnreceived: '0.00',
+        rent: '0.00',
+        deposit: '0.00',
+        other: '0.00',
+        masked: false,
+      },
     );
 
     const followUps = profile.followUps.map((f) => ({
@@ -5005,9 +5052,14 @@ export class PropertyService {
 
     const butlerName = r.roomButlerName || r.butlerName || '—';
     const nextRentDate =
-      tenantBills.find((b) => b.collectionStatus === '未收')?.receivableDate ??
-      activeTenant?.contractEnd ??
-      '—';
+      [...tenantBills]
+        .filter(
+          (b) =>
+            !isBillExcludedFromSummary(b.billStatus) &&
+            b.rentReceivable !== '0.00' &&
+            b.collectionStatus === '未收',
+        )
+        .sort((a, b) => a.receivableDate.localeCompare(b.receivableDate))[0]?.receivableDate ?? '—';
 
     return {
       modalTitle,
@@ -5018,7 +5070,7 @@ export class PropertyService {
         treatCheckOut: Boolean(r.treatCheckOut),
         treatSublease: Boolean(r.treatSublease),
         treatBarter: Boolean(r.treatBarter),
-        treatRenew: profile.renewalRecords.length > 0,
+        treatRenew: Boolean(roomLeaseFlags?.treatRenewal),
       },
       roomInfo: {
         basic: {
@@ -5033,9 +5085,13 @@ export class PropertyService {
         },
         tenant: {
           gender: '个人',
-          tenantName: r.activeTenantNameMasked || activeTenant?.counterpartyName || '—',
+          tenantName: activeTenant
+            ? activeTenant.counterpartyName || r.activeTenantNameMasked || '—'
+            : '—',
           idCard: '—',
-          phone: r.activeTenantPhoneMasked || activeTenant?.counterpartyPhoneMasked || '—',
+          phone: activeTenant
+            ? r.activeTenantPhoneMasked || activeTenant.counterpartyPhoneMasked || '—'
+            : '—',
           otherPhone: '—',
           channelSource: '—',
           salesmanName: r.activeSalesmanName || r.salesmanName || '—',
@@ -5071,12 +5127,12 @@ export class PropertyService {
       billToolbarSummary: billSummary.masked
         ? null
         : {
-            totalReceivable: toMoneyStr(billSummary.totalReceivable),
-            deposit: toMoneyStr(billSummary.deposit),
-            rent: toMoneyStr(billSummary.rent),
-            other: toMoneyStr(billSummary.totalReceivable - billSummary.rent - billSummary.deposit),
-            unreceived: toMoneyStr(billSummary.totalUnreceived),
-            received: toMoneyStr(billSummary.totalReceived),
+            totalReceivable: billSummary.totalReceivable,
+            deposit: billSummary.deposit,
+            rent: billSummary.rent,
+            other: billSummary.other,
+            unreceived: billSummary.totalUnreceived,
+            received: billSummary.totalReceived,
           },
       followUps,
       memos,

@@ -67,7 +67,7 @@ vi.mock('@tanstack/react-query', () => ({
           receivableDate: '2026-01-01',
           validityPeriod: '2026-01-01 ~ 2026-01-31',
           rentReceivable: '3000.00',
-          otherReceivable: '3000.00',
+          otherReceivable: '0.00',
           overdueFee: '0.00',
           receivableAmount: '3000.00',
           collectionStatus: '未收',

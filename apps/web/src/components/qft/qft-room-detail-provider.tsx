@@ -43,6 +43,7 @@ export function QftRoomDetailProvider({ children }: { children: React.ReactNode 
       {children}
       {state ? (
         <QftRoomDetailModal
+          key={state.roomId}
           roomId={state.roomId}
           initialTab={state.initialTab}
           onClose={closeRoomDetail}
