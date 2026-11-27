@@ -1652,7 +1652,7 @@ describe('M2 Backend Leasing Core (F1-F9 + M3 Sync)', () => {
     const mgrToken = mgrLogin.json.data.tokens.accessToken as string;
     const mgrScope = await req('PUT', '/api/v1/auth/work-context', {
       token: mgrToken,
-      body: { mode: 'CITY', cityId: DEMO_IDS.cityShanghai },
+      body: { mode: 'STORE', storeId: DEMO_IDS.storePudong },
     });
     expect(mgrScope.status).toBe(200);
     const readOnlyWriteDenied = await req('POST', `/api/v1/housings/${emptyId}/complete-centralized-registration`, {
