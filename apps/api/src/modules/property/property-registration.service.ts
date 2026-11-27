@@ -1595,15 +1595,23 @@ export class PropertyRegistrationService {
         }
         const earlyDraft = parseProjectRegistrationDraft(earlyHousing.projectRegistrationDraft);
         const existingContract = earlyHousing.contractTreaties[0] ?? null;
-        if (earlyHousing.rooms.length > 0 && existingContract) {
-          const payableBills = await tx.financeBill.count({
-            where: {
-              contractId: existingContract.id,
-              deletedAt: null,
-              tradeDirection: 'PAYABLE',
-            },
-          });
-          if (!earlyDraft?.incompleteProject || earlyDraft.finalizedContractId) {
+        const registrationFinalized =
+          !earlyDraft?.incompleteProject ||
+          Boolean(earlyDraft?.finalizedAt) ||
+          Boolean(earlyDraft?.finalizedContractId);
+        if (earlyHousing.rooms.length > 0 && registrationFinalized) {
+          const selfOwnedComplete =
+            earlyHousing.trustType === 'SELF_OWNED' && earlyHousing.businessType === 'CENTRALIZED';
+          if (selfOwnedComplete || existingContract) {
+            const payableBills = existingContract
+              ? await tx.financeBill.count({
+                  where: {
+                    contractId: existingContract.id,
+                    deletedAt: null,
+                    tradeDirection: 'PAYABLE',
+                  },
+                })
+              : 0;
             return {
               id: earlyHousing.id,
               storeId: earlyHousing.storeId,
@@ -1625,7 +1633,7 @@ export class PropertyRegistrationService {
                 roomTypeName: r.roomTypeName,
                 pricingAmount: toMoneyStr(r.pricingAmount),
               })),
-              landlordContractId: existingContract.id,
+              landlordContractId: existingContract?.id ?? null,
               billCount: payableBills,
               version: earlyHousing.version,
               idempotent: true,
