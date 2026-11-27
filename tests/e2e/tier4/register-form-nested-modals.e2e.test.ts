@@ -93,6 +93,21 @@ async function fillLeasedLandlordRequired(browser: CdpBrowser, doorNumber: strin
   await browser.fill('dialog[open] input[placeholder="请输入手机号"]', '13800138901');
 }
 
+async function selectCommunityByName(browser: CdpBrowser, communityName: string): Promise<void> {
+  await strictClick(browser, 'dialog[open] button[aria-label="所属小区"]');
+  await browser.waitForText(communityName, 5000);
+  const optionSel = await browser.evaluate((name) => {
+    const option = Array.from(document.querySelectorAll('[role="option"]')).find(
+      (el) => (el.textContent ?? '').trim() === name,
+    ) as HTMLElement | undefined;
+    if (!option) return null;
+    option.setAttribute('data-e2e-community-opt', '1');
+    return '[data-e2e-community-opt]';
+  }, communityName);
+  expect(optionSel, `小区选项「${communityName}」`).toBeTruthy();
+  await strictClick(browser, optionSel!);
+}
+
 async function fillBuilding(browser: CdpBrowser, building: string): Promise<void> {
   const buildingSel = await browser.evaluate(() => {
     const dlg = document.querySelector('dialog[open]');
@@ -115,10 +130,13 @@ async function waitForOverlapDialog(browser: CdpBrowser, timeoutMs = 20000): Pro
       if (text.includes('核对房东应付账单明细')) return 'preview';
       const dlg = document.querySelector('dialog[open]');
       const err = dlg?.querySelector('.bg-\\[\\#fff6f5\\] span')?.textContent?.trim();
-      if (err && (err.includes('请') || err.includes('必须'))) return `error:${err}`;
+      if (err) return `error:${err}`;
       return null;
     });
     if (state === 'overlap') return;
+    if (state === 'preview') {
+      throw new Error('未出现同址重叠确认即进入账单预览（请检查小区/楼栋/门牌是否与种子一致）');
+    }
     if (typeof state === 'string' && state.startsWith('error:')) {
       throw new Error(state.slice('error:'.length));
     }
@@ -283,8 +301,15 @@ describe('Tier 4: 登记大表单二级弹窗可点通（CDP 真实点击）', (
         const scrollHost = dlg?.querySelector('.overflow-y-auto') ?? dlg;
         if (scrollHost) scrollHost.scrollTop = 0;
       });
+      await selectCommunityByName(browser, '示例未来公寓');
       await fillBuilding(browser, '5栋');
       await fillLeasedLandlordRequired(browser, '1202室');
+      const doorEcho = await browser.evaluate(
+        () =>
+          (document.querySelector('dialog[open] input[placeholder="如 1001室"]') as HTMLInputElement | null)?.value ??
+          '',
+      );
+      expect(doorEcho, '门牌号应写入表单状态').toBe('1202室');
 
       await clickDialogButtonByText(browser, '核对账单后保存');
       await waitForOverlapDialog(browser);
