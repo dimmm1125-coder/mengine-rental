@@ -62,7 +62,7 @@ async function closeTopRegisterDialog(browser: CdpBrowser): Promise<void> {
 }
 
 async function openRegisterLandlord(browser: CdpBrowser): Promise<void> {
-  await browser.goto(`${WEB_BASE_URL}/property?mode=WHOLE`);
+  await browser.goto(`${WEB_BASE_URL}/renting/exclusive-house`);
   await browser.waitForSelector('.mw-qft-table', 12000);
   const opened = await browser.evaluate(() => {
     const btns = Array.from(document.querySelectorAll('button.mw-btn-primary')) as HTMLElement[];
