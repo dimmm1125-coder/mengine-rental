@@ -11,7 +11,7 @@ describe('QFT 流水账四 tab 壳', () => {
 
     const browser = await CdpBrowser.launch();
     try {
-      await browser.loginWebUi('admin@demo.local', undefined, 30_000);
+      await browser.loginWebUi('admin@demo.local', 'DemoPass123!', 60_000);
       await browser.goto(`${WEB_BASE_URL}/finance?tab=bills`);
       await browser.waitForSelector('.mw-saas-sheet');
       await browser.waitForText('账单');
