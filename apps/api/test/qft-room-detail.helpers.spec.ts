@@ -30,6 +30,8 @@ describe('qft-room-detail.helpers', () => {
     expect(classifyBillItem({ level2Code: 'rent', amount: 1 })).toBe('rent');
     expect(classifyBillItem({ level2Code: 'deposit', amount: 1 })).toBe('deposit');
     expect(classifyBillItem({ level2Code: 'x', amount: 1, subjectName: '房屋押金' })).toBe('deposit');
+    expect(classifyBillItem({ level2Code: 'repair_charge', subjectName: '维修赔偿/收费', amount: 1 })).toBe('other');
+    expect(classifyBillItem({ level2Code: 'electricity_fee', subjectName: '电费', amount: 1 })).toBe('other');
   });
 
   it('汇总排除已作废账单', () => {

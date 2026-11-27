@@ -1,5 +1,6 @@
 import 'reflect-metadata';
 import path from 'node:path';
+import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import dotenv from 'dotenv';
 import { NestFactory } from '@nestjs/core';
@@ -40,6 +41,14 @@ describe('QFT 房间详情弹窗 API', () => {
   }
 
   beforeAll(async () => {
+    // 与 vitest 全仓单库：core-e2e 会在合租 A 卧写入维修 160 + 保洁 90 + 购电 92，汇总「其他」会变成 342.00
+    const repoRoot = path.resolve(__dirname, '../../..');
+    const resetScript = path.join(repoRoot, 'tests/support/reset-demo-database.ts');
+    const resetRun = spawnSync('pnpm', ['exec', 'tsx', resetScript], { cwd: repoRoot, stdio: 'inherit', env: process.env });
+    if (resetRun.status !== 0) {
+      throw new Error(`reset-demo-database exited with status ${resetRun.status ?? 'null'}`);
+    }
+
     app = await NestFactory.create<NestFastifyApplication>(
       AppModule,
       new FastifyAdapter({ logger: false }),
@@ -98,6 +107,12 @@ describe('QFT 房间详情弹窗 API', () => {
       token: adminToken,
     });
     expect(res.status).toBe(200);
+    for (const billId of [DEMO_IDS.billAlphaSettled, DEMO_IDS.billAlphaOverdue, DEMO_IDS.billAlphaPending]) {
+      const row = res.json.data.tenantBills.find((b: { id: string }) => b.id === billId);
+      expect(row).toBeTruthy();
+      expect(row.otherReceivable).toBe('0.00');
+      expect(row.rentReceivable).toBe(row.receivableAmount);
+    }
     const overdue = res.json.data.tenantBills.find((b: { id: string }) => b.id === DEMO_IDS.billAlphaOverdue);
     expect(overdue).toBeTruthy();
     expect(overdue.rentReceivable).toBe('2800.00');
