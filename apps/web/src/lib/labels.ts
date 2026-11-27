@@ -59,6 +59,23 @@ export const FLOW_STAGE_BADGES: Record<string, BadgeStyle> = {
   SKIPPED: { label: '已跳过', className: `${BADGE_BASE} border-[#dce4ec] bg-[#f3f6fa] text-[#8b8fa3]` },
 };
 
+export function qftFlowAuditCellLabel(
+  stage: 'audit' | 'review' | 'cashier',
+  status: string,
+  tradeDirection: 'RECEIVABLE' | 'PAYABLE',
+): string {
+  if (status === 'REJECTED') return '已驳回';
+  if (status === 'APPROVED') {
+    if (stage === 'audit') return '已审核';
+    if (stage === 'review') return '已复核';
+    return tradeDirection === 'RECEIVABLE' ? '已收入' : '已支出';
+  }
+  if (status === 'SKIPPED') return '—';
+  if (stage === 'audit') return '未审核';
+  if (stage === 'review') return '未复核';
+  return tradeDirection === 'RECEIVABLE' ? '未收入' : '未支出';
+}
+
 export const PAYOUT_STATUS_BADGES: Record<string, BadgeStyle> = {
   QUEUED: { label: '排队出款中', className: `${BADGE_BASE} border-[#bfd6ff] bg-[#e4eeff] text-[#185bb1]` },
   PROCESSING: { label: '通道划拨中', className: `${BADGE_BASE} border-[#f3d9a8] bg-[#fef7ec] text-[#9a5b10]` },
