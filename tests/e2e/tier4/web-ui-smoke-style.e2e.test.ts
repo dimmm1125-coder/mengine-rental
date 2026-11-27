@@ -1,7 +1,7 @@
 import { existsSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { CdpBrowser } from '../lib/cdp-browser.js';
-import { WEB_BASE_URL } from '../lib/env.js';
+import { DEMO_IDS, WEB_BASE_URL } from '../lib/env.js';
 
 async function assertMengineVisualStyle(browser: CdpBrowser, contextLabel: string): Promise<void> {
   const styleAudit = await browser.evaluate(() => {
@@ -124,41 +124,33 @@ describe('Tier 4: Headless Chrome Web UI Smoke & mengine-rental Style Audit (S7 
       await browser.waitForSelector('div[role="listbox"]', 4000);
       await browser.click('div[role="listbox"] button[role="option"]');
 
-      // PR5：点击「查看」应打开全房通风格房间详情弹窗（含右栏、房间信息、可关闭）
-      await browser.waitForSelector('.mw-qft-btn-view', 6000);
-      const viewContext = await browser.evaluate(() => {
-        const btn = document.querySelector<HTMLElement>('.mw-qft-btn-view');
-        const tr = btn?.closest('tr');
-        const cells = tr ? Array.from(tr.querySelectorAll('td')).map((td) => (td.textContent ?? '').trim()) : [];
-        const roomHint = cells.find((c) => /\d/.test(c) && c.length <= 24) || cells[0] || '';
-        return { roomHint, hasBtn: Boolean(btn) };
-      });
-      expect(viewContext.hasBtn).toBe(true);
-      await browser.click('.mw-qft-btn-view');
+      // PR5：点击指定房间的「查看」，弹窗 data-room-id 必须与按钮一致
+      const targetRoomId = DEMO_IDS.roomAlphaJointA;
+      const viewSelector = `button.mw-qft-btn-view[data-room-id="${targetRoomId}"]`;
+      await browser.waitForSelector(viewSelector, 12_000);
+      await browser.click(viewSelector);
       await browser.waitForSelector('div[role="dialog"][aria-modal="true"]', 8000);
       await browser.waitForSelector('div[role="dialog"][aria-modal="true"] h3', 8000);
       const modalCheck = await browser.evaluate(() => {
         const dlg = document.querySelector('div[role="dialog"][aria-modal="true"]');
         const aside = dlg?.querySelector('aside');
         const text = dlg?.textContent ?? '';
-        const title = dlg?.getAttribute('aria-label') || dlg?.querySelector('h2')?.textContent?.trim() || '';
+        const dialogRoomId = dlg?.getAttribute('data-room-id') ?? '';
         return {
           hasDialog: Boolean(dlg),
+          dialogRoomId,
           hasRightRail: Boolean(aside),
           hasRoomInfoTab: text.includes('房间信息'),
           hasBasicSection: text.includes('基本信息'),
           hasMediaRail: text.includes('媒体 / 设备'),
-          title,
         };
       });
       expect(modalCheck.hasDialog).toBe(true);
+      expect(modalCheck.dialogRoomId, '弹窗 data-room-id 必须与点击的房间 id 一致').toBe(targetRoomId);
       expect(modalCheck.hasRightRail).toBe(true);
       expect(modalCheck.hasRoomInfoTab).toBe(true);
       expect(modalCheck.hasBasicSection).toBe(true);
       expect(modalCheck.hasMediaRail).toBe(true);
-      if (viewContext.roomHint) {
-        expect(modalCheck.title.includes(viewContext.roomHint) || modalCheck.title.length > 4).toBe(true);
-      }
       await browser.click('div[role="dialog"][aria-modal="true"] button[aria-label*="关闭"]');
       await new Promise((r) => setTimeout(r, 200));
       const dialogGone = await browser.evaluate(

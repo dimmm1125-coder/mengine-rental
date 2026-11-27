@@ -28,6 +28,7 @@ interface QftDetailModalProps {
   rightRail?: React.ReactNode;
   maxWidthClass?: string;
   tabVariant?: 'underline' | 'pill';
+  dataRoomId?: string;
   onClose: () => void;
   children: React.ReactNode;
 }
@@ -120,6 +121,7 @@ export function QftDetailModal({
   rightRail,
   maxWidthClass = 'max-w-[1160px]',
   tabVariant = 'underline',
+  dataRoomId,
   onClose,
   children,
 }: QftDetailModalProps) {
@@ -157,6 +159,7 @@ export function QftDetailModal({
         role="dialog"
         aria-modal="true"
         aria-label={title}
+        data-room-id={dataRoomId}
         onClick={(e) => e.stopPropagation()}
         className={`flex max-h-[88vh] w-[96vw] ${maxWidthClass} flex-col overflow-hidden rounded-[16px] border border-[#dce4ec] bg-white shadow-2xl`}
       >

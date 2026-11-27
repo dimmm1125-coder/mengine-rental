@@ -5138,7 +5138,7 @@ export class PropertyService {
       followUps,
       memos,
       depositBills: profile.depositBills,
-      contracts: profile.contracts,
+      contracts: profile.contracts.filter((c) => c.contractType !== 'PAPER_ARCHIVE'),
       rightRail: {
         photoCount: profile.media.photos.length,
         videoCount: profile.media.videos.length,
@@ -5172,7 +5172,7 @@ export class PropertyService {
         cleanings: profile.cleaningOrders.length,
         coupons: profile.coupons.length,
         audit_logs: profile.auditLogs.length,
-        contracts: profile.contracts.length,
+        contracts: profile.contracts.filter((c) => c.contractType !== 'PAPER_ARCHIVE').length,
         viewings: profile.viewings.length,
         meters: profile.meterRecords.length,
       },

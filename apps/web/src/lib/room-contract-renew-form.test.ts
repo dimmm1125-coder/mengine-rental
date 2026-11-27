@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { buildExtendFormFromContract, buildRenewFormFromContract } from './room-contract-renew-form';
+import {
+  addOneYearToContractEnd,
+  buildExtendFormFromContract,
+  buildRenewFormFromContract,
+} from './room-contract-renew-form';
 
 const sampleContract = {
   id: 'c-1',
@@ -20,5 +24,9 @@ describe('room-contract-renew-form', () => {
     const form = buildExtendFormFromContract(sampleContract);
     expect(form.extendRentPrice).toBe('2800.00');
     expect(form.newContractEnd).toBe('2027-06-30');
+  });
+
+  it('闰年 2-29 加一年得到有效日期', () => {
+    expect(addOneYearToContractEnd('2028-02-29')).toBe('2029-02-28');
   });
 });

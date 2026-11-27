@@ -3396,6 +3396,7 @@ export function PropertyContent() {
                         })}
                         <td className="mw-qft-sticky-right">
                           <QftRowActions
+                            roomId={r.id}
                             primary={r.leaseState === 'VACANT' ? {
                               kind: 'register',
                               onClick: () => runRoomAction(r, 'register_tenant'),

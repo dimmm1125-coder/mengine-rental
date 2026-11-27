@@ -61,6 +61,7 @@ export interface QftRoomDetailModalData {
   depositBills: Array<{
     id: string;
     billCode: string;
+    tradeDirection: string;
     counterpartyName: string;
     tradeDate: string;
     receivableAmount: string;
@@ -74,6 +75,7 @@ export interface QftRoomDetailModalData {
   contracts: Array<{
     id: string;
     contractNo: string;
+    contractType: string;
     rentType: string;
     contractNature: string;
     signStatus: string;

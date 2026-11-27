@@ -5,7 +5,8 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Plus } from 'lucide-react';
 import { QftDetailModal } from '@/components/qft-detail-modal';
 import { apiRequest } from '@/lib/api';
-import { BILL_STATUS_BADGES, CONTRACT_STATUS_BADGES, RENT_TYPE_LABELS, ROOM_FOLLOW_TYPE_LABELS, ROOM_LEASE_BADGES } from '@/lib/labels';
+import { CONTRACT_MEDIUM_LABELS } from '@/components/property/property-labels';
+import { BILL_STATUS_BADGES, CONTRACT_STATUS_BADGES, ROOM_FOLLOW_TYPE_LABELS, ROOM_LEASE_BADGES } from '@/lib/labels';
 import {
   QFT_ROOM_DETAIL_IMPLEMENTED,
   QFT_ROOM_DETAIL_ROW1,
@@ -167,6 +168,7 @@ export function QftRoomDetailModal({ roomId, initialTab = 'info', onClose }: Qft
   return (
     <QftDetailModal
       open
+      dataRoomId={roomId}
       title={data?.modalTitle || '房间详情'}
       tabVariant="pill"
       badges={[
@@ -421,7 +423,7 @@ export function QftRoomDetailModal({ roomId, initialTab = 'info', onClose }: Qft
             <table className="mw-qft-table min-w-[880px]">
               <thead className="border-b border-[#edf1f7] bg-[#f7f9fc] text-[#526077]">
                 <tr>
-                  {['账单编号', '费用摘要', '对象', '应收日', '应收(元)', '实收(元)', '待结清', '状态'].map((h) => (
+                  {['账单编号', '费用摘要', '对象', '账单日', '金额(元)', '已付(元)', '待结清', '状态'].map((h) => (
                     <th key={h} className="px-3 py-2.5 text-left text-[12px] font-medium">
                       {h}
                     </th>
@@ -438,14 +440,19 @@ export function QftRoomDetailModal({ roomId, initialTab = 'info', onClose }: Qft
                 ) : (
                   (data.depositBills ?? []).map((b) => {
                     const st = BILL_STATUS_BADGES[b.billStatus];
+                    const isRefund = b.tradeDirection === 'PAYABLE';
                     return (
                       <tr key={b.id} className="text-[12px] hover:bg-[#fafcff]">
                         <td className="whitespace-nowrap px-3 py-2.5 font-mono">{b.billCode}</td>
-                        <td className="px-3 py-2.5">{b.itemSummary || '定金'}</td>
+                        <td className="px-3 py-2.5">{b.itemSummary || (isRefund ? '退定金' : '定金')}</td>
                         <td className="px-3 py-2.5">{b.counterpartyName}</td>
                         <td className="whitespace-nowrap px-3 py-2.5 font-mono">{b.tradeDate}</td>
-                        <td className="px-3 py-2.5 text-right font-mono tabular-nums">¥{b.receivableAmount}</td>
-                        <td className="px-3 py-2.5 text-right font-mono tabular-nums text-[#216c54]">¥{b.realAmount}</td>
+                        <td className="px-3 py-2.5 text-right font-mono tabular-nums">
+                          <span className="mr-1 text-[10px] text-[#8b8fa3]">{isRefund ? '应退' : '应收'}</span>¥{b.receivableAmount}
+                        </td>
+                        <td className="px-3 py-2.5 text-right font-mono tabular-nums text-[#216c54]">
+                          <span className="mr-1 text-[10px] text-[#8b8fa3]">{isRefund ? '实退' : '实收'}</span>¥{b.realAmount}
+                        </td>
                         <td className="px-3 py-2.5 text-right font-mono tabular-nums">
                           {b.debtAmount === '***' ? '¥***' : `¥${b.debtAmount}`}
                         </td>
@@ -489,7 +496,11 @@ export function QftRoomDetailModal({ roomId, initialTab = 'info', onClose }: Qft
                     return (
                       <tr key={c.id} className="text-[12px] hover:bg-[#fafcff]">
                         <td className="whitespace-nowrap px-3 py-2.5 font-mono font-medium">{c.contractNo}</td>
-                        <td className="px-3 py-2.5">{RENT_TYPE_LABELS[c.rentType] || c.contractNature}</td>
+                        <td className="px-3 py-2.5">
+                          {CONTRACT_MEDIUM_LABELS[c.contractType as keyof typeof CONTRACT_MEDIUM_LABELS]
+                            || c.contractType
+                            || c.contractNature}
+                        </td>
                         <td className="px-3 py-2.5">
                           <span className="font-medium">{c.counterpartyName}</span>
                           {c.counterpartyPhoneMasked ? (
