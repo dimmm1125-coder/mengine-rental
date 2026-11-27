@@ -45,6 +45,12 @@ import {
   PropertyRegistrationService,
 } from './property-registration.service';
 import { RoomMediaService } from './room-media.service';
+import {
+  collectionStatusLabel,
+  formatBillValidityPeriod,
+  isBillExcludedFromSummary,
+  splitReceivableBillAmounts,
+} from './qft-room-detail.helpers';
 
 @Injectable()
 export class PropertyService {
@@ -4895,5 +4901,298 @@ export class PropertyService {
 
       return { importedCount, skippedCount: skippedRows.length, skippedRows };
     });
+  }
+
+  /** 全房通复刻 PR5：房间详情弹窗只读聚合（基于 profile，不改库） */
+  async getQftRoomDetailModal(tenant: TenantContext, roomId: string) {
+    const profile = await this.getRoomProfile(tenant, roomId);
+    const roomLeaseFlags = await this.prisma.withTenant(tenant.companyId, async (tx) =>
+      tx.room.findFirst({
+        where: { id: roomId, deletedAt: null },
+        select: { activeContractId: true, treatRenewal: true },
+      }),
+    );
+    const activeContractId = roomLeaseFlags?.activeContractId ?? null;
+    type BillMeta = {
+      billPeriodStart: Date | null;
+      billPeriodEnd: Date | null;
+      lateFeeAmount: unknown;
+      sourceType: string;
+      items: Array<{
+        level2Code: string | null;
+        remark: string | null;
+        amount: unknown;
+        feeSubject: { subjectName: string | null } | null;
+      }>;
+    };
+    const billMetaMap = await this.prisma.withTenant(tenant.companyId, async (tx) => {
+      const ids = profile.tenantBills.map((b) => b.id);
+      if (ids.length === 0) return new Map<string, BillMeta>();
+      const rows = await tx.financeBill.findMany({
+        where: { id: { in: ids } },
+        select: {
+          id: true,
+          billPeriodStart: true,
+          billPeriodEnd: true,
+          lateFeeAmount: true,
+          sourceType: true,
+          items: {
+            select: {
+              level2Code: true,
+              remark: true,
+              amount: true,
+              feeSubject: { select: { subjectName: true } },
+            },
+          },
+        },
+      });
+      return new Map(rows.map((row) => [row.id, row]));
+    });
+
+    const r = profile.room;
+    const buildingRaw = (r.building ?? '').trim();
+    const buildingLabel = buildingRaw ? (buildingRaw.endsWith('栋') ? buildingRaw : `${buildingRaw}栋`) : '';
+    const doorPart = r.doorNumber || r.houseCode;
+    const roomPart = r.roomNumber && r.businessType !== 'WHOLE' ? r.roomNumber.replace(/^[-\s]+/, '') : '';
+    const modalTitle = `${r.communityName || ''}${buildingLabel}${doorPart}${roomPart}`;
+
+    const activeTenant = activeContractId
+      ? profile.contracts.find((c) => c.id === activeContractId) ?? null
+      : null;
+
+    const tenantBills = profile.tenantBills.map((b) => {
+      const meta = billMetaMap.get(b.id);
+      const maskAmounts = b.receivableAmount === '***';
+      const itemSlices =
+        meta?.items.map((it) => ({
+          level2Code: it.level2Code,
+          remark: it.remark,
+          subjectName: it.feeSubject?.subjectName ?? null,
+          amount: String(it.amount),
+        })) ?? [];
+      const split = splitReceivableBillAmounts(
+        { sourceType: meta?.sourceType ?? b.sourceType, items: itemSlices },
+        maskAmounts,
+      );
+      const overdueFee = maskAmounts
+        ? '***'
+        : meta?.lateFeeAmount
+          ? toMoneyStr(meta.lateFeeAmount)
+          : '0.00';
+      return {
+        id: b.id,
+        paymentIndex: b.billTerm || '—',
+        receivableDate: b.tradeDate,
+        validityPeriod: meta
+          ? formatBillValidityPeriod(meta.billPeriodStart, meta.billPeriodEnd)
+          : '—',
+        rentReceivable: split.rent,
+        depositReceivable: split.deposit,
+        otherReceivable: split.other,
+        overdueFee,
+        receivableAmount: b.receivableAmount,
+        collectionStatus: collectionStatusLabel(b.billStatus, b.debtAmount),
+        receivedAmount: b.realAmount,
+        collectionTrail: '—',
+        billStatus: b.billStatus,
+        isOverdue: b.isOverdue,
+      };
+    });
+
+    const billSummary = tenantBills.reduce(
+      (acc, row) => {
+        if (isBillExcludedFromSummary(row.billStatus)) return acc;
+        if (row.receivableAmount === '***') {
+          acc.masked = true;
+          return acc;
+        }
+        acc.totalReceivable = addMoney(acc.totalReceivable, row.receivableAmount);
+        acc.totalReceived = addMoney(acc.totalReceived, row.receivedAmount);
+        acc.totalUnreceived = addMoney(
+          acc.totalUnreceived,
+          toMoneyStr(Math.max(Number(row.receivableAmount) - Number(row.receivedAmount), 0)),
+        );
+        acc.rent = addMoney(acc.rent, row.rentReceivable);
+        acc.deposit = addMoney(acc.deposit, row.depositReceivable);
+        acc.other = addMoney(acc.other, row.otherReceivable);
+        return acc;
+      },
+      {
+        totalReceivable: '0.00',
+        totalReceived: '0.00',
+        totalUnreceived: '0.00',
+        rent: '0.00',
+        deposit: '0.00',
+        other: '0.00',
+        masked: false,
+      },
+    );
+
+    const followUps = profile.followUps.map((f) => ({
+      id: f.id,
+      followedAt: f.createdAt,
+      followerName: f.authorName,
+      followTarget: '租客',
+      followMatter: f.followType,
+      remark: f.content,
+      followResult: '—',
+      audio: '—',
+      image: '—',
+    }));
+
+    const memos = profile.memos.map((m) => ({
+      id: m.id,
+      registeredAt: m.createdAt,
+      memoTarget: m.title,
+      memoContent: m.content || m.title,
+      registrarName: m.creatorName,
+      status: m.isCompleted ? '已完成' : '待处理',
+      isCompleted: m.isCompleted,
+    }));
+
+    const butlerName = r.roomButlerName || r.butlerName || '—';
+    const nextRentDate =
+      [...tenantBills]
+        .filter(
+          (b) =>
+            !isBillExcludedFromSummary(b.billStatus) &&
+            b.rentReceivable !== '0.00' &&
+            b.collectionStatus === '未收',
+        )
+        .sort((a, b) => a.receivableDate.localeCompare(b.receivableDate))[0]?.receivableDate ?? '—';
+
+    return {
+      modalTitle,
+      roomId: r.id,
+      businessType: r.businessType,
+      leaseState: r.leaseState,
+      tenantIntent: {
+        treatCheckOut: Boolean(r.treatCheckOut),
+        treatSublease: Boolean(r.treatSublease),
+        treatBarter: Boolean(r.treatBarter),
+        treatRenew: Boolean(roomLeaseFlags?.treatRenewal),
+      },
+      roomInfo: {
+        basic: {
+          propertyAddress: r.address || r.communityName || '—',
+          doorNumber: r.doorNumber || r.houseCode,
+          huxing: r.huxing || profile.landlordInfo.huxing || '—',
+          buildingArea: profile.landlordInfo.totalAreaSqm ? `${profile.landlordInfo.totalAreaSqm} m²` : '—',
+          roomType: r.roomTypeName || '—',
+          storeName: r.storeName || '—',
+          contractEnd: activeTenant?.contractEnd || '—',
+          butlerName,
+        },
+        tenant: {
+          gender: '个人',
+          tenantName: activeTenant
+            ? activeTenant.counterpartyName || r.activeTenantNameMasked || '—'
+            : '—',
+          idCard: '—',
+          phone: activeTenant
+            ? r.activeTenantPhoneMasked || activeTenant.counterpartyPhoneMasked || '—'
+            : '—',
+          otherPhone: '—',
+          channelSource: '—',
+          salesmanName: r.activeSalesmanName || r.salesmanName || '—',
+          helperName: r.activeHelperName || r.helperName || '—',
+          tenantAddress: '—',
+          creatorName: '—',
+          createdAt: activeTenant?.contractStart || '—',
+          payeeName: '—',
+          bankAccount: '—',
+          bankName: '—',
+        },
+        billReminder: {
+          nextRentCollectionDate: nextRentDate,
+        },
+        lease: activeTenant
+          ? {
+              startDate: activeTenant.contractStart,
+              leaseTerm: '—',
+              paymentMethod: '—',
+              endDate: activeTenant.contractEnd,
+              rentPrice: activeTenant.rentPrice,
+              depositMoney: activeTenant.depositMoney,
+              prepayDays: '—',
+              contractNature: activeTenant.contractNature,
+              postponeDays: activeTenant.giveDays ?? '—',
+              incrementTerms: '—',
+            }
+          : null,
+        remark: '—',
+        internalRemark: '—',
+      },
+      tenantBills,
+      billToolbarSummary: billSummary.masked
+        ? null
+        : {
+            totalReceivable: billSummary.totalReceivable,
+            deposit: billSummary.deposit,
+            rent: billSummary.rent,
+            other: billSummary.other,
+            unreceived: billSummary.totalUnreceived,
+            received: billSummary.totalReceived,
+          },
+      followUps,
+      memos,
+      rightRail: {
+        photoCount: profile.media.photos.length,
+        videoCount: profile.media.videos.length,
+        docCount: profile.media.docs.length,
+        earnestLabel: profile.hardwareFlags.hasActiveDeposit ? '有定金' : '未设置',
+        pricingAmount: r.pricingAmount,
+        checkoutLabel: r.treatCheckOut ? '待退' : '—',
+        lockLabel: profile.hardwareFlags.hasLock ? '已安装' : '未安装',
+        coldWaterLabel: profile.hardwareFlags.hasColdWater ? '已安装' : '未安装',
+        hotWaterLabel: profile.hardwareFlags.hasHotWater ? '已安装' : '未安装',
+        landlordLabel: profile.landlordInfo.landlordContract ? '已设置' : '未设置',
+        media: profile.media,
+        landlordInfo: profile.landlordInfo,
+        smartDevices: profile.smartDevices,
+      },
+      tabCounts: {
+        tenant_bills: profile.tenantBills.length,
+        other_plans: profile.otherPlans.length,
+        finance_flows: profile.financeFlows.length,
+        arrears: profile.arrearsBills.length,
+        checkout_exchange: profile.checkoutExchangeRecords.length,
+        sublease: profile.subleaseRecords.length,
+        renewal: profile.renewalRecords.length,
+        follow_ups: profile.followUps.length,
+        original_checkout: 0,
+        item_changes: profile.goodsWorkOrders?.length ?? 0,
+        decoration_record: profile.decorateReports?.length ?? 0,
+        deposits: profile.depositBills.length,
+        memos: profile.memos.length,
+        repairs: profile.repairOrders.length,
+        cleanings: profile.cleaningOrders.length,
+        coupons: profile.coupons.length,
+        audit_logs: profile.auditLogs.length,
+        contracts: profile.contracts.length,
+        viewings: profile.viewings.length,
+        meters: profile.meterRecords.length,
+      },
+      placeholderTabs: [
+        'other_plans',
+        'finance_flows',
+        'arrears',
+        'checkout_exchange',
+        'sublease',
+        'renewal',
+        'original_checkout',
+        'item_changes',
+        'decoration_record',
+        'deposits',
+        'repairs',
+        'cleanings',
+        'coupons',
+        'audit_logs',
+        'contracts',
+        'viewings',
+        'meters',
+        'settings',
+      ],
+    };
   }
 }
