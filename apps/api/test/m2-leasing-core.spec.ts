@@ -1666,21 +1666,24 @@ describe('M2 Backend Leasing Core (F1-F9 + M3 Sync)', () => {
         data: { salesmanMemberId: DEMO_IDS.memberAlphaAgent },
       });
     });
-    const agentScope = await req('PUT', '/api/v1/auth/work-context', {
-      token: agentToken,
-      body: { mode: 'STORE', storeId: DEMO_IDS.storeXuhui },
-    });
-    expect(agentScope.status).toBe(200);
-    const readOnlyWriteDenied = await req('POST', `/api/v1/housings/${roId}/complete-centralized-registration`, {
-      token: agentToken,
-      body: { roomTypes: [{ roomTypeName: '房', pricingAmount: '2700.00', roomNumbers: [`R${roSuffix}`] }] },
-    });
-    expect(readOnlyWriteDenied.status).toBe(403);
-    expect(readOnlyWriteDenied.json.error?.message).toContain('无权');
-    await req('PUT', '/api/v1/auth/work-context', {
-      token: agentToken,
-      body: { mode: 'COMPANY' },
-    });
+    try {
+      const agentScope = await req('PUT', '/api/v1/auth/work-context', {
+        token: agentToken,
+        body: { mode: 'STORE', storeId: DEMO_IDS.storeXuhui },
+      });
+      expect(agentScope.status).toBe(200);
+      const readOnlyWriteDenied = await req('POST', `/api/v1/housings/${roId}/complete-centralized-registration`, {
+        token: agentToken,
+        body: { roomTypes: [{ roomTypeName: '房', pricingAmount: '2700.00', roomNumbers: [`R${roSuffix}`] }] },
+      });
+      expect(readOnlyWriteDenied.status).toBe(403);
+      expect(readOnlyWriteDenied.json.error?.message).toContain('无权');
+    } finally {
+      await req('PUT', '/api/v1/auth/work-context', {
+        token: agentToken,
+        body: { mode: 'COMPANY' },
+      });
+    }
   });
 
   it('F7/F8: Room sign-precheck + AUDIT_GATE requirePropertyVerifyBeforeSign + Tenant Registration + Profile CENTRALIZED vs WHOLE gating', async () => {

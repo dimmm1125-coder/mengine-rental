@@ -1753,9 +1753,7 @@ export class PropertyRegistrationService {
       throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, FINALIZE_PROJECT_NOT_FOUND);
     }
     await assertHousingInScope(tx, tenant, housing, FINALIZE_PROJECT_NOT_FOUND);
-    if (tenant.workContextOptions) {
-      assertWorkStoreWritable(tenant, housing.storeId, FINALIZE_PROJECT_NOT_FOUND);
-    }
+    assertWorkStoreWritable(tenant, housing.storeId, FINALIZE_PROJECT_NOT_FOUND);
     if (housing.businessType !== 'CENTRALIZED') {
       throw new DomainHttpException(
         HttpStatus.BAD_REQUEST,
