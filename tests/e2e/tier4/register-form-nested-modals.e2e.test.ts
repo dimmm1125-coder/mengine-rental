@@ -164,7 +164,7 @@ describe('Tier 4: 登记大表单二级弹窗可点通（CDP 真实点击）', (
     const profileDir = browser.getUserDataDir();
     expect(existsSync(profileDir)).toBe(true);
 
-    const { client: admin } = await clientFor('admin');
+    const { client: admin } = await clientFor('adminAlpha');
     const billSuffix = Date.now();
     const billHouseCode = `E2E-BILL-${billSuffix}`;
     const billDoor = `E2E-${billSuffix}室`;
