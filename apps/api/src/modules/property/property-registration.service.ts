@@ -1781,13 +1781,11 @@ export class PropertyRegistrationService {
         delete ownershipInfo.ownerPhone;
       }
 
-      let housing =
-        finalizeExistingHousingId
-          ? await tx.housing.findFirst({
-              where: { id: finalizeExistingHousingId, companyId: tenant.companyId, deletedAt: null },
-              include: { community: { select: { communityName: true, address: true } } },
-            })
-          : null;
+      let housing = finalizeExistingHousingId
+        ? await tx.housing.findFirst({
+            where: { id: finalizeExistingHousingId, companyId: tenant.companyId, deletedAt: null },
+          })
+        : null;
       if (finalizeExistingHousingId && !housing) {
         throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, '房源不存在');
       }
@@ -1902,6 +1900,14 @@ export class PropertyRegistrationService {
             : ({} as Prisma.InputJsonValue),
         },
       });
+      }
+
+      if (!housing) {
+        throw new DomainHttpException(
+          HttpStatus.INTERNAL_SERVER_ERROR,
+          ERROR_CODES.INTERNAL_ERROR,
+          '登记房源失败：未创建 Housing 记录',
+        );
       }
 
       const createdRooms: Array<{
