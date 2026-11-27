@@ -1167,11 +1167,9 @@ describe('M2 Backend Leasing Core (F1-F9 + M3 Sync)', () => {
       { token: adminToken },
     );
     expect(listAfterSelf.status).toBe(200);
-    expect(
-      (listAfterSelf.json.data.items as Array<{ id: string; incompleteCentralizedProject?: boolean }>).some(
-        (h) => h.id === selfHousingId && h.incompleteCentralizedProject,
-      ),
-    ).toBe(true);
+    const listItems = listAfterSelf.json.data as Array<{ id: string; incompleteCentralizedProject?: boolean }>;
+    expect(Array.isArray(listItems)).toBe(true);
+    expect(listItems.some((h) => h.id === selfHousingId && h.incompleteCentralizedProject)).toBe(true);
 
     const completeSelf = await req('POST', `/api/v1/housings/${selfHousingId}/complete-centralized-registration`, {
       token: adminToken,

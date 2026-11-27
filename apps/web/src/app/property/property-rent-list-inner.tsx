@@ -734,8 +734,8 @@ export function PropertyContent() {
     enabled: Boolean(profile) && businessType === 'CENTRALIZED',
     queryFn: async () =>
       (
-        await apiRequest<{
-          items: Array<{
+        await apiRequest<
+          Array<{
             id: string;
             houseCode: string;
             doorNumber: string;
@@ -749,8 +749,8 @@ export function PropertyContent() {
             salesmanName?: string | null;
             helperName?: string | null;
             butlerName?: string | null;
-          }>;
-        }>(`/api/v1/housings?${centralizedHousingParams.toString()}`)
+          }>
+        >(`/api/v1/housings?${centralizedHousingParams.toString()}`)
       ).data,
   });
 
@@ -834,7 +834,7 @@ export function PropertyContent() {
       }
     }
     if (businessType === 'CENTRALIZED') {
-      for (const h of centralizedHousingsList?.items ?? []) {
+      for (const h of centralizedHousingsList ?? []) {
         if (!h.incompleteCentralizedProject || groups.has(h.id)) continue;
         groups.set(h.id, {
           housingId: h.id,
