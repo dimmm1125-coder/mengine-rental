@@ -126,10 +126,15 @@ async function openRegisterTenant(browser: CdpBrowser): Promise<void> {
     document.body.dispatchEvent(new MouseEvent('click', { bubbles: true }));
   });
   const regSel = await browser.evaluate(() => {
-    const registerBtn = document.querySelector(
-      '.mw-qft-table tbody button.mw-qft-btn-register',
-    ) as HTMLButtonElement | null;
-    if (registerBtn) {
+    const registerBtns = Array.from(
+      document.querySelectorAll('.mw-qft-table tbody button.mw-qft-btn-register'),
+    ) as HTMLButtonElement[];
+    for (const registerBtn of registerBtns) {
+      const row = registerBtn.closest('tr');
+      const rowFrozen = Array.from(row?.querySelectorAll('button') ?? []).some((b) =>
+        (b.textContent ?? '').trim().endsWith('冻结'),
+      );
+      if (rowFrozen) continue;
       registerBtn.setAttribute('data-e2e-open-tenant', '1');
       return '.mw-qft-table tbody button[data-e2e-open-tenant]';
     }
@@ -286,7 +291,7 @@ describe('Tier 4: 登记大表单二级弹窗可点通（CDP 真实点击）', (
       await clickPropertySubTab(browser, '房间信息');
       const strayDialog = await browser.evaluate(() => Boolean(document.querySelector('dialog[open]')));
       if (strayDialog) await closeTopRegisterDialog(browser);
-      await browser.waitForSelector('.mw-qft-table tbody button.mw-qft-btn-register, button.mw-qft-btn-more', 15000);
+      await browser.waitForSelector('.mw-qft-table tbody button.mw-qft-btn-register', 15000);
 
       await openRegisterTenant(browser);
       await browser.waitForText('网约人 / 同住人', 15000);
