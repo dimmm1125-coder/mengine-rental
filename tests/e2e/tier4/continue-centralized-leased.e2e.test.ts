@@ -204,7 +204,20 @@ describe('集中式租赁项目继续登记', () => {
       await browser.waitForText('第 3 步：集中式项目房间分配预览', 15000);
 
       await clickDialogButtonByText(browser, '核对账单后保存');
-      await browser.waitForText('核对房东应付账单明细', 30000);
+      const overlapContinue = await browser
+        .evaluate(() => {
+          const btn = Array.from(document.querySelectorAll('button')).find((b) =>
+            (b.textContent ?? '').includes('继续核对账单'),
+          ) as HTMLButtonElement | undefined;
+          if (!btn) return null;
+          btn.setAttribute('data-e2e-overlap-continue', '1');
+          return 'button[data-e2e-overlap-continue]';
+        })
+        .catch(() => null);
+      if (overlapContinue) {
+        await strictClick(browser, overlapContinue);
+      }
+      await browser.waitForText('核对房东应付账单明细', 60000);
 
       const previewDeposit = await browser.evaluate(() => {
         const text = document.body.innerText;

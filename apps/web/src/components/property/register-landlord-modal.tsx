@@ -1682,7 +1682,12 @@ export function RegisterLandlordModal({
     try {
       const payload = buildPayload(false);
 
-      if (mode === 'create' && !skipOverlap && trustType === 'LEASED_FROM_LANDLORD') {
+      if (
+        mode === 'create' &&
+        !continueCentralizedProject &&
+        !skipOverlap &&
+        trustType === 'LEASED_FROM_LANDLORD'
+      ) {
         const overlapParams = new URLSearchParams({
           communityId,
           doorNumber: doorNumber.trim() || houseCode.trim(),
@@ -1702,7 +1707,7 @@ export function RegisterLandlordModal({
         }
       }
 
-      if (mode === 'create') {
+      if (mode === 'create' && !continueCentralizedProject) {
         await apiRequest('/api/v1/housings/register-check', { method: 'POST', body: payload });
       }
 
