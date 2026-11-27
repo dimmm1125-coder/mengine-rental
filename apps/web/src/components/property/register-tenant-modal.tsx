@@ -1,11 +1,12 @@
 'use client';
 
 import React, { useEffect, useMemo, useState } from 'react';
+import { QftFormDialog } from '@/components/qft/qft-form-dialog';
+import { RegisterFormBasicReadonly, useRegisterFormUnsaved } from '@/components/qft/register-form-qft';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   AlertTriangle,
   CheckCircle2,
-  FileText,
   Lock,
   Plus,
   ShieldAlert,
@@ -13,7 +14,6 @@ import {
   Trash2,
   Unlock,
   Users,
-  X,
 } from 'lucide-react';
 import { MwSelect } from '@/components/mw-select';
 import {
@@ -256,6 +256,7 @@ export function RegisterTenantModal({
   const [billPreview, setBillPreview] = useState<TenantBillPreviewResp | null>(null);
   const [unfreezing, setUnfreezing] = useState(false);
   const [freezePromptDismissed, setFreezePromptDismissed] = useState(false);
+  const formUnsaved = useRegisterFormUnsaved(open, mode === 'create');
 
   // Tenant identity & contract
   const [tenantNature, setTenantNature] = useState<'PERSONAL' | 'ENTERPRISE'>('PERSONAL');
@@ -1477,55 +1478,90 @@ export function RegisterTenantModal({
       ? '完善租客信息'
       : mode === 'edit'
         ? '修改租客信息'
-        : '登记租客签约';
+        : '登记租客信息录入';
+
+  const renderTenantFooter = (requestClose: () => void) => (
+    <div className="flex w-full flex-wrap items-center justify-end gap-2">
+      <button type="button" disabled={loading} onClick={requestClose} className="mw-btn-secondary px-4 py-1.5 text-[12.5px]">
+        取消
+      </button>
+      {billPreviewOpen ? (
+        <button
+          type="button"
+          disabled={loading}
+          onClick={() => void handleFinalSubmit()}
+          className="mw-btn-primary inline-flex items-center gap-1.5 px-4 py-1.5 text-[12.5px] font-medium"
+        >
+          <CheckCircle2 className="h-3.5 w-3.5" />
+          {loading ? '提交签约中...' : isEditOrPerfect ? '确认保存修改' : '确认签约并生成账单'}
+        </button>
+      ) : isEditOrPerfect &&
+        (isPriceRestricted ||
+          isDepositRestricted ||
+          isStartDateRestricted ||
+          isEndDateRestricted ||
+          isGiveDaysRestricted) ? (
+        <button
+          type="button"
+          disabled={loading}
+          onClick={() => void handleFinalSubmit()}
+          className="mw-btn-primary inline-flex items-center gap-1.5 px-4 py-1.5 text-[12.5px] font-medium disabled:opacity-50"
+        >
+          <CheckCircle2 className="h-3.5 w-3.5" />
+          {loading ? '保存中...' : '确认保存修改'}
+        </button>
+      ) : (
+        <button
+          type="button"
+          disabled={loading || Boolean(mode === 'create' && precheck && !precheck.canSign)}
+          onClick={() => void handleCheckAndPreview()}
+          className="mw-btn-primary inline-flex items-center gap-1.5 px-4 py-1.5 text-[12.5px] font-medium disabled:opacity-50"
+        >
+          <Sparkles className="h-3.5 w-3.5" />
+          {loading ? '校验试算中...' : '核对账单'}
+        </button>
+      )}
+    </div>
+  );
 
   return (
-    <div
-      className="fixed inset-0 z-[55] flex items-center justify-center bg-[#191b2e]/45 p-2 sm:p-4"
-      onClick={() => {
-        if (!loading) onClose();
-      }}
-    >
-      <div
-        role="dialog"
-        aria-modal="true"
-        aria-label={modalTitle}
-        onClick={(e) => e.stopPropagation()}
-        className="flex max-h-[92vh] w-[96vw] max-w-[1040px] flex-col overflow-hidden rounded-[18px] border border-[#dce4ec] bg-white shadow-2xl text-[12.5px]"
+    <>
+      <QftFormDialog
+        open={open}
+        title={modalTitle}
+        dirty={formUnsaved.unsaved}
+        busy={loading}
+        closeConfirmTitle="租客信息还未保存，请确认是否关闭？"
+        closeConfirmMessage="关闭后，本次填写的租客登记信息将丢失。"
+        closeConfirmDiscardLabel="确认关闭"
+        onClose={onClose}
+        actions={renderTenantFooter}
       >
-        <header className="flex flex-wrap items-center justify-between gap-3 border-b border-[#edf1f7] bg-white px-5 py-3.5">
-          <div className="flex items-center gap-2.5">
-            <FileText className="h-4 w-4 text-[#245ce5]" />
-            <h3 className="text-[16px] font-bold text-[#191b2e]">{modalTitle}</h3>
-            {precheck && (
-              <span className="rounded bg-[#f2f5fb] px-2 py-0.5 font-mono text-[11px] text-[#526077]">
-                {precheck.communityName} {precheck.doorNumber} · {precheck.roomNumber}（{precheck.houseCode}）
-              </span>
-            )}
-            {crmPrefill?.reserveCustomerId && (
-              <span className="rounded-full bg-[#edf8f2] px-2.5 py-0.5 text-[11px] font-medium text-[#216c54]">
-                已关联 CRM 储备客源转签约
-              </span>
-            )}
-          </div>
-          <button
-            type="button"
-            aria-label="关闭登记租客弹窗"
-            onClick={onClose}
-            className="rounded-lg p-1.5 text-[#647189] hover:bg-[#f2f5fb] hover:text-[#191b2e]"
-          >
-            <X className="h-4 w-4" />
-          </button>
-        </header>
-
-        <div className="flex-1 space-y-4 overflow-y-auto bg-[#f8fafd] p-5">
+        <div className="space-y-4 text-[12.5px]" onInputCapture={() => formUnsaved.markUnsaved()}>
+          {precheck && mode === 'create' && !billPreviewOpen && (
+            <RegisterFormBasicReadonly
+              title="基本信息（来自房间，只读）"
+              items={[
+                { label: '物业地址', value: `${precheck.communityName || ''} ${precheck.doorNumber || ''}`.trim() },
+                { label: '户型', value: precheck.roomNumber },
+                { label: '建筑面积', value: '—' },
+                { label: '录入时间', value: today },
+                { label: '店面', value: '—' },
+              ]}
+            />
+          )}
+          {crmPrefill?.reserveCustomerId && (
+            <span className="inline-flex rounded-full bg-[#edf8f2] px-2.5 py-0.5 text-[11px] font-medium text-[#216c54]">
+              已关联 CRM 储备客源转签约
+            </span>
+          )}
           {/* Frozen Room Intercept Banner / Dialog */}
           {isRoomFrozenBlocker && (
             <div className="flex flex-wrap items-center justify-between gap-3 rounded-[12px] border border-[#f3c9cb] bg-[#fff6f5] p-4">
               <div className="flex items-start gap-2.5">
                 <Lock className="mt-0.5 h-5 w-5 shrink-0 text-[#a43e42]" />
                 <div>
-                  <div className="text-[14px] font-semibold text-[#a43e42]">不能租客签约，该房间已经被冻结！</div>
+                  <div className="text-[14px] font-semibold text-[#a43e42]">不能租客签约,该房间已经被冻结!</div>
                   <div className="mt-0.5 text-[12px] text-[#526077]">
                     当前房间处于冻结锁房状态，需先解除冻结后方可进行签约试算与提交。
                   </div>
@@ -1542,7 +1578,7 @@ export function RegisterTenantModal({
                   className="mw-btn-primary inline-flex items-center gap-1 px-3.5 py-1.5 text-[12px]"
                 >
                   <Unlock className="h-3.5 w-3.5" />
-                  {unfreezing ? '解冻中...' : '去解冻'}
+                  {unfreezing ? '处理中...' : '去解决'}
                 </button>
               </div>
             </div>
@@ -1701,7 +1737,7 @@ export function RegisterTenantModal({
                     className="mw-btn-secondary inline-flex items-center gap-1 px-2.5 py-1 text-[11.5px] text-[#245ce5]"
                   >
                     <Users className="h-3.5 w-3.5" />
-                    同住人 ({cohabitants.length})
+                    网约人 / 同住人 ({cohabitants.length})
                   </button>
                 </div>
 
@@ -2640,55 +2676,11 @@ export function RegisterTenantModal({
               </section>
             </>
           )}
-        </div>
-
-        <footer className="flex flex-wrap items-center justify-between gap-2 border-t border-[#edf1f7] bg-white px-5 py-3">
-          <div className="text-[11.5px] text-[#647189]">
+          <p className="text-[11.5px] text-[#647189]">
             {isPerfect ? '完善模式：已锁定的原核心合同字段不可修改，可补齐空白资料' : '提交前将进行核验门禁、年龄与周期合法性校验'}
-          </div>
-          <div className="flex items-center gap-2">
-            <button type="button" disabled={loading} onClick={onClose} className="mw-btn-secondary px-4 py-1.5 text-[12.5px]">
-              取消
-            </button>
-            {billPreviewOpen ? (
-              <button
-                type="button"
-                disabled={loading}
-                onClick={() => void handleFinalSubmit()}
-                className="mw-btn-primary inline-flex items-center gap-1.5 px-4 py-1.5 text-[12.5px] font-medium"
-              >
-                <CheckCircle2 className="h-3.5 w-3.5" />
-                {loading ? '提交签约中...' : isEditOrPerfect ? '确认保存修改' : '确认签约并生成账单'}
-              </button>
-            ) : isEditOrPerfect &&
-              (isPriceRestricted ||
-                isDepositRestricted ||
-                isStartDateRestricted ||
-                isEndDateRestricted ||
-                isGiveDaysRestricted) ? (
-              <button
-                type="button"
-                disabled={loading}
-                onClick={() => void handleFinalSubmit()}
-                className="mw-btn-primary inline-flex items-center gap-1.5 px-4 py-1.5 text-[12.5px] font-medium disabled:opacity-50"
-              >
-                <CheckCircle2 className="h-3.5 w-3.5" />
-                {loading ? '保存中...' : '确认保存修改'}
-              </button>
-            ) : (
-              <button
-                type="button"
-                disabled={loading || Boolean(mode === 'create' && precheck && !precheck.canSign)}
-                onClick={() => void handleCheckAndPreview()}
-                className="mw-btn-primary inline-flex items-center gap-1.5 px-4 py-1.5 text-[12.5px] font-medium disabled:opacity-50"
-              >
-                <Sparkles className="h-3.5 w-3.5" />
-                {loading ? '校验试算中...' : '核对账单'}
-              </button>
-            )}
-          </div>
-        </footer>
-      </div>
+          </p>
+        </div>
+      </QftFormDialog>
 
       {/* Cohabitants Sub-Modal */}
       {cohabitantModalOpen && (
@@ -2898,6 +2890,6 @@ export function RegisterTenantModal({
           </div>
         </div>
       )}
-    </div>
+    </>
   );
 }

@@ -13,6 +13,11 @@ interface QftFormDialogProps {
   children: ReactNode;
   actions?: (requestClose: () => void) => ReactNode;
   onClose: () => void;
+  /** 关闭确认文案（默认：放弃未保存的更改） */
+  closeConfirmTitle?: string;
+  closeConfirmMessage?: string;
+  closeConfirmContinueLabel?: string;
+  closeConfirmDiscardLabel?: string;
 }
 
 export function QftFormDialog(props: QftFormDialogProps) {
@@ -20,7 +25,19 @@ export function QftFormDialog(props: QftFormDialogProps) {
   return <QftFormDialogSession {...props} />;
 }
 
-function QftFormDialogSession({ title, dirty, busy = false, steps, children, actions, onClose }: QftFormDialogProps) {
+function QftFormDialogSession({
+  title,
+  dirty,
+  busy = false,
+  steps,
+  children,
+  actions,
+  onClose,
+  closeConfirmTitle = '放弃未保存的更改？',
+  closeConfirmMessage = '关闭后，本次填写的内容将丢失。',
+  closeConfirmContinueLabel = '继续编辑',
+  closeConfirmDiscardLabel = '放弃更改',
+}: QftFormDialogProps) {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const continueRef = useRef<HTMLButtonElement>(null);
   const titleId = useId();
@@ -84,11 +101,11 @@ function QftFormDialogSession({ title, dirty, busy = false, steps, children, act
         {confirming && (
           <div className="absolute inset-0 grid place-items-center bg-[#191b2e]/30 p-4">
             <div className="mw-card w-full max-w-md space-y-3 bg-white p-5">
-              <h3 id={confirmTitleId} className="font-semibold">放弃未保存的更改？</h3>
-              <p className="text-sm text-[var(--mw-ink-2)]">关闭后，本次填写的内容将丢失。</p>
+              <h3 id={confirmTitleId} className="font-semibold">{closeConfirmTitle}</h3>
+              <p className="text-sm text-[var(--mw-ink-2)]">{closeConfirmMessage}</p>
               <div className="flex justify-end gap-2 text-sm">
-                <button ref={continueRef} type="button" onClick={() => setConfirming(false)} className="mw-btn-secondary px-3 py-1.5">继续编辑</button>
-                <button type="button" disabled={busy} onClick={onClose} className="mw-btn-primary px-3 py-1.5 disabled:opacity-40">放弃更改</button>
+                <button ref={continueRef} type="button" onClick={() => setConfirming(false)} className="mw-btn-secondary px-3 py-1.5">{closeConfirmContinueLabel}</button>
+                <button type="button" disabled={busy} onClick={onClose} className="mw-btn-primary px-3 py-1.5 disabled:opacity-40">{closeConfirmDiscardLabel}</button>
               </div>
             </div>
           </div>
