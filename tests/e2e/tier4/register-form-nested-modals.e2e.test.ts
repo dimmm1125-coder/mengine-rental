@@ -25,38 +25,39 @@ describe('Tier 4: 登记大表单二级弹窗可点通（dialog showModal 内嵌
       });
       expect(openedLandlord).toBe(true);
       await browser.waitForSelector(ACTIVE_FORM_DIALOG, 8000);
-      await new Promise((r) => setTimeout(r, 400));
 
-      const ownershipClick = await browser.evaluate(() => {
+      const foundOwnershipBtn = await browser.evaluate(() => {
         const dlg = document.querySelector('dialog[open]');
-        if (!dlg) return { ok: false, reason: 'no main dialog', buttons: [] as string[] };
+        if (!dlg) return false;
+        const leasedRadio = dlg.querySelector<HTMLInputElement>('input[value="LEASED_FROM_LANDLORD"]');
+        leasedRadio?.click();
+        const scrollHost = dlg.querySelector('.overflow-y-auto') ?? dlg;
+        scrollHost.scrollTop = scrollHost.scrollHeight;
+        return Array.from(dlg.querySelectorAll('button')).some((b) => (b.textContent ?? '').includes('产权信息'));
+      });
+      expect(foundOwnershipBtn).toBe(true);
+
+      await browser.evaluate(() => {
+        const dlg = document.querySelector('dialog[open]');
+        if (!dlg) return;
         const scrollHost = dlg.querySelector('.overflow-y-auto') ?? dlg;
         scrollHost.scrollTop = scrollHost.scrollHeight;
         const btn = Array.from(dlg.querySelectorAll('button')).find((b) =>
-          (b.textContent ?? '').includes('添加产权信息'),
+          (b.textContent ?? '').includes('产权信息'),
         ) as HTMLElement | undefined;
-        if (!btn) {
-          return {
-            ok: false,
-            reason: 'no ownership button',
-            buttons: Array.from(dlg.querySelectorAll('button'))
-              .map((b) => (b.textContent ?? '').trim())
-              .filter(Boolean)
-              .slice(0, 30),
-          };
-        }
-        btn.scrollIntoView({ block: 'center' });
-        btn.click();
-        const overlayTitle = Array.from(dlg.querySelectorAll('h4')).find((h) =>
+        btn?.scrollIntoView({ block: 'center' });
+        btn?.click();
+      });
+      await browser.waitForText('产权人及权证', 8000);
+
+      const ownershipInsideDialog = await browser.evaluate(() => {
+        const dlg = document.querySelector('dialog[open]');
+        const overlayTitle = Array.from(dlg?.querySelectorAll('h4') ?? []).find((h) =>
           (h.textContent ?? '').includes('产权人及权证'),
         );
-        return {
-          ok: Boolean(overlayTitle),
-          insideDialog: Boolean(overlayTitle && dlg.contains(overlayTitle)),
-        };
+        return Boolean(overlayTitle && dlg?.contains(overlayTitle));
       });
-      expect(ownershipClick.ok, ownershipClick.reason ?? 'ownership overlay').toBe(true);
-      expect(ownershipClick.insideDialog).toBe(true);
+      expect(ownershipInsideDialog).toBe(true);
 
       await browser.evaluate(() => {
         const dlg = document.querySelector('dialog[open]');
@@ -92,22 +93,24 @@ describe('Tier 4: 登记大表单二级弹窗可点通（dialog showModal 内嵌
       expect(openTenant).toBe(true);
       await browser.waitForSelector(ACTIVE_FORM_DIALOG, 8000);
 
-      const cohabitant = await browser.evaluate(() => {
+      await browser.evaluate(() => {
         const dlg = document.querySelector('dialog[open]');
-        if (!dlg) return { ok: false, reason: 'no tenant dialog' };
-        const btn = Array.from(dlg.querySelectorAll('button')).find((b) =>
+        const btn = Array.from(dlg?.querySelectorAll('button') ?? []).find((b) =>
           (b.textContent ?? '').includes('同住人'),
         ) as HTMLElement | undefined;
-        if (!btn) return { ok: false, reason: 'no cohabitant button' };
-        btn.click();
-        const title = dlg.querySelector('h4');
-        return {
-          ok: Boolean(title?.textContent?.includes('同住人信息登记')),
-          insideDialog: dlg.contains(title),
-        };
+        btn?.scrollIntoView({ block: 'center' });
+        btn?.click();
       });
-      expect(cohabitant.ok, cohabitant.reason ?? 'cohabitant overlay').toBe(true);
-      expect(cohabitant.insideDialog).toBe(true);
+      await browser.waitForText('同住人信息登记', 8000);
+
+      const cohabitantInsideDialog = await browser.evaluate(() => {
+        const dlg = document.querySelector('dialog[open]');
+        const title = Array.from(dlg?.querySelectorAll('h4') ?? []).find((h) =>
+          (h.textContent ?? '').includes('同住人信息登记'),
+        );
+        return Boolean(title && dlg?.contains(title));
+      });
+      expect(cohabitantInsideDialog).toBe(true);
 
       expect(browser.getConsoleErrors()).toEqual([]);
       expect(browser.getPageErrors()).toEqual([]);
