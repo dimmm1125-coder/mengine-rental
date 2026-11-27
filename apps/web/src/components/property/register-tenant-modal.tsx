@@ -64,6 +64,8 @@ interface SignPrecheckResp {
   roomNumber: string;
   huxing: string | null;
   insideAreaSqm: string | null;
+  totalAreaSqm: string | null;
+  storeName: string | null;
   recordedAt: string | null;
   communityName: string;
   doorNumber: string | null;
@@ -1532,6 +1534,13 @@ export function RegisterTenantModal({
       <QftFormDialog
         open={open}
         title={modalTitle}
+        headerMeta={
+          precheck ? (
+            <span className="rounded bg-[#f2f5fb] px-2 py-0.5 font-mono text-[11px] text-[#526077]">
+              {precheck.communityName} {precheck.doorNumber} · {precheck.roomNumber}（{precheck.houseCode}）
+            </span>
+          ) : undefined
+        }
         dirty={formUnsaved.unsaved}
         busy={loading}
         closeConfirmTitle="租客信息还未保存，请确认是否关闭？"
@@ -1763,9 +1772,12 @@ export function RegisterTenantModal({
               items={[
                 { label: '物业地址', value: `${precheck.communityName || ''} ${precheck.doorNumber || ''}`.trim() },
                 { label: '户型', value: precheck.huxing || '—' },
-                { label: '建筑面积', value: precheck.insideAreaSqm ? `${precheck.insideAreaSqm} ㎡` : '—' },
+                {
+                  label: '建筑面积',
+                  value: precheck.totalAreaSqm ? `${precheck.totalAreaSqm} ㎡` : '—',
+                },
                 { label: '录入时间', value: precheck.recordedAt || '—' },
-                { label: '店面', value: '—' },
+                { label: '店面', value: precheck.storeName || '—' },
               ]}
             />
           )}

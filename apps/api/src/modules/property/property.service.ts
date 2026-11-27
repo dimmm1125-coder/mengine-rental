@@ -440,6 +440,10 @@ export class PropertyService {
     return this.regHelper.registerOrCreateHousing(tenant, input);
   }
 
+  registerCentralizedProjectOnly(tenant: TenantContext, input: Record<string, unknown>) {
+    return this.regHelper.registerCentralizedProjectOnly(tenant, input);
+  }
+
   async getHousingDetail(tenant: TenantContext, housingId: string) {
     return this.prisma.withTenant(tenant.companyId, async (tx) => {
       const h = await tx.housing.findFirst({

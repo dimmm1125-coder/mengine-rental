@@ -1018,6 +1018,90 @@ describe('M2 Backend Leasing Core (F1-F9 + M3 Sync)', () => {
     });
   });
 
+  it('F6-PR6: 集中式「保存并结束」仅保存项目，不建房、不扣配额、无房东合同与应付账单', async () => {
+    const quotaBefore = await tenantPrisma.withTenant(DEMO_IDS.companyAlpha, async (tx) => {
+      const ledger = await tx.tenantQuotaLedger.findUnique({
+        where: { companyId_quotaType: { companyId: DEMO_IDS.companyAlpha, quotaType: 'ROOM_COUNT' } },
+      });
+      return ledger?.usedAmount ?? 0;
+    });
+
+    const base = {
+      storeId: DEMO_IDS.storePudong,
+      communityId: DEMO_IDS.communityAlpha1,
+      businessType: 'CENTRALIZED',
+      landlordNature: 'PERSONAL',
+      landlordPhone: '13800138088',
+      insideAreaSqm: '128.50',
+    };
+
+    const selfCode = `M2-PRJ-SO-${Date.now()}`;
+    const selfRes = await req('POST', '/api/v1/housings/register-project', {
+      token: adminToken,
+      body: { ...base, trustType: 'SELF_OWNED', houseCode: selfCode },
+    });
+    expect(selfRes.status).toBe(201);
+    expect(selfRes.json.data.roomCount).toBe(0);
+    expect(selfRes.json.data.rooms).toEqual([]);
+    expect(selfRes.json.data.landlordContractId).toBeNull();
+    expect(selfRes.json.data.billCount).toBe(0);
+    createdHousingIds.push(selfRes.json.data.id as string);
+
+    const selfDetail = await req('GET', `/api/v1/housings/${selfRes.json.data.id}`, { token: adminToken });
+    expect(selfDetail.status).toBe(200);
+    expect(selfDetail.json.data.rooms.length).toBe(0);
+    expect(selfDetail.json.data.houseCode).toBe(selfCode);
+
+    const leasedCode = `M2-PRJ-LL-${Date.now()}`;
+    const leasedRes = await req('POST', '/api/v1/housings/register-project', {
+      token: adminToken,
+      body: {
+        ...base,
+        trustType: 'LEASED_FROM_LANDLORD',
+        houseCode: leasedCode,
+        hostingStartTime: '2026-06-01',
+        hostingEndTime: '2027-05-31',
+        joePrice: '2800.00',
+        depositMoney: '2800.00',
+        paymentMethod: 3,
+      },
+    });
+    expect(leasedRes.status).toBe(201);
+    expect(leasedRes.json.data.rooms).toEqual([]);
+    expect(leasedRes.json.data.landlordContractId).toBeNull();
+    expect(leasedRes.json.data.billCount).toBe(0);
+    createdHousingIds.push(leasedRes.json.data.id as string);
+
+    await tenantPrisma.withTenant(DEMO_IDS.companyAlpha, async (tx) => {
+      const contractCount = await tx.contractTreaty.count({
+        where: { housingId: leasedRes.json.data.id as string, deletedAt: null },
+      });
+      expect(contractCount).toBe(0);
+      const payableBills = await tx.financeBill.count({
+        where: {
+          housingId: leasedRes.json.data.id as string,
+          deletedAt: null,
+          tradeDirection: 'PAYABLE',
+        },
+      });
+      expect(payableBills).toBe(0);
+    });
+
+    const quotaAfter = await tenantPrisma.withTenant(DEMO_IDS.companyAlpha, async (tx) => {
+      const ledger = await tx.tenantQuotaLedger.findUnique({
+        where: { companyId_quotaType: { companyId: DEMO_IDS.companyAlpha, quotaType: 'ROOM_COUNT' } },
+      });
+      return ledger?.usedAmount ?? 0;
+    });
+    expect(quotaAfter).toBe(quotaBefore);
+
+    const landlordDetail = await req('GET', `/api/v1/housings/${selfRes.json.data.id}/landlord-detail`, {
+      token: adminToken,
+    });
+    expect(landlordDetail.status).toBe(200);
+    expect(landlordDetail.json.data.houseCode).toBe(selfCode);
+  });
+
   it('F7/F8: Room sign-precheck + AUDIT_GATE requirePropertyVerifyBeforeSign + Tenant Registration + Profile CENTRALIZED vs WHOLE gating', async () => {
     // Create a CENTRALIZED housing with 1 room and a WHOLE housing with 1 room
     const centRes = await req('POST', '/api/v1/housings/register', {

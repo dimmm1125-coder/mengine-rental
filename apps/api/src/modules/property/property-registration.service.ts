@@ -1199,7 +1199,19 @@ export class PropertyRegistrationService {
     };
   }
 
+  async registerCentralizedProjectOnly(tenant: TenantContext, rawInput: Record<string, unknown>) {
+    if (rawInput.businessType !== 'CENTRALIZED') {
+      throw new DomainHttpException(
+        HttpStatus.BAD_REQUEST,
+        ERROR_CODES.VALIDATION_ERROR,
+        '仅集中式项目支持保存并结束（不含房间）',
+      );
+    }
+    return this.registerOrCreateHousing(tenant, { ...rawInput, __projectSaveOnly: true });
+  }
+
   async registerOrCreateHousing(tenant: TenantContext, rawInput: Record<string, unknown>) {
+    const projectSaveOnly = rawInput.__projectSaveOnly === true;
     const businessType = rawInput.businessType as BizType;
     const rawHouseCode = typeof rawInput.houseCode === 'string' ? rawInput.houseCode.trim() : '';
 
@@ -1326,7 +1338,9 @@ export class PropertyRegistrationService {
     };
 
     const roomSeeds: NormalizedRoomSeed[] = [];
-    if (Array.isArray(rawInput.rooms) && rawInput.rooms.length > 0) {
+    if (projectSaveOnly) {
+      // 第 1 步「保存并结束」：仅落库项目（Housing），不生成房间
+    } else if (Array.isArray(rawInput.rooms) && rawInput.rooms.length > 0) {
       for (const r of rawInput.rooms as Array<Record<string, unknown>>) {
         roomSeeds.push({
           roomNumber: String(r.roomNumber ?? 'A卧'),
@@ -1422,7 +1436,7 @@ export class PropertyRegistrationService {
       }
     }
 
-    if (roomSeeds.length === 0) {
+    if (roomSeeds.length === 0 && !projectSaveOnly) {
       throw new DomainHttpException(
         HttpStatus.BAD_REQUEST,
         ERROR_CODES.VALIDATION_ERROR,
@@ -1467,7 +1481,11 @@ export class PropertyRegistrationService {
           `房源编号 ${houseCode} 已存在`,
         );
       }
-      if (ledger && ledger.usedAmount + ledger.reservedAmount + roomSeeds.length > ledger.totalPurchased) {
+      if (
+        !projectSaveOnly &&
+        ledger &&
+        ledger.usedAmount + ledger.reservedAmount + roomSeeds.length > ledger.totalPurchased
+      ) {
         throw new DomainHttpException(
           HttpStatus.CONFLICT,
           ERROR_CODES.QUOTA_EXCEEDED,
@@ -1741,7 +1759,7 @@ export class PropertyRegistrationService {
         });
       }
 
-      if (ledger) {
+      if (ledger && createdRooms.length > 0) {
         const updatedLedger = await tx.tenantQuotaLedger.update({
           where: { id: ledger.id },
           data: { usedAmount: { increment: createdRooms.length }, version: { increment: 1 } },
@@ -1764,7 +1782,13 @@ export class PropertyRegistrationService {
       let landlordContractId: string | null = null;
       let billCount = 0;
 
-      if (trustType === 'LEASED_FROM_LANDLORD' && isQftContractFlow && hostingStartTime && hostingEndTime) {
+      if (
+        !projectSaveOnly &&
+        trustType === 'LEASED_FROM_LANDLORD' &&
+        isQftContractFlow &&
+        hostingStartTime &&
+        hostingEndTime
+      ) {
         const preview = this.previewLandlordExpendBills(tenant, {
           ...rawInput,
           trustType: 'LEASED_FROM_LANDLORD',
@@ -3739,6 +3763,10 @@ export class PropertyRegistrationService {
 
       const housing = room.housing;
       const insideArea = room.insideAreaSqm;
+      const store = await tx.storeFront.findFirst({
+        where: { id: housing.storeId, companyId: tenant.companyId, deletedAt: null },
+        select: { storeName: true },
+      });
 
       return {
         roomId: room.id,
@@ -3748,6 +3776,8 @@ export class PropertyRegistrationService {
         roomNumber: room.roomNumber,
         huxing: housing.huxing?.trim() || null,
         insideAreaSqm: insideArea != null ? toMoneyStr(insideArea) : null,
+        totalAreaSqm: housing.totalAreaSqm != null ? toMoneyStr(housing.totalAreaSqm) : null,
+        storeName: store?.storeName ?? null,
         recordedAt: formatDateOnly(room.createdAt),
         communityName: housing.community.communityName,
         doorNumber: housing.doorNumber,

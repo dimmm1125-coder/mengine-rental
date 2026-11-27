@@ -7,6 +7,8 @@ import { getFormCloseAction } from './qft-list-interactions';
 interface QftFormDialogProps {
   open: boolean;
   title: string;
+  /** 标题旁元信息（如房源编号、房间号） */
+  headerMeta?: ReactNode;
   dirty: boolean;
   busy?: boolean;
   steps?: ReactNode;
@@ -29,6 +31,7 @@ export function QftFormDialog(props: QftFormDialogProps) {
 
 function QftFormDialogSession({
   title,
+  headerMeta,
   dirty,
   busy = false,
   steps,
@@ -92,7 +95,10 @@ function QftFormDialogSession({
       <div className={`relative flex max-h-[calc(92dvh-2px)] flex-col ${confirming ? 'min-h-48' : ''}`}>
         <div inert={confirming} className="flex min-h-0 flex-col">
           <header className="flex items-center justify-between gap-3 border-b border-[var(--mw-border)] px-5 py-3">
-            <h2 id={titleId} className="text-base font-semibold">{title}</h2>
+            <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+              <h2 id={titleId} className="text-base font-semibold">{title}</h2>
+              {headerMeta}
+            </div>
             <button type="button" disabled={busy} aria-label="关闭表单" onClick={requestClose} className="rounded-lg p-1 hover:bg-[var(--mw-canvas)] disabled:opacity-40">
               <X className="h-4 w-4" />
             </button>

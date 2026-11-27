@@ -1527,6 +1527,40 @@ export function RegisterLandlordModal({
     return null;
   };
 
+  const saveCentralizedProjectOnly = async () => {
+    const err = validateForm({ requireCentralizedRooms: false });
+    if (err) {
+      setErrorMsg(err);
+      return;
+    }
+    if (!storeId || !communityId || !houseCode.trim()) {
+      setErrorMsg('请完善项目基础信息');
+      return;
+    }
+    setErrorMsg(null);
+    setLoading(true);
+    try {
+      const payload = buildPayload(false, { includeRoomTypes: false });
+      await apiRequest('/api/v1/housings/register-check', { method: 'POST', body: payload });
+      await apiRequest('/api/v1/housings/register-project', {
+        method: 'POST',
+        withIdempotency: true,
+        body: payload,
+      });
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['rooms'] }),
+        queryClient.invalidateQueries({ queryKey: ['room-stats'] }),
+        queryClient.invalidateQueries({ queryKey: ['housings'] }),
+      ]);
+      onSuccess(`已保存集中式项目「${houseCode}」，可稍后继续配置房型与分配房间`);
+      onClose();
+    } catch (e) {
+      setErrorMsg((e as Error).message || '保存项目失败');
+    } finally {
+      setLoading(false);
+    }
+  };
+
   const advanceCentralizedWizard = async () => {
     if (wizardStep === 1) {
       const err = validateForm({ requireCentralizedRooms: false });
@@ -1742,6 +1776,16 @@ export function RegisterLandlordModal({
                 className="mw-btn-secondary px-3.5 py-1.5 text-[12.5px]"
               >
                 上一步
+              </button>
+            )}
+            {wizardStep === 1 && (
+              <button
+                type="button"
+                disabled={loading}
+                onClick={() => void saveCentralizedProjectOnly()}
+                className="mw-btn-secondary px-4 py-1.5 text-[12.5px] font-medium"
+              >
+                {loading ? '保存中...' : '保存并结束'}
               </button>
             )}
             <button

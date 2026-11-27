@@ -465,6 +465,15 @@ export class PropertyController {
     return this.propertyService.createHousingWithRooms(tenant, body);
   }
 
+  @Post('housings/register-project')
+  @RequirePermission(AUTH_CODES.LEASE_HOUSING_WRITE)
+  registerCentralizedProjectOnly(
+    @CurrentTenant() tenant: TenantContext,
+    @Body(new ZodValidationPipe(FlexibleBodySchema)) body: Record<string, unknown>,
+  ) {
+    return this.propertyService.registerCentralizedProjectOnly(tenant, body);
+  }
+
   @Post('housings')
   @RequirePermission(AUTH_CODES.LEASE_HOUSING_WRITE)
   createHousing(
