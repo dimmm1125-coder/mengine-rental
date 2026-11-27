@@ -143,17 +143,288 @@ function buildProjectRegistrationDraft(
   return draft;
 }
 
-function mergeDraftIntoRegistrationInput(
-  rawInput: Record<string, unknown>,
-  draft: ProjectRegistrationDraft | null,
-): Record<string, unknown> {
-  if (!draft?.hostingContractTerms) return rawInput;
-  return { ...draft.hostingContractTerms, ...rawInput };
+const FINALIZE_PROJECT_NOT_FOUND = '房源不存在';
+
+const FINALIZE_HOSTING_TERM_KEYS = new Set<string>([
+  ...(Object.keys(buildHostingContractTermsDraft({})) as string[]),
+  'landlordPhone',
+  'landlordName',
+  'landlordIdCard',
+  'landlordIdType',
+  'contactType',
+  'enterpriseInfo',
+  'payeeAccount',
+  'ownershipInfo',
+  'partners',
+  'coverWithdraw',
+  'withdraw',
+  'expendBillList',
+  'attachmentUrls',
+  'contractRemark',
+  'internalRemark',
+  'deliveryItems',
+  'utilityCardNumbers',
+  'salesmanMemberId',
+  'helperMemberId',
+  'butlerMemberId',
+  'channelDicId',
+]);
+
+function containsMaskMarker(val: unknown): boolean {
+  return typeof val === 'string' && val.includes('*');
 }
 
-type PreloadedFinalizeRegistration =
-  | { kind: 'idempotent'; payload: Record<string, unknown> }
-  | { kind: 'continue'; mergedInput: Record<string, unknown> };
+function isWeakMoneySupplement(val: unknown): boolean {
+  if (val === undefined || val === null) return true;
+  if (typeof val === 'string' && !val.trim()) return true;
+  const normalized =
+    typeof val === 'string' || typeof val === 'number'
+      ? assertNonNegative(val, 'money')
+      : null;
+  return normalized === '0.00';
+}
+
+function isFinalizeSupplementValueUsable(key: string, val: unknown): boolean {
+  if (val === undefined || val === null) return false;
+  if (containsMaskMarker(val)) return false;
+  if (key === 'joePrice' || key === 'ownerFloorPrice' || key === 'depositMoney') {
+    if (isWeakMoneySupplement(val)) return false;
+  }
+  if (typeof val === 'string' && !val.trim()) return false;
+  return true;
+}
+
+function mergeDraftWithFinalizeSupplement(
+  draft: ProjectRegistrationDraft | null,
+  supplement: Record<string, unknown>,
+): Record<string, unknown> {
+  const merged: Record<string, unknown> = draft?.hostingContractTerms
+    ? { ...draft.hostingContractTerms }
+    : {};
+  for (const [key, val] of Object.entries(supplement)) {
+    if (!FINALIZE_HOSTING_TERM_KEYS.has(key)) continue;
+    if (!isFinalizeSupplementValueUsable(key, val)) continue;
+  if (merged[key] === undefined || merged[key] === null) {
+      merged[key] = val;
+    }
+  }
+  return merged;
+}
+
+function pickFinalizeSupplement(rawInput: Record<string, unknown>): Record<string, unknown> {
+  const supplement: Record<string, unknown> = { roomTypes: rawInput.roomTypes };
+  for (const key of FINALIZE_HOSTING_TERM_KEYS) {
+    if (rawInput[key] !== undefined) supplement[key] = rawInput[key];
+  }
+  return supplement;
+}
+
+function assertFinalizeRequestProjectFieldsAbsentOrMatch(
+  housing: {
+    businessType: string;
+    trustType: string;
+    houseCode: string;
+    storeId: string;
+    communityId: string;
+    landlordNature: string | null;
+    totalAreaSqm: Prisma.Decimal | null;
+  },
+  rawInput: Record<string, unknown>,
+): void {
+  const assertMatch = (field: string, expected: string | null | undefined) => {
+    if (rawInput[field] === undefined || rawInput[field] === null) return;
+    const req = String(rawInput[field]).trim();
+    const exp = String(expected ?? '').trim();
+    if (req && exp && req !== exp) {
+      throw new DomainHttpException(
+        HttpStatus.BAD_REQUEST,
+        ERROR_CODES.VALIDATION_ERROR,
+        `继续登记不接受与项目不一致的 ${field}`,
+      );
+    }
+  };
+  assertMatch('businessType', housing.businessType);
+  assertMatch('trustType', housing.trustType);
+  assertMatch('houseCode', housing.houseCode);
+  assertMatch('storeId', housing.storeId);
+  assertMatch('communityId', housing.communityId);
+  assertMatch('landlordNature', housing.landlordNature ?? 'PERSONAL');
+  if (rawInput.insideAreaSqm !== undefined && rawInput.insideAreaSqm !== null) {
+    const req =
+      assertNonNegative(rawInput.insideAreaSqm, 'insideAreaSqm') ??
+      String(rawInput.insideAreaSqm).trim();
+    const exp = housing.totalAreaSqm ? toMoneyStr(housing.totalAreaSqm) : '';
+    if (req && exp && req !== exp) {
+      throw new DomainHttpException(
+        HttpStatus.BAD_REQUEST,
+        ERROR_CODES.VALIDATION_ERROR,
+        '继续登记不接受与项目不一致的 insideAreaSqm',
+      );
+    }
+  }
+}
+
+function parseFinalizeCentralizedRoomSeeds(
+  rawInput: Record<string, unknown>,
+  defaultPricingAmount: string,
+): Array<{
+  roomNumber: string;
+  roomTypeName: string | null;
+  pricingAmount: string;
+  lowPriceAmount: string | null;
+  insideAreaSqm: string | null;
+  floorNumber: number | null;
+  orientation: string | null;
+  salesmanMemberId: string | null;
+  helperMemberId: string | null;
+  butlerMemberId: string | null;
+  roomButlerMemberId: string | null;
+}> {
+  if (!Array.isArray(rawInput.roomTypes) || rawInput.roomTypes.length === 0) {
+    throw new DomainHttpException(
+      HttpStatus.BAD_REQUEST,
+      ERROR_CODES.VALIDATION_ERROR,
+      '继续登记须提供非空的 roomTypes',
+    );
+  }
+  const seeds: Array<{
+    roomNumber: string;
+    roomTypeName: string | null;
+    pricingAmount: string;
+    lowPriceAmount: string | null;
+    insideAreaSqm: string | null;
+    floorNumber: number | null;
+    orientation: string | null;
+    salesmanMemberId: string | null;
+    helperMemberId: string | null;
+    butlerMemberId: string | null;
+    roomButlerMemberId: string | null;
+  }> = [];
+  for (const rt of rawInput.roomTypes as Array<Record<string, unknown>>) {
+    const rtName = String(rt.roomTypeName ?? '标准间');
+    const rtPrice =
+      assertNonNegative(rt.pricingAmount ?? defaultPricingAmount, 'roomTypes[].pricingAmount') ??
+      defaultPricingAmount;
+    const rtArea =
+      rt.insideAreaSqm !== undefined && rt.insideAreaSqm !== null
+        ? assertNonNegative(rt.insideAreaSqm, 'roomTypes[].insideAreaSqm') ?? null
+        : null;
+    const numbers = Array.isArray(rt.roomNumbers) ? (rt.roomNumbers as unknown[]) : [];
+    if (numbers.length === 0) continue;
+    for (const num of numbers) {
+      const numStr = String(num).trim();
+      if (!numStr) continue;
+      seeds.push({
+        roomNumber: numStr,
+        roomTypeName: rtName,
+        pricingAmount: rtPrice,
+        lowPriceAmount: null,
+        insideAreaSqm: rtArea,
+        floorNumber: null,
+        orientation: null,
+        salesmanMemberId: null,
+        helperMemberId: null,
+        butlerMemberId: null,
+        roomButlerMemberId: null,
+      });
+    }
+  }
+  if (seeds.length === 0) {
+    throw new DomainHttpException(
+      HttpStatus.BAD_REQUEST,
+      ERROR_CODES.VALIDATION_ERROR,
+      '继续登记须在 roomTypes 中配置至少 1 个房间号',
+    );
+  }
+  return seeds;
+}
+
+function assertRequiredRegistrationMoney(val: unknown, field: string): string {
+  if (val === undefined || val === null) {
+    throw new DomainHttpException(
+      HttpStatus.BAD_REQUEST,
+      ERROR_CODES.VALIDATION_ERROR,
+      `继续登记缺少必填金额 ${field}`,
+    );
+  }
+  if (typeof val === 'string' && !val.trim()) {
+    throw new DomainHttpException(
+      HttpStatus.BAD_REQUEST,
+      ERROR_CODES.VALIDATION_ERROR,
+      `继续登记缺少必填金额 ${field}`,
+    );
+  }
+  const parsed = assertNonNegative(val, field);
+  if (parsed === undefined || parsed === null) {
+    throw new DomainHttpException(
+      HttpStatus.BAD_REQUEST,
+      ERROR_CODES.VALIDATION_ERROR,
+      `继续登记缺少必填金额 ${field}`,
+    );
+  }
+  return parsed;
+}
+
+function buildFinalizeProjectBackedInput(
+  housing: {
+    businessType: string;
+    trustType: string;
+    storeId: string;
+    communityId: string;
+    houseCode: string;
+    doorNumber: string | null;
+    landlordNature: string | null;
+    landlordName: string | null;
+    groupId: string | null;
+    totalAreaSqm: Prisma.Decimal | null;
+    ownerFloorPrice: Prisma.Decimal | null;
+    floorNumber: number | null;
+    salesmanMemberId: string | null;
+    helperMemberId: string | null;
+    butlerMemberId: string | null;
+  },
+  mergedTerms: Record<string, unknown>,
+): Record<string, unknown> {
+  return {
+    ...mergedTerms,
+    businessType: housing.businessType,
+    trustType: housing.trustType,
+    storeId: housing.storeId,
+    communityId: housing.communityId,
+    houseCode: housing.houseCode,
+    doorNumber: housing.doorNumber ?? housing.houseCode,
+    landlordNature: housing.landlordNature ?? 'PERSONAL',
+    landlordName: housing.landlordName,
+    groupId: housing.groupId,
+    insideAreaSqm:
+      housing.totalAreaSqm !== null && housing.totalAreaSqm !== undefined
+        ? toMoneyStr(housing.totalAreaSqm)
+        : mergedTerms.insideAreaSqm,
+    ownerFloorPrice:
+      housing.ownerFloorPrice !== null && housing.ownerFloorPrice !== undefined
+        ? toMoneyStr(housing.ownerFloorPrice)
+        : mergedTerms.ownerFloorPrice ?? mergedTerms.joePrice,
+    floorNumber: housing.floorNumber,
+    salesmanMemberId: housing.salesmanMemberId,
+    helperMemberId: housing.helperMemberId,
+    butlerMemberId: housing.butlerMemberId,
+  };
+}
+
+function isCentralizedRegistrationComplete(
+  housing: { trustType: string; businessType: string; rooms: unknown[] },
+  draft: ProjectRegistrationDraft | null,
+  existingContract: { id: string } | null,
+): boolean {
+  if (housing.rooms.length === 0) return false;
+  const registrationFinalized =
+    !draft?.incompleteProject ||
+    Boolean(draft?.finalizedAt) ||
+    Boolean(draft?.finalizedContractId);
+  if (!registrationFinalized) return false;
+  if (housing.trustType === 'SELF_OWNED' && housing.businessType === 'CENTRALIZED') return true;
+  return Boolean(existingContract);
+}
 
 async function buildIdempotentCentralizedRegistrationResult(
   tx: TenantTxClient,
@@ -1404,85 +1675,196 @@ export class PropertyRegistrationService {
     });
   }
 
-  private async preloadCentralizedFinalizeRegistration(
+  private async bootstrapFinalizeCentralizedInTx(
     tenant: TenantContext,
+    tx: TenantTxClient,
     housingId: string,
-    rawInput: Record<string, unknown>,
-  ): Promise<PreloadedFinalizeRegistration> {
-    return this.prisma.withTenant(tenant.companyId, async (tx) => {
-      const earlyHousing = await tx.housing.findFirst({
-        where: { id: housingId, companyId: tenant.companyId, deletedAt: null },
-        include: {
-          rooms: {
-            where: { deletedAt: null },
-            select: { id: true, roomNumber: true, roomTypeName: true, pricingAmount: true },
-          },
-          contractTreaties: {
-            where: { deletedAt: null, rentType: 'LANDLORD_PAYABLE' },
-            orderBy: { createdAt: 'desc' },
-            take: 1,
-          },
-        },
-      });
-      if (!earlyHousing) {
-        throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, '房源不存在');
+    requestBody: Record<string, unknown>,
+  ): Promise<
+    | { kind: 'idempotent'; payload: Record<string, unknown> }
+    | {
+        kind: 'proceed';
+        housing: NonNullable<Awaited<ReturnType<TenantTxClient['housing']['findFirst']>>>;
+        rawInput: Record<string, unknown>;
+        roomSeeds: ReturnType<typeof parseFinalizeCentralizedRoomSeeds>;
+        trustType: 'SELF_OWNED' | 'LEASED_FROM_LANDLORD';
+        landlordNature: 'ENTERPRISE' | 'PERSONAL';
+        storeId: string;
+        communityId: string;
+        houseCode: string;
+        doorNumber: string;
+        businessType: BizType;
+        hostingStartTime: string | null;
+        hostingEndTime: string | null;
+        ownerFloorPrice: string | null;
+        depositMoney: string;
+        defaultPricingAmount: string;
+        isQftContractFlow: boolean;
+        insideAreaSqm: string | null;
+        extendType: number | null;
+        extendLeaseDay: number | null;
+        extendRepairAmount: string | null;
       }
-      if (earlyHousing.businessType !== 'CENTRALIZED') {
+  > {
+    await tx.$executeRaw`
+      SELECT id FROM "housings"
+      WHERE id = ${housingId}::uuid
+        AND company_id = ${tenant.companyId}::uuid
+        AND deleted_at IS NULL
+      FOR UPDATE
+    `;
+    const housing = await tx.housing.findFirst({
+      where: { id: housingId, companyId: tenant.companyId, deletedAt: null },
+      include: {
+        rooms: {
+          where: { deletedAt: null },
+          select: { id: true, roomNumber: true, roomTypeName: true, pricingAmount: true },
+        },
+        contractTreaties: {
+          where: { deletedAt: null, rentType: 'LANDLORD_PAYABLE' },
+          orderBy: { createdAt: 'desc' },
+          take: 1,
+        },
+      },
+    });
+    if (!housing) {
+      throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, FINALIZE_PROJECT_NOT_FOUND);
+    }
+    await assertHousingInScope(tx, tenant, housing);
+    if (tenant.workContextOptions) {
+      assertWorkStoreWritable(tenant, housing.storeId, FINALIZE_PROJECT_NOT_FOUND);
+    }
+    if (housing.businessType !== 'CENTRALIZED') {
+      throw new DomainHttpException(
+        HttpStatus.BAD_REQUEST,
+        ERROR_CODES.VALIDATION_ERROR,
+        '仅集中式项目支持继续登记',
+      );
+    }
+    if (requestBody.storeId !== undefined && requestBody.storeId !== null) {
+      const requestStoreId = assertRequiredUuid(requestBody.storeId, 'storeId');
+      if (requestStoreId !== housing.storeId) {
         throw new DomainHttpException(
           HttpStatus.BAD_REQUEST,
           ERROR_CODES.VALIDATION_ERROR,
-          '仅集中式项目支持继续登记',
+          '请求门店与项目所属门店不一致',
         );
       }
-      const projectStoreId = earlyHousing.storeId;
-      if (rawInput.storeId !== undefined && rawInput.storeId !== null) {
-        const requestStoreId = assertRequiredUuid(rawInput.storeId, 'storeId');
-        if (requestStoreId !== projectStoreId) {
-          throw new DomainHttpException(
-            HttpStatus.BAD_REQUEST,
-            ERROR_CODES.VALIDATION_ERROR,
-            '请求门店与项目所属门店不一致',
-          );
-        }
-      }
-      if (tenant.workContextOptions) {
-        assertWorkStoreWritable(tenant, projectStoreId);
-      }
-      await assertHousingInScope(tx, tenant, earlyHousing);
+    }
+    assertFinalizeRequestProjectFieldsAbsentOrMatch(housing, requestBody);
 
-      const earlyDraft = parseProjectRegistrationDraft(earlyHousing.projectRegistrationDraft);
-      const existingContract = earlyHousing.contractTreaties[0] ?? null;
-      const registrationFinalized =
-        !earlyDraft?.incompleteProject ||
-        Boolean(earlyDraft?.finalizedAt) ||
-        Boolean(earlyDraft?.finalizedContractId);
-      if (earlyHousing.rooms.length > 0 && registrationFinalized) {
-        const selfOwnedComplete =
-          earlyHousing.trustType === 'SELF_OWNED' && earlyHousing.businessType === 'CENTRALIZED';
-        if (selfOwnedComplete || existingContract) {
-          return {
-            kind: 'idempotent',
-            payload: await buildIdempotentCentralizedRegistrationResult(
-              tx,
-              tenant,
-              earlyHousing,
-              existingContract,
-            ),
-          };
-        }
-      }
-
-      const mergedInput = {
-        ...mergeDraftIntoRegistrationInput(rawInput, earlyDraft),
-        businessType: 'CENTRALIZED',
-        storeId: projectStoreId,
-        communityId: rawInput.communityId ?? earlyHousing.communityId,
-        houseCode: rawInput.houseCode ?? earlyHousing.houseCode,
-        trustType: rawInput.trustType ?? earlyHousing.trustType,
-        landlordName: rawInput.landlordName ?? earlyHousing.landlordName,
+    const draft = parseProjectRegistrationDraft(housing.projectRegistrationDraft);
+    const existingContract = housing.contractTreaties[0] ?? null;
+    if (isCentralizedRegistrationComplete(housing, draft, existingContract)) {
+      return {
+        kind: 'idempotent',
+        payload: await buildIdempotentCentralizedRegistrationResult(tx, tenant, housing, existingContract),
       };
-      return { kind: 'continue', mergedInput };
+    }
+
+    const supplement = pickFinalizeSupplement(requestBody);
+    const mergedTerms = mergeDraftWithFinalizeSupplement(draft, supplement);
+    const rawInput = buildFinalizeProjectBackedInput(housing, {
+      ...mergedTerms,
+      roomTypes: requestBody.roomTypes,
     });
+
+    const trustType = housing.trustType === 'SELF_OWNED' ? 'SELF_OWNED' : 'LEASED_FROM_LANDLORD';
+    const landlordNature = housing.landlordNature === 'ENTERPRISE' ? 'ENTERPRISE' : 'PERSONAL';
+    const businessType = housing.businessType as BizType;
+    const storeId = housing.storeId;
+    const communityId = housing.communityId;
+    const houseCode = housing.houseCode;
+    const doorNumber = (housing.doorNumber ?? housing.houseCode).trim();
+
+    const defaultPricingAmount =
+      assertNonNegative(
+        rawInput.defaultPricingAmount ?? rawInput.joePrice ?? rawInput.ownerFloorPrice,
+        'defaultPricingAmount',
+      ) ?? '2500.00';
+    const roomSeeds = parseFinalizeCentralizedRoomSeeds(rawInput, defaultPricingAmount);
+
+    const hostingStartTime =
+      typeof rawInput.hostingStartTime === 'string' && rawInput.hostingStartTime.trim()
+        ? parseStrictDateStr(rawInput.hostingStartTime, 'hostingStartTime')
+        : null;
+    const hostingEndTime =
+      typeof rawInput.hostingEndTime === 'string' && rawInput.hostingEndTime.trim()
+        ? parseStrictDateStr(rawInput.hostingEndTime, 'hostingEndTime')
+        : null;
+    if (hostingStartTime && hostingEndTime && hostingEndTime < hostingStartTime) {
+      throw new DomainHttpException(
+        HttpStatus.BAD_REQUEST,
+        ERROR_CODES.VALIDATION_ERROR,
+        '托管结束日期不能早于开始日期',
+      );
+    }
+
+    let ownerFloorPrice: string | null = null;
+    let depositMoney = '';
+    if (trustType === 'LEASED_FROM_LANDLORD') {
+      if (!hostingStartTime || !hostingEndTime) {
+        throw new DomainHttpException(
+          HttpStatus.BAD_REQUEST,
+          ERROR_CODES.VALIDATION_ERROR,
+          '继续登记租赁项目须在草稿或请求中提供完整的托管起止日期',
+        );
+      }
+      ownerFloorPrice = assertRequiredRegistrationMoney(
+        rawInput.ownerFloorPrice ?? rawInput.joePrice,
+        'ownerFloorPrice/joePrice',
+      );
+      depositMoney = assertRequiredRegistrationMoney(rawInput.depositMoney, 'depositMoney');
+    } else {
+      const rawOwnerPrice = rawInput.ownerFloorPrice ?? rawInput.joePrice;
+      ownerFloorPrice =
+        rawOwnerPrice !== undefined && rawOwnerPrice !== null
+          ? assertNonNegative(rawOwnerPrice, 'ownerFloorPrice') ?? null
+          : housing.ownerFloorPrice
+            ? toMoneyStr(housing.ownerFloorPrice)
+            : null;
+      if (rawInput.depositMoney !== undefined && rawInput.depositMoney !== null) {
+        const dep = assertNonNegative(rawInput.depositMoney, 'depositMoney');
+        depositMoney = dep ?? '';
+      }
+    }
+
+    const isQftContractFlow = trustType === 'LEASED_FROM_LANDLORD' && Boolean(hostingStartTime && hostingEndTime);
+    const insideAreaSqm =
+      housing.totalAreaSqm !== null && housing.totalAreaSqm !== undefined
+        ? toMoneyStr(housing.totalAreaSqm)
+        : rawInput.insideAreaSqm !== undefined && rawInput.insideAreaSqm !== null
+          ? assertNonNegative(rawInput.insideAreaSqm, 'insideAreaSqm') ?? null
+          : null;
+    const { extendType, extendLeaseDay, extendRepairAmount } = validateAndNormalizeExtendPlan(
+      rawInput.extendType,
+      rawInput.extendLeaseDay,
+      rawInput.extendRepairAmount,
+    );
+
+    return {
+      kind: 'proceed',
+      housing,
+      rawInput,
+      roomSeeds,
+      trustType,
+      landlordNature,
+      storeId,
+      communityId,
+      houseCode,
+      doorNumber,
+      businessType,
+      hostingStartTime,
+      hostingEndTime,
+      ownerFloorPrice,
+      depositMoney,
+      defaultPricingAmount,
+      isQftContractFlow,
+      insideAreaSqm,
+      extendType,
+      extendLeaseDay,
+      extendRepairAmount,
+    };
   }
 
   async registerOrCreateHousing(
@@ -1492,32 +1874,64 @@ export class PropertyRegistrationService {
   ) {
     const projectSaveOnly = options?.projectSaveOnly === true;
     const finalizeExistingHousingId = options?.finalizeExistingHousingId;
-    const businessType = rawInput.businessType as BizType;
-    const rawHouseCode = typeof rawInput.houseCode === 'string' ? rawInput.houseCode.trim() : '';
 
-    if (!['CENTRALIZED', 'WHOLE', 'JOINT'].includes(businessType)) {
-      throw new DomainHttpException(
-        HttpStatus.BAD_REQUEST,
-        ERROR_CODES.VALIDATION_ERROR,
-        'storeId, communityId, businessType 为必填项',
-      );
-    }
-    if (finalizeExistingHousingId) {
-      const preloaded = await this.preloadCentralizedFinalizeRegistration(
-        tenant,
-        finalizeExistingHousingId,
-        rawInput,
-      );
-      if (preloaded.kind === 'idempotent') {
-        return preloaded.payload;
+    type NormalizedRoomSeed = {
+      roomNumber: string;
+      roomTypeName: string | null;
+      pricingAmount: string;
+      lowPriceAmount: string | null;
+      insideAreaSqm: string | null;
+      floorNumber: number | null;
+      orientation: string | null;
+      salesmanMemberId: string | null;
+      helperMemberId: string | null;
+      butlerMemberId: string | null;
+      roomButlerMemberId: string | null;
+    };
+
+    let businessType: BizType = 'CENTRALIZED';
+    let rawHouseCode = '';
+    let storeId = '';
+    let communityId = '';
+    let trustType: 'SELF_OWNED' | 'LEASED_FROM_LANDLORD' = 'LEASED_FROM_LANDLORD';
+    let landlordNature: 'ENTERPRISE' | 'PERSONAL' = 'PERSONAL';
+    let enterpriseInfo: Record<string, unknown> | null = null;
+    let doorNumberRaw = '';
+    let doorNumberPlaceholder = '';
+    let hostingStartTime: string | null = null;
+    let hostingEndTime: string | null = null;
+    let isQftContractFlow = false;
+    let ownerFloorPrice: string | null = null;
+    let defaultPricingAmount = '2500.00';
+    let depositMoney = '0.00';
+    let extendType: number | null = 0;
+    let extendLeaseDay: number | null = null;
+    let extendRepairAmount: string | null = null;
+    let insideAreaSqm: string | null = null;
+    let roomSeeds: NormalizedRoomSeed[] = [];
+    let preloadedFinalizeHousing:
+      | NonNullable<Awaited<ReturnType<TenantTxClient['housing']['findFirst']>>>
+      | null = null;
+
+    if (!finalizeExistingHousingId) {
+      businessType = rawInput.businessType as BizType;
+      rawHouseCode = typeof rawInput.houseCode === 'string' ? rawInput.houseCode.trim() : '';
+
+      if (!['CENTRALIZED', 'WHOLE', 'JOINT'].includes(businessType)) {
+        throw new DomainHttpException(
+          HttpStatus.BAD_REQUEST,
+          ERROR_CODES.VALIDATION_ERROR,
+          'storeId, communityId, businessType 为必填项',
+        );
       }
-      rawInput = preloaded.mergedInput;
     }
-    const storeId = assertRequiredUuid(rawInput.storeId ?? defaultWorkStoreId(tenant), 'storeId');
-    if (!finalizeExistingHousingId && tenant.workContextOptions) {
+    if (!finalizeExistingHousingId) {
+    const storeIdResolved = assertRequiredUuid(rawInput.storeId ?? defaultWorkStoreId(tenant), 'storeId');
+    storeId = storeIdResolved;
+    if (tenant.workContextOptions) {
       assertWorkStoreWritable(tenant, storeId);
     }
-    const communityId = assertRequiredUuid(rawInput.communityId, 'communityId');
+    communityId = assertRequiredUuid(rawInput.communityId, 'communityId');
     if (rawInput.groupId !== undefined && rawInput.groupId !== null) {
       assertOptionalUuid(rawInput.groupId, 'groupId');
     }
@@ -1531,9 +1945,9 @@ export class PropertyRegistrationService {
       assertOptionalUuid(rawInput.butlerMemberId, 'butlerMemberId');
     }
 
-    const trustType = rawInput.trustType === 'SELF_OWNED' ? 'SELF_OWNED' : 'LEASED_FROM_LANDLORD';
-    const landlordNature = rawInput.landlordNature === 'ENTERPRISE' ? 'ENTERPRISE' : 'PERSONAL';
-    const enterpriseInfo =
+    trustType = rawInput.trustType === 'SELF_OWNED' ? 'SELF_OWNED' : 'LEASED_FROM_LANDLORD';
+    landlordNature = rawInput.landlordNature === 'ENTERPRISE' ? 'ENTERPRISE' : 'PERSONAL';
+    enterpriseInfo =
       rawInput.enterpriseInfo && typeof rawInput.enterpriseInfo === 'object'
         ? (rawInput.enterpriseInfo as Record<string, unknown>)
         : null;
@@ -1552,7 +1966,7 @@ export class PropertyRegistrationService {
       }
     }
 
-    const doorNumberRaw = typeof rawInput.doorNumber === 'string' ? rawInput.doorNumber.trim() : '';
+    doorNumberRaw = typeof rawInput.doorNumber === 'string' ? rawInput.doorNumber.trim() : '';
     if (businessType !== 'CENTRALIZED' && !doorNumberRaw) {
       throw new DomainHttpException(
         HttpStatus.BAD_REQUEST,
@@ -1560,13 +1974,13 @@ export class PropertyRegistrationService {
         '整租/合租房源必须填写门牌号(doorNumber)',
       );
     }
-    const doorNumberPlaceholder = doorNumberRaw || rawHouseCode;
+    doorNumberPlaceholder = doorNumberRaw || rawHouseCode;
 
-    const hostingStartTime =
+    hostingStartTime =
       typeof rawInput.hostingStartTime === 'string' && rawInput.hostingStartTime.trim()
         ? parseStrictDateStr(rawInput.hostingStartTime, 'hostingStartTime')
         : null;
-    const hostingEndTime =
+    hostingEndTime =
       typeof rawInput.hostingEndTime === 'string' && rawInput.hostingEndTime.trim()
         ? parseStrictDateStr(rawInput.hostingEndTime, 'hostingEndTime')
         : null;
@@ -1578,11 +1992,9 @@ export class PropertyRegistrationService {
       );
     }
 
-    const isQftContractFlow = Boolean(
+    isQftContractFlow = Boolean(
       trustType === 'LEASED_FROM_LANDLORD' &&
-        (finalizeExistingHousingId
-          ? hostingStartTime && hostingEndTime
-          : hostingStartTime || hostingEndTime || rawInput.joePrice !== undefined),
+        (hostingStartTime || hostingEndTime || rawInput.joePrice !== undefined),
     );
     if (
       trustType === 'LEASED_FROM_LANDLORD' &&
@@ -1597,43 +2009,28 @@ export class PropertyRegistrationService {
     }
 
     const rawOwnerPrice = rawInput.ownerFloorPrice ?? rawInput.joePrice;
-    const ownerFloorPrice =
+    ownerFloorPrice =
       rawOwnerPrice !== undefined && rawOwnerPrice !== null
         ? assertNonNegative(rawOwnerPrice, 'ownerFloorPrice') ?? null
         : null;
-    const defaultPricingAmount =
+    defaultPricingAmount =
       assertNonNegative(rawInput.defaultPricingAmount ?? rawOwnerPrice ?? '2500.00', 'defaultPricingAmount') ??
       '2500.00';
-    const depositMoney =
+    depositMoney =
       rawInput.depositMoney !== undefined && rawInput.depositMoney !== null
         ? assertNonNegative(rawInput.depositMoney, 'depositMoney') ?? '0.00'
         : '0.00';
-    const { extendType, extendLeaseDay, extendRepairAmount } = validateAndNormalizeExtendPlan(
+    ({ extendType, extendLeaseDay, extendRepairAmount } = validateAndNormalizeExtendPlan(
       rawInput.extendType,
       rawInput.extendLeaseDay,
       rawInput.extendRepairAmount,
-    );
-    const insideAreaSqm =
+    ));
+    insideAreaSqm =
       rawInput.insideAreaSqm !== undefined && rawInput.insideAreaSqm !== null
         ? assertNonNegative(rawInput.insideAreaSqm, 'insideAreaSqm') ?? null
         : null;
 
-    // Normalize rooms to create
-    type NormalizedRoomSeed = {
-      roomNumber: string;
-      roomTypeName: string | null;
-      pricingAmount: string;
-      lowPriceAmount: string | null;
-      insideAreaSqm: string | null;
-      floorNumber: number | null;
-      orientation: string | null;
-      salesmanMemberId: string | null;
-      helperMemberId: string | null;
-      butlerMemberId: string | null;
-      roomButlerMemberId: string | null;
-    };
-
-    const roomSeeds: NormalizedRoomSeed[] = [];
+    roomSeeds = [];
     if (projectSaveOnly) {
       // 第 1 步「保存并结束」：仅落库项目（Housing），不生成房间
     } else if (Array.isArray(rawInput.rooms) && rawInput.rooms.length > 0) {
@@ -1736,76 +2133,47 @@ export class PropertyRegistrationService {
       throw new DomainHttpException(
         HttpStatus.BAD_REQUEST,
         ERROR_CODES.VALIDATION_ERROR,
-        finalizeExistingHousingId ? '继续登记须至少配置 1 间房间' : '至少需要生成 1 间房间',
+        '至少需要生成 1 间房间',
       );
     }
-
-    if (finalizeExistingHousingId && trustType === 'LEASED_FROM_LANDLORD') {
-      if (!hostingStartTime || !hostingEndTime) {
-        throw new DomainHttpException(
-          HttpStatus.BAD_REQUEST,
-          ERROR_CODES.VALIDATION_ERROR,
-          '继续登记租赁项目须在草稿或请求中提供完整的托管起止日期',
-        );
-      }
-      if (ownerFloorPrice === null) {
-        throw new DomainHttpException(
-          HttpStatus.BAD_REQUEST,
-          ERROR_CODES.VALIDATION_ERROR,
-          '继续登记租赁项目须提供收房价格(ownerFloorPrice/joePrice)',
-        );
-      }
-      if (rawInput.depositMoney === undefined || rawInput.depositMoney === null) {
-        throw new DomainHttpException(
-          HttpStatus.BAD_REQUEST,
-          ERROR_CODES.VALIDATION_ERROR,
-          '继续登记租赁项目须提供押金(depositMoney)',
-        );
-      }
     }
 
   return this.prisma.withTenant(tenant.companyId, async (tx) => {
       if (finalizeExistingHousingId) {
-        await tx.$executeRaw`
-          SELECT id FROM "housings"
-          WHERE id = ${finalizeExistingHousingId}::uuid
-            AND company_id = ${tenant.companyId}::uuid
-            AND deleted_at IS NULL
-          FOR UPDATE
-        `;
-        const lockedHousing = await tx.housing.findFirst({
-          where: { id: finalizeExistingHousingId, companyId: tenant.companyId, deletedAt: null },
-          include: {
-            rooms: {
-              where: { deletedAt: null },
-              select: { id: true, roomNumber: true, roomTypeName: true, pricingAmount: true },
-            },
-            contractTreaties: {
-              where: { deletedAt: null, rentType: 'LANDLORD_PAYABLE' },
-              orderBy: { createdAt: 'desc' },
-              take: 1,
-            },
-          },
-        });
-        if (!lockedHousing) {
-          throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, '房源不存在');
+        const boot = await this.bootstrapFinalizeCentralizedInTx(
+          tenant,
+          tx,
+          finalizeExistingHousingId,
+          rawInput,
+        );
+        if (boot.kind === 'idempotent') {
+          return boot.payload;
         }
-        const lockedDraft = parseProjectRegistrationDraft(lockedHousing.projectRegistrationDraft);
-        const lockedContract = lockedHousing.contractTreaties[0] ?? null;
-        const lockedFinalized =
-          !lockedDraft?.incompleteProject ||
-          Boolean(lockedDraft?.finalizedAt) ||
-          Boolean(lockedDraft?.finalizedContractId);
-        if (lockedHousing.rooms.length > 0 && lockedFinalized) {
-          const selfOwnedComplete =
-            lockedHousing.trustType === 'SELF_OWNED' && lockedHousing.businessType === 'CENTRALIZED';
-          if (selfOwnedComplete || lockedContract) {
-            return buildIdempotentCentralizedRegistrationResult(tx, tenant, lockedHousing, lockedContract);
-          }
-        }
-        if (lockedContract && trustType === 'LEASED_FROM_LANDLORD') {
-          return buildIdempotentCentralizedRegistrationResult(tx, tenant, lockedHousing, lockedContract);
-        }
+        preloadedFinalizeHousing = boot.housing;
+        rawInput = boot.rawInput;
+        trustType = boot.trustType;
+        landlordNature = boot.landlordNature;
+        businessType = boot.businessType;
+        storeId = boot.storeId;
+        communityId = boot.communityId;
+        rawHouseCode = boot.houseCode;
+        doorNumberRaw = boot.doorNumber;
+        doorNumberPlaceholder = boot.doorNumber;
+        hostingStartTime = boot.hostingStartTime;
+        hostingEndTime = boot.hostingEndTime;
+        ownerFloorPrice = boot.ownerFloorPrice;
+        depositMoney = boot.depositMoney;
+        defaultPricingAmount = boot.defaultPricingAmount;
+        isQftContractFlow = boot.isQftContractFlow;
+        insideAreaSqm = boot.insideAreaSqm;
+        extendType = boot.extendType;
+        extendLeaseDay = boot.extendLeaseDay;
+        extendRepairAmount = boot.extendRepairAmount;
+        roomSeeds = boot.roomSeeds;
+        enterpriseInfo =
+          rawInput.enterpriseInfo && typeof rawInput.enterpriseInfo === 'object'
+            ? (rawInput.enterpriseInfo as Record<string, unknown>)
+            : null;
       }
 
       const [store, community, ledger] = await Promise.all([
@@ -1829,9 +2197,21 @@ export class PropertyRegistrationService {
         throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, '所属小区不存在');
       }
 
-      const houseCode =
-        rawHouseCode || (await this.resolveNextHouseCodeInTx(tx, tenant.companyId, storeId, businessType)).houseCode;
-      const doorNumber = doorNumberRaw || houseCode;
+      let housing = finalizeExistingHousingId ? preloadedFinalizeHousing : null;
+      if (finalizeExistingHousingId && !housing) {
+        throw new DomainHttpException(
+          HttpStatus.NOT_FOUND,
+          ERROR_CODES.NOT_FOUND,
+          FINALIZE_PROJECT_NOT_FOUND,
+        );
+      }
+
+      const houseCode = finalizeExistingHousingId
+        ? housing!.houseCode
+        : rawHouseCode || (await this.resolveNextHouseCodeInTx(tx, tenant.companyId, storeId, businessType)).houseCode;
+      const doorNumber = finalizeExistingHousingId
+        ? housing!.doorNumber ?? houseCode
+        : doorNumberRaw || houseCode;
 
       const duplicateHousing =
         !finalizeExistingHousingId &&
@@ -1945,15 +2325,6 @@ export class PropertyRegistrationService {
         ownershipInfo.ownerPhoneEncrypted = encryptPii(rawOwnPhone);
         ownershipInfo.ownerPhoneMasked = maskPhone(rawOwnPhone);
         delete ownershipInfo.ownerPhone;
-      }
-
-      let housing = finalizeExistingHousingId
-        ? await tx.housing.findFirst({
-            where: { id: finalizeExistingHousingId, companyId: tenant.companyId, deletedAt: null },
-          })
-        : null;
-      if (finalizeExistingHousingId && !housing) {
-        throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, '房源不存在');
       }
 
       if (!housing) {

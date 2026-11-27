@@ -1009,6 +1009,40 @@ export function RegisterLandlordModal({
 
   const buildPayload = (includePreviewStages = false, opts?: { includeRoomTypes?: boolean }) => {
     const includeRoomTypes = opts?.includeRoomTypes !== false;
+    const mappedCentralizedRoomTypes =
+      businessType === 'CENTRALIZED' && includeRoomTypes
+        ? roomTypes
+            .map((rt) => ({
+              roomTypeName: rt.roomTypeName.trim() || '标准间',
+              pricingAmount: normalizeMoneyInput(rt.pricingAmount || defaultPricingAmount, '2500.00'),
+              insideAreaSqm: rt.insideAreaSqm.trim() ? normalizeMoneyInput(rt.insideAreaSqm) : null,
+              roomNumbers: rt.roomNumbersText
+                .split(/[,，、\s\n]+/)
+                .map((s) => s.trim())
+                .filter(Boolean),
+            }))
+            .filter((rt) => rt.roomNumbers.length > 0)
+        : [];
+
+    if (continueCentralizedProject) {
+      const contPayload: Record<string, unknown> = { roomTypes: mappedCentralizedRoomTypes };
+      if (landlordPhone.trim() && !landlordPhone.includes('*')) {
+        contPayload.landlordPhone = landlordPhone.trim();
+      }
+      if (trustType === 'LEASED_FROM_LANDLORD') {
+        if (!isPriceRestricted && joePrice.trim() && !joePrice.includes('*')) {
+          contPayload.joePrice = normalizeMoneyInput(joePrice);
+        }
+        if (!isDepositRestricted && depositMoney.trim() && !depositMoney.includes('*')) {
+          contPayload.depositMoney = normalizeMoneyInput(depositMoney);
+        }
+        if (includePreviewStages && billPreview?.stages) {
+          contPayload.expendBillList = billPreview.stages;
+        }
+      }
+      return contPayload;
+    }
+
     const cleanDoor = doorNumber.trim() || (businessType === 'CENTRALIZED' ? houseCode.trim() : '');
     const deliveryItems = [
       deliveryMeters.coldWater.trim() ? { itemKey: 'cold_water', itemLabel: '冷水表底数', readingValue: deliveryMeters.coldWater.trim() } : null,
@@ -1079,7 +1113,7 @@ export function RegisterLandlordModal({
       internalRemark: internalRemark.trim() || null,
     };
 
-    if (trustType === 'LEASED_FROM_LANDLORD') {
+    if (trustType === 'LEASED_FROM_LANDLORD' && !continueCentralizedProject) {
       payload.landlordName =
         landlordNature === 'ENTERPRISE'
           ? enterpriseInfo.companyName.trim() || landlordName.trim()
@@ -1221,7 +1255,7 @@ export function RegisterLandlordModal({
         landlordDetail._coreRestrictedFields?.bankCardNo === true),
   );
   const isPriceRestricted = Boolean(
-    isEditOrPerfect &&
+    (isEditOrPerfect || continueCentralizedProject) &&
       landlordDetail &&
       (landlordDetail._fieldPermissions?.viewHouseJoePrice === false ||
         (landlordDetail.trustType === 'LEASED_FROM_LANDLORD' &&
@@ -1230,7 +1264,7 @@ export function RegisterLandlordModal({
           (landlordDetail.landlordContract?.rentPrice ?? null) === null)),
   );
   const isDepositRestricted = Boolean(
-    isEditOrPerfect &&
+    (isEditOrPerfect || continueCentralizedProject) &&
       landlordDetail &&
       (landlordDetail._fieldPermissions?.viewHouseDepositMoney === false ||
         (landlordDetail.trustType === 'LEASED_FROM_LANDLORD' &&
