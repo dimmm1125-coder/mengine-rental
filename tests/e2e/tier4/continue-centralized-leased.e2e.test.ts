@@ -110,7 +110,7 @@ describe('集中式租赁项目继续登记', () => {
       await browser.fill('dialog[open] input[placeholder="请输入手机号"]', '13800139091');
 
       await fillMoney('收房价格', joePrice);
-      await fillMoney('房屋押金', depositMoney);
+      await fillMoney('房东押金', depositMoney);
 
       const startSel = await browser.evaluate(() => {
         const dlg = document.querySelector('dialog[open]');
