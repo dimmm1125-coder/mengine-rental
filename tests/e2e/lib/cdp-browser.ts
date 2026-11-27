@@ -354,24 +354,31 @@ export class CdpBrowser {
     return this.fillInput(selector, value);
   }
 
-  async click(selector: string): Promise<void> {
+  async click(selector: string, options?: { strict?: boolean }): Promise<void> {
     await this.waitForSelector(selector);
-    const point = await this.evaluate((sel: string) => {
-      const el = document.querySelector(sel) as HTMLElement | null;
-      if (!el) throw new Error(`Element not found: ${sel}`);
-      el.scrollIntoView({ block: 'center', inline: 'center' });
-      const rect = el.getBoundingClientRect();
-      const x = rect.left + rect.width / 2;
-      const y = rect.top + rect.height / 2;
-      const top = document.elementFromPoint(x, y);
-      // Next.js dev indicator (`nextjs-portal`) sits over the collapsed sidebar toggle.
-      // A coordinate click lands on the portal; the control's own click still runs the handler.
-      if (top && top !== el && !el.contains(top)) {
-        el.click();
-        return null;
-      }
-      return { x, y };
-    }, selector);
+    const point = await this.evaluate(
+      (sel: string, strict: boolean) => {
+        const el = document.querySelector(sel) as HTMLElement | null;
+        if (!el) throw new Error(`Element not found: ${sel}`);
+        el.scrollIntoView({ block: 'center', inline: 'center' });
+        const rect = el.getBoundingClientRect();
+        const x = rect.left + rect.width / 2;
+        const y = rect.top + rect.height / 2;
+        const top = document.elementFromPoint(x, y);
+        // Next.js dev indicator (`nextjs-portal`) sits over the collapsed sidebar toggle.
+        // A coordinate click lands on the portal; the control's own click still runs the handler.
+        if (top && top !== el && !el.contains(top)) {
+          if (strict) {
+            throw new Error(`Click target obscured: ${sel}`);
+          }
+          el.click();
+          return null;
+        }
+        return { x, y };
+      },
+      selector,
+      Boolean(options?.strict),
+    );
     if (!point) return;
 
     await this.send('Input.dispatchMouseEvent', {
