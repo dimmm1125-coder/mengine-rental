@@ -155,18 +155,36 @@ describe('集中式租赁项目继续登记', () => {
         await new Promise((r) => setTimeout(r, 150));
       }
 
-      await browser.waitForText(houseCode, 15000);
-
-      const continueSel = await browser.evaluate((code) => {
-        const rows = Array.from(document.querySelectorAll('tr, [class*="qft"] tr, tbody tr'));
-        const host = rows.find((r) => (r.textContent ?? '').includes(code)) ?? document.body;
-        const btn = Array.from(host.querySelectorAll('button')).find((b) =>
-          (b.textContent ?? '').trim() === '继续登记',
+      const projectTabSel = await browser.evaluate(() => {
+        const btn = Array.from(document.querySelectorAll('button')).find(
+          (b) => (b.textContent ?? '').trim() === '项目信息',
         ) as HTMLButtonElement | undefined;
         if (!btn) return null;
-        btn.setAttribute('data-e2e-continue-reg', '1');
-        return 'button[data-e2e-continue-reg]';
-      }, houseCode);
+        btn.setAttribute('data-e2e-cent-project-tab', '1');
+        return 'button[data-e2e-cent-project-tab]';
+      });
+      expect(projectTabSel, '应存在项目信息子页签').toBeTruthy();
+      await strictClick(browser, projectTabSel!);
+      await browser.waitForSelector('.mw-qft-table', 15000);
+      await browser.waitForText(houseCode, 30000);
+
+      let continueSel: string | null = null;
+      const continueDeadline = Date.now() + 30000;
+      while (Date.now() < continueDeadline) {
+        continueSel = await browser.evaluate((code) => {
+          const rows = Array.from(document.querySelectorAll('tr, tbody tr'));
+          const host = rows.find((r) => (r.textContent ?? '').includes(code));
+          if (!host) return null;
+          const btn = Array.from(host.querySelectorAll('button')).find((b) =>
+            (b.textContent ?? '').trim() === '继续登记',
+          ) as HTMLButtonElement | undefined;
+          if (!btn) return null;
+          btn.setAttribute('data-e2e-continue-reg', '1');
+          return 'button[data-e2e-continue-reg]';
+        }, houseCode);
+        if (continueSel) break;
+        await new Promise((r) => setTimeout(r, 300));
+      }
       expect(continueSel, '列表应出现继续登记').toBeTruthy();
       await strictClick(browser, continueSel!);
       await browser.waitForSelector(ACTIVE_FORM_DIALOG, 8000);
