@@ -48,6 +48,8 @@ export interface RegisterLandlordModalProps {
   mode: 'create' | 'edit' | 'perfect';
   defaultBusinessType?: 'WHOLE' | 'JOINT' | 'CENTRALIZED';
   housingId?: string | null;
+  /** 集中式「保存并结束」后从项目信息继续登记（第 2/3 步） */
+  continueCentralizedProject?: boolean;
   onClose: () => void;
   onSuccess: (message: string) => void;
 }
@@ -169,6 +171,13 @@ interface LandlordDetailResp {
       irregularIncreaseList?: Array<{ startDate: string; endDate: string; amount: string }>;
     } | null;
   } | null;
+  incompleteCentralizedProject?: boolean;
+  centralizedRoomTypesDraft?: Array<{
+    roomTypeName?: string;
+    pricingAmount?: string;
+    insideAreaSqm?: string;
+    roomNumbers?: string[];
+  }>;
   _fieldPermissions?: Record<string, boolean>;
   _coreRestrictedFields?: Record<string, boolean>;
   version: number;
@@ -249,6 +258,7 @@ export function RegisterLandlordModal({
   mode,
   defaultBusinessType = 'WHOLE',
   housingId,
+  continueCentralizedProject = false,
   onClose,
   onSuccess,
 }: RegisterLandlordModalProps) {
@@ -479,7 +489,7 @@ export function RegisterLandlordModal({
 
   const { data: landlordDetail } = useQuery({
     queryKey: ['housing-landlord-detail', housingId],
-    enabled: open && isEditOrPerfect && Boolean(housingId),
+    enabled: open && (isEditOrPerfect || continueCentralizedProject) && Boolean(housingId),
     queryFn: async () => (await apiRequest<LandlordDetailResp>(`/api/v1/housings/${housingId}/landlord-detail`)).data,
   });
 
@@ -522,9 +532,9 @@ export function RegisterLandlordModal({
     setBillPreview(null);
     setOverlapConfirm(null);
     setRemakeBillPromptOpen(false);
-    setWizardStep(1);
+    setWizardStep(continueCentralizedProject ? 2 : 1);
 
-    if (mode === 'create') {
+    if (mode === 'create' && !continueCentralizedProject) {
       setBusinessType(defaultBusinessType);
       setTrustType('LEASED_FROM_LANDLORD');
       const initStore = defaultStoreId;
@@ -592,8 +602,11 @@ export function RegisterLandlordModal({
     }
     // Open/mode reset only. `communities`, `stores`, and `today` are read for the
     // initial snapshot; re-running when they change would wipe an in-progress form.
+    if (continueCentralizedProject) {
+      setBusinessType('CENTRALIZED');
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, mode, defaultBusinessType]);
+  }, [open, mode, defaultBusinessType, continueCentralizedProject]);
 
   // Apply store default settings when loaded in create mode
   useEffect(() => {
@@ -620,9 +633,9 @@ export function RegisterLandlordModal({
     }
   }, [open, mode, defaultStoreId, communities, storeId, communityId, businessType]);
 
-  // Populate edit/perfect form from landlordDetail
+  // Populate edit/perfect/继续登记 from landlordDetail
   useEffect(() => {
-    if (!open || !isEditOrPerfect || !landlordDetail) return;
+    if (!open || (!isEditOrPerfect && !continueCentralizedProject) || !landlordDetail) return;
     setBusinessType(landlordDetail.businessType);
     setTrustType(landlordDetail.trustType);
     setStoreId(landlordDetail.storeId);
@@ -862,10 +875,24 @@ export function RegisterLandlordModal({
       electricCardNo: initElec,
       gasCardNo: initGas,
     });
+    if (continueCentralizedProject && landlordDetail.incompleteCentralizedProject) {
+      setWizardStep(2);
+      const drafts = landlordDetail.centralizedRoomTypesDraft ?? [];
+      if (drafts.length > 0) {
+        setRoomTypes(
+          drafts.map((rt) => ({
+            roomTypeName: String(rt.roomTypeName ?? '标准单间'),
+            pricingAmount: String(rt.pricingAmount ?? '2800.00'),
+            insideAreaSqm: String(rt.insideAreaSqm ?? '26.00'),
+            roomNumbersText: Array.isArray(rt.roomNumbers) ? rt.roomNumbers.join(', ') : '',
+          })),
+        );
+      }
+    }
     // Hydrate once when the landlord record opens. `today` / `defaultEnd` are
     // fallbacks for that snapshot, not live inputs.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, isEditOrPerfect, landlordDetail]);
+  }, [open, isEditOrPerfect, continueCentralizedProject, landlordDetail]);
 
   // Escape key handler
   useEffect(() => {
@@ -1668,15 +1695,25 @@ export function RegisterLandlordModal({
     setLoading(true);
     try {
       const payload = buildPayload(includePreviewStages);
-      await apiRequest('/api/v1/housings/register', {
-        method: 'POST',
-        withIdempotency: true,
-        body: payload,
-      });
+      if (continueCentralizedProject && housingId) {
+        await apiRequest(`/api/v1/housings/${housingId}/complete-centralized-registration`, {
+          method: 'POST',
+          withIdempotency: true,
+          body: payload,
+        });
+      } else {
+        await apiRequest('/api/v1/housings/register', {
+          method: 'POST',
+          withIdempotency: true,
+          body: payload,
+        });
+      }
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ['rooms'] }),
         queryClient.invalidateQueries({ queryKey: ['room-stats'] }),
         queryClient.invalidateQueries({ queryKey: ['contracts'] }),
+        queryClient.invalidateQueries({ queryKey: ['housings'] }),
+        queryClient.invalidateQueries({ queryKey: ['housing-landlord-detail'] }),
       ]);
       const roomCountMsg = businessType === 'CENTRALIZED' ? `及 ${parsedCentralizedRooms.length} 间房源` : '';
       onSuccess(
@@ -1735,7 +1772,8 @@ export function RegisterLandlordModal({
     }
   };
 
-  const isCentralizedWizard = businessType === 'CENTRALIZED' && mode === 'create';
+  const isCentralizedWizard =
+    businessType === 'CENTRALIZED' && ((mode === 'create' && !continueCentralizedProject) || continueCentralizedProject);
   const modalTitle =
     mode === 'perfect'
       ? '完善房东信息'
