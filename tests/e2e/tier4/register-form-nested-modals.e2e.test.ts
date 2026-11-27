@@ -104,23 +104,23 @@ describe('Tier 4: 登记大表单二级弹窗可点通（dialog showModal 内嵌
       await browser.waitForSelector('.mw-qft-table', 8000);
 
       const openTenant = await browser.evaluate(() => {
-        const signBtn = Array.from(document.querySelectorAll('button')).find(
+        const tableSign = Array.from(document.querySelectorAll('.mw-qft-table tbody button')).find(
+          (b) => (b.textContent ?? '').trim() === '登记',
+        ) as HTMLElement | undefined;
+        if (tableSign) {
+          tableSign.click();
+          return 'table-register';
+        }
+        const gridSign = Array.from(document.querySelectorAll('button')).find(
           (b) => (b.textContent ?? '').trim() === '+签',
         ) as HTMLElement | undefined;
-        if (signBtn) {
-          signBtn.click();
+        if (gridSign) {
+          gridSign.click();
           return 'grid-sign';
-        }
-        const menuBtn = Array.from(document.querySelectorAll('button')).find((b) =>
-          (b.textContent ?? '').includes('登记租客'),
-        ) as HTMLElement | undefined;
-        if (menuBtn) {
-          menuBtn.click();
-          return 'menu';
         }
         return null;
       });
-      expect(openTenant).toBeTruthy();
+      expect(openTenant, '列表行操作「登记」或房态图「+签」').toBeTruthy();
       await browser.waitForSelector(ACTIVE_FORM_DIALOG, 8000);
 
       await browser.evaluate(() => {
