@@ -1434,8 +1434,6 @@ export class PropertyRegistrationService {
           '仅集中式项目支持继续登记',
         );
       }
-      await assertHousingInScope(tx, tenant, earlyHousing);
-
       const projectStoreId = earlyHousing.storeId;
       if (rawInput.storeId !== undefined && rawInput.storeId !== null) {
         const requestStoreId = assertRequiredUuid(rawInput.storeId, 'storeId');
@@ -1450,6 +1448,7 @@ export class PropertyRegistrationService {
       if (tenant.workContextOptions) {
         assertWorkStoreWritable(tenant, projectStoreId);
       }
+      await assertHousingInScope(tx, tenant, earlyHousing);
 
       const earlyDraft = parseProjectRegistrationDraft(earlyHousing.projectRegistrationDraft);
       const existingContract = earlyHousing.contractTreaties[0] ?? null;
