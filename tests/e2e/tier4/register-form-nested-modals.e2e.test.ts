@@ -1,7 +1,7 @@
 import { existsSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { CdpBrowser } from '../lib/cdp-browser.js';
-import { WEB_BASE_URL } from '../lib/env.js';
+import { DEMO_IDS, WEB_BASE_URL } from '../lib/env.js';
 
 const ACTIVE_FORM_DIALOG = 'dialog[open]';
 
@@ -125,18 +125,23 @@ async function openRegisterTenant(browser: CdpBrowser): Promise<void> {
   await browser.evaluate(() => {
     document.body.dispatchEvent(new MouseEvent('click', { bubbles: true }));
   });
-  const regSel = await browser.evaluate(() => {
+  const regSel = await browser.evaluate((preferredRoomId: string) => {
+    const pickRegisterBtn = (btn: HTMLButtonElement) => {
+      btn.setAttribute('data-e2e-open-tenant', '1');
+      return '.mw-qft-table tbody button[data-e2e-open-tenant]';
+    };
+    const preferred = document.querySelector(
+      `.mw-qft-table tbody button.mw-qft-btn-register[data-room-id="${preferredRoomId}"]`,
+    ) as HTMLButtonElement | null;
+    if (preferred) return pickRegisterBtn(preferred);
     const registerBtns = Array.from(
       document.querySelectorAll('.mw-qft-table tbody button.mw-qft-btn-register'),
     ) as HTMLButtonElement[];
     for (const registerBtn of registerBtns) {
       const row = registerBtn.closest('tr');
-      const rowFrozen = Array.from(row?.querySelectorAll('button') ?? []).some((b) =>
-        (b.textContent ?? '').trim().endsWith('冻结'),
-      );
-      if (rowFrozen) continue;
-      registerBtn.setAttribute('data-e2e-open-tenant', '1');
-      return '.mw-qft-table tbody button[data-e2e-open-tenant]';
+      const rowLabel = row?.querySelector('input[type=checkbox]')?.getAttribute('aria-label') ?? '';
+      if (rowLabel.includes('冻结')) continue;
+      return pickRegisterBtn(registerBtn);
     }
     const gridSign = Array.from(document.querySelectorAll('button')).find(
       (b) => (b.textContent ?? '').trim() === '+签',
@@ -146,7 +151,7 @@ async function openRegisterTenant(browser: CdpBrowser): Promise<void> {
       return 'button[data-e2e-open-tenant]';
     }
     return null;
-  });
+  }, DEMO_IDS.roomAlphaWhole1);
   expect(regSel, '可租房间行内「登记」或房态「+签」').toBeTruthy();
   await browser.click(regSel!);
   await browser.waitForSelector(ACTIVE_FORM_DIALOG, 15000);
@@ -291,7 +296,10 @@ describe('Tier 4: 登记大表单二级弹窗可点通（CDP 真实点击）', (
       await clickPropertySubTab(browser, '房间信息');
       const strayDialog = await browser.evaluate(() => Boolean(document.querySelector('dialog[open]')));
       if (strayDialog) await closeTopRegisterDialog(browser);
-      await browser.waitForSelector('.mw-qft-table tbody button.mw-qft-btn-register', 15000);
+      await browser.waitForSelector(
+        `.mw-qft-table tbody button.mw-qft-btn-register[data-room-id="${DEMO_IDS.roomAlphaWhole1}"], .mw-qft-table tbody button.mw-qft-btn-register`,
+        15000,
+      );
 
       await openRegisterTenant(browser);
       await browser.waitForText('网约人 / 同住人', 15000);
