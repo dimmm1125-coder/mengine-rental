@@ -13,7 +13,8 @@ describe('QFT 流水账四 tab 壳', () => {
     try {
       await browser.loginWebUi('admin@demo.local');
       await browser.goto(`${WEB_BASE_URL}/finance?tab=bills`);
-      await browser.waitForSelector('text=账单');
+      await browser.waitForSelector('.mw-saas-sheet');
+      await browser.waitForText('账单');
       const tabLabels = await browser.evaluate(() =>
         Array.from(document.querySelectorAll('button')).map((b) => b.textContent?.trim()).filter(Boolean),
       );
