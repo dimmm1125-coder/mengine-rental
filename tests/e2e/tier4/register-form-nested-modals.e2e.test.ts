@@ -5,6 +5,38 @@ import { WEB_BASE_URL } from '../lib/env.js';
 
 const ACTIVE_FORM_DIALOG = 'dialog[open]';
 
+async function closeTopRegisterDialog(browser: CdpBrowser): Promise<void> {
+  await browser.evaluate(() => {
+    const dlg = document.querySelector('dialog[open]');
+    const close =
+      (dlg?.querySelector('button[aria-label="关闭表单"]') as HTMLElement | null) ??
+      (Array.from(dlg?.querySelectorAll('button') ?? []).find((b) => (b.textContent ?? '').trim() === '取消') as
+        | HTMLElement
+        | undefined);
+    close?.click();
+  });
+
+  try {
+    await browser.waitForText('放弃未保存', 1500);
+    await browser.evaluate(() => {
+      const btn = Array.from(document.querySelectorAll('button')).find((b) => {
+        const t = (b.textContent ?? '').trim();
+        return t === '确认关闭' || t === '放弃更改';
+      }) as HTMLElement | undefined;
+      btn?.click();
+    });
+  } catch {
+  }
+
+  const deadline = Date.now() + 10000;
+  while (Date.now() < deadline) {
+    const stillOpen = await browser.evaluate(() => Boolean(document.querySelector('dialog[open]')));
+    if (!stillOpen) return;
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  throw new Error('登记大表单 dialog 未关闭');
+}
+
 describe('Tier 4: 登记大表单二级弹窗可点通（dialog showModal 内嵌）', () => {
   it('S7b: 登记房东产权子层、登记租客同住人子层均在主 dialog 内可交互', async () => {
     const browser = await CdpBrowser.launch();
@@ -67,30 +99,27 @@ describe('Tier 4: 登记大表单二级弹窗可点通（dialog showModal 内嵌
         btn?.click();
       });
 
-      await browser.evaluate(() => {
-        const dlg = document.querySelector('dialog[open]');
-        const closeBtn = Array.from(dlg?.querySelectorAll('button') ?? []).find((b) => {
-          const t = (b.textContent ?? '').trim();
-          const al = b.getAttribute('aria-label') ?? '';
-          return t === '取消' || al.includes('关闭');
-        }) as HTMLElement | undefined;
-        closeBtn?.click();
-      });
-
-      await browser.waitForSelector('.mw-qft-btn-view', 6000);
-      await browser.click('.mw-qft-btn-view');
-      await browser.waitForSelector('div[role="dialog"][aria-modal="true"]', 6000);
+      await closeTopRegisterDialog(browser);
+      await browser.waitForSelector('.mw-qft-table', 8000);
 
       const openTenant = await browser.evaluate(() => {
-        const detail = document.querySelector('div[role="dialog"][aria-modal="true"]');
-        const btn = Array.from(detail?.querySelectorAll('button') ?? []).find((b) =>
+        const signBtn = Array.from(document.querySelectorAll('button')).find(
+          (b) => (b.textContent ?? '').trim() === '+签',
+        ) as HTMLElement | undefined;
+        if (signBtn) {
+          signBtn.click();
+          return 'grid-sign';
+        }
+        const menuBtn = Array.from(document.querySelectorAll('button')).find((b) =>
           (b.textContent ?? '').includes('登记租客'),
         ) as HTMLElement | undefined;
-        if (!btn) return false;
-        btn.click();
-        return true;
+        if (menuBtn) {
+          menuBtn.click();
+          return 'menu';
+        }
+        return null;
       });
-      expect(openTenant).toBe(true);
+      expect(openTenant).toBeTruthy();
       await browser.waitForSelector(ACTIVE_FORM_DIALOG, 8000);
 
       await browser.evaluate(() => {
