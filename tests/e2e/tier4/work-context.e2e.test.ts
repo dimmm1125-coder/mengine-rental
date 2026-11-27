@@ -39,7 +39,7 @@ describe('顶栏工作城市与门店切换', () => {
       await browser.goto(`${WEB_BASE_URL}/dashboard`);
       await browser.waitForSelector('button[role="combobox"][aria-label="工作城市"]');
 
-      const { client: agentClient } = await clientFor('agent');
+      const { client: agentClient } = await clientFor('agentAlpha');
       const agentCtx = assertApiSuccess(
         await agentClient.get<{ stores: { cityName: string }[] }>('/api/v1/auth/work-context'),
         200,
