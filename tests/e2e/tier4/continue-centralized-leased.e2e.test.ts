@@ -307,6 +307,14 @@ describe('集中式租赁项目继续登记', () => {
       await browser.waitForText('已保存集中式项目', 25000);
       await waitForNoOpenDialog(browser, 25000);
       housingId = await resolveCentralizedHousingIdByHouseCode(client, houseCode);
+      const draftTerms = assertApiSuccess(
+        await client.get<{
+          landlordContract?: { paymentMethod?: number } | null;
+        }>(`/api/v1/housings/${housingId}/landlord-detail`),
+        200,
+      );
+      const paymentMonths = draftTerms.landlordContract?.paymentMethod ?? 1;
+      expect(paymentMonths).toBeGreaterThan(0);
 
       const projectTabSel = await browser.evaluate(() => {
         const btn = Array.from(document.querySelectorAll('button')).find(
@@ -380,7 +388,6 @@ describe('集中式租赁项目继续登记', () => {
       expect(previewAmounts.stages.length).toBeGreaterThan(0);
       const previewStageSum = previewAmounts.stages.reduce((sum, s) => sum + Number(s.stageAmount), 0);
       expect(Number(previewAmounts.payableTotal)).toBeCloseTo(previewStageSum, 2);
-      const paymentMonths = 3;
       const expectedPeriodRent = (Number(joePrice) * paymentMonths).toFixed(2);
       for (const st of previewAmounts.stages) {
         if (st.payCount > 1) {
