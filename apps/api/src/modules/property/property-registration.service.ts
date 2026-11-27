@@ -56,27 +56,37 @@ function maskLandlordExpendPreviewAmounts(
   canViewPrice: boolean,
   canViewDeposit: boolean,
 ): LandlordExpendPreviewPayload {
+  const canViewComposite = canViewPrice && canViewDeposit;
   const maskRent = (value: string) => (canViewPrice ? value : LANDLORD_EXPEND_PREVIEW_AMOUNT_MASK);
   const maskDeposit = (value: string) => (canViewDeposit ? value : LANDLORD_EXPEND_PREVIEW_AMOUNT_MASK);
-  const mapStage = (stage: LandlordExpendPreviewPayload['stages'][number]) => ({
-    ...stage,
-    stageAmount: maskRent(stage.netPayableOrReceivable),
-    grossRent: maskRent(stage.grossRent),
-    netPayableOrReceivable: maskRent(stage.netPayableOrReceivable),
-    freeRentDeduction: maskRent(stage.freeRentDeduction),
-    repairDeduction: maskRent(stage.repairDeduction),
-    depositAmount: maskDeposit(stage.depositAmount),
-    otherFeeAdd: maskRent(stage.otherFeeAdd),
-    otherFeeDeduct: maskRent(stage.otherFeeDeduct),
-    earnestDeduction: maskRent(stage.earnestDeduction),
-    couponDeduction: maskRent(stage.couponDeduction),
-  });
+  const maskComposite = (value: string) =>
+    canViewComposite ? value : LANDLORD_EXPEND_PREVIEW_AMOUNT_MASK;
+  const mapStage = (stage: LandlordExpendPreviewPayload['stages'][number]) => {
+    const isFirstPeriod = stage.payCount === 1;
+    return {
+      ...stage,
+      stageAmount: isFirstPeriod
+        ? maskComposite(stage.netPayableOrReceivable)
+        : maskRent(stage.netPayableOrReceivable),
+      grossRent: maskRent(stage.grossRent),
+      netPayableOrReceivable: isFirstPeriod
+        ? maskComposite(stage.netPayableOrReceivable)
+        : maskRent(stage.netPayableOrReceivable),
+      freeRentDeduction: maskRent(stage.freeRentDeduction),
+      repairDeduction: maskRent(stage.repairDeduction),
+      depositAmount: maskDeposit(stage.depositAmount),
+      otherFeeAdd: maskRent(stage.otherFeeAdd),
+      otherFeeDeduct: maskRent(stage.otherFeeDeduct),
+      earnestDeduction: maskRent(stage.earnestDeduction),
+      couponDeduction: maskRent(stage.couponDeduction),
+    };
+  };
   const stages = preview.stages.map(mapStage);
   return {
     ...preview,
     totalRent: maskRent(preview.totalRent),
     totalDeposit: maskDeposit(preview.totalDeposit),
-    totalPayable: maskRent(preview.totalPayable),
+    totalPayable: maskComposite(preview.totalPayable),
     totalFreeRentDeduction: maskRent(preview.totalFreeRentDeduction),
     totalRepairDeduction: maskRent(preview.totalRepairDeduction),
     totalOtherAdd: maskRent(preview.totalOtherAdd),
@@ -90,10 +100,13 @@ function maskLandlordExpendPreviewAmounts(
 export const PROJECT_SAVE_ONLY_BODY_KEY = '__projectSaveOnly';
 
 export function stripUntrustedRegistrationBodyFlags(rawInput: Record<string, unknown>): Record<string, unknown> {
-  if (!Object.prototype.hasOwnProperty.call(rawInput, PROJECT_SAVE_ONLY_BODY_KEY)) {
-    return rawInput;
-  }
-  const { [PROJECT_SAVE_ONLY_BODY_KEY]: _ignored, ...rest } = rawInput;
+  const withoutSaveOnly = Object.prototype.hasOwnProperty.call(rawInput, PROJECT_SAVE_ONLY_BODY_KEY)
+    ? (() => {
+        const { [PROJECT_SAVE_ONLY_BODY_KEY]: _ignored, ...rest } = rawInput;
+        return rest;
+      })()
+    : rawInput;
+  const { expendBillList: _expendIgnored, ...rest } = withoutSaveOnly;
   return rest;
 }
 
@@ -159,7 +172,6 @@ const HOSTING_CONTRACT_TERMS_DRAFT_KEYS = [
   'withdraw',
   'partners',
   'contractRemark',
-  'expendBillList',
 ] as const;
 
 function buildHostingContractTermsDraft(rawInput: Record<string, unknown>): Record<string, unknown> {
@@ -204,7 +216,6 @@ const FINALIZE_HOSTING_TERM_KEYS = new Set<string>([
   'partners',
   'coverWithdraw',
   'withdraw',
-  'expendBillList',
   'attachmentUrls',
   'contractRemark',
   'internalRemark',
@@ -220,6 +231,35 @@ function containsMaskMarker(val: unknown): boolean {
   return typeof val === 'string' && val.includes('*');
 }
 
+function containsMaskMarkerDeep(val: unknown): boolean {
+  if (containsMaskMarker(val)) return true;
+  if (Array.isArray(val)) return val.some((item) => containsMaskMarkerDeep(item));
+  if (val && typeof val === 'object') {
+    return Object.values(val as Record<string, unknown>).some((item) => containsMaskMarkerDeep(item));
+  }
+  return false;
+}
+
+function clientIrregularPayListFromInput(
+  rawInput: Record<string, unknown>,
+): LandlordBillPreviewInput['irregularPayList'] | undefined {
+  const paymentMethod =
+    rawInput.paymentMethod !== undefined && rawInput.paymentMethod !== null
+      ? parseStrictInt(rawInput.paymentMethod, 'paymentMethod', { min: -1, max: 120 })
+      : 1;
+  if (paymentMethod !== -1) return undefined;
+  const raw = rawInput.irregularPayList;
+  if (!Array.isArray(raw)) return undefined;
+  if (containsMaskMarkerDeep(raw)) {
+    throw new DomainHttpException(
+      HttpStatus.BAD_REQUEST,
+      ERROR_CODES.VALIDATION_ERROR,
+      '不规则付款分期含非法掩码，不可作为登记依据',
+    );
+  }
+  return raw as LandlordBillPreviewInput['irregularPayList'];
+}
+
 function isWeakMoneySupplement(val: unknown): boolean {
   if (val === undefined || val === null) return true;
   if (typeof val === 'string' && !val.trim()) return true;
@@ -232,7 +272,7 @@ function isWeakMoneySupplement(val: unknown): boolean {
 
 function isFinalizeSupplementValueUsable(key: string, val: unknown): boolean {
   if (val === undefined || val === null) return false;
-  if (containsMaskMarker(val)) return false;
+  if (containsMaskMarkerDeep(val)) return false;
   if (key === 'joePrice' || key === 'ownerFloorPrice' || key === 'depositMoney') {
     if (isWeakMoneySupplement(val)) return false;
   }
@@ -1663,9 +1703,7 @@ export class PropertyRegistrationService {
       withdraw: Array.isArray(rawInput.withdraw)
         ? (rawInput.withdraw as LandlordBillPreviewInput['withdraw'])
         : undefined,
-      irregularPayList: Array.isArray(rawInput.irregularPayList ?? rawInput.expendBillList)
-        ? ((rawInput.irregularPayList ?? rawInput.expendBillList) as LandlordBillPreviewInput['irregularPayList'])
-        : undefined,
+      irregularPayList: clientIrregularPayListFromInput(rawInput),
     };
 
     const result = previewLandlordPayableBills(previewInput);
@@ -2900,7 +2938,7 @@ export class PropertyRegistrationService {
               escalationValues: parsedEscalationValues,
               irregularIncreaseList: parsedIrregularIncreaseList,
             } as Prisma.InputJsonValue,
-            irregularPayConfig: (rawInput.expendBillList ?? []) as Prisma.InputJsonValue,
+            irregularPayConfig: preview.stages as unknown as Prisma.InputJsonValue,
             repairPlanType: extendType,
             repairPlanDays: extendLeaseDay,
             repairPlanAmount: extendRepairAmount,
@@ -4056,9 +4094,7 @@ export class PropertyRegistrationService {
                   ? rawInput.coverWithdraw
                   : prevCoverWithdraw,
                 withdraw: Array.isArray(rawInput.withdraw) ? rawInput.withdraw : prevWithdraw,
-                irregularPayList: Array.isArray(rawInput.expendBillList)
-                  ? rawInput.expendBillList
-                  : prevIrregularPayList,
+                irregularPayList: prevIrregularPayList as LandlordBillPreviewInput['irregularPayList'],
               })
             : null;
 
@@ -4132,8 +4168,8 @@ export class PropertyRegistrationService {
             freeRentConfig: nextFreeRentConfig as Prisma.InputJsonValue,
             escalationType: nextEscalationType,
             escalationConfig: nextEscalationConfig as Prisma.InputJsonValue,
-            ...(rawInput.needRemakeBill === true && Array.isArray(rawInput.expendBillList)
-              ? { irregularPayConfig: rawInput.expendBillList as Prisma.InputJsonValue }
+            ...(rawInput.needRemakeBill === true && preview
+              ? { irregularPayConfig: preview.stages as unknown as Prisma.InputJsonValue }
               : {}),
             repairPlanType: nextExtendType,
             repairPlanDays: nextExtendDays,

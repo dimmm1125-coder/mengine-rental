@@ -1044,9 +1044,6 @@ export function RegisterLandlordModal({
         if (!isDepositRestricted && depositMoney.trim() && !depositMoney.includes('*')) {
           contPayload.depositMoney = normalizeMoneyInput(depositMoney);
         }
-        if (includePreviewStages && billPreview?.stages) {
-          contPayload.expendBillList = billPreview.stages;
-        }
       }
       return contPayload;
     }
@@ -1215,9 +1212,6 @@ export function RegisterLandlordModal({
           costMoney: normalizeMoneyInput(f.costMoney),
           remark: f.remark || null,
         }));
-      if (includePreviewStages && billPreview?.stages) {
-        payload.expendBillList = billPreview.stages;
-      }
     }
 
     return payload;
@@ -1520,9 +1514,6 @@ export function RegisterLandlordModal({
         if (extendType === 3 || extendType === 5) {
           payload.extendRepairAmount = normalizeMoneyInput(extendRepairAmount, '0.00');
         }
-      }
-      if (needRemakeBill && billPreview?.stages) {
-        payload.expendBillList = billPreview.stages;
       }
     }
 

@@ -36,6 +36,16 @@ async function waitForHostingStartInDialog(browser: CdpBrowser, expectedStart: s
   throw new Error(`托管开始日未回填为 ${expectedStart}，当前 ${actual}`);
 }
 
+async function waitForNoOpenRegisterDialog(browser: CdpBrowser, timeoutMs: number): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const open = await browser.evaluate(() => Boolean(document.querySelector('dialog[open]')));
+    if (!open) return;
+    await new Promise((r) => setTimeout(r, 150));
+  }
+  throw new Error(`登记 dialog 在 ${timeoutMs}ms 内未关闭`);
+}
+
 async function clickDialogButtonByText(browser: CdpBrowser, text: string): Promise<void> {
   const selector = await browser.evaluate((needle: string) => {
     const dlg = document.querySelector('dialog[open]');
@@ -316,7 +326,7 @@ describe('Tier 4: 登记大表单二级弹窗可点通（CDP 真实点击）', (
     expect(overlapPreCheck.hasOverlap, '种子数据应存在 5栋1202室 重叠').toBe(true);
 
     try {
-      await browser.loginWebUi('admin@demo.local', 'DemoPass123!');
+      await browser.loginWebUi();
       await openRegisterLandlord(browser);
 
       await browser.evaluate(() => {
@@ -460,13 +470,7 @@ describe('Tier 4: 登记大表单二级弹窗可点通（CDP 真实点击）', (
       });
       expect(remakeSel).toBeTruthy();
       await strictClick(browser, remakeSel!);
-      await browser.waitForSelector(ACTIVE_FORM_DIALOG, 3000).catch(() => undefined);
-      const deadline = Date.now() + 25000;
-      while (Date.now() < deadline) {
-        const dlgOpen = await browser.evaluate(() => Boolean(document.querySelector('dialog[open]')));
-        if (!dlgOpen) break;
-        await new Promise((r) => setTimeout(r, 200));
-      }
+      await waitForNoOpenRegisterDialog(browser, 25000);
 
       type LandlordDetailBill = { id: string; billStatus: string; billTerm?: string; tradeDate?: string };
       type LandlordDetailAfter = {

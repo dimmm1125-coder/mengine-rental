@@ -136,22 +136,34 @@ async function waitForBillPreview(browser: CdpBrowser, timeoutMs: number): Promi
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     const hasPreview = await browser.evaluate(() => document.body.innerText.includes('核对房东应付账单明细'));
-    if (hasPreview) return;
-    const overlapBtn = await browser.evaluate(() => {
-      const btn = Array.from(document.querySelectorAll('button')).find(
-        (b) => (b.textContent ?? '').trim() === '继续核对账单',
+    if (hasPreview) {
+      const overlapVisible = await browser.evaluate(() =>
+        Array.from(document.querySelectorAll('button')).some(
+          (b) => (b.textContent ?? '').trim() === '继续核对账单',
+        ),
       );
-      if (!btn) return null;
-      btn.setAttribute('data-e2e-overlap-continue', '1');
-      return 'button[data-e2e-overlap-continue]';
-    });
-    if (overlapBtn) {
-      await strictClick(browser, overlapBtn);
+      expect(overlapVisible, '继续登记流程不应出现「继续核对账单」重叠确认').toBe(false);
+      return;
     }
     await new Promise((r) => setTimeout(r, 250));
   }
   const snippet = await browser.evaluate(() => document.body.innerText.slice(0, 800));
   throw new Error(`在 ${timeoutMs}ms 内未进入账单预览。页面片段：${snippet}`);
+}
+
+async function resolveCentralizedHousingIdByHouseCode(
+  client: { get: (path: string) => Promise<{ status: number; json: unknown }> },
+  houseCode: string,
+): Promise<string> {
+  const listRes = assertApiSuccess(
+    await client.get<Array<{ id: string; houseCode: string }>>(
+      `/api/v1/housings?businessType=CENTRALIZED&pageSize=50&storeId=${DEMO_IDS.storePudong}`,
+    ),
+    200,
+  );
+  const housing = listRes.find((h) => h.houseCode === houseCode);
+  expect(housing?.id, `应按编号 ${houseCode} 查到集中式项目`).toBeTruthy();
+  return housing!.id;
 }
 
 async function waitForNoOpenDialog(browser: CdpBrowser, timeoutMs: number): Promise<void> {
@@ -180,24 +192,33 @@ describe('集中式租赁项目继续登记', () => {
       await openCentralizedRegisterProject(browser);
 
       await browser.waitForSelector('dialog[open] input[name="landlordTrustType"]', 10000);
-      const leasedRadioSel = await browser.evaluate(() => {
+      const trustRadioSels = await browser.evaluate(() => {
         const dlg = document.querySelector('dialog[open]');
-        const label = Array.from(dlg?.querySelectorAll('label') ?? []).find((l) =>
-          (l.textContent ?? '').includes('租赁他人物业'),
-        );
-        const input = label?.querySelector('input[type="radio"]') as HTMLInputElement | null;
-        if (!input) return null;
-        input.setAttribute('data-e2e-trust-leased-radio', '1');
-        return 'dialog[open] input[data-e2e-trust-leased-radio]';
+        const findRadio = (needle: string, attr: string): string | null => {
+          const label = Array.from(dlg?.querySelectorAll('label') ?? []).find((l) =>
+            (l.textContent ?? '').includes(needle),
+          );
+          const input = label?.querySelector('input[type="radio"]') as HTMLInputElement | null;
+          if (!input) return null;
+          input.setAttribute(attr, '1');
+          return `dialog[open] input[${attr}]`;
+        };
+        return {
+          self: findRadio('自持物业', 'data-e2e-self-owned-radio'),
+          leased: findRadio('租赁他人物业', 'data-e2e-trust-leased-radio'),
+        };
       });
-      expect(leasedRadioSel, '应存在「租赁他人物业」选项').toBeTruthy();
-      const alreadyLeased = await browser.evaluate((sel) => {
-        const input = document.querySelector(sel) as HTMLInputElement | null;
-        return Boolean(input?.checked);
-      }, leasedRadioSel!);
-      if (!alreadyLeased) {
-        await strictClick(browser, leasedRadioSel!);
-      }
+      expect(trustRadioSels.self, '应存在「自持物业」选项').toBeTruthy();
+      expect(trustRadioSels.leased, '应存在「租赁他人物业」选项').toBeTruthy();
+      await strictClick(browser, trustRadioSels.self!);
+      const afterSelf = await browser.evaluate(() => {
+        const selfInput = document.querySelector(
+          'dialog[open] input[data-e2e-self-owned-radio]',
+        ) as HTMLInputElement | null;
+        return Boolean(selfInput?.checked);
+      });
+      expect(afterSelf, '应先选中自持物业').toBe(true);
+      await strictClick(browser, trustRadioSels.leased!);
       const trustSelection = await browser.evaluate(() => {
         const dlg = document.querySelector('dialog[open]');
         const labels = Array.from(dlg?.querySelectorAll('label') ?? []);
@@ -285,6 +306,7 @@ describe('集中式租赁项目继续登记', () => {
       await clickDialogButtonByText(browser, '保存并结束');
       await browser.waitForText('已保存集中式项目', 25000);
       await waitForNoOpenDialog(browser, 25000);
+      housingId = await resolveCentralizedHousingIdByHouseCode(client, houseCode);
 
       const projectTabSel = await browser.evaluate(() => {
         const btn = Array.from(document.querySelectorAll('button')).find(
@@ -356,20 +378,21 @@ describe('集中式租赁项目继续登记', () => {
       expect(previewAmounts.rentTotal).toBeTruthy();
       expect(previewAmounts.payableTotal).toBeTruthy();
       expect(previewAmounts.stages.length).toBeGreaterThan(0);
+      const previewStageSum = previewAmounts.stages.reduce((sum, s) => sum + Number(s.stageAmount), 0);
+      expect(Number(previewAmounts.payableTotal)).toBeCloseTo(previewStageSum, 2);
+      const paymentMonths = 3;
+      const expectedPeriodRent = (Number(joePrice) * paymentMonths).toFixed(2);
+      for (const st of previewAmounts.stages) {
+        if (st.payCount > 1) {
+          expect(st.stageAmount).toBe(expectedPeriodRent);
+        }
+      }
 
       await clickDialogButtonByText(browser, '确认登记并生成账单');
       await browser.waitForText('已成功登记集中式项目', 45000);
       await waitForNoOpenDialog(browser, 30000);
 
-      const listRes = assertApiSuccess(
-        await client.get<Array<{ id: string; houseCode: string }>>(
-          `/api/v1/housings?businessType=CENTRALIZED&pageSize=50&storeId=${DEMO_IDS.storePudong}`,
-        ),
-        200,
-      );
-      const housing = listRes.find((h) => h.houseCode === houseCode);
-      expect(housing?.id).toBeTruthy();
-      housingId = housing!.id;
+      expect(housingId).toBeTruthy();
 
       const detail = assertApiSuccess(
         await client.get<{
@@ -392,6 +415,7 @@ describe('集中式租赁项目继续登记', () => {
       const bills = detail.landlordContract?.bills ?? [];
       expect(stages.length).toBeGreaterThan(0);
       expect(bills.length).toBe(stages.length);
+      expect(stages.length).toBe(previewAmounts.stages.length);
       for (const st of stages) {
         const previewStage = previewAmounts.stages.find((p) => p.payCount === st.payCount);
         expect(previewStage, `预览第 ${st.payCount} 期`).toBeTruthy();

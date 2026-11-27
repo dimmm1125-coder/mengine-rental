@@ -1,6 +1,6 @@
 import 'reflect-metadata';
 import path from 'node:path';
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import dotenv from 'dotenv';
 import * as XLSX from 'xlsx';
 import { NestFactory } from '@nestjs/core';
@@ -1761,6 +1761,7 @@ describe('M2 Backend Leasing Core (F1-F9 + M3 Sync)', () => {
     createdUserIds.push(roUserId);
     createdMemberIds.push(roMemberId);
     const roAccount = `ro.group.${roSuffix}@demo.local`;
+    const roPassword = `Ro-${randomBytes(12).toString('base64url')}!9`;
     await prisma.userAccount.create({
       data: {
         id: roUserId,
@@ -1769,7 +1770,7 @@ describe('M2 Backend Leasing Core (F1-F9 + M3 Sync)', () => {
         phoneEncrypted: 'enc-ro-group',
         phoneHash: `ro-group-hash-${roUserId}`,
         phoneMasked: '139****2200',
-        passwordHash: hashPassword('DemoPass123!'),
+        passwordHash: hashPassword(roPassword),
         status: 'ACTIVE',
       },
     });
@@ -1788,7 +1789,7 @@ describe('M2 Backend Leasing Core (F1-F9 + M3 Sync)', () => {
         },
       });
     });
-    const roLogin = await req('POST', '/api/v1/auth/login', { body: { account: roAccount, password: 'DemoPass123!' } });
+    const roLogin = await req('POST', '/api/v1/auth/login', { body: { account: roAccount, password: roPassword } });
     expect(roLogin.status).toBe(200);
     const roToken = roLogin.json.data.tokens.accessToken as string;
     await tenantPrisma.withTenant(DEMO_IDS.companyAlpha, async (tx) => {
@@ -1808,6 +1809,252 @@ describe('M2 Backend Leasing Core (F1-F9 + M3 Sync)', () => {
     });
     expect(readOnlyWriteDenied.status).toBe(403);
     expect(readOnlyWriteDenied.json.error?.message).toContain('无权');
+  });
+
+  it('F6-PR6f: 能看价不能看押金时预览防反推；登记服务端重算分期且拒绝掩码 expendBillList', async () => {
+    const suffix = Date.now().toString().slice(-6);
+    const priceOnlySlice = {
+      landlordFields: {
+        landlordName: true,
+        landlordPhone: true,
+        purchasePrice: true,
+        houseDeposit: false,
+      },
+      tenantFields: {
+        tenantName: true,
+        tenantPhone: true,
+        leasePrice: true,
+        tenantDeposit: true,
+        assistantName: true,
+      },
+      creatorSelfBypass: true,
+      salesmanSelfBypass: true,
+      butlerSelfBypass: true,
+    };
+    const posRes = await req('POST', '/api/v1/rbac/positions', {
+      token: adminToken,
+      body: {
+        roleCode: `M2-PR6F-${suffix}`,
+        roleName: `能价不能押-${suffix}`,
+        dataRange: 'STORE',
+        viewHousingDataMode: 1,
+        authCodes: ['lease:housing:view', 'lease:housing:write', 'whole_look__housing_info'],
+        fieldMaskingConfig: {
+          viewHouseJoePrice: true,
+          viewHouseDepositMoney: false,
+        },
+        corePermissions: { WHOLE: priceOnlySlice, JOINT: priceOnlySlice, CENTRALIZED: priceOnlySlice },
+        visibleRangePolicy: {
+          viewRefineDataMode: 1,
+          primaryScopeMode: 'ALL',
+          canSeeCityIds: [],
+          canSeeStoreIds: [DEMO_IDS.storePudong],
+          canSeeStoreGroupIds: [],
+          canSeeOtherDepositStatus: false,
+          canSeeOtherTreatCheckOut: false,
+          canSeeOtherTreatBarter: false,
+          canSeeOtherTreatSublease: false,
+          canSeeRoomIsFreeze: false,
+          otherStoreCityIds: [],
+          otherStoreIds: [],
+          otherStoreGroupIds: [],
+          otherStoreNotRented: false,
+          otherStoreOneselfDepositStatus: false,
+          otherStoreOneselfAlreadyRented: false,
+          otherStoreOneselfAlreadyRecv: false,
+          otherStoreOtherTreatCheckOut: false,
+          otherStoreOtherTreatBarter: false,
+          otherStoreOtherTreatSublease: false,
+          otherStoreRoomIsFreeze: false,
+        },
+      },
+    });
+    expect(posRes.status).toBe(201);
+    const posId = posRes.json.data.id as string;
+    createdPositionIds.push(posId);
+    const userId = randomUUID();
+    const memberId = randomUUID();
+    const account = `m2.pr6f.${suffix}@demo.local`;
+    const password = `Px-${randomBytes(10).toString('base64url')}!8`;
+    createdUserIds.push(userId);
+    createdMemberIds.push(memberId);
+    await prisma.userAccount.create({
+      data: {
+        id: userId,
+        username: account,
+        realName: '能价不能押测试员',
+        phoneEncrypted: 'enc-pr6f',
+        phoneHash: `pr6f-hash-${userId}`,
+        phoneMasked: '139****6606',
+        passwordHash: hashPassword(password),
+        status: 'ACTIVE',
+      },
+    });
+    await tenantPrisma.withTenant(DEMO_IDS.companyAlpha, async (tx) => {
+      await tx.companyMember.create({
+        data: {
+          id: memberId,
+          companyId: DEMO_IDS.companyAlpha,
+          userId,
+          displayName: '能价不能押测试员',
+          userNumber: `M2-PR6F-${suffix}`,
+          departmentId: DEMO_IDS.deptAlphaPudong,
+          storeId: DEMO_IDS.storePudong,
+          positionId: posId,
+          employmentStatus: 'ACTIVE',
+        },
+      });
+    });
+    const login = await req('POST', '/api/v1/auth/login', { body: { account, password, companyId: DEMO_IDS.companyAlpha } });
+    expect(login.status).toBe(200);
+    const restrictedToken = login.json.data.tokens.accessToken as string;
+
+    const houseCode = `M2-PR6F-${suffix}`;
+    const projectRes = await req('POST', '/api/v1/housings/register-project', {
+      token: adminToken,
+      body: {
+        storeId: DEMO_IDS.storePudong,
+        communityId: DEMO_IDS.communityAlpha1,
+        businessType: 'CENTRALIZED',
+        trustType: 'LEASED_FROM_LANDLORD',
+        houseCode,
+        landlordNature: 'PERSONAL',
+        landlordPhone: '13800139666',
+        hostingStartTime: '2026-05-01',
+        hostingEndTime: '2027-04-30',
+        joePrice: '3100.00',
+        depositMoney: '4200.00',
+        paymentMethod: 3,
+      },
+    });
+    expect(projectRes.status).toBe(201);
+    const projectId = projectRes.json.data.id as string;
+    createdHousingIds.push(projectId);
+
+    const previewRes = await req('POST', `/api/v1/housings/${projectId}/complete-centralized-registration/preview`, {
+      token: restrictedToken,
+      body: {
+        roomTypes: [{ roomTypeName: '标间', pricingAmount: '3000.00', roomNumbers: [`F${suffix}`] }],
+      },
+    });
+    expect(previewRes.status).toBe(200);
+    const prev = previewRes.json.data as {
+      stages: Array<{ payCount: number; grossRent: string; netPayableOrReceivable: string; depositAmount: string }>;
+      totalPayable: string;
+      totalDeposit: string;
+    };
+    const s0 = prev.stages[0];
+    expect(s0).toBeTruthy();
+    expect(s0.grossRent).not.toContain('*');
+    expect(s0.depositAmount).toBe('***');
+    expect(s0.netPayableOrReceivable).toBe('***');
+    expect(prev.totalPayable).toBe('***');
+    expect(prev.totalDeposit).toBe('***');
+    const inferredDeposit = Number(s0.netPayableOrReceivable.replace(/[^\d.]/g, '') || NaN);
+    const gross = Number(s0.grossRent);
+    expect(Number.isFinite(inferredDeposit)).toBe(false);
+
+    const forgedStage = {
+      payCount: 1,
+      startDate: '2026-05-01',
+      endDate: '2026-07-31',
+      dueDate: '2026-04-26',
+      grossRent: '***',
+      netPayableOrReceivable: '***',
+      stageAmount: '***',
+      depositAmount: '***',
+    };
+    const complete = await req('POST', `/api/v1/housings/${projectId}/complete-centralized-registration`, {
+      token: restrictedToken,
+      body: {
+        roomTypes: [{ roomTypeName: '标间', pricingAmount: '3000.00', roomNumbers: [`F${suffix}`] }],
+        expendBillList: [forgedStage],
+      },
+    });
+    expect(complete.status).toBe(201);
+    createdRoomIds.push(complete.json.data.rooms[0].id as string);
+    createdContractIds.push(complete.json.data.landlordContractId as string);
+
+    await tenantPrisma.withTenant(DEMO_IDS.companyAlpha, async (tx) => {
+      const contract = await tx.contractTreaty.findFirst({
+        where: { housingId: projectId, deletedAt: null, rentType: 'LANDLORD_PAYABLE' },
+        include: { financeBills: { where: { deletedAt: null } }, rentStages: true },
+      });
+      expect(contract).toBeTruthy();
+      const cfgJson = JSON.stringify(contract!.irregularPayConfig ?? []);
+      expect(cfgJson).not.toContain('***');
+      expect(contract!.rentStages.length).toBeGreaterThan(0);
+      const firstBill = contract!.financeBills.find((b) => b.billTerm === '第1期');
+      const firstStage = contract!.rentStages.find((s) => s.payCount === 1);
+      expect(firstBill).toBeTruthy();
+      expect(firstStage).toBeTruthy();
+      expect(toMoneyStr(firstBill!.receivableAmount)).toBe(toMoneyStr(firstStage!.stageAmount));
+      expect(toMoneyStr(contract!.depositMoney)).toBe('4200.00');
+    });
+
+    const wholeCode = `M2-PR6F-W-${suffix}`;
+    const regMaskedIrreg = await req('POST', '/api/v1/housings/register', {
+      token: adminToken,
+      body: {
+        storeId: DEMO_IDS.storePudong,
+        communityId: DEMO_IDS.communityAlpha1,
+        businessType: 'WHOLE',
+        trustType: 'LEASED_FROM_LANDLORD',
+        houseCode: wholeCode,
+        doorNumber: `W-${suffix}`,
+        roomCount: 1,
+        defaultPricingAmount: '3000.00',
+        landlordNature: 'PERSONAL',
+        landlordName: '不规则付款房东',
+        landlordPhone: '13800139777',
+        hostingStartTime: '2026-06-01',
+        hostingEndTime: '2027-05-31',
+        joePrice: '3000.00',
+        depositMoney: '3000.00',
+        paymentMethod: -1,
+        irregularPayList: [{ payCount: 1, startDate: '2026-06-01', endDate: '2026-08-31', amount: '***' }],
+      },
+    });
+    expect(regMaskedIrreg.status).toBe(400);
+
+    const regWhole = await req('POST', '/api/v1/housings/register', {
+      token: adminToken,
+      body: {
+        storeId: DEMO_IDS.storePudong,
+        communityId: DEMO_IDS.communityAlpha1,
+        businessType: 'WHOLE',
+        trustType: 'LEASED_FROM_LANDLORD',
+        houseCode: `${wholeCode}-2`,
+        doorNumber: `W2-${suffix}`,
+        roomCount: 1,
+        defaultPricingAmount: '3000.00',
+        landlordNature: 'PERSONAL',
+        landlordName: '伪造分期房东',
+        landlordPhone: '13800139888',
+        hostingStartTime: '2026-06-01',
+        hostingEndTime: '2027-05-31',
+        joePrice: '3000.00',
+        depositMoney: '3000.00',
+        paymentMethod: 1,
+        expendBillList: [{ payCount: 1, netPayableOrReceivable: '88888.88', stageAmount: '88888.88' }],
+      },
+    });
+    expect(regWhole.status).toBe(201);
+    const wholeId = regWhole.json.data.id as string;
+    createdHousingIds.push(wholeId);
+    createdRoomIds.push(regWhole.json.data.rooms[0].id as string);
+    createdContractIds.push(regWhole.json.data.landlordContractId as string);
+    await tenantPrisma.withTenant(DEMO_IDS.companyAlpha, async (tx) => {
+      const contract = await tx.contractTreaty.findFirst({
+        where: { housingId: wholeId, deletedAt: null, rentType: 'LANDLORD_PAYABLE' },
+        include: { financeBills: { where: { deletedAt: null, billStatus: 'PENDING' } } },
+      });
+      const cfgJson = JSON.stringify(contract!.irregularPayConfig ?? []);
+      expect(cfgJson).not.toContain('88888.88');
+      const firstBill = contract!.financeBills.find((b) => b.billTerm === '第1期');
+      expect(firstBill).toBeTruthy();
+      expect(toMoneyStr(firstBill!.receivableAmount)).not.toBe('88888.88');
+    });
   });
 
   it('F7/F8: Room sign-precheck + AUDIT_GATE requirePropertyVerifyBeforeSign + Tenant Registration + Profile CENTRALIZED vs WHOLE gating', async () => {
