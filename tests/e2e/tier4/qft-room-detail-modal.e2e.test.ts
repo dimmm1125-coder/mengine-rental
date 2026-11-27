@@ -14,7 +14,7 @@ describe('QFT 房间详情弹窗 E2E', () => {
     expect(payload.modalTitle).toBeTruthy();
     expect(Array.isArray(payload.tenantBills)).toBe(true);
 
-    const openUrl = `${WEB_BASE_URL}/property?mode=WHOLE&openQftRoomId=${DEMO_IDS.roomAlphaWhole1}`;
+    const openUrl = `${WEB_BASE_URL}/renting/exclusive-house?openQftRoomId=${DEMO_IDS.roomAlphaWhole1}`;
     expect(openUrl).toContain('openQftRoomId=');
   });
 });

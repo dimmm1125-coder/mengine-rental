@@ -442,6 +442,7 @@ export class CdpBrowser {
   async loginWebUi(
     account: string = SEED_ACCOUNTS.adminAlpha.account,
     password: string = SEED_PASSWORD,
+    waitForAuthMs = 15_000,
   ): Promise<void> {
     await this.goto(`${WEB_BASE_URL}/login`);
     await this.waitForSelector('input[placeholder="请输入用户名或手机号"]');
@@ -449,7 +450,7 @@ export class CdpBrowser {
     await this.fillInput('input[placeholder="请输入登录密码"]', password);
     await this.click('button[type="submit"].mw-btn-primary');
 
-    const deadline = Date.now() + 30_000;
+    const deadline = Date.now() + waitForAuthMs;
     while (Date.now() < deadline) {
       const authState = await this.evaluate(() => ({
         pathname: window.location.pathname,

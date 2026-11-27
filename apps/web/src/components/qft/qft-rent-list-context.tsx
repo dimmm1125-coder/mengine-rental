@@ -4,13 +4,10 @@ import React, { createContext, useContext } from 'react';
 
 export type QftRentBusinessType = 'WHOLE' | 'JOINT' | 'CENTRALIZED';
 
-export type RoomDetailIntegration = 'stub' | 'legacy-modal';
-
 export interface QftRentListRouteConfig {
   businessType: QftRentBusinessType;
   /** 工作区页签 / 路由键 */
   routeKey: string;
-  roomDetailIntegration: RoomDetailIntegration;
 }
 
 const QftRentListContext = createContext<QftRentListRouteConfig | null>(null);
@@ -30,16 +27,7 @@ export function useQftRentListRoute(): QftRentListRouteConfig | null {
 }
 
 export const QFT_RENT_ROUTE_PRESETS: Record<QftRentBusinessType, Omit<QftRentListRouteConfig, 'businessType'>> = {
-  WHOLE: {
-    routeKey: '/renting/exclusive-house',
-    roomDetailIntegration: 'stub',
-  },
-  JOINT: {
-    routeKey: '/renting/shared-house',
-    roomDetailIntegration: 'stub',
-  },
-  CENTRALIZED: {
-    routeKey: '/renting/centralized-house',
-    roomDetailIntegration: 'stub',
-  },
+  WHOLE: { routeKey: '/renting/exclusive-house' },
+  JOINT: { routeKey: '/renting/shared-house' },
+  CENTRALIZED: { routeKey: '/renting/centralized-house' },
 };

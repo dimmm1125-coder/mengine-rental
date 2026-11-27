@@ -24,7 +24,7 @@ describe('顶栏工作城市与门店切换', () => {
       }>('/api/v1/auth/work-context'), 200);
       const cityName = options.stores.find((store) => store.id === id)!.cityName;
 
-      await browser.loginWebUi('admin@demo.local');
+      await browser.loginWebUi('admin@demo.local', undefined, 30_000);
       await browser.waitForSelector('[aria-label="工作城市"]');
       const selectedStore = () => browser.evaluate(
         () => document.querySelector('[aria-label="工作门店"]')?.textContent?.trim(),
@@ -39,7 +39,18 @@ describe('顶栏工作城市与门店切换', () => {
       await browser.goto(`${WEB_BASE_URL}/dashboard`);
       await browser.waitForSelector('button[role="combobox"][aria-label="工作城市"]');
 
+      const { client: agentClient } = await clientFor('agent');
+      const agentCtx = assertApiSuccess(
+        await agentClient.get<{ stores: { cityName: string }[] }>('/api/v1/auth/work-context'),
+        200,
+      );
+      const agentCityNames = [...new Set(agentCtx.stores.map((s) => s.cityName))];
+      expect(agentCityNames.length).toBeGreaterThan(0);
+
       const cityChoices = await browser.listMwOptions('工作城市');
+      for (const allowedCity of agentCityNames) {
+        expect(cityChoices).toContain(allowedCity);
+      }
       expect(cityChoices).not.toContain(cityName);
       expect(cityChoices).not.toContain('全公司');
     } finally {

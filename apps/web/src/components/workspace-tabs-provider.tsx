@@ -36,6 +36,9 @@ export function resolveTabForRoute(pathname: string, sp: URLSearchParams): Works
   if (pathname.startsWith('/renting/shared-house')) {
     return { key: '/renting/shared-house', title: '合租管理', href: '/renting/shared-house' };
   }
+  if (pathname.startsWith('/property-verify')) {
+    return { key: '/property-verify', title: '批量核验', href: '/property-verify' };
+  }
   if (pathname.startsWith('/property')) {
     const mode = sp.get('mode');
     if (mode === 'WHOLE') return { key: '/renting/exclusive-house', title: '整租管理', href: '/renting/exclusive-house' };
@@ -57,9 +60,6 @@ export function resolveTabForRoute(pathname: string, sp: URLSearchParams): Works
   }
   if (pathname.startsWith('/patrol')) {
     return { key: '/patrol', title: '巡房管理', href: '/patrol' };
-  }
-  if (pathname.startsWith('/property-verify')) {
-    return { key: '/property-verify', title: '批量核验', href: '/property-verify' };
   }
   if (pathname.startsWith('/hotel-orders')) {
     return { key: '/hotel-orders', title: '酒店订单', href: '/hotel-orders' };

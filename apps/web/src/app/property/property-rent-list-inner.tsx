@@ -2,7 +2,7 @@
 
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
-import { useRouter, useSearchParams } from 'next/navigation';
+import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   ArrowLeftRight,
@@ -50,13 +50,16 @@ import {
 } from '@/components/qft/qft-list-page';
 import { QftFrozenRegisterDialog } from '@/components/qft/qft-frozen-register-dialog';
 import {
+  mergeSavedColumnConfig,
   resolveQftRentColumns,
   type QftRentColumnDef,
 } from '@/components/qft/qft-rent-columns';
 import { useQftRentListRoute } from '@/components/qft/qft-rent-list-context';
+import { useQftRoomDetail } from '@/components/qft/qft-room-detail-provider';
+import type { QftRoomDetailTabKey } from '@/components/qft/qft-room-detail-tabs';
 import { QftRoomGrid } from '@/components/qft/qft-room-grid';
 import { QftRoomStatusLegend } from '@/components/qft/qft-room-status-legend';
-import { createStubRoomDetailOpener, type RoomDetailOpenRequest } from '@/components/qft/room-detail-opener';
+import { buildUrlWithoutOpenQftRoomId } from '@/components/qft/use-open-qft-room-from-query';
 import {
   BatchTransferSalesmanModal,
   SingleStaffEditModal,
@@ -82,7 +85,7 @@ import {
 } from '@/components/property/property-labels';
 import { RegisterLandlordModal } from '@/components/property/register-landlord-modal';
 import { type CrmTenantPrefill, RegisterTenantModal } from '@/components/property/register-tenant-modal';
-import { type DetailTabKey, RoomDetailModal } from '@/components/property/room-detail-modal';
+import { type DetailTabKey } from '@/components/property/room-detail-modal';
 import { RoomImportModal } from '@/components/property/room-import-modal';
 import { SearchableMemberSelect, type SearchableOption } from '@/components/property/searchable-member-select';
 import { TransferStoreModal } from '@/components/property/transfer-store-modal';
@@ -162,52 +165,10 @@ interface RoomRow {
   hasSmartLock?: boolean;
   hasSmartElec?: boolean;
   hasSmartWater?: boolean;
+  activeContractId?: string | null;
   availableActions: string[];
   _fieldPermissions: Record<string, boolean>;
   version: number;
-}
-
-interface RoomDetailData extends RoomRow {
-  lowPriceAmount?: string | null;
-  smartDevices?: Array<{
-    id: string;
-    deviceType: string;
-    deviceSerialNo: string;
-    brandName: string;
-    onlineState: string;
-    relayState: string | null;
-    batteryPct: number | null;
-    surplusQuantity: string | null;
-    abnormalCode: string | null;
-  }>;
-  earnestSummary?: {
-    billCount: number;
-    totalAmount: string;
-    settledAmount: string;
-    latestCounterpartyName: string | null;
-  };
-  recentMeterRecords?: Array<{
-    id: string;
-    deviceId: string;
-    deviceSerialNo: string;
-    deviceName: string | null;
-    deviceType: string;
-    eventType: string;
-    quantityDelta: string | null;
-    readingAfter: string | null;
-    amountYuan: string | null;
-    operatorName: string | null;
-    remark: string | null;
-    createdAt: string;
-  }>;
-  recentAuditLogs?: Array<{
-    id: string;
-    actionCode: string;
-    beforeState: Record<string, unknown> | null;
-    afterState: Record<string, unknown> | null;
-    deltaAmount: string | null;
-    createdAt: string;
-  }>;
 }
 
 interface RoomStats {
@@ -255,6 +216,33 @@ function qftRentPathForBusinessType(biz: string): string {
   return '/renting/shared-house';
 }
 
+function toQftRoomDetailTab(tab?: DetailTabKey): QftRoomDetailTabKey | undefined {
+  if (!tab) return undefined;
+  if (tab === 'patrols' || tab === 'assets') return 'info';
+  return tab as QftRoomDetailTabKey;
+}
+
+function buildRentListFilterQuery(leaseState: string, opFilter: string, viewId?: string): string {
+  const params = new URLSearchParams();
+  if (leaseState) params.set('ls', leaseState);
+  if (opFilter && opFilter !== 'ALL') params.set('op', opFilter);
+  if (viewId) params.set('view', viewId);
+  const qs = params.toString();
+  return qs ? `?${qs}` : '';
+}
+
+function resolveFreezeReason(room: RoomRow): string {
+  if (room.decorationStateCode === 'NO_DECORATION_PENDING') return '未起租';
+  return '未记录';
+}
+
+function formatDoorNumberCell(r: RoomRow, businessType: string): string {
+  if (businessType === 'CENTRALIZED') {
+    return r.roomNumber || r.doorNumber || '—';
+  }
+  return r.doorNumber || '—';
+}
+
 export function PropertyRentListContent() {
   return <PropertyContent />;
 }
@@ -262,9 +250,11 @@ export function PropertyRentListContent() {
 export function PropertyContent() {
   const { profile, hasPermission } = useAuth();
   const router = useRouter();
+  const pathname = usePathname();
   const searchParams = useSearchParams();
   const queryClient = useQueryClient();
   const qftRoute = useQftRentListRoute();
+  const { openRoomDetailById, activeRoomId } = useQftRoomDetail();
 
   const urlMode = searchParams.get('mode') || 'JOINT';
   const urlAction = searchParams.get('action') || '';
@@ -285,7 +275,14 @@ export function PropertyContent() {
     setPage(1);
   }, [urlMode, lockedBusinessType]);
 
-  const roomDetailIntegration = qftRoute?.roomDetailIntegration ?? 'legacy-modal';
+  const openQftRoomId = searchParams.get('openQftRoomId') || '';
+
+  useEffect(() => {
+    if (!openQftRoomId) return;
+    openRoomDetailById(openQftRoomId);
+    const nextUrl = buildUrlWithoutOpenQftRoomId(pathname, new URLSearchParams(searchParams.toString()));
+    router.replace(nextUrl, { scroll: false });
+  }, [openQftRoomId, openRoomDetailById, pathname, router, searchParams]);
 
   const canAddHousingForBiz = (biz: string) => {
     if (biz === 'WHOLE') return hasPermission(AUTH_CODES.WHOLE_ADD_HOUSING);
@@ -319,25 +316,12 @@ export function PropertyContent() {
       hasPermission(AUTH_CODES.FOCUS_EDIT_HOUSING_SALEMAN)
     );
   };
-  const canEditTenantForBiz = (biz: string) =>
-    biz === 'WHOLE'
-      ? hasPermission(AUTH_CODES.WHOLE_HOUSING_TENANT_UPDATE) || hasPermission(AUTH_CODES.WHOLE_TENANT_UPDATE)
-      : biz === 'CENTRALIZED'
-        ? hasPermission(AUTH_CODES.FOCUS_HOUSING_TENANT_UPDATE) || hasPermission(AUTH_CODES.FOCUS_TENANT_UPDATE)
-        : hasPermission(AUTH_CODES.JOINT_HOUSING_TENANT_UPDATE) || hasPermission(AUTH_CODES.JOINT_TENANT_UPDATE);
   const canLookHousingInfoForBiz = (biz: string) =>
     biz === 'WHOLE'
       ? hasPermission(AUTH_CODES.WHOLE_LOOK_HOUSING_INFO)
       : biz === 'CENTRALIZED'
         ? hasPermission(AUTH_CODES.FOCUS_LOOK_HOUSING_INFO)
         : hasPermission(AUTH_CODES.JOINT_LOOK_HOUSING_INFO);
-  const canLookTenantInfoForBiz = (biz: string) =>
-    biz === 'WHOLE'
-      ? hasPermission(AUTH_CODES.WHOLE_LOOK_TENANT_INFO)
-      : biz === 'CENTRALIZED'
-        ? hasPermission(AUTH_CODES.FOCUS_LOOK_TENANT_INFO)
-        : hasPermission(AUTH_CODES.JOINT_LOOK_TENANT_INFO);
-
   const [crmPrefillState, setCrmPrefillState] = useState<CrmTenantPrefill | null>(
     prefillName || urlReserveCustomerId
       ? {
@@ -412,8 +396,6 @@ export function PropertyContent() {
   const viewMode: 'grid' | 'table' | 'classic' = viewModeByMode[businessType] ?? 'table';
   const setViewMode = (next: 'grid' | 'table' | 'classic') =>
     setViewModeByMode((prev) => ({ ...prev, [businessType]: next }));
-  const [selectedRoom, setSelectedRoom] = useState<RoomRow | null>(null);
-  const [selectedRoomInitialTab, setSelectedRoomInitialTab] = useState<DetailTabKey | undefined>(undefined);
   const [selectedLandlordDetail, setSelectedLandlordDetail] = useState<{
     housingId: string;
     initialTab?: LandlordDetailTabKey;
@@ -423,26 +405,21 @@ export function PropertyContent() {
     prefillName ? `已从私海客源自动带入意向租客「${prefillName}」，点击任意空房即可一键签约或下定` : null,
   );
   const [frozenRegisterRoom, setFrozenRegisterRoom] = useState<RoomRow | null>(null);
+  const [frozenResolveLoading, setFrozenResolveLoading] = useState(false);
 
-  const stubRoomDetailOpener = useMemo(
-    () =>
-      createStubRoomDetailOpener((request: RoomDetailOpenRequest) => {
-        setStatusNotice(`房间详情弹窗待 PR5 接入（roomId=${request.roomId.slice(0, 8)}…）`);
-      }),
-    [],
-  );
+  const { data: frozenSignPrecheck } = useQuery({
+    queryKey: ['room-sign-precheck-frozen', frozenRegisterRoom?.id],
+    enabled: Boolean(profile && frozenRegisterRoom),
+    queryFn: async () =>
+      (
+        await apiRequest<{ blockers: Array<{ code: string; message: string }> }>(
+          `/api/v1/rooms/${frozenRegisterRoom!.id}/sign-precheck`,
+        )
+      ).data,
+  });
 
   const openRoomDetail = (room: RoomRow, initialTab?: DetailTabKey) => {
-    if (roomDetailIntegration === 'stub') {
-      stubRoomDetailOpener.openRoomDetail({
-        roomId: room.id,
-        housingId: room.housingId,
-        initialTab,
-      });
-      return;
-    }
-    setSelectedRoomInitialTab(initialTab ?? 'info');
-    setSelectedRoom(room);
+    openRoomDetailById(room.id, { initialTab: toQftRoomDetailTab(initialTab) });
   };
 
   // QFT Property View States
@@ -480,6 +457,22 @@ export function PropertyContent() {
   >([]);
   const [newViewName, setNewViewName] = useState('');
 
+  useEffect(() => {
+    const ls = searchParams.get('ls');
+    const op = searchParams.get('op');
+    if (ls !== null) setLeaseState(ls);
+    if (op) setOpFilter(op as typeof opFilter);
+  }, [searchParams]);
+
+  useEffect(() => {
+    const viewId = searchParams.get('view');
+    if (!viewId || customViews.length === 0) return;
+    const cv = customViews.find((v) => v.id === viewId);
+    if (!cv) return;
+    setLeaseState(cv.leaseState);
+    setOpFilter(cv.opFilter as typeof opFilter);
+  }, [searchParams, customViews]);
+
   const baseColumns = useMemo(
     () => resolveQftRentColumns((businessType as 'WHOLE' | 'JOINT' | 'CENTRALIZED') || 'JOINT'),
     [businessType],
@@ -508,13 +501,7 @@ export function PropertyContent() {
   useEffect(() => {
     const def = savedViews?.find((v) => v.isDefault) || savedViews?.[0];
     if (def && Array.isArray(def.columnConfig) && def.columnConfig.length > 0) {
-      const savedMap = new Map(def.columnConfig.map((c) => [c.key, c.visible]));
-      setColumns(
-        baseColumns.map((c) => ({
-          ...c,
-          visible: savedMap.has(c.key) ? Boolean(savedMap.get(c.key)) : c.visible,
-        })),
-      );
+      setColumns(mergeSavedColumnConfig(baseColumns, def.columnConfig));
       if (def.rowHeight) setRowDensity(def.rowHeight);
       if (typeof def.filterConfig?.frozenColCount === 'number') {
         setFrozenColCount(Math.max(0, Math.min(5, def.filterConfig.frozenColCount)));
@@ -800,20 +787,6 @@ export function PropertyContent() {
     return rooms.slice(start, start + pageSize);
   }, [rooms, page, pageSize]);
 
-  const { data: roomDetail } = useQuery({
-    queryKey: ['room-detail', selectedRoom?.id],
-    enabled: Boolean(profile && selectedRoom),
-    queryFn: async () => (await apiRequest<RoomDetailData>(`/api/v1/rooms/${selectedRoom!.id}`)).data,
-  });
-
-  // Keep selectedRoom fresh after mutations
-  useEffect(() => {
-    if (selectedRoom && roomsRaw) {
-      const fresh = roomsRaw.find((r) => r.id === selectedRoom.id);
-      if (fresh) setSelectedRoom(fresh);
-    }
-  }, [roomsRaw, selectedRoom]);
-
   const groupedHousings = useMemo(() => {
     const groups = new Map<
       string,
@@ -875,46 +848,28 @@ export function PropertyContent() {
   });
 
   // Lookup active contract for drawer & inline card/row actions (checkout / exchange / sublease / renew / extend)
-  const needsContract =
-    Boolean(selectedRoom && (selectedRoom.leaseState === 'LEASED' || selectedRoom.leaseState === 'EXPIRED')) ||
-    Boolean(checkoutRoom || renewModalRoom || extendModalRoom || exchangeModalRoom || subleaseModalRoom);
-  const { data: tenantContracts } = useQuery({
-    queryKey: ['room-active-contract', profile?.companyId, selectedRoom?.id, checkoutRoom?.id, renewModalRoom?.id],
-    enabled: Boolean(profile && needsContract),
+  const activeTargetRoom =
+    checkoutRoom || renewModalRoom || extendModalRoom || exchangeModalRoom || subleaseModalRoom;
+  const actionContractId = activeTargetRoom?.activeContractId ?? null;
+  const { data: matchedContract } = useQuery({
+    queryKey: ['room-action-contract', profile?.companyId, actionContractId],
+    enabled: Boolean(profile && actionContractId),
     queryFn: async () =>
       (
-        await apiRequest<
-          {
-            id: string;
-            contractNo: string;
-            contractStatus: string;
-            contractEnd: string;
-            rentPrice: string;
-            depositMoney: string;
-            version: number;
-            counterpartyNameSnapshot: string;
-            propertyAddressSnapshot: string;
-            roomNumberSnapshot: string | null;
-          }[]
-        >('/api/v1/contracts?rentType=TENANT_RECEIVABLE&pageSize=100')
+        await apiRequest<{
+          id: string;
+          contractNo: string;
+          contractStatus: string;
+          contractEnd: string;
+          rentPrice: string;
+          depositMoney: string;
+          version: number;
+          counterpartyNameSnapshot: string;
+          propertyAddressSnapshot: string;
+          roomNumberSnapshot: string | null;
+        }>(`/api/v1/contracts/${actionContractId}`)
       ).data,
   });
-
-  const activeTargetRoom = checkoutRoom || renewModalRoom || extendModalRoom || exchangeModalRoom || subleaseModalRoom || selectedRoom;
-  const matchedContract = useMemo(() => {
-    if (!activeTargetRoom || !tenantContracts) return null;
-    return (
-      tenantContracts.find(
-        (c) =>
-          (c.contractStatus === 'ACTIVE' || c.contractStatus === 'CHECKING_OUT' || c.contractStatus === 'PENDING_AFTER_AUDIT') &&
-          c.roomNumberSnapshot === activeTargetRoom.roomNumber &&
-          c.propertyAddressSnapshot.includes(activeTargetRoom.communityName || ''),
-      ) ||
-      tenantContracts.find((c) => c.roomNumberSnapshot === activeTargetRoom.roomNumber) ||
-      tenantContracts[0] ||
-      null
-    );
-  }, [activeTargetRoom, tenantContracts]);
 
   const { data: deliveryAssetsData } = useQuery({
     queryKey: ['room-delivery-assets', deliveryModalRoom?.id],
@@ -1107,7 +1062,6 @@ export function PropertyContent() {
       setCheckoutRoom(null);
       setCheckoutStep(1);
       setCheckoutAdjustments([]);
-      setSelectedRoom(null);
       setStatusNotice(
         res.data.contractStatus === 'CHECKING_OUT'
           ? '已提交退房审批单（房间已标注“待退房”），审批通过后将自动结清并释放房源'
@@ -1158,7 +1112,6 @@ export function PropertyContent() {
         },
       );
       setRefundDepositRoom(null);
-      setSelectedRoom(null);
       setStatusNotice(
         res.data.mode === 'PENDING_APPROVAL'
           ? '已提交退定金审批单，请在「审批中心」通过后自动作废定金单并释放空房'
@@ -1249,7 +1202,6 @@ export function PropertyContent() {
         },
       });
       setExchangeModalRoom(null);
-      setSelectedRoom(null);
       setStatusNotice(
         exchangeForm.mode === 'ORIGINAL_TERMS'
           ? '已完成原条件换房迁移并重设新房门锁密码'
@@ -1276,7 +1228,6 @@ export function PropertyContent() {
         },
       });
       setSubleaseModalRoom(null);
-      setSelectedRoom(null);
       setStatusNotice(subleaseForm.markOnly ? '已为房间标注“待转租”控制状态' : '已完成转租承接换签');
       await refreshRooms();
     } catch (err) {
@@ -1399,23 +1350,6 @@ export function PropertyContent() {
     }
   };
 
-  const handleRemoteDeviceCmd = async (deviceId: string, commandType: 'UNLOCK' | 'POWER_OFF' | 'POWER_ON') => {
-    setActionError(null);
-    try {
-      await apiRequest(`/api/v1/iot/devices/${deviceId}/commands`, {
-        method: 'POST',
-        body: { commandType },
-      });
-      setStatusNotice(
-        commandType === 'UNLOCK' ? '已下发门锁一次性远程开锁指令' : commandType === 'POWER_OFF' ? '已远程断电拉闸' : '已远程通电合闸',
-      );
-      await queryClient.invalidateQueries({ queryKey: ['room-detail'] });
-      await queryClient.invalidateQueries({ queryKey: ['room-profile'] });
-    } catch (err) {
-      setActionError((err as Error).message);
-    }
-  };
-
   const confirmSoftDeleteHousing = async () => {
     if (!deleteHousingTarget) return;
     setModalError(null);
@@ -1424,7 +1358,6 @@ export function PropertyContent() {
       await apiRequest(`/api/v1/housings/${deleteHousingTarget.housingId}/soft-delete`, { method: 'POST' });
       setStatusNotice('已将该套房源移入回收站并释放配额，可在“设置 → 房源回收站”一键恢复');
       setDeleteHousingTarget(null);
-      setSelectedRoom(null);
       await refreshRooms();
     } catch (err) {
       setModalError((err as Error).message);
@@ -1443,7 +1376,6 @@ export function PropertyContent() {
         `已将房间 ${deleteRoomTarget.houseCode}·${deleteRoomTarget.roomNumber} 移入回收站并释放配额，可在“设置 → 房源回收站”一键恢复`,
       );
       setDeleteRoomTarget(null);
-      setSelectedRoom(null);
       await refreshRooms();
     } catch (err) {
       setModalError((err as Error).message);
@@ -1603,19 +1535,16 @@ export function PropertyContent() {
         setDepositModalRoom(targetRoom);
         break;
       case 'refund_deposit': {
-        const rawSettled = roomDetail?.earnestSummary?.settledAmount;
-        const rawTotal = roomDetail?.earnestSummary?.totalAmount;
         const candidateAmt =
-          rawSettled && !String(rawSettled).includes('*')
-            ? rawSettled
-            : rawTotal && !String(rawTotal).includes('*')
-              ? rawTotal
-              : '1000.00';
-        const rawPartyName = roomDetail?.earnestSummary?.latestCounterpartyName;
+          targetRoom.earnestAmount && !String(targetRoom.earnestAmount).includes('*')
+            ? targetRoom.earnestAmount
+            : '1000.00';
         setRefundDepositForm({
           refundAmount: candidateAmt,
           reason: '租客协商退定释放房源',
-          refundAccountName: rawPartyName && !String(rawPartyName).includes('*') ? rawPartyName : '',
+          refundAccountName: targetRoom.activeTenantNameMasked && !String(targetRoom.activeTenantNameMasked).includes('*')
+            ? targetRoom.activeTenantNameMasked
+            : '',
           refundBankName: '中国工商银行',
           refundAccountNo: '',
         });
@@ -1686,7 +1615,7 @@ export function PropertyContent() {
       case 'edit_room':
         setEditRoomForm({
           pricingAmount: targetRoom.pricingAmount,
-          lowPriceAmount: (selectedRoom?.id === targetRoom.id ? roomDetail?.lowPriceAmount : null) || '',
+          lowPriceAmount: targetRoom.lowPriceAmount || '',
         });
         setEditRoomTarget(targetRoom);
         break;
@@ -1846,7 +1775,7 @@ export function PropertyContent() {
     <AppShell>
       <div
         className="flex min-h-0 flex-1 flex-col"
-        data-room-detail-integration={roomDetailIntegration}
+        data-room-detail-integration="qft-modal"
         data-qft-rent-business-type={businessType}
       >
         <QftListPage
@@ -1968,8 +1897,11 @@ export function PropertyContent() {
                               onClick={() => {
                                 setLeaseState(cv.leaseState);
                                 setOpFilter(cv.opFilter as typeof opFilter);
+                                const filterQs = buildRentListFilterQuery(cv.leaseState, cv.opFilter, cv.id);
                                 if (cv.businessType && cv.businessType !== businessType) {
-                                  router.replace(qftRentPathForBusinessType(cv.businessType));
+                                  router.replace(`${qftRentPathForBusinessType(cv.businessType)}${filterQs}`);
+                                } else {
+                                  router.replace(`${pathname}${filterQs}`, { scroll: false });
                                 }
                                 setPage(1);
                                 setViewMenuOpen(false);
@@ -2802,7 +2734,7 @@ export function PropertyContent() {
                                   }
                                 }}
                                 className={`flex cursor-pointer flex-col overflow-hidden rounded-[8px] border border-[#dce4ec] bg-white text-left transition hover:border-[#245ce5]/55 hover:shadow-sm ${
-                                  selectedRoom?.id === r.id ? 'ring-2 ring-[#245ce5]' : ''
+                                  activeRoomId === r.id ? 'ring-2 ring-[#245ce5]' : ''
                                 }`}
                               >
                                 <div className={`h-1.5 w-full shrink-0 ${barClass}`} />
@@ -3102,7 +3034,7 @@ export function PropertyContent() {
                               onClick={() => openRoomDetail(r, 'info')}
                               className="font-medium text-[#191b2e] hover:text-[#245ce5] hover:underline"
                             >
-                              {r.doorNumber || '—'}
+                              {formatDoorNumberCell(r, businessType)}
                             </button>
                           );
                         case 'roomNumber':
@@ -4040,97 +3972,6 @@ export function PropertyContent() {
           </div>
         )}
 
-        {/* QFT 360° ROOM DETAIL CENTERED MODAL（PR4 新路由使用 stub，PR5 接入弹窗） */}
-        {selectedRoom && roomDetailIntegration !== 'stub' && (
-          <RoomDetailModal
-            room={selectedRoom}
-            companyId={profile?.companyId || ''}
-            initialTab={selectedRoomInitialTab}
-            canWrite={hasPermission(AUTH_CODES.LEASE_HOUSING_WRITE)}
-            canStateChange={hasPermission(AUTH_CODES.LEASE_ROOM_STATE_CHANGE)}
-            canEditTenant={canEditTenantForBiz(selectedRoom.businessType)}
-            canAssignButler={canAssignButlerForBiz(selectedRoom.businessType)}
-            canEditStaff={canEditSalesmanForBiz(selectedRoom.businessType)}
-            canLookHousingInfo={canLookHousingInfoForBiz(selectedRoom.businessType)}
-            canLookTenantInfo={canLookTenantInfoForBiz(selectedRoom.businessType)}
-            hasOverlayOpen={Boolean(
-              singleStaffTarget ||
-                butlerModalState.open ||
-                tenantModalState.open ||
-                landlordModalState.open ||
-                selectedLandlordDetail ||
-                deliveryModalRoom ||
-                deleteRoomTarget ||
-                editRoomTarget ||
-                checkoutRoom ||
-                renewModalRoom ||
-                extendModalRoom ||
-                subleaseModalRoom ||
-                exchangeModalRoom ||
-                depositModalRoom ||
-                refundDepositRoom ||
-                billModalRoom ||
-                billsModalRoom ||
-                workOrderModal ||
-                couponModalRoom ||
-                addRoomHousing,
-            )}
-            onClose={() => {
-              setSelectedRoom(null);
-              setSelectedRoomInitialTab(undefined);
-            }}
-            onRunRoomAction={(action) => void runRoomAction(selectedRoom, action)}
-            onToggleFlag={(field) => toggleFlag(selectedRoom, field)}
-            onOpenDelivery={() => setDeliveryModalRoom(selectedRoom)}
-            onRequestDeleteRoom={() => setDeleteRoomTarget(selectedRoom)}
-            onRemoteDeviceCmd={handleRemoteDeviceCmd}
-            onProfileChanged={refreshRooms}
-            onOpenLandlordDetail={(hid) => {
-              setSelectedRoom(null);
-              setSelectedRoomInitialTab(undefined);
-              setSelectedLandlordDetail({ housingId: hid, initialTab: 'info' });
-            }}
-            onOpenEditTenant={(contractId, editMode) => {
-              setTenantModalState({
-                open: true,
-                mode: editMode,
-                roomId: selectedRoom.id,
-                contractId,
-              });
-            }}
-            onAssignRoomButler={(r) => {
-              setButlerModalState({
-                open: true,
-                mode: 'ROOM_BUTLER',
-                target: {
-                  id: r.id,
-                  housingId: r.housingId,
-                  roomId: r.id,
-                  businessType: r.businessType,
-                  communityName: r.communityName,
-                  houseCode: r.houseCode,
-                  doorNumber: r.doorNumber,
-                  roomNumber: r.roomNumber,
-                  currentButlerId: r.roomButlerMemberId ?? r.butlerMemberId ?? null,
-                  currentButlerName: r.roomButlerName ?? r.butlerName ?? null,
-                },
-              });
-            }}
-            onEditRoomStaff={(r) => {
-              setSingleStaffTarget({
-                scope: 'ROOM',
-                housingId: r.housingId,
-                roomId: r.id,
-                title: `${r.communityName || ''} ${r.doorNumber || ''} ${r.roomNumber}`.trim(),
-                salesmanMemberId: r.salesmanMemberId ?? null,
-                helperMemberId: r.helperMemberId ?? null,
-                butlerMemberId: r.butlerMemberId ?? null,
-                roomButlerMemberId: r.roomButlerMemberId ?? null,
-              });
-            }}
-          />
-        )}
-
         {/* QFT 15-TAB LANDLORD DETAIL CENTERED MODAL */}
         {selectedLandlordDetail && (
           <LandlordDetailModal
@@ -4140,12 +3981,8 @@ export function PropertyContent() {
             canTrash={hasPermission(AUTH_CODES.LEASE_HOUSING_WRITE)}
             onClose={() => setSelectedLandlordDetail(null)}
             onOpenRoom={(roomId) => {
-              const target = (roomsRaw || []).find((x) => x.id === roomId);
-              if (target) {
-                setSelectedLandlordDetail(null);
-                setSelectedRoomInitialTab('info');
-                setSelectedRoom(target);
-              }
+              setSelectedLandlordDetail(null);
+              openRoomDetailById(roomId, { initialTab: 'info' });
             }}
             onAddRoom={(hid, title, defaultPrice) => {
               setSelectedLandlordDetail(null);
@@ -4344,7 +4181,6 @@ export function PropertyContent() {
           }}
           onSuccess={async (msg) => {
             setCrmPrefillState(null);
-            setSelectedRoom(null);
             setStatusNotice(msg || '租客签约与账单已保存');
             await refreshRooms();
           }}
@@ -5324,14 +5160,29 @@ export function PropertyContent() {
 
         <QftFrozenRegisterDialog
           open={Boolean(frozenRegisterRoom)}
-          freezeReason={frozenRegisterRoom?.isFrozen ? '未起租' : null}
+          freezeReason={
+            frozenSignPrecheck?.blockers.find((b) => b.code === 'ROOM_FROZEN')?.message
+            || (frozenRegisterRoom ? resolveFreezeReason(frozenRegisterRoom) : null)
+          }
+          resolving={frozenResolveLoading}
           onCancel={() => setFrozenRegisterRoom(null)}
           onResolve={() => {
             const room = frozenRegisterRoom;
-            setFrozenRegisterRoom(null);
-            if (room) {
-              void toggleFlag(room, 'isFrozen');
+            if (!room) return;
+            if (!hasPermission(AUTH_CODES.LEASE_ROOM_STATE_CHANGE)) {
+              setActionError('无权限解除房间冻结，请联系管理员');
+              setFrozenRegisterRoom(null);
+              return;
             }
+            setFrozenResolveLoading(true);
+            setFrozenRegisterRoom(null);
+            setTenantModalState({
+              open: true,
+              mode: 'create',
+              roomId: room.id,
+              crmPrefill: crmPrefillState,
+            });
+            setFrozenResolveLoading(false);
           }}
         />
 

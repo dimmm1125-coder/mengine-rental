@@ -86,38 +86,56 @@ export const QFT_JOINT_COLUMNS: QftRentColumnDef[] = [
   { key: 'flags', label: '房态标记', visible: false },
 ];
 
-/** 集中列表列（规格 §3.1） */
+/** 集中列表默认可见列（规格 §3.1，按 column key） */
+const CENTRALIZED_DEFAULT_VISIBLE_KEYS = new Set([
+  'storeName',
+  'propertyAddress',
+  'doorNumber',
+  'huxing',
+  'activeTenantNameMasked',
+  'houseTags',
+  'leaseTerm',
+  'earnestAmount',
+  'vacantDays',
+  'salesmanName',
+]);
+
 export const QFT_CENTRALIZED_COLUMNS: QftRentColumnDef[] = [
-  { key: 'storeName', label: '店面', visible: true },
-  { key: 'propertyAddress', label: '物业地址', visible: true },
-  { key: 'doorNumber', label: '门牌号', visible: true },
-  { key: 'huxing', label: '户型', visible: true },
-  { key: 'activeTenantNameMasked', label: '租客姓名', visible: true },
-  { key: 'houseTags', label: '特色标签', visible: true },
-  { key: 'leaseTerm', label: '租赁期限', visible: true },
-  { key: 'earnestAmount', label: '定金', visible: true },
-  { key: 'vacantDays', label: '空置期', visible: true },
-  { key: 'salesmanName', label: '业务人员', visible: true },
-  { key: 'helperName', label: '协助人员', visible: false },
-  { key: 'roomButlerName', label: '出房管家', visible: false },
-  { key: 'butlerName', label: '房源管家', visible: false },
-  { key: 'houseCode', label: '房源编号', visible: false },
-  { key: 'areaName', label: '区域', visible: false },
+  ...QFT_JOINT_COLUMNS.filter((col) => col.key !== 'entrustMode'),
+  { key: 'huxing', label: '户型', visible: false },
   { key: 'totalAreaSqm', label: '建筑面积', visible: false },
-  { key: 'activeTenantPhoneMasked', label: '联系电话', visible: false },
-  { key: 'activeLeasePrice', label: '出房价格', visible: false },
-  { key: 'activeContractDeposit', label: '押金', visible: false },
-  { key: 'activeContractStart', label: '开始时间', visible: false },
-  { key: 'activeContractEnd', label: '到期时间', visible: false },
-  { key: 'pricingAmount', label: '定价', visible: false },
-  { key: 'verifyStatus', label: '核验状态', visible: false },
-  { key: 'flags', label: '房态标记', visible: false },
-];
+]
+  .filter((col, idx, arr) => arr.findIndex((c) => c.key === col.key) === idx)
+  .map((col) => ({
+    ...col,
+    visible: CENTRALIZED_DEFAULT_VISIBLE_KEYS.has(col.key),
+  }));
 
 export function resolveQftRentColumns(businessType: 'WHOLE' | 'JOINT' | 'CENTRALIZED'): QftRentColumnDef[] {
   if (businessType === 'WHOLE') return QFT_WHOLE_COLUMNS;
   if (businessType === 'CENTRALIZED') return QFT_CENTRALIZED_COLUMNS;
   return QFT_JOINT_COLUMNS;
+}
+
+/** 合并服务端保存的列配置，保留历史中存在但新规格未声明的可选列 */
+export function mergeSavedColumnConfig(
+  baseColumns: QftRentColumnDef[],
+  saved: QftRentColumnDef[] | undefined,
+): QftRentColumnDef[] {
+  if (!saved?.length) return baseColumns;
+  const baseKeySet = new Set(baseColumns.map((c) => c.key));
+  const savedMap = new Map(saved.map((c) => [c.key, c]));
+  const merged = baseColumns.map((c) => ({
+    ...c,
+    visible: savedMap.has(c.key) ? Boolean(savedMap.get(c.key)!.visible) : c.visible,
+    label: savedMap.get(c.key)?.label ?? c.label,
+  }));
+  for (const col of saved) {
+    if (!baseKeySet.has(col.key)) {
+      merged.push({ key: col.key, label: col.label, visible: col.visible });
+    }
+  }
+  return merged;
 }
 
 /** 规格要求的默认可见列标签（用于单测与文档对照） */

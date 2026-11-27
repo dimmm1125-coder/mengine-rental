@@ -8,15 +8,17 @@ export function QftFrozenRegisterDialog({
   freezeReason,
   onCancel,
   onResolve,
+  resolving,
 }: {
   open: boolean;
   freezeReason?: string | null;
   onCancel: () => void;
   onResolve: () => void;
+  resolving?: boolean;
 }) {
   if (!open) return null;
 
-  const reason = freezeReason?.trim() || '未起租';
+  const reason = freezeReason?.trim() || '未记录';
 
   return (
     <div
@@ -36,12 +38,20 @@ export function QftFrozenRegisterDialog({
         <p className="mt-3 text-[13px] text-[#526077]">
           冻结原因 <span className="font-medium text-[#191b2e]">【{reason}】</span>
         </p>
+        <p className="mt-2 text-[12px] text-[#647189]">
+          「去解决」将进入租客登记预检流程；在具备权限且确认后，系统会解除该房间冻结，方可继续签约。
+        </p>
         <div className="mt-5 flex justify-end gap-2">
           <button type="button" onClick={onCancel} className="mw-btn-secondary h-8 px-4 text-[12px]">
             取消
           </button>
-          <button type="button" onClick={onResolve} className="mw-btn-primary h-8 px-4 text-[12px]">
-            去解决
+          <button
+            type="button"
+            disabled={resolving}
+            onClick={onResolve}
+            className="mw-btn-primary h-8 px-4 text-[12px]"
+          >
+            {resolving ? '处理中…' : '去解决'}
           </button>
         </div>
       </div>

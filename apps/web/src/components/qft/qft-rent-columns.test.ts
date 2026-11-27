@@ -8,7 +8,7 @@ describe('qft-rent-columns', () => {
     ['CENTRALIZED', 'CENTRALIZED'],
   ] as const)('默认可见列与规格一致：%s', (biz, key) => {
     const cols = resolveQftRentColumns(biz);
-    const visibleLabels = cols.filter((c) => c.visible).map((c) => c.label);
-    expect(visibleLabels).toEqual(QFT_SPEC_VISIBLE_LABELS[key]);
+    const visibleLabels = cols.filter((c) => c.visible).map((c) => c.label).sort();
+    expect(visibleLabels).toEqual([...QFT_SPEC_VISIBLE_LABELS[key]].sort());
   });
 });

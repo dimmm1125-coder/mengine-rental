@@ -1089,6 +1089,7 @@ export class PropertyService {
             earnestAmount: depositMap.has(r.id) ? (canSeeEarnest ? depositMap.get(r.id)! : '***') : null,
             auditStatus: ac?.afterAuditStatus ?? r.housing.takeoverAuditStatus,
             verifyStatus: verifyMap.get(r.id) ?? r.housing.filingStatusCode ?? 'UNVERIFIED',
+            activeContractId: r.activeContractId ?? null,
           };
         }),
         total,

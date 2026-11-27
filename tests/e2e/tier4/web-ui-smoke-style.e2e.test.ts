@@ -124,20 +124,19 @@ describe('Tier 4: Headless Chrome Web UI Smoke & mengine-rental Style Audit (S7 
       await browser.waitForSelector('div[role="listbox"]', 4000);
       await browser.click('div[role="listbox"] button[role="option"]');
 
-      // PR4：「查看」仅触发房间详情占位接口，不打开弹窗（PR5 实现弹窗）
+      // PR5：点击「查看」应打开全房通风格房间详情弹窗
       await browser.waitForSelector('.mw-qft-btn-view', 6000);
       await browser.click('.mw-qft-btn-view');
-      await new Promise((r) => setTimeout(r, 400));
-      const stubCheck = await browser.evaluate(() => {
+      await browser.waitForSelector('div[role="dialog"][aria-modal="true"]', 8000);
+      const modalCheck = await browser.evaluate(() => {
         const dlg = document.querySelector('div[role="dialog"][aria-modal="true"]');
-        const bodyText = document.body.innerText;
         return {
           hasDialog: Boolean(dlg),
-          hasStubNotice: bodyText.includes('房间详情弹窗待 PR5 接入'),
+          label: dlg?.getAttribute('aria-label') || dlg?.textContent?.slice(0, 80) || '',
         };
       });
-      expect(stubCheck.hasDialog).toBe(false);
-      expect(stubCheck.hasStubNotice).toBe(true);
+      expect(modalCheck.hasDialog).toBe(true);
+      expect(modalCheck.label.length).toBeGreaterThan(0);
 
       // Click + 登记房东 -> opens modal cleanly -> close it
       const clickedRegister = await browser.evaluate(() => {
