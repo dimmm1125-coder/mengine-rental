@@ -234,7 +234,9 @@ describe('Tier 4: 登记大表单二级弹窗可点通（CDP 真实点击）', (
       200,
     );
     const pendingBefore = billsBefore.landlordContract?.bills?.filter((b) => b.billStatus === 'PENDING') ?? [];
+    const pendingBeforeIds = new Set(pendingBefore.map((b) => b.id));
     expect(pendingBefore.length).toBeGreaterThan(0);
+    expect(billsBefore.landlordContract?.hostingEndTime).toBe('2028-06-30');
 
     const overlapPreCheck = assertApiSuccess(
       await admin.get<{ hasOverlap: boolean; conflictCount: number }>(
@@ -389,16 +391,40 @@ describe('Tier 4: 登记大表单二级弹窗可点通（CDP 真实点击）', (
         await new Promise((r) => setTimeout(r, 200));
       }
 
-      const billsAfter = assertApiSuccess(
-        await admin.get<{ landlordContract: { bills: Array<{ id: string; billStatus: string }> } }>(
-          `/api/v1/housings/${billHousingId}/landlord-detail`,
-        ),
-        200,
-      );
-      const pendingAfter = billsAfter.landlordContract?.bills?.filter((b) => b.billStatus === 'PENDING') ?? [];
-      const voidedAfter = billsAfter.landlordContract?.bills?.filter((b) => b.billStatus === 'VOIDED') ?? [];
-      expect(voidedAfter.length).toBeGreaterThan(0);
+      type LandlordDetailBill = { id: string; billStatus: string; billTerm?: string; tradeDate?: string };
+      type LandlordDetailAfter = {
+        landlordContract?: {
+          hostingEndTime?: string;
+          bills: LandlordDetailBill[];
+        };
+      };
+      let billsAfter: LandlordDetailAfter | null = null;
+      const pollDeadline = Date.now() + 30000;
+      while (Date.now() < pollDeadline) {
+        billsAfter = assertApiSuccess(
+          await admin.get<LandlordDetailAfter>(`/api/v1/housings/${billHousingId}/landlord-detail`),
+          200,
+        );
+        const lc = billsAfter.landlordContract;
+        const cancelled = lc?.bills?.filter((b) => b.billStatus === 'CANCELLED') ?? [];
+        const pending = lc?.bills?.filter((b) => b.billStatus === 'PENDING') ?? [];
+        const freshPending = pending.filter((b) => !pendingBeforeIds.has(b.id));
+        if (lc?.hostingEndTime === '2031-06-30' && cancelled.length > 0 && freshPending.length > 0) {
+          break;
+        }
+        await new Promise((r) => setTimeout(r, 400));
+      }
+      expect(billsAfter, '重算账单后 landlord-detail 应可读取').toBeTruthy();
+      const lcAfter = billsAfter!.landlordContract;
+      expect(lcAfter?.hostingEndTime, '托管结束日应已延长').toBe('2031-06-30');
+      const pendingAfter = lcAfter?.bills?.filter((b) => b.billStatus === 'PENDING') ?? [];
+      const cancelledAfter = lcAfter?.bills?.filter((b) => b.billStatus === 'CANCELLED') ?? [];
+      expect(cancelledAfter.length, '原未结账单应被作废为 CANCELLED').toBeGreaterThan(0);
       expect(pendingAfter.length).toBeGreaterThan(pendingBefore.length);
+      expect(
+        pendingAfter.some((b) => !pendingBeforeIds.has(b.id)),
+        '应生成新的未结账单',
+      ).toBe(true);
 
       await clickPropertySubTab(browser, '房间信息');
       await openRegisterTenant(browser);
