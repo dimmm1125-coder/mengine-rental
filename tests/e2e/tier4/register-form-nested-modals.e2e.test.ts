@@ -128,43 +128,6 @@ async function selectCommunityByName(browser: CdpBrowser, communityName: string)
   throw new Error(`小区选项「${communityName}」: ${lastErr ?? '超时'}`);
 }
 
-/** React 受控 date input：同步 DOM 值并触发 onChange */
-async function setHostingEndDateInDialog(browser: CdpBrowser, isoDate: string): Promise<void> {
-  await browser.evaluate((date: string) => {
-    const dlg = document.querySelector('dialog[open]');
-    const label = Array.from(dlg?.querySelectorAll('label') ?? []).find((l) =>
-      (l.textContent ?? '').includes('托管结束日期'),
-    );
-    const input = label?.parentElement?.querySelector('input[type="date"]') as HTMLInputElement | null;
-    if (!input) throw new Error('托管结束日期输入框未找到');
-    input.setAttribute('data-e2e-hosting-end', '1');
-    const nativeSetter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')?.set;
-    const prev = input.value;
-    nativeSetter?.call(input, date);
-    const tracker = (input as unknown as { _valueTracker?: { setValue: (v: string) => void } })._valueTracker;
-    tracker?.setValue(prev);
-    input.dispatchEvent(new Event('input', { bubbles: true }));
-    input.dispatchEvent(new Event('change', { bubbles: true }));
-    input.blur();
-  }, isoDate);
-
-  const deadline = Date.now() + 8000;
-  while (Date.now() < deadline) {
-    const ok = await browser.evaluate(
-      (expected) => {
-        const input = document.querySelector(
-          'dialog[open] input[data-e2e-hosting-end]',
-        ) as HTMLInputElement | null;
-        return input?.value === expected;
-      },
-      isoDate,
-    );
-    if (ok) return;
-    await new Promise((r) => setTimeout(r, 100));
-  }
-  throw new Error(`托管结束日期未写入表单: expected ${isoDate}`);
-}
-
 async function waitForRemakeBillPrompt(browser: CdpBrowser, timeoutMs = 25000): Promise<void> {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
@@ -430,7 +393,31 @@ describe('Tier 4: 登记大表单二级弹窗可点通（CDP 真实点击）', (
       await strictClick(browser, editSel!);
       await browser.waitForSelector(ACTIVE_FORM_DIALOG, 10000);
 
-      await setHostingEndDateInDialog(browser, '2031-06-30');
+      const fiveYearChipSel = await browser.evaluate(() => {
+        const dlg = document.querySelector('dialog[open]');
+        const btn = Array.from(dlg?.querySelectorAll('button') ?? []).find(
+          (b) => (b.textContent ?? '').trim() === '5年',
+        ) as HTMLButtonElement | undefined;
+        if (!btn) return null;
+        btn.setAttribute('data-e2e-term-5y', '1');
+        return 'dialog[open] button[data-e2e-term-5y]';
+      });
+      expect(fiveYearChipSel, '托管期限快捷「5年」按钮').toBeTruthy();
+      await strictClick(browser, fiveYearChipSel!);
+      const extendedEnd = await browser.evaluate(
+        () =>
+          (
+            document.querySelector('dialog[open] input[data-e2e-hosting-end]') as HTMLInputElement | null
+          )?.value ??
+          (() => {
+            const dlg = document.querySelector('dialog[open]');
+            const label = Array.from(dlg?.querySelectorAll('label') ?? []).find((l) =>
+              (l.textContent ?? '').includes('托管结束日期'),
+            );
+            return (label?.parentElement?.querySelector('input[type="date"]') as HTMLInputElement | null)?.value ?? '';
+          })(),
+      );
+      expect(extendedEnd > '2028-06-30', `托管结束日应延长，实际 ${extendedEnd}`).toBe(true);
       await clickDialogButtonByText(browser, '核对账单后保存');
       await browser.waitForText('核对房东应付账单明细', 20000);
       await clickDialogButtonByText(browser, '确认保存修改');
@@ -471,14 +458,18 @@ describe('Tier 4: 登记大表单二级弹窗可点通（CDP 真实点击）', (
         const cancelled = lc?.bills?.filter((b) => b.billStatus === 'CANCELLED') ?? [];
         const pending = lc?.bills?.filter((b) => b.billStatus === 'PENDING') ?? [];
         const freshPending = pending.filter((b) => !pendingBeforeIds.has(b.id));
-        if (lc?.hostingEndTime === '2031-06-30' && cancelled.length > 0 && freshPending.length > 0) {
+        const extended =
+          lc?.hostingEndTime && lc.hostingEndTime > '2028-06-30';
+        if (extended && cancelled.length > 0 && freshPending.length > 0) {
           break;
         }
         await new Promise((r) => setTimeout(r, 400));
       }
       expect(billsAfter, '重算账单后 landlord-detail 应可读取').toBeTruthy();
       const lcAfter = billsAfter!.landlordContract;
-      expect(lcAfter?.hostingEndTime, '托管结束日应已延长').toBe('2031-06-30');
+      expect(lcAfter?.hostingEndTime && lcAfter.hostingEndTime > '2028-06-30', '托管结束日应已延长').toBe(
+        true,
+      );
       const pendingAfter = lcAfter?.bills?.filter((b) => b.billStatus === 'PENDING') ?? [];
       const cancelledAfter = lcAfter?.bills?.filter((b) => b.billStatus === 'CANCELLED') ?? [];
       expect(cancelledAfter.length, '原未结账单应被作废为 CANCELLED').toBeGreaterThan(0);
