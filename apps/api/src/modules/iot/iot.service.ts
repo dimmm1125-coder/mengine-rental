@@ -15,6 +15,7 @@ import {
 } from '../../common/data-scope.helper';
 import { appendAuditLog, appendOutboxEvent } from '../../common/outbox.service';
 import type { TenantContext } from '../../common/tenant.context';
+import { defaultWorkStoreId, workStoreWhere } from '../../common/work-context';
 import { TenantPrismaService } from '../../common/tenant-prisma.service';
 import { IotGatewayRegistry } from './iot-gateway.adapter';
 
@@ -53,6 +54,10 @@ export class IotService {
   constructor(private readonly prisma: TenantPrismaService) {}
 
   private buildSmartDeviceScopeWhere(tenant: TenantContext): Prisma.SmartDeviceWhereInput {
+    return { AND: [workStoreWhere(tenant), this.buildSmartDeviceScopeConditions(tenant)] };
+  }
+
+  private buildSmartDeviceScopeConditions(tenant: TenantContext): Prisma.SmartDeviceWhereInput {
     if (isUnrestrictedScope(tenant)) return {};
     if (tenant.dataRange === 'SELF' || tenant.dataRange === 'GROUP' || tenant.visibleRangePolicy?.primaryScopeMode === 'SELF_RELATED') {
       return {
@@ -76,7 +81,7 @@ export class IotService {
   }
 
   private async assertDeviceInScope(tx: Prisma.TransactionClient, tenant: TenantContext, deviceId: string): Promise<void> {
-    if (isUnrestrictedScope(tenant)) return;
+    if (isUnrestrictedScope(tenant) && !tenant.workContextOptions) return;
     const scopeWhere = this.buildSmartDeviceScopeWhere(tenant);
     const found = await tx.smartDevice.findFirst({
       where: { AND: [scopeWhere, { id: deviceId }] },
@@ -184,12 +189,13 @@ export class IotService {
     });
   }
 
-  async getDeviceSummary(tenant: TenantContext, deviceType?: string) {
+  async getDeviceSummary(tenant: TenantContext, deviceType?: string, storeId?: string) {
     return this.prisma.withTenant(tenant.companyId, async (tx) => {
       const scopeWhere = this.buildSmartDeviceScopeWhere(tenant);
       const devices = await tx.smartDevice.findMany({
         where: {
           AND: [
+            workStoreWhere(tenant, storeId),
             scopeWhere,
             ...(deviceType ? [{ deviceType: deviceType as Prisma.EnumIotDeviceTypeFilter }] : []),
           ],
@@ -244,10 +250,9 @@ export class IotService {
     return this.prisma.withTenant(tenant.companyId, async (tx) => {
       const scopeWhere = this.buildSmartDeviceScopeWhere(tenant);
       const trimmedKw = filters.keyword?.trim();
-      const andFilters: Prisma.SmartDeviceWhereInput[] = [scopeWhere];
+      const andFilters: Prisma.SmartDeviceWhereInput[] = [workStoreWhere(tenant, filters.storeId), scopeWhere];
       if (filters.deviceType) andFilters.push({ deviceType: filters.deviceType as Prisma.EnumIotDeviceTypeFilter });
       if (filters.brandNo) andFilters.push({ brandNo: filters.brandNo });
-      if (filters.storeId) andFilters.push({ storeId: filters.storeId });
       if (filters.relayState === 0 || filters.relayState === 1) andFilters.push({ relayState: filters.relayState });
       if (filters.abnormalOnly) {
         andFilters.push({ OR: [{ abnormalCode: { not: null } }, { onlineState: 0 }, { lowBatteryFlag: true }] });
@@ -319,11 +324,11 @@ export class IotService {
     });
   }
 
-  async getAbnormalStats(tenant: TenantContext, deviceType?: CanonicalIotType) {
+  async getAbnormalStats(tenant: TenantContext, deviceType?: CanonicalIotType, storeId?: string) {
     return this.prisma.withTenant(tenant.companyId, async (tx) => {
       const scopeWhere = this.buildSmartDeviceScopeWhere(tenant);
       const devices = await tx.smartDevice.findMany({
-        where: { AND: [scopeWhere, ...(deviceType ? [{ deviceType }] : [])] },
+        where: { AND: [workStoreWhere(tenant, storeId), scopeWhere, ...(deviceType ? [{ deviceType }] : [])] },
         select: {
           deviceType: true,
           onlineState: true,
@@ -409,8 +414,8 @@ export class IotService {
     }
 
     const [summary, abnormalStats, list] = await Promise.all([
-      this.getDeviceSummary(tenant, canonicalDeviceType),
-      this.getAbnormalStats(tenant, canonicalDeviceType),
+      this.getDeviceSummary(tenant, canonicalDeviceType, filters.storeId),
+      this.getAbnormalStats(tenant, canonicalDeviceType, filters.storeId),
       this.listDevices(tenant, { ...filters, deviceType: canonicalDeviceType }, page, pageSize),
     ]);
 
@@ -530,7 +535,7 @@ export class IotService {
           vendorAccountId: account.id,
           brandId: account.brandId,
           brandNo: account.brandNo,
-          storeId: room?.storeId ?? input.storeId ?? (isUnrestrictedScope(tenant) ? null : tenant.storeId),
+          storeId: room?.storeId ?? input.storeId ?? defaultWorkStoreId(tenant),
           housingId: room?.housingId ?? input.housingId ?? null,
           roomId: room?.id ?? input.roomId ?? null,
           publicAreaCode: input.publicAreaCode ?? null,
@@ -638,7 +643,7 @@ export class IotService {
             vendorAccountId: account.id,
             brandId: account.brandId,
             brandNo: account.brandNo,
-            storeId: room?.storeId ?? (isUnrestrictedScope(tenant) ? null : tenant.storeId),
+            storeId: room?.storeId ?? defaultWorkStoreId(tenant),
             housingId: room?.housingId ?? null,
             roomId: room?.id ?? null,
             deviceType: input.deviceType,

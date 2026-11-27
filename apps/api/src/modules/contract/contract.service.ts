@@ -87,6 +87,7 @@ function normalizeCohabitantDate(
 import {
   assertContractOperationalInScope,
   assertHousingOperationalInScope,
+  assertStoreIdInTenantScope,
   buildPrimaryRoomOperationalScopeWhere,
   isUnrestrictedScope,
 } from '../../common/data-scope.helper';
@@ -94,6 +95,7 @@ import { buildQftExcelBuffer } from '../../common/excel.util';
 import { DomainHttpException } from '../../common/http-envelope';
 import { appendAuditLog, appendOutboxEvent } from '../../common/outbox.service';
 import type { TenantContext } from '../../common/tenant.context';
+import { workStoreWhere } from '../../common/work-context';
 import { TenantPrismaService } from '../../common/tenant-prisma.service';
 import { assertNoMaskedValue, assertOptionalUuid } from '../../common/zod-validation.pipe';
 import { assertHousingInScope } from '../property/property-registration.service';
@@ -121,13 +123,14 @@ export class ContractService {
   private async assertContractInScope(
     tx: Prisma.TransactionClient,
     tenant: TenantContext,
-    contract: { rentType: 'TENANT_RECEIVABLE' | 'LANDLORD_PAYABLE'; roomId?: string | null; housingId: string },
+    contract: { rentType: 'TENANT_RECEIVABLE' | 'LANDLORD_PAYABLE'; storeId: string; roomId?: string | null; housingId: string },
   ): Promise<void> {
+    if (tenant.workContextOptions) assertStoreIdInTenantScope(tenant, contract.storeId, '合同不存在或超出数据权限范围');
     if (tenant.isSuperManager || tenant.dataRange === 'COMPANY') return;
     const scopeRoomWhere = buildRoomDataScopeWhere(tenant) as Prisma.RoomWhereInput;
     if (contract.rentType === 'TENANT_RECEIVABLE' && contract.roomId) {
       const inScopeRoom = await tx.room.findFirst({
-        where: { AND: [scopeRoomWhere, { id: contract.roomId }] },
+        where: { AND: [workStoreWhere(tenant), scopeRoomWhere, { id: contract.roomId }] },
         select: { id: true },
       });
       if (!inScopeRoom) {
@@ -454,7 +457,7 @@ export class ContractService {
         ...(filters.contractStatus ? { contractStatus: filters.contractStatus as Prisma.EnumContractStatusFilter } : {}),
         ...(filters.contractType ? { contractType: filters.contractType as Prisma.EnumContractTypeFilter } : {}),
         ...(filters.contractNature ? { contractNature: filters.contractNature as Prisma.EnumContractNatureFilter } : {}),
-        ...(filters.storeId ? { storeId: filters.storeId } : {}),
+        ...workStoreWhere(tenant, filters.storeId),
         ...(filters.startDate ? { contractEnd: { gte: new Date(`${filters.startDate}T00:00:00Z`) } } : {}),
         ...(filters.endDate ? { contractStart: { lte: new Date(`${filters.endDate}T23:59:59Z`) } } : {}),
         ...(filters.keyword?.trim()
@@ -591,7 +594,7 @@ export class ContractService {
         ...(filters.contractStatus ? { contractStatus: filters.contractStatus as Prisma.EnumContractStatusFilter } : {}),
         ...(filters.contractType ? { contractType: filters.contractType as Prisma.EnumContractTypeFilter } : {}),
         ...(filters.contractNature ? { contractNature: filters.contractNature as Prisma.EnumContractNatureFilter } : {}),
-        ...(filters.storeId ? { storeId: filters.storeId } : {}),
+        ...workStoreWhere(tenant, filters.storeId),
         ...(filters.startDate ? { contractEnd: { gte: new Date(`${filters.startDate}T00:00:00Z`) } } : {}),
         ...(filters.endDate ? { contractStart: { lte: new Date(`${filters.endDate}T23:59:59Z`) } } : {}),
         ...(filters.keyword?.trim()
@@ -753,6 +756,7 @@ export class ContractService {
       const all = await tx.contractTreaty.findMany({
         where: {
           deletedAt: null,
+          ...workStoreWhere(tenant),
           rentType,
           housing: {
             deletedAt: null,
@@ -1132,9 +1136,9 @@ export class ContractService {
       }
       if (roomId) {
         const scopeRoomWhere = buildRoomDataScopeWhere(tenant) as Prisma.RoomWhereInput;
-        const useScope = !tenant.isSuperManager && tenant.dataRange !== 'COMPANY';
+        const useScope = !isUnrestrictedScope(tenant) || !!workStoreWhere(tenant).storeId;
         const room = await tx.room.findFirst({
-          where: useScope ? { AND: [scopeRoomWhere, { id: roomId }] } : { id: roomId, deletedAt: null },
+          where: useScope ? { AND: [workStoreWhere(tenant), scopeRoomWhere, { id: roomId }] } : { id: roomId, deletedAt: null },
           select: {
             insideAreaSqm: true,
             housing: {
@@ -1516,10 +1520,10 @@ export class ContractService {
         throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, 'Housing not found');
       }
       await assertHousingInScope(tx as unknown as Parameters<typeof assertHousingInScope>[0], tenant, housing);
-      if (input.roomId && !tenant.isSuperManager && tenant.dataRange !== 'COMPANY') {
+      if (input.roomId && (!isUnrestrictedScope(tenant) || workStoreWhere(tenant).storeId)) {
         const scopeRoomWhere = buildRoomDataScopeWhere(tenant) as Prisma.RoomWhereInput;
         const inScopeRoom = await tx.room.findFirst({
-          where: { AND: [scopeRoomWhere, { id: input.roomId }] },
+          where: { AND: [workStoreWhere(tenant), scopeRoomWhere, { id: input.roomId }] },
           select: { id: true },
         });
         if (!inScopeRoom) {
@@ -1555,9 +1559,9 @@ export class ContractService {
       let insideAreaSqm: string | null = null;
       if (input.rentType === 'TENANT_RECEIVABLE' && input.roomId) {
         const scopeRoomWhere = buildPrimaryRoomOperationalScopeWhere(tenant);
-        const useScope = !isUnrestrictedScope(tenant);
+        const useScope = !isUnrestrictedScope(tenant) || !!workStoreWhere(tenant).storeId;
         const room = await tx.room.findFirst({
-          where: useScope ? { AND: [scopeRoomWhere, { id: input.roomId }] } : { id: input.roomId, deletedAt: null },
+          where: useScope ? { AND: [workStoreWhere(tenant), scopeRoomWhere, { id: input.roomId }] } : { id: input.roomId, deletedAt: null },
         });
         if (!room) {
           throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, 'Room not found');
@@ -3368,9 +3372,9 @@ export class ContractService {
       }
 
       const scopeRoomWhere = buildPrimaryRoomOperationalScopeWhere(tenant);
-      const useScope = !isUnrestrictedScope(tenant);
+      const useScope = !isUnrestrictedScope(tenant) || !!workStoreWhere(tenant).storeId;
       const targetRoom = await tx.room.findFirst({
-        where: useScope ? { AND: [scopeRoomWhere, { id: input.targetRoomId }] } : { id: input.targetRoomId, deletedAt: null },
+        where: useScope ? { AND: [workStoreWhere(tenant), scopeRoomWhere, { id: input.targetRoomId }] } : { id: input.targetRoomId, deletedAt: null },
         include: { housing: { include: { community: true } } },
       });
       if (!targetRoom || targetRoom.leaseState !== 'VACANT' || targetRoom.isFrozen) {

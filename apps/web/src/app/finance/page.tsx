@@ -23,6 +23,7 @@ import {
 } from 'lucide-react';
 import { AUTH_CODES } from '@mengine/contracts';
 import { AppShell } from '@/components/app-shell';
+import { useWorkStores } from '@/lib/work-stores';
 import { useAuth } from '@/components/auth-provider';
 import { MwSelect } from '@/components/mw-select';
 import { QftDetailModal } from '@/components/qft-detail-modal';
@@ -375,11 +376,7 @@ function FinanceContent() {
     invoiceAmount: '2800.00',
   });
 
-  const { data: stores } = useQuery({
-    queryKey: ['finance-stores', profile?.companyId],
-    enabled: Boolean(profile),
-    queryFn: async () => (await apiRequest<{ id: string; storeName: string }[]>('/api/v1/org/stores')).data,
-  });
+  const { data: stores } = useWorkStores();
 
   const { data: orgMembers } = useQuery({
     queryKey: ['finance-members', profile?.companyId],
@@ -461,13 +458,13 @@ function FinanceContent() {
   });
 
   const { data: payouts } = useQuery({
-    queryKey: ['finance-payouts', profile?.companyId],
+    queryKey: ['finance-payouts', profile?.companyId, payoutStoreFilter],
     enabled: Boolean(profile && tab === 'payouts' && hasPermission(AUTH_CODES.FINANCE_PAYOUT_MANAGE)),
-    queryFn: async () => (await apiRequest<PayoutRow[]>('/api/v1/finance/payouts?pageSize=100')).data,
+    queryFn: async () => (await apiRequest<PayoutRow[]>(`/api/v1/finance/payouts?pageSize=100${payoutStoreFilter ? `&storeId=${payoutStoreFilter}` : ''}`)).data,
   });
 
   const { data: payoutSummary } = useQuery({
-    queryKey: ['finance-payout-summary', profile?.companyId],
+    queryKey: ['finance-payout-summary', profile?.companyId, payoutStoreFilter],
     enabled: Boolean(profile && tab === 'payouts' && hasPermission(AUTH_CODES.FINANCE_PAYOUT_MANAGE)),
     queryFn: async () =>
       (
@@ -477,7 +474,7 @@ function FinanceContent() {
           totalPlatformFee: string;
           totalChannelFee: string;
           totalFinalNetAmount: string;
-        }>('/api/v1/finance/payouts/summary')
+        }>(`/api/v1/finance/payouts/summary${payoutStoreFilter ? `?storeId=${payoutStoreFilter}` : ''}`)
       ).data,
   });
 
@@ -808,6 +805,7 @@ function FinanceContent() {
       if (tab === 'bills') {
         const qs = new URLSearchParams({ viewMode: billViewMode });
         if (quickFilter) qs.set('quickFilter', quickFilter);
+        if (storeFilter) qs.set('storeId', storeFilter);
         if (keyword.trim()) qs.set('keyword', keyword.trim());
         const fname = await apiDownloadFile(
           `/api/v1/finance/bills/export?${qs.toString()}`,
@@ -819,7 +817,7 @@ function FinanceContent() {
       if (tab === 'flows' || tab === 'reversals') {
         const vm = opts?.flowViewMode || flowViewMode;
         const fname = await apiDownloadFile(
-          `/api/v1/finance/flows/export?viewMode=${vm}`,
+          `/api/v1/finance/flows/export?viewMode=${vm}${storeFilter ? `&storeId=${encodeURIComponent(storeFilter)}` : ''}`,
           `${tab === 'reversals' ? '冲红流水' : '流水账'}${vm === 'items' ? '明细' : '汇总'}列表_${today}.xlsx`,
         );
         setStatusNotice(`已导出实收付流水 Excel：${fname}`);
@@ -838,7 +836,8 @@ function FinanceContent() {
         return;
       }
       if (tab === 'payouts') {
-        const fname = await apiDownloadFile('/api/v1/finance/payouts/export', `代付清分报表_${today}.xlsx`);
+        const qs = payoutStoreFilter ? `?storeId=${encodeURIComponent(payoutStoreFilter)}` : '';
+        const fname = await apiDownloadFile(`/api/v1/finance/payouts/export${qs}`, `代付清分报表_${today}.xlsx`);
         setStatusNotice(`已导出代付报表 Excel：${fname}`);
       }
     } catch (err) {
@@ -920,7 +919,7 @@ function FinanceContent() {
         method: 'POST',
         withIdempotency: true,
         body: {
-          storeId: profile.storeId,
+          storeId: profile.workContext?.currentWorkStoreId ?? undefined,
           tradeDirection: billCreateForm.tradeDirection,
           sourceType: 'MANUAL_ENTRY',
           counterpartyType: billCreateForm.counterpartyType,
@@ -1004,6 +1003,7 @@ function FinanceContent() {
     setModalError(null);
     try {
       const flowId = payoutForm.financeFlowId || flows?.[0]?.id;
+      const flow = flows?.find((item) => item.id === flowId);
       const walletId = payoutForm.walletId || wallets?.[0]?.id;
       await apiRequest('/api/v1/finance/payouts', {
         method: 'POST',
@@ -1014,8 +1014,8 @@ function FinanceContent() {
           platformFee: normalizeMoneyInput(payoutForm.platformFee),
           channelFee: normalizeMoneyInput(payoutForm.channelFee),
           financeFlowId: flowId,
+          storeId: flow?.storeId,
           walletId,
-          storeId: profile?.storeId,
           publicTag: 'PRIVATE_PERSON',
         },
       });
@@ -1185,12 +1185,11 @@ function FinanceContent() {
 
   const filteredPayouts = useMemo(() => {
     return (payouts || []).filter((p) => {
-      if (payoutStoreFilter && p.storeName !== payoutStoreFilter) return false;
       if (payoutPayeeFilter.trim() && !p.payeeName.toLowerCase().includes(payoutPayeeFilter.trim().toLowerCase())) return false;
       if (payoutBankFilter.trim() && !(p.bankName || '').toLowerCase().includes(payoutBankFilter.trim().toLowerCase())) return false;
       return true;
     });
-  }, [payouts, payoutStoreFilter, payoutPayeeFilter, payoutBankFilter]);
+  }, [payouts, payoutPayeeFilter, payoutBankFilter]);
 
   const pagedPayouts = useMemo(() => {
     const start = (page - 1) * pageSize;
@@ -2805,7 +2804,7 @@ function FinanceContent() {
                   >
                     <option value="">全部店面</option>
                     {(stores || []).map((s) => (
-                      <option key={s.id} value={s.storeName}>
+                      <option key={s.id} value={s.id}>
                         {s.storeName}
                       </option>
                     ))}

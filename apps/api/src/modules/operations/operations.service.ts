@@ -29,6 +29,7 @@ import {
 } from '../../common/data-scope.helper';
 import { appendAuditLog, appendOutboxEvent } from '../../common/outbox.service';
 import type { TenantContext } from '../../common/tenant.context';
+import { workStoreWhere } from '../../common/work-context';
 import { TenantPrismaService } from '../../common/tenant-prisma.service';
 
 const SHANGHAI_OFFSET_MS = 8 * 3600_000;
@@ -64,6 +65,10 @@ export class OperationsService {
   constructor(private readonly prisma: TenantPrismaService) {}
 
   private buildWorkOrderScopeWhere(tenant: TenantContext): Prisma.RepairWorkOrderWhereInput {
+    return { AND: [workStoreWhere(tenant), this.buildWorkOrderScopeConditions(tenant)] };
+  }
+
+  private buildWorkOrderScopeConditions(tenant: TenantContext): Prisma.RepairWorkOrderWhereInput {
     if (isUnrestrictedScope(tenant)) return { deletedAt: null };
     const allowedStores = resolveAllowedStoreIds(tenant)!;
     const storeFilter: Prisma.StringFilter<'RepairWorkOrder'> =
@@ -88,7 +93,7 @@ export class OperationsService {
     tenant: TenantContext,
     orderId: string,
   ): Promise<void> {
-    if (isUnrestrictedScope(tenant)) return;
+    if (isUnrestrictedScope(tenant) && !tenant.workContextOptions) return;
     const scopeWhere = this.buildWorkOrderScopeWhere(tenant);
     const found = await tx.repairWorkOrder.findFirst({
       where: { AND: [scopeWhere, { id: orderId }] },
@@ -105,7 +110,7 @@ export class OperationsService {
   async getWorkOrderSummary(tenant: TenantContext) {
     return this.prisma.withTenant(tenant.companyId, async (tx) => {
       const orders = await tx.repairWorkOrder.findMany({
-        where: this.buildWorkOrderScopeWhere(tenant),
+        where: { AND: [workStoreWhere(tenant), this.buildWorkOrderScopeWhere(tenant)] },
         select: {
           source: true,
           kind: true,
@@ -180,12 +185,12 @@ export class OperationsService {
         AND: [
           scopeWhere,
           ...(filters.source ? [{ source: filters.source as Prisma.EnumWorkOrderSourceFilter }] : []),
+          workStoreWhere(tenant, filters.storeId),
           ...(filters.kind ? [{ kind: filters.kind as Prisma.EnumWorkOrderKindFilter }] : []),
           ...(filters.orderStatus ? [{ orderStatus: filters.orderStatus as Prisma.EnumWorkOrderStatusFilter }] : []),
           ...(filters.creditPostStatus
             ? [{ creditPostStatus: filters.creditPostStatus as Prisma.EnumCreditPostStatusFilter }]
             : []),
-          ...(filters.storeId ? [{ storeId: filters.storeId }] : []),
           ...(filters.butlerMemberId ? [{ butlerMemberId: filters.butlerMemberId }] : []),
           ...(kw
             ? [

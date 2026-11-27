@@ -22,10 +22,11 @@ import {
   toMoneyStr,
   type LandlordBillPreviewInput,
 } from '@mengine/domain-rules';
-import { assertHousingOperationalInScope } from '../../common/data-scope.helper';
+import { assertHousingOperationalInScope, resolveAllowedStoreIds } from '../../common/data-scope.helper';
 import { DomainHttpException } from '../../common/http-envelope';
 import { appendAuditLog, appendOutboxEvent } from '../../common/outbox.service';
 import type { TenantContext } from '../../common/tenant.context';
+import { assertWorkStoreWritable, defaultWorkStoreId, workStoreWhere } from '../../common/work-context';
 import type { TenantPrismaService } from '../../common/tenant-prisma.service';
 import { assertNoMaskedValue, assertOptionalUuid, assertRequiredUuid } from '../../common/zod-validation.pipe';
 import { assertMembersInCompany, type BizType } from './property-staff.service';
@@ -435,6 +436,10 @@ export async function assertHousingInScope(
     creatorMemberId: string | null;
   },
 ): Promise<void> {
+  const { storeId } = workStoreWhere(tenant);
+  if (storeId && (typeof storeId === 'string' ? storeId !== housing.storeId : !storeId.in.includes(housing.storeId))) {
+    throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, '房源不存在或超出可见范围');
+  }
   if (tenant.isSuperManager || tenant.dataRange === 'COMPANY') return;
 
   const totalRoomCount = await tx.room.count({
@@ -443,7 +448,7 @@ export async function assertHousingInScope(
   if (totalRoomCount > 0) {
     const scopeWhere = buildRoomDataScopeWhere(tenant) as Prisma.RoomWhereInput;
     const accessibleCount = await tx.room.count({
-      where: { AND: [scopeWhere, { housingId: housing.id }] },
+      where: { AND: [workStoreWhere(tenant), scopeWhere, { housingId: housing.id }] },
     });
     if (accessibleCount === 0) {
       throw new DomainHttpException(
@@ -462,26 +467,23 @@ export async function assertHousingInScope(
     housing.butlerMemberId === tenant.memberId ||
     housing.creatorMemberId === tenant.memberId;
 
+  const allowedStores = tenant.primaryVisibleStoreIds ?? resolveAllowedStoreIds(tenant) ?? [];
+  const inPrimaryStore = allowedStores.includes(housing.storeId);
+  const inWhitelistedGroup = !!housing.groupId && !!tenant.primaryVisibleStoreIds && p.canSeeStoreGroupIds.includes(housing.groupId);
   if (tenant.dataRange === 'SELF') {
-    if (housing.storeId === tenant.storeId && isSelfRelated) return;
+    if (inPrimaryStore && isSelfRelated) return;
   } else if (tenant.dataRange === 'GROUP') {
     const allowedGroups = Array.from(
       new Set([...(tenant.groupId ? [tenant.groupId] : []), ...(p.canSeeStoreGroupIds || [])]),
     );
     if (
-      housing.storeId === tenant.storeId &&
+      (inPrimaryStore || inWhitelistedGroup) &&
       ((housing.groupId && allowedGroups.includes(housing.groupId)) || isSelfRelated)
     ) {
       return;
     }
-  } else if (tenant.dataRange === 'STORE') {
-    const allowedStores = Array.from(new Set([tenant.storeId, ...(p.canSeeStoreIds || [])]));
-    if (allowedStores.includes(housing.storeId) || isSelfRelated) return;
-  } else if (tenant.dataRange === 'CITY') {
-    const allowedStores = Array.from(
-      new Set([tenant.storeId, ...(tenant.cityStoreIds || []), ...(p.canSeeStoreIds || [])]),
-    );
-    if (allowedStores.includes(housing.storeId) || isSelfRelated) return;
+  } else if (tenant.dataRange === 'STORE' || tenant.dataRange === 'CITY') {
+    if (inPrimaryStore || inWhitelistedGroup || isSelfRelated) return;
   }
 
   throw new DomainHttpException(
@@ -704,7 +706,7 @@ export class PropertyRegistrationService {
 
   async getNextHouseCode(tenant: TenantContext, storeId?: string, businessType?: BizType) {
     return this.prisma.withTenant(tenant.companyId, async (tx) => {
-      return this.resolveNextHouseCodeInTx(tx, tenant.companyId, storeId?.trim() || tenant.storeId || undefined, businessType);
+      return this.resolveNextHouseCodeInTx(tx, tenant.companyId, storeId?.trim() || defaultWorkStoreId(tenant), businessType);
     });
   }
 
@@ -885,7 +887,7 @@ export class PropertyRegistrationService {
 
   async registerLandlordCheck(tenant: TenantContext, rawInput: Record<string, unknown>) {
     return this.prisma.withTenant(tenant.companyId, async (tx) => {
-      const storeId = typeof rawInput.storeId === 'string' ? rawInput.storeId : tenant.storeId;
+      const storeId = typeof rawInput.storeId === 'string' ? rawInput.storeId : defaultWorkStoreId(tenant);
       const houseCode = typeof rawInput.houseCode === 'string' ? rawInput.houseCode.trim() : '';
       const communityId = typeof rawInput.communityId === 'string' ? rawInput.communityId : undefined;
       const doorNumber = typeof rawInput.doorNumber === 'string' ? rawInput.doorNumber.trim() : undefined;
@@ -1205,7 +1207,8 @@ export class PropertyRegistrationService {
         'storeId, communityId, businessType 为必填项',
       );
     }
-    const storeId = assertRequiredUuid(rawInput.storeId, 'storeId');
+    const storeId = assertRequiredUuid(rawInput.storeId ?? defaultWorkStoreId(tenant), 'storeId');
+    if (tenant.workContextOptions) assertWorkStoreWritable(tenant, storeId);
     const communityId = assertRequiredUuid(rawInput.communityId, 'communityId');
     if (rawInput.groupId !== undefined && rawInput.groupId !== null) {
       assertOptionalUuid(rawInput.groupId, 'groupId');

@@ -136,6 +136,10 @@ describe('M2 Backend Leasing Core (F1-F9 + M3 Sync)', () => {
     });
     expect(adminLogin.status).toBe(200);
     adminToken = adminLogin.json.data.tokens.accessToken;
+    const companyScope = await req('PUT', '/api/v1/auth/work-context', {
+      token: adminToken, body: { mode: 'COMPANY' },
+    });
+    expect(companyScope.status).toBe(200);
 
     const betaLogin = await req('POST', '/api/v1/auth/login', {
       body: { account: 'admin@demo.local', password: 'DemoPass123!', companyId: DEMO_IDS.companyBeta },
@@ -1754,22 +1758,22 @@ describe('M2 Backend Leasing Core (F1-F9 + M3 Sync)', () => {
     expect(grpAfter.json.data.groupId).toBe(g2Id);
     expect(grpAfter.json.data.storeId).toBe(DEMO_IDS.storePudong);
 
-    // Item 4: Cross-store housing creation by agentAlpha (in storePudong) targeting storeXuhui without groupId
-    const crossStoreH = await req('POST', '/api/v1/housings', {
-      token: agentToken,
-      body: {
-        storeId: DEMO_IDS.storeXuhui,
-        communityId: DEMO_IDS.communityAlpha1,
-        businessType: 'CENTRALIZED',
-        trustType: 'SELF_OWNED',
-        roomTypes: [{ roomTypeName: '跨店房型', pricingAmount: '2900.00', roomNumbers: ['901'] }],
-      },
-    });
+    const crossStoreHousing = {
+      storeId: DEMO_IDS.storeXuhui,
+      communityId: DEMO_IDS.communityAlpha1,
+      businessType: 'CENTRALIZED',
+      trustType: 'SELF_OWNED',
+      roomTypes: [{ roomTypeName: '测试跨店房型', pricingAmount: '2900.00', roomNumbers: ['901'] }],
+    };
+    const denied = await req('POST', '/api/v1/housings', { token: agentToken, body: crossStoreHousing });
+    expect(denied.status).toBe(403);
+
+    const crossStoreH = await req('POST', '/api/v1/housings', { token: adminToken, body: crossStoreHousing });
     expect(crossStoreH.status).toBe(201);
     expect(crossStoreH.json.data.storeId).toBe(DEMO_IDS.storeXuhui);
     expect(crossStoreH.json.data.groupId).toBeNull();
     createdHousingIds.push(crossStoreH.json.data.id);
-    for (const r of crossStoreH.json.data.rooms) createdRoomIds.push(r.id);
+    for (const room of crossStoreH.json.data.rooms) createdRoomIds.push(room.id);
 
     // Item 7a: preview-bills annualFreeRentDays === [33, 33, 34]
     const frPreview = await req('POST', '/api/v1/housings/preview-bills', {

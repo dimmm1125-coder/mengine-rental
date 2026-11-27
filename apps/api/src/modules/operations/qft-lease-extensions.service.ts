@@ -15,6 +15,7 @@ import { buildQftExcelBuffer } from '../../common/excel.util';
 import { DomainHttpException } from '../../common/http-envelope';
 import { appendAuditLog } from '../../common/outbox.service';
 import type { TenantContext } from '../../common/tenant.context';
+import { defaultWorkStoreId, workStoresInContext, workStoreWhere } from '../../common/work-context';
 import { TenantPrismaService } from '../../common/tenant-prisma.service';
 
 const SHANGHAI_OFFSET_MS = 8 * 3600_000;
@@ -44,6 +45,7 @@ export class QftLeaseExtensionsService {
     tenant: TenantContext,
     task: { roomId: string | null; storeId: string | null; butlerMemberId: string | null },
   ) {
+    if (tenant.workContextOptions) assertStoreIdInTenantScope(tenant, task.storeId, '巡房任务不存在');
     if (isUnrestrictedScope(tenant)) return;
     if (task.roomId) {
       await assertRoomOperationalInScope(tx, tenant, task.roomId, '巡房任务不存在');
@@ -74,8 +76,9 @@ export class QftLeaseExtensionsService {
   ) {
     return this.prisma.withTenant(tenant.companyId, async (tx) => {
       const allowedStoreIds = resolveAllowedStoreIds(tenant);
+      const storeWhere = workStoreWhere(tenant, query.storeId);
       const scopedRoomWhere: Prisma.RoomWhereInput = {
-        AND: [buildPrimaryRoomOperationalScopeWhere(tenant), { deletedAt: null }],
+        AND: [storeWhere, buildPrimaryRoomOperationalScopeWhere(tenant), { deletedAt: null }],
       };
       const scopedRoomIds =
         !isUnrestrictedScope(tenant) && tenant.dataRange === 'SELF'
@@ -104,12 +107,12 @@ export class QftLeaseExtensionsService {
 
       const [rules, tasks, rooms, stores] = await Promise.all([
         tx.patrolRule.findMany({
-          where: ruleScopeWhere,
+          where: { AND: [storeWhere, ruleScopeWhere] },
           include: { butler: { select: { displayName: true } } },
           orderBy: [{ createdAt: 'desc' }],
         }),
         tx.patrolTask.findMany({
-          where: taskScopeWhere,
+          where: { AND: [storeWhere, taskScopeWhere] },
           include: { butler: { select: { displayName: true } } },
           orderBy: [{ scheduledDate: 'desc' }, { createdAt: 'desc' }],
         }),
@@ -122,7 +125,9 @@ export class QftLeaseExtensionsService {
         tx.storeFront.findMany({
           where: {
             deletedAt: null,
-            ...(allowedStoreIds ? { id: { in: allowedStoreIds } } : {}),
+            ...(tenant.workContextOptions
+              ? { id: { in: workStoresInContext(tenant.workContextOptions).map((store) => store.id) } }
+              : allowedStoreIds ? { id: { in: allowedStoreIds } } : {}),
           },
           orderBy: [{ createdAt: 'asc' }],
         }),
@@ -290,13 +295,7 @@ export class QftLeaseExtensionsService {
       if (!input.ruleName.trim() || !input.assigneeName.trim()) {
         throw new DomainHttpException(HttpStatus.BAD_REQUEST, ERROR_CODES.VALIDATION_ERROR, '规则名称与巡房人不能为空或纯空格');
       }
-      const allowedStoreIds = resolveAllowedStoreIds(tenant);
-      const effectiveStoreId =
-        input.storeId !== undefined
-          ? input.storeId
-          : !isUnrestrictedScope(tenant)
-            ? (tenant.storeId ?? allowedStoreIds?.[0] ?? null)
-            : null;
+      const effectiveStoreId = input.storeId !== undefined ? input.storeId : defaultWorkStoreId(tenant);
       if (effectiveStoreId) {
         assertStoreIdInTenantScope(tenant, effectiveStoreId, '关联门店不存在');
       } else if (!isUnrestrictedScope(tenant)) {
@@ -319,7 +318,7 @@ export class QftLeaseExtensionsService {
       if (id) {
         const existing = await tx.patrolRule.findFirst({ where: { id } });
         if (!existing) throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, '巡房规则不存在');
-        if (!isUnrestrictedScope(tenant)) {
+        if (!isUnrestrictedScope(tenant) || workStoreWhere(tenant).storeId) {
           assertStoreIdInTenantScope(tenant, existing.storeId, '巡房规则不存在');
         }
         const updated = await tx.patrolRule.update({
@@ -391,7 +390,7 @@ export class QftLeaseExtensionsService {
     return this.prisma.withTenant(tenant.companyId, async (tx) => {
       const existing = await tx.patrolRule.findFirst({ where: { id } });
       if (!existing) throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, '巡房规则不存在');
-      if (!isUnrestrictedScope(tenant)) {
+      if (!isUnrestrictedScope(tenant) || workStoreWhere(tenant).storeId) {
         assertStoreIdInTenantScope(tenant, existing.storeId, '巡房规则不存在');
       }
       await tx.patrolRule.delete({ where: { id } });
@@ -407,7 +406,7 @@ export class QftLeaseExtensionsService {
     return this.prisma.withTenant(tenant.companyId, async (tx) => {
       const rule = await tx.patrolRule.findFirst({ where: { id: ruleId } });
       if (!rule) throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, '巡房规则不存在');
-      if (!isUnrestrictedScope(tenant) && rule.storeId) {
+      if (rule.storeId && (!isUnrestrictedScope(tenant) || workStoreWhere(tenant).storeId)) {
         assertStoreIdInTenantScope(tenant, rule.storeId, '巡房规则不存在');
       }
 
@@ -566,7 +565,7 @@ export class QftLeaseExtensionsService {
         }
       }
 
-      const resolvedStoreId = store?.id ?? room?.storeId ?? housing?.storeId ?? tenant.storeId ?? null;
+      const resolvedStoreId = store?.id ?? room?.storeId ?? housing?.storeId ?? defaultWorkStoreId(tenant);
       if (!isUnrestrictedScope(tenant)) {
         assertStoreIdInTenantScope(tenant, resolvedStoreId, '关联门店不存在');
       }
@@ -838,7 +837,7 @@ export class QftLeaseExtensionsService {
     });
   }
 
-  async exportPatrolTasksXlsx(tenant: TenantContext, query: { status?: string; keyword?: string }) {
+  async exportPatrolTasksXlsx(tenant: TenantContext, query: Parameters<QftLeaseExtensionsService['listPatrolOverview']>[1]) {
     const data = await this.listPatrolOverview(tenant, query);
     const statusMap: Record<string, string> = {
       PENDING: '待巡检',
@@ -871,7 +870,7 @@ export class QftLeaseExtensionsService {
       const scopedRoomWhere: Prisma.RoomWhereInput = {
         AND: [buildPrimaryRoomOperationalScopeWhere(tenant), { deletedAt: null }],
       };
-      const scopedRoomIds = !isUnrestrictedScope(tenant)
+      const scopedRoomIds = (!isUnrestrictedScope(tenant) || workStoreWhere(tenant).storeId)
         ? (await tx.room.findMany({ where: scopedRoomWhere, select: { id: true } })).map((r) => r.id)
         : null;
       const [records, rooms] = await Promise.all([
@@ -1071,7 +1070,7 @@ export class QftLeaseExtensionsService {
       if (!existing) throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, '核验记录不存在');
       if (existing.roomId) {
         await assertRoomOperationalInScope(tx, tenant, existing.roomId, '核验记录不存在');
-      } else if (!isUnrestrictedScope(tenant)) {
+      } else if (!isUnrestrictedScope(tenant) || workStoreWhere(tenant).storeId) {
         throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, '核验记录不存在');
       }
       const now = new Date();
@@ -1114,7 +1113,7 @@ export class QftLeaseExtensionsService {
       if (!existing) throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, '核验记录不存在');
       if (existing.roomId) {
         await assertRoomOperationalInScope(tx, tenant, existing.roomId, '核验记录不存在');
-      } else if (!isUnrestrictedScope(tenant)) {
+      } else if (!isUnrestrictedScope(tenant) || workStoreWhere(tenant).storeId) {
         throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, '核验记录不存在');
       }
       await tx.propertyVerifyRecord.delete({ where: { id } });
@@ -1169,7 +1168,7 @@ export class QftLeaseExtensionsService {
 
       const [all, rooms] = await Promise.all([
         tx.hotelShortOrder.findMany({
-          where: orderScopeWhere,
+          where: { AND: [workStoreWhere(tenant), orderScopeWhere] },
           orderBy: [{ checkInDate: 'desc' }, { createdAt: 'desc' }],
         }),
         tx.room.findMany({
@@ -1349,7 +1348,6 @@ export class QftLeaseExtensionsService {
         throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, '关联房间不存在');
       }
 
-      const allowedStoreIds = resolveAllowedStoreIds(tenant);
       let store = null as { id: string; storeName: string } | null;
       if (input.storeId) {
         assertStoreIdInTenantScope(tenant, input.storeId, '关联门店不存在');
@@ -1361,7 +1359,7 @@ export class QftLeaseExtensionsService {
           throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, '关联门店不存在');
         }
       } else {
-        const fallbackCandidateId = room?.storeId ?? tenant.storeId ?? allowedStoreIds?.[0] ?? null;
+        const fallbackCandidateId = room?.storeId ?? defaultWorkStoreId(tenant);
         if (fallbackCandidateId) {
           assertStoreIdInTenantScope(tenant, fallbackCandidateId, '关联门店不存在');
           store = await tx.storeFront.findFirst({
@@ -1451,6 +1449,7 @@ export class QftLeaseExtensionsService {
     return this.prisma.withTenant(tenant.companyId, async (tx) => {
       const existing = await tx.hotelShortOrder.findFirst({ where: { id } });
       if (!existing) throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, '酒店日租订单不存在');
+      if (tenant.workContextOptions) assertStoreIdInTenantScope(tenant, existing.storeId, '酒店日租订单不存在');
       if (existing.roomId) {
         await assertRoomOperationalInScope(tx, tenant, existing.roomId, '酒店日租订单不存在');
       } else {
@@ -1641,6 +1640,7 @@ export class QftLeaseExtensionsService {
     return this.prisma.withTenant(tenant.companyId, async (tx) => {
       const existing = await tx.hotelShortOrder.findFirst({ where: { id } });
       if (!existing) throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, '酒店日租订单不存在');
+      if (tenant.workContextOptions) assertStoreIdInTenantScope(tenant, existing.storeId, '酒店日租订单不存在');
       if (existing.roomId) {
         await assertRoomOperationalInScope(tx, tenant, existing.roomId, '酒店日租订单不存在');
       } else {

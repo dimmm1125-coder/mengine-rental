@@ -166,6 +166,7 @@ describe('Tier 1 — F6: Landlord & Centralized Project Registration Lifecycle (
 
   it('F6-03: registers CENTRALIZED SELF_OWNED project with 3-step roomTypes & room allocation (no landlord payable contract)', async () => {
     const { client } = await clientFor('adminAlpha');
+    assertApiSuccess(await client.put('/api/v1/auth/work-context', { mode: 'COMPANY' }), 200);
     const houseCode = uniqueTag('F6CS');
 
     const res = await client.post<Record<string, any>>('/api/v1/housings', {
@@ -212,9 +213,12 @@ describe('Tier 1 — F6: Landlord & Centralized Project Registration Lifecycle (
     expect(room201?.pricingAmount).toBe('3800.00');
 
     // SELF_OWNED project must NOT generate LANDLORD_PAYABLE contract
+    assertApiSuccess(await client.put('/api/v1/auth/work-context', {
+      mode: 'STORE', storeId: DEMO_IDS.storeXuhui,
+    }), 200);
     const contracts = assertApiSuccess(
       await client.get<Array<Record<string, any>>>('/api/v1/contracts', {
-        query: { rentType: 'LANDLORD_PAYABLE', keyword: houseCode, pageSize: 20 },
+        query: { rentType: 'LANDLORD_PAYABLE', storeId: DEMO_IDS.storeXuhui, keyword: houseCode, pageSize: 20 },
       }),
       200,
     );
@@ -223,6 +227,7 @@ describe('Tier 1 — F6: Landlord & Centralized Project Registration Lifecycle (
 
   it('F6-04: registers CENTRALIZED LEASED_FROM_LANDLORD with rent-free (freeRentType=2), escalation (addType=1), and repair plan (extendType=2)', async () => {
     const { client } = await clientFor('adminAlpha');
+    assertApiSuccess(await client.put('/api/v1/auth/work-context', { mode: 'COMPANY' }), 200);
     const houseCode = uniqueTag('F6CL');
 
     const res = await client.post<Record<string, any>>('/api/v1/housings', {
@@ -277,9 +282,12 @@ describe('Tier 1 — F6: Landlord & Centralized Project Registration Lifecycle (
     const created = assertApiSuccess(res, [200, 201]);
     tracker.trackHousing(created.id, client);
 
+    assertApiSuccess(await client.put('/api/v1/auth/work-context', {
+      mode: 'STORE', storeId: DEMO_IDS.storeXuhui,
+    }), 200);
     const contracts = assertApiSuccess(
       await client.get<Array<Record<string, any>>>('/api/v1/contracts', {
-        query: { rentType: 'LANDLORD_PAYABLE', keyword: houseCode, pageSize: 20 },
+        query: { rentType: 'LANDLORD_PAYABLE', storeId: DEMO_IDS.storeXuhui, keyword: houseCode, pageSize: 20 },
       }),
       200,
     );
@@ -677,6 +685,8 @@ describe('Tier 1 — F8: Room State Views, Panoramic Profiles & Saved Views (5 t
   it('F8-01: lists rooms across WHOLE/JOINT/CENTRALIZED and fetches consistent GET /rooms/statistics', async () => {
     const { client } = await clientFor('adminAlpha');
 
+    assertApiSuccess(await client.put('/api/v1/auth/work-context', { mode: 'COMPANY' }), 200);
+
     const [wholeRooms, jointRooms, centRooms, stats] = await Promise.all([
       client.get<Array<Record<string, any>>>('/api/v1/rooms', { query: { businessType: 'WHOLE', pageSize: 50 } }).then((r) => assertApiSuccess(r, 200)),
       client.get<Array<Record<string, any>>>('/api/v1/rooms', { query: { businessType: 'JOINT', pageSize: 50 } }).then((r) => assertApiSuccess(r, 200)),
@@ -727,6 +737,7 @@ describe('Tier 1 — F8: Room State Views, Panoramic Profiles & Saved Views (5 t
 
   it('F8-03: reads GET /rooms/:id/profile panoramic tabs incl. centralized goodsWorkOrders & decorateReports', async () => {
     const { client } = await clientFor('adminAlpha');
+    assertApiSuccess(await client.put('/api/v1/auth/work-context', { mode: 'COMPANY' }), 200);
     const profileRes = await client.get<Record<string, any>>(`/api/v1/rooms/${DEMO_IDS.roomAlphaFocus1}/profile`);
     const profile = assertApiSuccess(profileRes, 200);
 
@@ -748,6 +759,7 @@ describe('Tier 1 — F8: Room State Views, Panoramic Profiles & Saved Views (5 t
 
   it('F8-04: reads GET /housings/:id/classic-bundle with landlord/project detail, right-rail butler & split summary', async () => {
     const { client } = await clientFor('adminAlpha');
+    assertApiSuccess(await client.put('/api/v1/auth/work-context', { mode: 'COMPANY' }), 200);
     const bundleRes = await client.get<Record<string, any>>(
       `/api/v1/housings/${DEMO_IDS.housingAlphaFocus}/classic-bundle`,
     );
