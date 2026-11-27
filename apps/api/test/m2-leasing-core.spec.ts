@@ -1639,9 +1639,30 @@ describe('M2 Backend Leasing Core (F1-F9 + M3 Sync)', () => {
     });
     expect(missingRt.status).toBe(400);
 
+    const roSuffix = Date.now().toString().slice(-5);
+    const roCode = `M2-R5-RO-${roSuffix}`;
+    const roProject = await req('POST', '/api/v1/housings/register-project', {
+      token: adminToken,
+      body: {
+        storeId: DEMO_IDS.storeXuhui,
+        communityId: DEMO_IDS.communityAlpha1,
+        businessType: 'CENTRALIZED',
+        trustType: 'LEASED_FROM_LANDLORD',
+        houseCode: roCode,
+        landlordPhone: '13800139101',
+        hostingStartTime: '2026-09-01',
+        hostingEndTime: '2027-08-31',
+        joePrice: '2880.00',
+        depositMoney: '2880.00',
+        paymentMethod: 3,
+      },
+    });
+    expect(roProject.status).toBe(201);
+    const roId = roProject.json.data.id as string;
+    createdHousingIds.push(roId);
     await tenantPrisma.withTenant(DEMO_IDS.companyAlpha, async (tx) => {
       await tx.housing.update({
-        where: { id: emptyId },
+        where: { id: roId },
         data: { salesmanMemberId: DEMO_IDS.memberAlphaAgent },
       });
     });
@@ -1650,9 +1671,9 @@ describe('M2 Backend Leasing Core (F1-F9 + M3 Sync)', () => {
       body: { mode: 'STORE', storeId: DEMO_IDS.storeXuhui },
     });
     expect(agentScope.status).toBe(200);
-    const readOnlyWriteDenied = await req('POST', `/api/v1/housings/${emptyId}/complete-centralized-registration`, {
+    const readOnlyWriteDenied = await req('POST', `/api/v1/housings/${roId}/complete-centralized-registration`, {
       token: agentToken,
-      body: { roomTypes: [{ roomTypeName: '房', pricingAmount: '2700.00', roomNumbers: ['Z9'] }] },
+      body: { roomTypes: [{ roomTypeName: '房', pricingAmount: '2700.00', roomNumbers: [`R${roSuffix}`] }] },
     });
     expect(readOnlyWriteDenied.status).toBe(403);
     expect(readOnlyWriteDenied.json.error?.message).toContain('无权');
