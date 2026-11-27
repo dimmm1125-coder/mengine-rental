@@ -94,10 +94,31 @@ describe('集中式租赁项目继续登记', () => {
       const fillMoney = async (labelText: string, value: string) => {
         const sel = await browser.evaluate((needle) => {
           const dlg = document.querySelector('dialog[open]');
-          const label = Array.from(dlg?.querySelectorAll('label') ?? []).find((l) =>
+          if (!dlg) return null;
+
+          const findInputNear = (el: Element | null | undefined): HTMLInputElement | null => {
+            if (!el) return null;
+            const fromParent = el.parentElement?.querySelector(
+              'input:not([type="hidden"])',
+            ) as HTMLInputElement | null;
+            if (fromParent) return fromParent;
+            return el.parentElement?.parentElement?.querySelector(
+              'input:not([type="hidden"])',
+            ) as HTMLInputElement | null;
+          };
+
+          const label = Array.from(dlg.querySelectorAll('label')).find((l) =>
             (l.textContent ?? '').includes(needle),
           );
-          const input = label?.parentElement?.querySelector('input') as HTMLInputElement | null;
+          let input = findInputNear(label);
+
+          if (!input) {
+            const span = Array.from(dlg.querySelectorAll('span')).find((s) =>
+              (s.textContent ?? '').includes(needle),
+            );
+            input = findInputNear(span);
+          }
+
           if (!input) return null;
           input.setAttribute('data-e2e-money', needle);
           return `dialog[open] input[data-e2e-money="${needle}"]`;
