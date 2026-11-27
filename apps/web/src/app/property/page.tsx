@@ -49,6 +49,7 @@ import {
   QftStatusPill,
 } from '@/components/qft/qft-list-page';
 import { QftRoomGrid } from '@/components/qft/qft-room-grid';
+import { useQftRoomDetailOptional } from '@/components/qft/qft-room-detail-provider';
 import {
   BatchTransferSalesmanModal,
   SingleStaffEditModal,
@@ -329,6 +330,8 @@ function PropertyContent() {
   const urlAction = searchParams.get('action') || '';
   const urlReserveCustomerId = searchParams.get('reserveCustomerId') || '';
   const urlRoomId = searchParams.get('roomId') || '';
+  const openQftRoomId = searchParams.get('openQftRoomId') || '';
+  const qftRoomDetail = useQftRoomDetailOptional();
   const urlChannelDicId = searchParams.get('channelDicId') || '';
   const urlSalesmanMemberId = searchParams.get('salesmanMemberId') || '';
   const prefillName = searchParams.get('prefillName') || '';
@@ -338,6 +341,11 @@ function PropertyContent() {
     setBusinessType(urlMode);
     setPage(1);
   }, [urlMode]);
+
+  useEffect(() => {
+    if (!openQftRoomId || !qftRoomDetail) return;
+    qftRoomDetail.openRoomDetailById(openQftRoomId);
+  }, [openQftRoomId, qftRoomDetail]);
 
   const canAddHousingForBiz = (biz: string) => {
     if (biz === 'WHOLE') return hasPermission(AUTH_CODES.WHOLE_ADD_HOUSING);

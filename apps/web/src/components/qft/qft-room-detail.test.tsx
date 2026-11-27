@@ -1,0 +1,127 @@
+import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { describe, expect, it, vi } from 'vitest';
+import { QFT_ROOM_DETAIL_ROW1, QFT_ROOM_DETAIL_ROW2 } from './qft-room-detail-tabs';
+import { QftRoomDetailModal } from './qft-room-detail-modal';
+
+vi.mock('@tanstack/react-query', () => ({
+  useQuery: () => ({
+    data: {
+      modalTitle: '示例小区A-1栋0101',
+      roomId: '00000000-0000-4000-8000-000000000001',
+      businessType: 'WHOLE',
+      leaseState: 'LEASED',
+      tenantIntent: {
+        treatCheckOut: true,
+        treatSublease: false,
+        treatBarter: false,
+        treatRenew: false,
+      },
+      roomInfo: {
+        basic: {
+          propertyAddress: '示例市示例路1号',
+          doorNumber: '0101',
+          huxing: '2室1厅',
+          buildingArea: '60 m²',
+          roomType: '主卧',
+          storeName: '示例门店A',
+          contractEnd: '2026-12-31',
+          butlerName: '示例管家',
+        },
+        tenant: {
+          gender: '个人',
+          tenantName: '张三',
+          idCard: '—',
+          phone: '138****0000',
+          otherPhone: '—',
+          channelSource: '—',
+          salesmanName: '李四',
+          helperName: '—',
+          tenantAddress: '—',
+          creatorName: '—',
+          createdAt: '2026-01-01',
+          payeeName: '—',
+          bankAccount: '—',
+          bankName: '—',
+        },
+        billReminder: { nextRentCollectionDate: '2026-12-01' },
+        lease: {
+          startDate: '2026-01-01',
+          leaseTerm: '—',
+          paymentMethod: '月付',
+          endDate: '2026-12-31',
+          rentPrice: '3000.00',
+          depositMoney: '3000.00',
+          prepayDays: '—',
+          contractNature: 'NEW_SIGN',
+          postponeDays: '0',
+          incrementTerms: '—',
+        },
+        remark: '—',
+        internalRemark: '—',
+      },
+      tenantBills: [
+        {
+          id: 'bill-1',
+          paymentIndex: '第1期',
+          receivableDate: '2026-01-01',
+          validityPeriod: '2026-01-01 ~ 2026-01-31',
+          rentReceivable: '3000.00',
+          otherReceivable: '3000.00',
+          overdueFee: '0.00',
+          receivableAmount: '3000.00',
+          collectionStatus: '未收',
+          receivedAmount: '0.00',
+          collectionTrail: '—',
+        },
+      ],
+      billToolbarSummary: {
+        totalReceivable: '3000.00',
+        deposit: '0.00',
+        rent: '3000.00',
+        other: '0.00',
+        unreceived: '3000.00',
+        received: '0.00',
+      },
+      followUps: [],
+      memos: [],
+      rightRail: {
+        photoCount: 0,
+        videoCount: 0,
+        docCount: 0,
+        earnestLabel: '未设置',
+        pricingAmount: '3200.00',
+        checkoutLabel: '待退',
+        lockLabel: '未安装',
+        coldWaterLabel: '未安装',
+        hotWaterLabel: '未安装',
+        landlordLabel: '未设置',
+        media: { photos: [], videos: [], docs: [] },
+        landlordInfo: { communityName: '示例小区A', doorNumber: '0101', houseCode: 'DEMO-01' },
+        smartDevices: [],
+      },
+      tabCounts: { tenant_bills: 1 },
+      placeholderTabs: ['finance_flows'],
+    },
+    isLoading: false,
+    error: null,
+  }),
+  useMutation: () => ({ mutate: vi.fn(), isPending: false }),
+  useQueryClient: () => ({ invalidateQueries: vi.fn() }),
+}));
+
+describe('全房通房间详情弹窗', () => {
+  it('渲染两排 tab 标签与租客账单列名', () => {
+    const html = renderToStaticMarkup(
+      <QftRoomDetailModal roomId="00000000-0000-4000-8000-000000000001" onClose={vi.fn()} />,
+    );
+  for (const label of [...QFT_ROOM_DETAIL_ROW1, ...QFT_ROOM_DETAIL_ROW2].map((t) => t.label)) {
+      expect(html).toContain(label);
+    }
+    expect(html).toContain('租客账单');
+    expect(html).toContain('跟进记录');
+    expect(html).toContain('备忘提醒');
+    expect(html).toContain('示例小区A-1栋0101');
+    expect(html).toContain('媒体 / 设备');
+  });
+});

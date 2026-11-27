@@ -806,6 +806,12 @@ export class PropertyController {
     return this.propertyService.getRoomProfile(tenant, roomId);
   }
 
+  @Get('qft-replica/rooms/:roomId/detail-modal')
+  @RequirePermission(AUTH_CODES.LEASE_HOUSING_VIEW)
+  getQftRoomDetailModal(@CurrentTenant() tenant: TenantContext, @Param('roomId', ParseUUIDPipe) roomId: string) {
+    return this.propertyService.getQftRoomDetailModal(tenant, roomId);
+  }
+
   @Post('rooms/:roomId/media')
   @RequirePermission(AUTH_CODES.LEASE_HOUSING_WRITE)
   uploadRoomMedia(

@@ -1,5 +1,6 @@
 import type { Metadata } from 'next';
 import { AuthProvider } from '@/components/auth-provider';
+import { QftRoomDetailProvider } from '@/components/qft/qft-room-detail-provider';
 import { WorkspaceTabsProvider } from '@/components/workspace-tabs-provider';
 import './globals.css';
 
@@ -14,7 +15,9 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
     <html lang="zh-CN">
       <body>
         <AuthProvider>
-          <WorkspaceTabsProvider>{children}</WorkspaceTabsProvider>
+          <QftRoomDetailProvider>
+            <WorkspaceTabsProvider>{children}</WorkspaceTabsProvider>
+          </QftRoomDetailProvider>
         </AuthProvider>
       </body>
     </html>

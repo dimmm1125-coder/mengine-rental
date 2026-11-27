@@ -22,10 +22,12 @@ interface QftDetailModalProps {
   headerExtra?: React.ReactNode;
   headerActions?: React.ReactNode;
   tabs?: QftDetailTabItem[];
+  secondaryTabs?: QftDetailTabItem[];
   activeTab?: string;
   onTabChange?: (key: string) => void;
   rightRail?: React.ReactNode;
   maxWidthClass?: string;
+  tabVariant?: 'underline' | 'pill';
   onClose: () => void;
   children: React.ReactNode;
 }
@@ -34,6 +36,76 @@ interface QftDetailModalProps {
  * Unified centered QFT 1:1 Detail Modal container used across Room, Landlord,
  * Contract, Finance, WorkOrder, CRM, Approval, Verify, and Hotel modules.
  */
+function QftDetailTabStrip({
+  items,
+  activeTab,
+  onTabChange,
+  variant,
+}: {
+  items: QftDetailTabItem[];
+  activeTab?: string;
+  onTabChange?: (key: string) => void;
+  variant: 'underline' | 'pill';
+}) {
+  if (variant === 'pill') {
+    return (
+      <div className="mw-no-scrollbar flex shrink-0 flex-wrap gap-1.5 overflow-x-auto border-b border-[#e5eaf2] bg-[#fafbfd] px-4 py-2">
+        {items.map((t) => {
+          const active = activeTab === t.key;
+          return (
+            <button
+              key={t.key}
+              type="button"
+              onClick={() => onTabChange?.(t.key)}
+              className={`shrink-0 rounded-[8px] border px-2.5 py-1 text-[12px] transition ${
+                active
+                  ? 'border-[#c8d9ff] bg-[#e8f0ff] font-semibold text-[#245ce5]'
+                  : 'border-transparent bg-white text-[#526077] hover:border-[#dce4ec] hover:text-[#191b2e]'
+              }`}
+            >
+              {t.label}
+              {typeof t.count === 'number' ? (
+                <span className="ml-1 tabular-nums text-[#647189]">({t.count})</span>
+              ) : null}
+            </button>
+          );
+        })}
+      </div>
+    );
+  }
+
+  return (
+    <div className="mw-no-scrollbar flex shrink-0 items-center gap-5 overflow-x-auto border-b border-[#e5eaf2] bg-[#fafbfd] px-4">
+      {items.map((t) => {
+        const active = activeTab === t.key;
+        return (
+          <button
+            key={t.key}
+            type="button"
+            onClick={() => onTabChange?.(t.key)}
+            className={`relative shrink-0 whitespace-nowrap py-2.5 text-[12.5px] transition ${
+              active
+                ? 'font-semibold text-[#245ce5] after:absolute after:inset-x-0 after:bottom-0 after:h-[2px] after:bg-[#245ce5]'
+                : 'text-[#526077] hover:text-[#191b2e]'
+            }`}
+          >
+            {t.label}
+            {typeof t.count === 'number' && (
+              <span
+                className={`ml-1 rounded-full px-1.5 py-0 text-[10.5px] font-semibold tabular-nums ${
+                  active ? 'bg-[#e4eeff] text-[#185bb1]' : 'bg-[#eef2f6] text-[#647189]'
+                }`}
+              >
+                {t.count}
+              </span>
+            )}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
 export function QftDetailModal({
   open,
   title,
@@ -42,10 +114,12 @@ export function QftDetailModal({
   headerExtra,
   headerActions,
   tabs,
+  secondaryTabs,
   activeTab,
   onTabChange,
   rightRail,
   maxWidthClass = 'max-w-[1160px]',
+  tabVariant = 'underline',
   onClose,
   children,
 }: QftDetailModalProps) {
@@ -110,36 +184,16 @@ export function QftDetailModal({
           </div>
         </header>
 
-        {/* Scrollable Underline Sub-Tab Strip */}
         {tabs && tabs.length > 0 && (
-          <div className="mw-no-scrollbar flex shrink-0 items-center gap-5 overflow-x-auto border-b border-[#e5eaf2] bg-[#fafbfd] px-4">
-            {tabs.map((t) => {
-              const active = activeTab === t.key;
-              return (
-                <button
-                  key={t.key}
-                  type="button"
-                  onClick={() => onTabChange?.(t.key)}
-                  className={`relative shrink-0 whitespace-nowrap py-2.5 text-[12.5px] transition ${
-                    active
-                      ? 'font-semibold text-[#245ce5] after:absolute after:inset-x-0 after:bottom-0 after:h-[2px] after:bg-[#245ce5]'
-                      : 'text-[#526077] hover:text-[#191b2e]'
-                  }`}
-                >
-                  {t.label}
-                  {typeof t.count === 'number' && (
-                    <span
-                      className={`ml-1 rounded-full px-1.5 py-0 text-[10.5px] font-semibold tabular-nums ${
-                        active ? 'bg-[#e4eeff] text-[#185bb1]' : 'bg-[#eef2f6] text-[#647189]'
-                      }`}
-                    >
-                      {t.count}
-                    </span>
-                  )}
-                </button>
-              );
-            })}
-          </div>
+          <QftDetailTabStrip items={tabs} activeTab={activeTab} onTabChange={onTabChange} variant={tabVariant} />
+        )}
+        {secondaryTabs && secondaryTabs.length > 0 && (
+          <QftDetailTabStrip
+            items={secondaryTabs}
+            activeTab={activeTab}
+            onTabChange={onTabChange}
+            variant={tabVariant}
+          />
         )}
 
         {/* Main Scrollable Content + Optional Sticky Right Rail */}
