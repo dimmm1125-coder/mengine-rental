@@ -1431,7 +1431,7 @@ describe('M2 Backend Leasing Core (F1-F9 + M3 Sync)', () => {
         where: { contractId: landlordContract?.id, deletedAt: null, tradeDirection: 'PAYABLE' },
       });
       const stages = await tx.contractRentStage.count({
-        where: { contractId: landlordContract?.id, deletedAt: null },
+        where: { contractId: landlordContract?.id },
       });
       expect(payableBills).toBe(4);
       expect(stages).toBe(4);
