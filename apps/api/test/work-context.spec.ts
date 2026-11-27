@@ -285,7 +285,10 @@ describe('多门店工作上下文 API', () => {
 
   it.each(['城市', '分组'] as const)('%s白名单按授权粒度限制门店记录的读写', async (kind) => {
     await prisma.withTenant(companyId, async (tx) => {
-      await tx.positionRole.update({ where: { id: testPositionId }, data: { dataRange: 'STORE' } });
+      await tx.positionRole.update({
+        where: { id: testPositionId },
+        data: { dataRange: kind === '城市' ? 'CITY' : 'STORE' },
+      });
       const policy = {
         canSeeCityIds: kind === '城市' ? [targetCity] : [],
         canSeeStoreGroupIds: kind === '分组' ? [groupB] : [],
