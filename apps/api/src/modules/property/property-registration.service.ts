@@ -248,10 +248,6 @@ const FINALIZE_HOSTING_TERM_KEYS = new Set<string>([
   'channelDicId',
 ]);
 
-function isMaskedMoneyToken(val: unknown): boolean {
-  return typeof val === 'string' && val.trim() === LANDLORD_EXPEND_PREVIEW_AMOUNT_MASK;
-}
-
 function supplementValueRejectedByMask(_key: string, val: unknown): boolean {
   return containsMaskMarkerDeep(val);
 }
@@ -286,7 +282,8 @@ function normalizeRawIrregularPayRow(row: Record<string, unknown>): Record<strin
     row.dueDate ??
     row.payDate ??
     row.startDate;
-  const stageAmount = row.stageAmount ?? row.amount ?? row.grossRent;
+  const grossRent = row.grossRent ?? row.grossRentAmount;
+  const stageAmount = grossRent != null && grossRent !== '' ? grossRent : (row.stageAmount ?? row.amount);
   return {
     payCount: row.payCount,
     startDate: row.startDate,
@@ -294,6 +291,7 @@ function normalizeRawIrregularPayRow(row: Record<string, unknown>): Record<strin
     dueDate,
     freeRentDays: row.freeRentDays ?? 0,
     stageAmount,
+    ...(grossRent != null && grossRent !== '' ? { grossRentAmount: grossRent } : {}),
   };
 }
 

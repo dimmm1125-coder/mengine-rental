@@ -468,7 +468,7 @@ export class PropertyController {
   }
 
   @Post('housings/register')
-  @RequirePermission(AUTH_CODES.LEASE_HOUSING_WRITE, AUTH_CODES.FOCUS_ADD_HOUSING)
+  @RequirePermission(AUTH_CODES.LEASE_HOUSING_WRITE)
   registerHousingLandlord(
     @CurrentTenant() tenant: TenantContext,
     @Body(new ZodValidationPipe(FlexibleBodySchema)) body: Record<string, unknown>,
@@ -507,7 +507,7 @@ export class PropertyController {
   }
 
   @Post('housings')
-  @RequirePermission(AUTH_CODES.LEASE_HOUSING_WRITE, AUTH_CODES.FOCUS_ADD_HOUSING)
+  @RequirePermission(AUTH_CODES.LEASE_HOUSING_WRITE)
   createHousing(
     @CurrentTenant() tenant: TenantContext,
     @Body(new ZodValidationPipe(FlexibleBodySchema)) body: Record<string, unknown>,

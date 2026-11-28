@@ -149,16 +149,17 @@ export class GovernanceService {
         });
         isRelated = Boolean(c);
       } else if (approval.bizEntityType === 'Room') {
+        const roomOr: Prisma.RoomWhereInput[] = [
+          { salesmanMemberId: tenant.memberId },
+          { helperMemberId: tenant.memberId },
+          { butlerMemberId: tenant.memberId },
+          { creatorMemberId: tenant.memberId },
+          ...(tenant.dataRange === 'SELF' ? [] : [{ roomButlerMemberId: tenant.memberId }]),
+        ];
         const r = await tx.room.findFirst({
           where: {
             id: approval.bizEntityId,
-            OR: [
-              { salesmanMemberId: tenant.memberId },
-              { helperMemberId: tenant.memberId },
-              { butlerMemberId: tenant.memberId },
-              { roomButlerMemberId: tenant.memberId },
-              { creatorMemberId: tenant.memberId },
-            ],
+            OR: roomOr,
           },
           select: { id: true },
         });
