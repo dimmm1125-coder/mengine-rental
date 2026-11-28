@@ -116,6 +116,7 @@ export function PayoutsTabRoot({
       setPayeeFilter('');
       setBankFilter('');
     });
+    // 卸载时换成空函数。PayoutsTabRoot 必须常驻，否则页面「重置」清不掉这三个筛选。
     return () => onRegisterReset(() => undefined);
   }, [onRegisterReset]);
 

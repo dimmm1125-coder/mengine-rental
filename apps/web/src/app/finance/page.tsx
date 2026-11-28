@@ -1093,6 +1093,7 @@ function FinanceContent() {
 
   return (
     <AppShell>
+      {/* 三个 Root 必须常驻。按 tab 条件挂载会丢掉子标签；卸掉代付 Root 还会让「重置」清不掉代付筛选。 */}
       <ArrearsTabRoot
         active={tab === 'arrears'}
         companyId={profile?.companyId}
