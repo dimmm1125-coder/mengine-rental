@@ -392,7 +392,8 @@ describe('集中式租赁项目继续登记', () => {
       const periodRentGross = (Number(joePrice) * paymentMonths!).toFixed(2);
       const firstPeriodGross = (Number(joePrice) * paymentMonths! + Number(depositMoney)).toFixed(2);
       for (const st of previewAmounts.stages) {
-        expect(st.stageAmount).toBe(periodRentGross);
+        const expectedPreviewGross = st.payCount === 1 ? firstPeriodGross : periodRentGross;
+        expect(st.stageAmount).toBe(expectedPreviewGross);
       }
 
       await clickDialogButtonByText(browser, '确认登记并生成账单');
