@@ -48,7 +48,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
-          cache: pnpm
+          # No `cache: pnpm`: restoring the store from GitHub's cache took ~10 min on this
+          # runner's network, while the pnpm store on its local disk persists between runs.
 
       - name: Cache Prisma engines
         uses: actions/cache@v4
@@ -112,7 +113,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
-          cache: pnpm
+          # No `cache: pnpm`: restoring the store from GitHub's cache took ~10 min on this
+          # runner's network, while the pnpm store on its local disk persists between runs.
 
       - name: Cache Prisma engines
         uses: actions/cache@v4
