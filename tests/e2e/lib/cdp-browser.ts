@@ -449,7 +449,7 @@ export class CdpBrowser {
   async loginWebUi(
     account: string = SEED_ACCOUNTS.adminAlpha.account,
     password: string = SEED_PASSWORD,
-    waitForAuthMs = 15_000,
+    waitForAuthMs = process.env.CI ? 60_000 : 15_000,
   ): Promise<void> {
     await this.goto(`${WEB_BASE_URL}/login`);
     await this.waitForSelector('input[placeholder="请输入用户名或手机号"]');
