@@ -43,9 +43,11 @@ jobs:
         with:
           version: 9.15.0
 
+      # Node 22 cannot load @next/swc-win32-x64-msvc on this runner
+      # ("DLL initialization routine failed"); Node 24 LTS loads it.
       - uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version: 24
           cache: pnpm
 
       - name: Cache Prisma engines
@@ -105,9 +107,11 @@ jobs:
         with:
           version: 9.15.0
 
+      # Node 22 cannot load @next/swc-win32-x64-msvc on this runner
+      # ("DLL initialization routine failed"); Node 24 LTS loads it.
       - uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version: 24
           cache: pnpm
 
       - name: Cache Prisma engines
