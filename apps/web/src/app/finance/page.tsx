@@ -1,6 +1,6 @@
 'use client';
 
-import React, { Suspense, useEffect, useMemo, useState } from 'react';
+import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
@@ -25,6 +25,7 @@ import { AUTH_CODES } from '@mengine/contracts';
 import { AppShell } from '@/components/app-shell';
 import { ArrearsTabPanel, ArrearsTabRoot, ArrearsTabSubTabs, ArrearsTabToolbar } from '@/components/finance/arrears-tab';
 import { PlanTabPanel, PlanTabRoot, PlanTabSubTabs, PlanTabToolbar } from '@/components/finance/plan-tab';
+import { PayoutsTabPanel, PayoutsTabRoot, PayoutsTabSubTabs, PayoutsTabToolbar } from '@/components/finance/payouts-tab';
 import { useWorkStores } from '@/lib/work-stores';
 import { useAuth } from '@/components/auth-provider';
 import { MwSelect } from '@/components/mw-select';
@@ -40,7 +41,6 @@ import {
   qftFlowAuditCellLabel,
   INVOICE_STATUS_LABELS,
   PAYMENT_METHOD_LABELS,
-  PAYOUT_STATUS_BADGES,
   READ_SYNC_LABELS,
 } from '@/lib/labels';
 
@@ -181,27 +181,6 @@ interface FlowRow {
   version: number;
 }
 
-interface PayoutRow {
-  id: string;
-  orderNo: string;
-  batchNo: string | null;
-  financeFlowId: string;
-  storeName?: string | null;
-  publicTag?: string;
-  merchantNo?: string | null;
-  shouldAmount: string;
-  platformFee: string;
-  channelFee: string;
-  finalNetAmount: string;
-  payeeName: string;
-  bankAccountMasked: string;
-  bankName?: string;
-  orderStatus: string;
-  channelRetMsg?: string | null;
-  actualPaidAt?: string | null;
-  createdAt?: string;
-}
-
 interface InvoiceRow {
   id: string;
   invoiceNo: string | null;
@@ -276,11 +255,11 @@ function FinanceContent() {
   const [billColModalOpen, setBillColModalOpen] = useState(false);
   const [selectedFlowIds, setSelectedFlowIds] = useState<string[]>([]);
 
-  const [payoutSubTab, setPayoutSubTab] = useState<'BILL_BATCH' | 'FILE_BATCH' | 'ENTRUST'>('BILL_BATCH');
-  const [payoutStoreFilter, setPayoutStoreFilter] = useState('');
-  const [payoutPayeeFilter, setPayoutPayeeFilter] = useState('');
-  const [payoutBankFilter, setPayoutBankFilter] = useState('');
   const [walletSubTab, setWalletSubTab] = useState<'invoices' | 'wallets'>('invoices');
+  const payoutResetRef = useRef<() => void>(() => undefined);
+  const registerPayoutReset = useCallback((reset: () => void) => {
+    payoutResetRef.current = reset;
+  }, []);
 
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(20);
@@ -473,27 +452,6 @@ function FinanceContent() {
     queryFn: async () => (await apiRequest<FlowRow[]>(`/api/v1/finance/flows?${flowQueryString}`)).data,
   });
 
-  const { data: payouts } = useQuery({
-    queryKey: ['finance-payouts', profile?.companyId, payoutStoreFilter],
-    enabled: Boolean(profile && tab === 'payouts' && hasPermission(AUTH_CODES.FINANCE_PAYOUT_MANAGE)),
-    queryFn: async () => (await apiRequest<PayoutRow[]>(`/api/v1/finance/payouts?pageSize=100${payoutStoreFilter ? `&storeId=${payoutStoreFilter}` : ''}`)).data,
-  });
-
-  const { data: payoutSummary } = useQuery({
-    queryKey: ['finance-payout-summary', profile?.companyId, payoutStoreFilter],
-    enabled: Boolean(profile && tab === 'payouts' && hasPermission(AUTH_CODES.FINANCE_PAYOUT_MANAGE)),
-    queryFn: async () =>
-      (
-        await apiRequest<{
-          totalCount: number;
-          totalShouldAmount: string;
-          totalPlatformFee: string;
-          totalChannelFee: string;
-          totalFinalNetAmount: string;
-        }>(`/api/v1/finance/payouts/summary${payoutStoreFilter ? `?storeId=${payoutStoreFilter}` : ''}`)
-      ).data,
-  });
-
   const { data: wallets } = useQuery({
     queryKey: ['finance-wallets', profile?.companyId],
     enabled: Boolean(profile && (tab === 'wallets' || payoutOpen) && hasPermission(AUTH_CODES.FINANCE_PAYOUT_MANAGE)),
@@ -590,9 +548,7 @@ function FinanceContent() {
     setFlowDirectionFilter('');
     setFlowMethodFilter('');
     setFlowAuditFilter('');
-    setPayoutStoreFilter('');
-    setPayoutPayeeFilter('');
-    setPayoutBankFilter('');
+    payoutResetRef.current();
     setPage(1);
   };
 
@@ -805,11 +761,6 @@ function FinanceContent() {
         );
         setStatusNotice(`已导出实收付流水 Excel：${fname}`);
         return;
-      }
-      if (tab === 'payouts') {
-        const qs = payoutStoreFilter ? `?storeId=${encodeURIComponent(payoutStoreFilter)}` : '';
-        const fname = await apiDownloadFile(`/api/v1/finance/payouts/export${qs}`, `代付清分报表_${today}.xlsx`);
-        setStatusNotice(`已导出代付报表 Excel：${fname}`);
       }
     } catch (err) {
       setErrorMsg((err as Error).message || '导出 Excel 失败');
@@ -1131,19 +1082,6 @@ function FinanceContent() {
     return { income, expense, net: income - expense };
   }, [flowList]);
 
-  const filteredPayouts = useMemo(() => {
-    return (payouts || []).filter((p) => {
-      if (payoutPayeeFilter.trim() && !p.payeeName.toLowerCase().includes(payoutPayeeFilter.trim().toLowerCase())) return false;
-      if (payoutBankFilter.trim() && !(p.bankName || '').toLowerCase().includes(payoutBankFilter.trim().toLowerCase())) return false;
-      return true;
-    });
-  }, [payouts, payoutPayeeFilter, payoutBankFilter]);
-
-  const pagedPayouts = useMemo(() => {
-    const start = (page - 1) * pageSize;
-    return filteredPayouts.slice(start, start + pageSize);
-  }, [filteredPayouts, page, pageSize]);
-
   const pagedInvoices = useMemo(() => {
     const list = invoices || [];
     const start = (page - 1) * pageSize;
@@ -1203,6 +1141,33 @@ function FinanceContent() {
         onNotice={setStatusNotice}
         onError={setErrorMsg}
       >
+      <PayoutsTabRoot
+        active={tab === 'payouts'}
+        companyId={profile?.companyId}
+        profileReady={Boolean(profile)}
+        canManagePayout={hasPermission(AUTH_CODES.FINANCE_PAYOUT_MANAGE)}
+        stores={stores}
+        page={page}
+        pageSize={pageSize}
+        onPageChange={setPage}
+        onPageSizeChange={(size) => {
+          setPageSize(size);
+          setPage(1);
+        }}
+        onResetFilters={resetFilters}
+        onRegisterReset={registerPayoutReset}
+        onOpenImport={() => {
+          setModalError(null);
+          setImportResult(null);
+          setImportModalKind('payouts');
+        }}
+        onOpenPayout={() => {
+          setModalError(null);
+          setPayoutOpen(true);
+        }}
+        onNotice={setStatusNotice}
+        onError={setErrorMsg}
+      >
       <div className="space-y-3">
         <h1 className="sr-only">财务中心</h1>
 
@@ -1235,28 +1200,7 @@ function FinanceContent() {
 
               <PlanTabSubTabs />
 
-              {tab === 'payouts' &&
-                [
-                  { id: 'BILL_BATCH' as const, label: '账单批量代付' },
-                  { id: 'FILE_BATCH' as const, label: '文件批量代付' },
-                  { id: 'ENTRUST' as const, label: '轻托管代付' },
-                ].map((t) => (
-                  <button
-                    key={t.id}
-                    type="button"
-                    onClick={() => {
-                      setPayoutSubTab(t.id);
-                      setPage(1);
-                    }}
-                    className={`relative whitespace-nowrap py-2.5 text-[13px] transition ${
-                      payoutSubTab === t.id
-                        ? 'font-semibold text-[#245ce5] after:absolute after:inset-x-0 after:bottom-0 after:h-[2px] after:bg-[#245ce5]'
-                        : 'text-[#526077] hover:text-[#191b2e]'
-                    }`}
-                  >
-                    {t.label}
-                  </button>
-                ))}
+              <PayoutsTabSubTabs />
 
               {tab === 'wallets' &&
                 [
@@ -1330,41 +1274,7 @@ function FinanceContent() {
 
               <PlanTabToolbar />
 
-              {tab === 'payouts' && hasPermission(AUTH_CODES.FINANCE_PAYOUT_MANAGE) && (
-                <>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setModalError(null);
-                      setImportResult(null);
-                      setImportModalKind('payouts');
-                    }}
-                    className="mw-btn-secondary inline-flex h-[32px] items-center gap-1 px-2.5 text-[12px]"
-                  >
-                    <Upload className="h-3.5 w-3.5 text-[#245ce5]" />
-                    <span>批量代付导入</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => void handleDownloadExcel()}
-                    className="mw-btn-secondary inline-flex h-[32px] items-center gap-1 px-2.5 text-[12px]"
-                  >
-                    <Download className="h-3.5 w-3.5 text-[#245ce5]" />
-                    <span>导出报表</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setModalError(null);
-                      setPayoutOpen(true);
-                    }}
-                    className="mw-btn-primary inline-flex h-[32px] items-center gap-1 px-3 text-[12px] font-medium"
-                  >
-                    <Plus className="h-3.5 w-3.5" />
-                    <span>发起代付出款单</span>
-                  </button>
-                </>
-              )}
+              <PayoutsTabToolbar />
 
               {tab === 'wallets' && (
                 <>
@@ -2472,143 +2382,7 @@ function FinanceContent() {
 
           <PlanTabPanel />
 
-          {/* TAB 3: PAYOUTS (No oversized KPI cards, QFT 14 cols) */}
-          {tab === 'payouts' && (
-            <div className="flex flex-1 flex-col">
-              <div className="flex flex-wrap items-center gap-2.5 border-b border-[#e5eaf2] bg-[#fafbfd] px-4 py-2 text-[12px]">
-                <span className="rounded bg-[#eef4ff] px-2 py-0.5 text-[11px] font-medium text-[#245ce5]">
-                  {payoutSubTab === 'BILL_BATCH' ? '账单批量代付' : payoutSubTab === 'FILE_BATCH' ? '导入文件批次' : '委托付款授权'}
-                </span>
-                <div className="flex items-center gap-1">
-                  <span className="text-[#647189]">店面：</span>
-                  <MwSelect
-                    aria-label="代付店面筛选"
-                    size="xs"
-                    value={payoutStoreFilter}
-                    onChange={(e) => {
-                      setPayoutStoreFilter(e.target.value);
-                      setPage(1);
-                    }}
-                    className="min-w-[116px]"
-                  >
-                    <option value="">全部店面</option>
-                    {(stores || []).map((s) => (
-                      <option key={s.id} value={s.id}>
-                        {s.storeName}
-                      </option>
-                    ))}
-                  </MwSelect>
-                </div>
-                <input
-                  value={payoutPayeeFilter}
-                  onChange={(e) => {
-                    setPayoutPayeeFilter(e.target.value);
-                    setPage(1);
-                  }}
-                  placeholder="收款人姓名"
-                  className="h-[28px] w-36 rounded-[6px] border border-[#dce4ec] bg-white px-2.5 text-[12px] focus:border-[#245ce5] focus:outline-none"
-                />
-                <input
-                  value={payoutBankFilter}
-                  onChange={(e) => {
-                    setPayoutBankFilter(e.target.value);
-                    setPage(1);
-                  }}
-                  placeholder="收款银行名称"
-                  className="h-[28px] w-36 rounded-[6px] border border-[#dce4ec] bg-white px-2.5 text-[12px] focus:border-[#245ce5] focus:outline-none"
-                />
-                <button
-                  type="button"
-                  onClick={resetFilters}
-                  className="mw-btn-secondary inline-flex h-[28px] items-center gap-1 px-2.5 text-[12px]"
-                >
-                  <RotateCcw className="h-3 w-3" />
-                  重置
-                </button>
-              </div>
-
-              <div className="mw-saas-sheet-body max-h-[calc(100vh-340px)] overflow-auto">
-                <table className="mw-qft-table">
-                  <thead>
-                    <tr>
-                      <th>代付单号</th>
-                      <th>批次号</th>
-                      <th>店面</th>
-                      <th>收款人</th>
-                      <th>公私标识</th>
-                      <th>收款银行</th>
-                      <th>银行账号</th>
-                      <th>商户号</th>
-                      <th>应代付金额</th>
-                      <th>平台服务费</th>
-                      <th>通道手续费</th>
-                      <th>实际到账净额</th>
-                      <th>出款状态</th>
-                      <th>出款/创建时间</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {pagedPayouts.length === 0 ? (
-                      <tr>
-                        <td colSpan={14} className="px-4 py-12 text-center text-[12.5px] text-[#8b8fa3]">
-                          暂无匹配的代付流水记录
-                        </td>
-                      </tr>
-                    ) : (
-                      pagedPayouts.map((p) => {
-                        const pb = PAYOUT_STATUS_BADGES[p.orderStatus] || PAYOUT_STATUS_BADGES.QUEUED;
-                        return (
-                          <tr key={p.id} className="hover:bg-[#f8fbff]">
-                            <td className="whitespace-nowrap px-3 py-2 font-mono font-semibold text-[#191b2e]">{p.orderNo}</td>
-                            <td className="whitespace-nowrap px-3 py-2 font-mono text-[#647189]">{p.batchNo || '—'}</td>
-                            <td className="whitespace-nowrap px-3 py-2 text-[#4f5368]">{p.storeName || '—'}</td>
-                            <td className="whitespace-nowrap px-3 py-2 font-medium text-[#191b2e]">{p.payeeName}</td>
-                            <td className="whitespace-nowrap px-3 py-2 text-[#4f5368]">
-                              {p.publicTag === 'CORPORATE_PUBLIC' ? '对公' : p.publicTag === 'PRIVATE_PERSON' ? '对私' : p.publicTag || '对私'}
-                            </td>
-                            <td className="whitespace-nowrap px-3 py-2 text-[#4f5368]">{p.bankName || '—'}</td>
-                            <td className="whitespace-nowrap px-3 py-2 font-mono text-[#647189]">{p.bankAccountMasked}</td>
-                            <td className="whitespace-nowrap px-3 py-2 font-mono text-[#647189]">{p.merchantNo || '—'}</td>
-                            <td className="whitespace-nowrap px-3 py-2 font-mono text-[#191b2e] tabular-nums">¥{p.shouldAmount}</td>
-                            <td className="whitespace-nowrap px-3 py-2 font-mono text-[#9a5b10] tabular-nums">-¥{p.platformFee}</td>
-                            <td className="whitespace-nowrap px-3 py-2 font-mono text-[#9a5b10] tabular-nums">-¥{p.channelFee}</td>
-                            <td className="whitespace-nowrap px-3 py-2 font-mono font-semibold text-[#216c54] tabular-nums">¥{p.finalNetAmount}</td>
-                            <td className="whitespace-nowrap px-3 py-2">
-                              <span className={pb.className}>{pb.label}</span>
-                            </td>
-                            <td className="whitespace-nowrap px-3 py-2 font-mono text-[#647189]">
-                              {(p.actualPaidAt || p.createdAt || '').slice(0, 16).replace('T', ' ') || '—'}
-                            </td>
-                          </tr>
-                        );
-                      })
-                    )}
-                  </tbody>
-                </table>
-              </div>
-
-              <QftPagination
-                page={page}
-                pageSize={pageSize}
-                total={filteredPayouts.length}
-                onPageChange={setPage}
-                onPageSizeChange={(n) => {
-                  setPageSize(n);
-                  setPage(1);
-                }}
-                leftSummary={
-                  payoutSummary ? (
-                    <div className="flex flex-wrap items-center gap-4 font-mono text-[11.5px] text-[#526077] tabular-nums">
-                      <span>应代付：<strong className="text-[#191b2e]">¥{payoutSummary.totalShouldAmount}</strong></span>
-                      <span>平台费：<strong className="text-[#9a5b10]">-¥{payoutSummary.totalPlatformFee}</strong></span>
-                      <span>通道费：<strong className="text-[#9a5b10]">-¥{payoutSummary.totalChannelFee}</strong></span>
-                      <span>实到净额：<strong className="text-[#216c54]">¥{payoutSummary.totalFinalNetAmount}</strong></span>
-                    </div>
-                  ) : null
-                }
-              />
-            </div>
-          )}
+          <PayoutsTabPanel />
 
           {/* TAB 4: INVOICE MANAGEMENT & MERCHANT WALLETS */}
           {tab === 'wallets' && walletSubTab === 'invoices' && (
@@ -3775,6 +3549,7 @@ function FinanceContent() {
           </div>
         )}
       </div>
+      </PayoutsTabRoot>
       </PlanTabRoot>
       </ArrearsTabRoot>
     </AppShell>
