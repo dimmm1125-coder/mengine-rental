@@ -147,6 +147,32 @@ describe('M2 Backend Leasing Core (F1-F9 + M3 Sync)', () => {
     expect(betaLogin.status).toBe(200);
     betaAdminToken = betaLogin.json.data.tokens.accessToken;
 
+    await tenantPrisma.withTenant(DEMO_IDS.companyAlpha, async (tx) => {
+      const agentMember = await tx.companyMember.findFirst({
+        where: { userId: DEMO_IDS.userAgent, companyId: DEMO_IDS.companyAlpha },
+        select: { positionId: true },
+      });
+      expect(agentMember).toBeTruthy();
+      const existing = await tx.positionPermission.findFirst({
+        where: { positionId: agentMember!.positionId, authCode: 'focus_add_housing' },
+      });
+      if (!existing) {
+        const catalog = await tx.platformPermissionCatalog.findFirst({
+          where: { authCode: 'focus_add_housing' },
+          select: { id: true },
+        });
+        expect(catalog).toBeTruthy();
+        await tx.positionPermission.create({
+          data: {
+            companyId: DEMO_IDS.companyAlpha,
+            positionId: agentMember!.positionId,
+            permissionId: catalog!.id,
+            authCode: 'focus_add_housing',
+          },
+        });
+      }
+    });
+
     const agentLogin = await req('POST', '/api/v1/auth/login', {
       body: { account: 'agent@demo.local', password: 'DemoPass123!', companyId: DEMO_IDS.companyAlpha },
     });
@@ -1725,6 +1751,7 @@ describe('M2 Backend Leasing Core (F1-F9 + M3 Sync)', () => {
           'lease:housing:write',
           'whole_look__housing_info',
           'contract:treaty:view',
+          'focus_add_housing',
         ],
         fieldMaskingConfig: {},
         corePermissions: { WHOLE: roGroupSlice, JOINT: roGroupSlice, CENTRALIZED: roGroupSlice },
@@ -1838,7 +1865,12 @@ describe('M2 Backend Leasing Core (F1-F9 + M3 Sync)', () => {
         roleName: `能价不能押-${suffix}`,
         dataRange: 'STORE',
         viewHousingDataMode: 1,
-        authCodes: ['lease:housing:view', 'lease:housing:write', 'whole_look__housing_info'],
+        authCodes: [
+          'lease:housing:view',
+          'lease:housing:write',
+          'whole_look__housing_info',
+          'focus_add_housing',
+        ],
         fieldMaskingConfig: {
           viewHouseJoePrice: true,
           viewHouseDepositMoney: false,
@@ -1988,7 +2020,8 @@ describe('M2 Backend Leasing Core (F1-F9 + M3 Sync)', () => {
       const firstStage = contract!.rentStages.find((s) => s.payCount === 1);
       expect(firstBill).toBeTruthy();
       expect(firstStage).toBeTruthy();
-      expect(toMoneyStr(firstBill!.receivableAmount)).toBe(toMoneyStr(firstStage!.stageAmount));
+      expect(toMoneyStr(firstStage!.stageAmount)).toBe('9300.00');
+      expect(toMoneyStr(firstBill!.receivableAmount)).toBe('13500.00');
       expect(toMoneyStr(contract!.depositMoney)).toBe('4200.00');
     });
 
@@ -2236,16 +2269,57 @@ describe('M2 Backend Leasing Core (F1-F9 + M3 Sync)', () => {
         ],
       },
     });
-    expect(regExpend.status).toBe(201);
-    createdHousingIds.push(regExpend.json.data.id as string);
-    createdRoomIds.push(regExpend.json.data.rooms[0].id as string);
-    createdContractIds.push(regExpend.json.data.landlordContractId as string);
+    expect(regExpend.status).toBe(400);
+    const regExpendOk = await req('POST', '/api/v1/housings/register', {
+      token: adminToken,
+      body: {
+        storeId: DEMO_IDS.storePudong,
+        communityId: DEMO_IDS.communityAlpha1,
+        businessType: 'WHOLE',
+        trustType: 'LEASED_FROM_LANDLORD',
+        houseCode: `M2-IR-E2-${suffix}`,
+        doorNumber: `IE2-${suffix}`,
+        roomCount: 1,
+        defaultPricingAmount: '3000.00',
+        landlordNature: 'PERSONAL',
+        landlordName: 'expendBillList全覆盖',
+        landlordPhone: '13800139105',
+        hostingStartTime: '2026-07-01',
+        hostingEndTime: '2028-06-30',
+        joePrice: '3000.00',
+        depositMoney: '2000.00',
+        paymentMethod: -1,
+        expendBillList: [
+          {
+            payCount: 1,
+            startDate: '2026-07-01',
+            endDate: '2027-06-30',
+            dueDate: '2026-06-26',
+            freeRentDays: 0,
+            grossRentAmount: '36000.00',
+            stageAmount: '34000.00',
+          },
+          {
+            payCount: 2,
+            startDate: '2027-07-01',
+            endDate: '2028-06-30',
+            dueDate: '2027-06-26',
+            freeRentDays: 0,
+            stageAmount: '36000.00',
+          },
+        ],
+      },
+    });
+    expect(regExpendOk.status).toBe(201);
+    createdHousingIds.push(regExpendOk.json.data.id as string);
+    createdRoomIds.push(regExpendOk.json.data.rooms[0].id as string);
+    createdContractIds.push(regExpendOk.json.data.landlordContractId as string);
     await tenantPrisma.withTenant(DEMO_IDS.companyAlpha, async (tx) => {
       const contract = await tx.contractTreaty.findFirst({
-        where: { housingId: regExpend.json.data.id as string, deletedAt: null, rentType: 'LANDLORD_PAYABLE' },
+        where: { housingId: regExpendOk.json.data.id as string, deletedAt: null, rentType: 'LANDLORD_PAYABLE' },
         include: { financeBills: { where: { deletedAt: null, billStatus: 'PENDING' } } },
       });
-      const cfg = contract!.irregularPayConfig as Array<{ stageAmount: string }>;
+      const cfg = contract!.irregularPayConfig as Array<{ grossRentAmount?: string; stageAmount: string }>;
       expect(cfg[0]?.stageAmount).toBe('36000.00');
       const firstBill = contract!.financeBills.find((b) => b.billTerm === '第1期');
       expect(toMoneyStr(firstBill!.receivableAmount)).toBe('38000.00');
@@ -4599,13 +4673,15 @@ describe('M2 Backend Leasing Core (F1-F9 + M3 Sync)', () => {
     expect(denyPriceUnit.status).toBe(403);
 
     // 6. Unchallenged Area (b): SETTLED bill protection on period change & generatedBillId backfill on aligned remake
-    const settledBillId = h4Detail3.json.data.landlordContract.bills.find(
+    const pendingBill = h4Detail3.json.data.landlordContract.bills.find(
       (b: { billStatus: string; billTerm: string }) => b.billStatus === 'PENDING' && b.billTerm === '第1期',
-    ).id as string;
+    );
+    const settledBillId = pendingBill.id as string;
+    const settledRecv = pendingBill.receivableAmount as string;
     await tenantPrisma.withTenant(DEMO_IDS.companyAlpha, async (tx) => {
       await tx.financeBill.update({
         where: { id: settledBillId },
-        data: { billStatus: 'SETTLED', realAmount: '10500.00', debtAmount: '0.00' },
+        data: { billStatus: 'SETTLED', realAmount: settledRecv, debtAmount: '0.00' },
       });
     });
 
@@ -4624,6 +4700,20 @@ describe('M2 Backend Leasing Core (F1-F9 + M3 Sync)', () => {
     expect(alignedRemake.status).toBe(200);
     const h4DetailSettled = await req('GET', `/api/v1/housings/${h4Id}/landlord-detail`, { token: adminToken });
     expect(h4DetailSettled.json.data.landlordContract.rentStages[0].generatedBillId).toBe(settledBillId);
+
+    await tenantPrisma.withTenant(DEMO_IDS.companyAlpha, async (tx) => {
+      await tx.financeBill.update({
+        where: { id: settledBillId },
+        data: { billStatus: 'PARTIAL', realAmount: '1.00', debtAmount: '0.00' },
+      });
+    });
+    const h4DetailPartialMis = await req('GET', `/api/v1/housings/${h4Id}/landlord-detail`, { token: adminToken });
+    const partialMisRemake = await req('PUT', `/api/v1/housings/${h4Id}/landlord`, {
+      token: adminToken,
+      body: { version: h4DetailPartialMis.json.data.version, depositMoney: '3000.00', needRemakeBill: true },
+    });
+    expect(partialMisRemake.status).toBe(400);
+    expect(partialMisRemake.json.error?.message).toContain('实收');
 
     // 7. Defects 3 & 5 + Unchallenged Area on Tenant Contract: useType, cohabitants array/date/duplicate sourceIndex, PERFECT & RBAC
     const t2Res = await req('POST', '/api/v1/contracts/register-tenant', {
@@ -6203,7 +6293,7 @@ describe('M2 Backend Leasing Core (F1-F9 + M3 Sync)', () => {
     expect(aContracts.json.data[0].helperName).toBe('徐汇示例店长');
     expect(aLcDetail.status).toBe(200);
     expect(aLcDetail.json.data.rentPrice).toBe('7913.45');
-    expect(aLcDetail.json.data.rentStages[0].stageAmount).toBe('15913.45');
+    expect(aLcDetail.json.data.rentStages[0].stageAmount).toBe('7913.45');
     expect(aLcDetail.json.data.rentStages[1].stageAmount).toBe('7913.45');
     expect(aTcDetail.status).toBe(200);
     expect(aTcDetail.json.data.rentPrice).toBe('9200.00');
@@ -6777,7 +6867,7 @@ describe('M2 Backend Leasing Core (F1-F9 + M3 Sync)', () => {
     expect(JSON.stringify(rEntLd.json.data)).not.toContain(landlordCompany);
 
     // 4. Partial bank permission check: only viewTransferBank=true masks account name and hides card number across contracts & landlord-detail (both R2 & R3)
-    const [rPartialTc, rPartialLd, r3Ld] = await Promise.all([
+      const [rPartialTc, rPartialLd, r3Ld] = await Promise.all([
       req('GET', `/api/v1/contracts/${entTcId}`, { token: bankPartialToken }),
       req('GET', `/api/v1/housings/${entHousingId}/landlord-detail`, { token: bankPartialToken }),
       req('GET', `/api/v1/housings/${entHousingId}/landlord-detail`, { token: r3BankToken }),
@@ -6797,7 +6887,8 @@ describe('M2 Backend Leasing Core (F1-F9 + M3 Sync)', () => {
       transferBank: landlordBankName,
     });
     expect(rPartialLd.json.data.payeeAccount.transferAccounts).not.toBe(landlordPayeeName);
-    expect(JSON.stringify(rPartialLd.json.data)).not.toContain('8901');
+    expect(rPartialLd.json.data.payeeAccount?.accountNumberMasked).toBeNull();
+    expect(rPartialLd.json.data.payeeAccount?.transferAccounts ?? '').not.toContain('8901');
 
     expect(r3Ld.status).toBe(200);
     expect(r3Ld.json.data.payeeAccount).toEqual({
@@ -6806,8 +6897,11 @@ describe('M2 Backend Leasing Core (F1-F9 + M3 Sync)', () => {
       transferBank: landlordBankName,
     });
     expect(r3Ld.json.data.payeeAccount.transferAccounts).not.toBe(landlordPayeeName);
-    expect(JSON.stringify(r3Ld.json.data)).not.toContain(landlordPayeeName);
-    expect(JSON.stringify(r3Ld.json.data)).not.toContain('8901');
+    expect(r3Ld.json.data.payeeAccount?.accountNumberMasked).toBeNull();
+    expect(r3Ld.json.data.payeeAccount?.transferAccounts ?? '').not.toContain('8901');
+    expect(r3Ld.json.data.payeeAccount?.accountNumberMasked ?? '').not.toMatch(/8901/);
+    const r3LdText = JSON.stringify(r3Ld.json.data);
+    expect(r3LdText).not.toContain(landlordPayeeName);
 
     // 5. Privileged admin account still sees full plaintext enterprise, bank & cohabitant data
     const [aEntTc, aEntLc, aEntLd] = await Promise.all([

@@ -83,3 +83,11 @@ export function collectionStatusLabel(billStatus: string, debtAmount: string): s
   if (Number(debtAmount) > 0) return '未收';
   return '已收款';
 }
+
+export function payableCollectionStatusLabel(billStatus: string, debtAmount: string): string {
+  if (billStatus === 'SETTLED') return '已付款';
+  if (billStatus === 'CANCELLED' || billStatus === 'INVALID') return '已作废';
+  if (debtAmount === '***') return '未付';
+  if (Number(debtAmount) > 0) return '未付';
+  return '已付款';
+}

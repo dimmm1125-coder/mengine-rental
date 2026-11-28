@@ -19,6 +19,7 @@ export interface QftRoomDetailModalData {
   };
   tenantBills: Array<{
     id: string;
+    tradeDirection?: string;
     paymentIndex: string;
     receivableDate: string;
     validityPeriod: string;
@@ -26,8 +27,10 @@ export interface QftRoomDetailModalData {
     otherReceivable: string;
     overdueFee: string;
     receivableAmount: string;
+    payableAmount?: string;
     collectionStatus: string;
     receivedAmount: string;
+    paidAmount?: string;
     collectionTrail: string;
   }>;
   billToolbarSummary: {

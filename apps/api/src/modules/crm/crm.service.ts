@@ -13,6 +13,7 @@ import { appendAuditLog, appendOutboxEvent } from '../../common/outbox.service';
 import type { TenantContext } from '../../common/tenant.context';
 import { assertWorkStoreWritable, defaultWorkStoreId, workStoreWhere } from '../../common/work-context';
 import { TenantPrismaService } from '../../common/tenant-prisma.service';
+import { assertFocusAddHousingPermission } from '../property/property-registration.service';
 
 @Injectable()
 export class CrmService {
@@ -393,6 +394,10 @@ export class CrmService {
       });
       if (ledger && ledger.usedAmount + ledger.reservedAmount + 1 > ledger.totalPurchased) {
         throw new DomainHttpException(HttpStatus.CONFLICT, ERROR_CODES.QUOTA_EXCEEDED, 'ROOM_COUNT quota exceeded');
+      }
+
+      if (reserve.businessType === 'CENTRALIZED') {
+        assertFocusAddHousingPermission(tenant);
       }
 
       const houseCode = `FY-CB-${Date.now().toString().slice(-5)}-${randomUUID().slice(0, 3).toUpperCase()}`;

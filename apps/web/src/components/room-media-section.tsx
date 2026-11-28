@@ -106,9 +106,20 @@ export function RoomMediaSection({
 
   const [lightboxList, setLightboxList] = useState<RoomMediaItem[]>([]);
   const [lightboxIndex, setLightboxIndex] = useState<number | null>(null);
+  const [lightboxSource, setLightboxSource] = useState<'photos' | 'docs' | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<RoomMediaItem | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
+  const mediaErrorRefreshRef = useRef(new Set<string>());
+
+  const handleMediaLoadError = useCallback(
+    (mediaId: string) => {
+      if (mediaErrorRefreshRef.current.has(mediaId)) return;
+      mediaErrorRefreshRef.current.add(mediaId);
+      void onChanged();
+    },
+    [onChanged],
+  );
 
   const fetchQrSession = useCallback(async () => {
     if (!canWrite) return;
@@ -308,10 +319,31 @@ export function RoomMediaSection({
     }
   };
 
-  const openLightbox = (list: RoomMediaItem[], index: number) => {
+  const openLightbox = (list: RoomMediaItem[], index: number, source: 'photos' | 'docs') => {
     setLightboxList(list);
     setLightboxIndex(index);
+    setLightboxSource(source);
   };
+
+  useEffect(() => {
+    if (lightboxIndex === null || lightboxSource === null) return;
+    const fresh = lightboxSource === 'photos' ? photos : docs;
+    if (fresh.length === 0) {
+      setLightboxIndex(null);
+      setLightboxSource(null);
+      setLightboxList([]);
+      return;
+    }
+    setLightboxList((prev) => {
+      const currentId = prev[lightboxIndex]?.id;
+      const nextIdx = currentId ? fresh.findIndex((item) => item.id === currentId) : lightboxIndex;
+      const resolvedIdx = nextIdx >= 0 ? nextIdx : Math.min(lightboxIndex, fresh.length - 1);
+      if (resolvedIdx !== lightboxIndex) {
+        setLightboxIndex(resolvedIdx);
+      }
+      return fresh;
+    });
+  }, [photos, docs, lightboxIndex, lightboxSource]);
 
   const activeLightbox = lightboxIndex !== null ? lightboxList[lightboxIndex] : null;
 
@@ -483,7 +515,8 @@ export function RoomMediaSection({
                 <img
                   src={photo.url}
                   alt={photo.fileName}
-                  onClick={() => openLightbox(photos, idx)}
+                  onClick={() => openLightbox(photos, idx, 'photos')}
+                  onError={() => handleMediaLoadError(photo.id)}
                   className="h-full w-full cursor-pointer object-cover transition duration-200 group-hover:scale-[1.03]"
                 />
                 {photo.isCover && (
@@ -509,7 +542,7 @@ export function RoomMediaSection({
                   <div className="flex items-center gap-0.5">
                     <button
                       type="button"
-                      onClick={() => openLightbox(photos, idx)}
+                      onClick={() => openLightbox(photos, idx, 'photos')}
                       className="rounded p-1 hover:bg-white/20"
                       title="查看大图"
                       aria-label={`放大查看 ${photo.fileName}`}
@@ -681,7 +714,8 @@ export function RoomMediaSection({
                   <img
                     src={doc.url}
                     alt={doc.fileName}
-                    onClick={() => openLightbox(docs, idx)}
+                    onClick={() => openLightbox(docs, idx, 'docs')}
+                    onError={() => handleMediaLoadError(doc.id)}
                     className="h-full w-full cursor-pointer object-cover transition group-hover:scale-[1.03]"
                   />
                   {canWrite && (
@@ -744,6 +778,7 @@ export function RoomMediaSection({
               <img
                 src={activeLightbox.url}
                 alt={activeLightbox.fileName}
+                onError={() => handleMediaLoadError(activeLightbox.id)}
                 className="max-h-[78vh] max-w-[80vw] rounded-[12px] bg-white object-contain shadow-2xl"
               />
               {lightboxList.length > 1 && (

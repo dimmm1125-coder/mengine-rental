@@ -356,49 +356,22 @@ export class CdpBrowser {
 
   async click(selector: string, options?: { strict?: boolean }): Promise<void> {
     await this.waitForSelector(selector);
-    const point = await this.evaluate(
-      (sel: string, strict: boolean) => {
-        const el = document.querySelector(sel) as HTMLElement | null;
-        if (!el) throw new Error(`Element not found: ${sel}`);
-        el.scrollIntoView({ block: 'center', inline: 'center' });
-        const rect = el.getBoundingClientRect();
-        const x = rect.left + rect.width / 2;
-        const y = rect.top + rect.height / 2;
-        const top = document.elementFromPoint(x, y);
-        // Next.js dev indicator (`nextjs-portal`) sits over the collapsed sidebar toggle.
-        // A coordinate click lands on the portal; the control's own click still runs the handler.
-        if (top && top !== el && !el.contains(top)) {
-          if (strict) {
-            throw new Error(`Click target obscured: ${sel}`);
-          }
-          el.click();
-          return null;
-        }
-        return { x, y };
-      },
-      selector,
-      Boolean(options?.strict),
-    );
-    if (!point) return;
-
-    await this.send('Input.dispatchMouseEvent', {
-      type: 'mousePressed',
-      x: point.x,
-      y: point.y,
-      button: 'left',
-      buttons: 1,
-      clickCount: 1,
-      pointerType: 'mouse',
-    });
-    await this.send('Input.dispatchMouseEvent', {
-      type: 'mouseReleased',
-      x: point.x,
-      y: point.y,
-      button: 'left',
-      buttons: 0,
-      clickCount: 1,
-      pointerType: 'mouse',
-    });
+    // Hit-test and click in one page turn. A CDP mouse event sent after this
+    // call can miss when layout shifts between the two round-trips.
+    await this.evaluate((sel: string, strict: boolean) => {
+      const el = document.querySelector(sel) as HTMLElement | null;
+      if (!el) throw new Error(`Element not found: ${sel}`);
+      el.scrollIntoView({ block: 'center', inline: 'center' });
+      const rect = el.getBoundingClientRect();
+      const x = rect.left + rect.width / 2;
+      const y = rect.top + rect.height / 2;
+      const top = document.elementFromPoint(x, y);
+      // Next.js dev indicator (`nextjs-portal`) sits over the collapsed sidebar toggle.
+      if (top && top !== el && !el.contains(top) && !(top as Element).closest?.('nextjs-portal')) {
+        if (strict) throw new Error(`Click target obscured: ${sel}`);
+      }
+      el.click();
+    }, selector, Boolean(options?.strict));
   }
 
   async selectMwOption(ariaLabel: string, optionText: string): Promise<void> {
@@ -446,30 +419,106 @@ export class CdpBrowser {
     throw new Error(`Timed out listing MwSelect("${ariaLabel}") options`);
   }
 
+  /**
+   * The login document is server-rendered. The inputs are visible before React
+   * hydrates. A submit in that window is a native navigation back to /login and
+   * never calls login(), and a fill in that window is wiped when hydration
+   * resets the controlled inputs.
+   */
+  private async waitForReactHydrated(selector: string, timeoutMs = 15_000): Promise<void> {
+    const deadline = Date.now() + timeoutMs;
+    const expression = `(() => { const el = document.querySelector(${JSON.stringify(selector)}); if (!el) return false; const names = Object.getOwnPropertyNames(el); for (let i = 0; i < names.length; i += 1) { if (names[i].indexOf('__reactFiber$') === 0) return true; } return false; })()`;
+    while (Date.now() < deadline) {
+      const hydrated = await this.evaluate(expression);
+      if (hydrated) return;
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    throw new Error(`Timed out waiting for React hydration of ${selector}`);
+  }
+
+  private async waitForCommittedLoginFields(
+    accountSelector: string,
+    passwordSelector: string,
+    submitSelector: string,
+    account: string,
+    password: string,
+  ): Promise<void> {
+    const deadline = Date.now() + 5_000;
+    const expression = `(() => {
+      const accountEl = document.querySelector(${JSON.stringify(accountSelector)});
+      const passwordEl = document.querySelector(${JSON.stringify(passwordSelector)});
+      const button = document.querySelector(${JSON.stringify(submitSelector)});
+      const propValue = (el) => {
+        if (!el) return undefined;
+        const names = Object.getOwnPropertyNames(el);
+        for (let i = 0; i < names.length; i += 1) {
+          if (names[i].indexOf('__reactProps$') === 0) return el[names[i]] && el[names[i]].value;
+        }
+        return undefined;
+      };
+      if (!(button instanceof HTMLButtonElement) || button.disabled) return false;
+      if (!(button.closest('form') instanceof HTMLFormElement)) return false;
+      return propValue(accountEl) === ${JSON.stringify(account)} && propValue(passwordEl) === ${JSON.stringify(password)};
+    })()`;
+    while (Date.now() < deadline) {
+      const ready = await this.evaluate(expression);
+      if (ready) return;
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    throw new Error('Login form was not ready: React had not committed the account and password, or the submit button was disabled');
+  }
+
+  private async submitLoginForm(submitSelector: string): Promise<void> {
+    await this.evaluate(
+      `(() => { const button = document.querySelector(${JSON.stringify(submitSelector)}); const form = button && button.closest('form'); if (!(button instanceof HTMLButtonElement) || button.disabled) throw new Error('Login submit button is not enabled'); if (!(form instanceof HTMLFormElement)) throw new Error('Login form not found'); form.requestSubmit(button); return true; })()`,
+    );
+  }
+
   async loginWebUi(
     account: string = SEED_ACCOUNTS.adminAlpha.account,
     password: string = SEED_PASSWORD,
     waitForAuthMs = 15_000,
   ): Promise<void> {
+    const accountSelector = 'input[placeholder="请输入用户名或手机号"]';
+    const passwordSelector = 'input[placeholder="请输入登录密码"]';
+    const submitSelector = 'button[type="submit"].mw-btn-primary';
     await this.goto(`${WEB_BASE_URL}/login`);
-    await this.waitForSelector('input[placeholder="请输入用户名或手机号"]');
-    await this.fillInput('input[placeholder="请输入用户名或手机号"]', account);
-    await this.fillInput('input[placeholder="请输入登录密码"]', password);
-    await this.click('button[type="submit"].mw-btn-primary');
+    await this.waitForSelector(accountSelector);
+    await this.waitForReactHydrated(submitSelector);
+    await this.fillInput(accountSelector, account);
+    await this.fillInput(passwordSelector, password);
+    await this.waitForCommittedLoginFields(accountSelector, passwordSelector, submitSelector, account, password);
+    await this.submitLoginForm(submitSelector);
 
     const deadline = Date.now() + waitForAuthMs;
+    let last = { pathname: '', button: '', access: false, refresh: false };
     while (Date.now() < deadline) {
-      const authState = await this.evaluate(() => ({
-        pathname: window.location.pathname,
-        accessToken: window.localStorage.getItem('mengine_access_token'),
-        refreshToken: window.localStorage.getItem('mengine_refresh_token'),
-      }));
+      const authState = await this.evaluate<{
+        pathname: string;
+        accessToken: string | null;
+        refreshToken: string | null;
+        button: string;
+        error: string;
+      }>(
+        `(() => { const form = document.querySelector('form'); const errorEl = form ? form.querySelector('div[class*="fff6f5"]') : null; const button = document.querySelector('button[type="submit"].mw-btn-primary'); return { pathname: window.location.pathname, accessToken: window.localStorage.getItem('mengine_access_token'), refreshToken: window.localStorage.getItem('mengine_refresh_token'), button: button && button.textContent ? button.textContent.trim() : '', error: errorEl && errorEl.textContent ? errorEl.textContent.trim() : '' }; })()`,
+      );
+      last = {
+        pathname: authState.pathname,
+        button: authState.button,
+        access: Boolean(authState.accessToken),
+        refresh: Boolean(authState.refreshToken),
+      };
       if (authState.pathname !== '/login' && authState.accessToken && authState.refreshToken) {
         return;
       }
+      if (authState.error) {
+        throw new Error(`Web UI login failed: ${authState.error}`);
+      }
       await new Promise((r) => setTimeout(r, 150));
     }
-    throw new Error('Timed out waiting for Web UI login redirect and localStorage tokens');
+    throw new Error(
+      `Timed out waiting for Web UI login redirect and localStorage tokens (path=${last.pathname || 'n/a'}, button=${last.button || 'n/a'}, access=${last.access}, refresh=${last.refresh})`,
+    );
   }
 
   getConsoleErrors(): ConsoleErrorEntry[] {

@@ -74,6 +74,22 @@ vi.mock('@tanstack/react-query', () => ({
           receivedAmount: '0.00',
           collectionTrail: '—',
         },
+        {
+          id: 'bill-refund',
+          tradeDirection: 'PAYABLE',
+          paymentIndex: '退定金',
+          receivableDate: '2026-02-01',
+          validityPeriod: '—',
+          rentReceivable: '0.00',
+          otherReceivable: '0.00',
+          overdueFee: '0.00',
+          receivableAmount: '0.00',
+          payableAmount: '500.00',
+          collectionStatus: '已付款',
+          receivedAmount: '0.00',
+          paidAmount: '500.00',
+          collectionTrail: '—',
+        },
       ],
       billToolbarSummary: {
         totalReceivable: '3000.00',
@@ -153,6 +169,20 @@ describe('全房通房间详情弹窗', () => {
     expect(html).toContain('备忘提醒');
     expect(html).toContain('示例小区A-1栋0101');
     expect(html).toContain('媒体 / 设备');
+  });
+
+  it('租客账单应付行展示应付/实退而非应收/实收', () => {
+    const html = renderToStaticMarkup(
+      <QftRoomDetailModal
+        roomId="00000000-0000-4000-8000-000000000001"
+        initialTab="tenant_bills"
+        onClose={vi.fn()}
+      />,
+    );
+    expect(html).toContain('应付');
+    expect(html).toContain('500.00');
+    expect(html).toContain('实退');
+    expect(html).not.toMatch(/应付[\s\S]*500\.00[\s\S]*实收[\s\S]*500\.00/);
   });
 
   it('定金记录页签展示账单编号与金额', () => {

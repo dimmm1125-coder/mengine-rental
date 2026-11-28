@@ -45,8 +45,19 @@ export class ParseOptionalUuidPipe implements PipeTransform<unknown, string | un
   }
 }
 
+export function containsMaskMarkerDeep(val: unknown): boolean {
+  if (typeof val === 'string' && val.includes('*')) return true;
+  if (Array.isArray(val)) return val.some((item) => containsMaskMarkerDeep(item));
+  if (val && typeof val === 'object') {
+    for (const item of Object.values(val as Record<string, unknown>)) {
+      if (containsMaskMarkerDeep(item)) return true;
+    }
+  }
+  return false;
+}
+
 export function assertNoMaskedValue(value: unknown, fieldName: string): void {
-  if (typeof value === 'string' && value.includes('*')) {
+  if (containsMaskMarkerDeep(value)) {
     throw new DomainHttpException(
       HttpStatus.BAD_REQUEST,
       ERROR_CODES.VALIDATION_ERROR,

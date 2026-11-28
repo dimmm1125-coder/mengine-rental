@@ -5,7 +5,16 @@ import path from 'node:path';
  * Vitest loads this file through its own runner. Keep the import graph empty
  * and reset the database in a separate tsx process, the same way `pnpm db:bootstrap` runs.
  */
+function requireE2ESeedPassword(): string {
+  const value = process.env.E2E_SEED_PASSWORD;
+  if (!value) {
+    throw new Error('E2E_SEED_PASSWORD must be set before running vitest global setup');
+  }
+  return value;
+}
+
 export default function setup(): void {
+  requireE2ESeedPassword();
   const root = path.resolve(__dirname, '../..');
   const script = path.join(root, 'tests/support/reset-demo-database.ts');
   // `pnpm exec` resolves workspace dependencies such as dotenv. A bare
@@ -27,7 +36,7 @@ const API_WARMUP_INTERVAL_SEC = '0.5';
 function warmApiAfterReset(): void {
   const body = JSON.stringify({
     account: 'admin@demo.local',
-    password: 'DemoPass123!',
+    password: requireE2ESeedPassword(),
     companyId: '11111111-1111-4111-8111-111111111111',
   });
   const deadline = Date.now() + API_WARMUP_MS;

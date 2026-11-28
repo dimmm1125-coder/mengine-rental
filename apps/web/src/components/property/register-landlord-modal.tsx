@@ -42,6 +42,11 @@ import { QftFormDialog } from '@/components/qft/qft-form-dialog';
 import { RegisterProjectStepBar, useRegisterFormUnsaved, type RegisterProjectWizardStep } from '@/components/qft/register-form-qft';
 import { apiRequest } from '@/lib/api';
 import { normalizeMoneyInput } from '@/lib/format';
+import {
+  DEFAULT_CENTRALIZED_ROOM_TYPES,
+  resolveCentralizedRoomTypesForWizardSession,
+  type CentralizedRoomTypeDraft,
+} from '@/components/property/register-landlord-room-types';
 
 export interface RegisterLandlordModalProps {
   open: boolean;
@@ -237,13 +242,6 @@ function isValidCalendarDate(iso: string): boolean {
   return dt.getUTCFullYear() === y && dt.getUTCMonth() === mo - 1 && dt.getUTCDate() === d;
 }
 
-interface CentralizedRoomTypeDraft {
-  roomTypeName: string;
-  pricingAmount: string;
-  insideAreaSqm: string;
-  roomNumbersText: string;
-}
-
 function computeDistributedFreeDays(totalDays: number, years: number): number[] {
   const safeYears = Math.max(1, years);
   const base = Math.floor(totalDays / safeYears);
@@ -306,9 +304,16 @@ export function RegisterLandlordModal({
   const [projectDescription, setProjectDescription] = useState('');
 
   // Centralized room types (Step 2 & 3)
-  const [roomTypes, setRoomTypes] = useState<CentralizedRoomTypeDraft[]>([
-    { roomTypeName: '标准单间', pricingAmount: '2800.00', insideAreaSqm: '26.00', roomNumbersText: '201, 202, 203' },
-  ]);
+  const [roomTypes, setRoomTypes] = useState<CentralizedRoomTypeDraft[]>(DEFAULT_CENTRALIZED_ROOM_TYPES);
+  const roomTypesRef = useRef(roomTypes);
+  roomTypesRef.current = roomTypes;
+  const roomTypesUserEditedRef = useRef(false);
+  const roomTypesSessionKeyRef = useRef<string | null>(null);
+
+  const commitRoomTypes = (updater: React.SetStateAction<CentralizedRoomTypeDraft[]>) => {
+    roomTypesUserEditedRef.current = true;
+    setRoomTypes(updater);
+  };
 
   // Landlord & contract fields
   const [landlordNature, setLandlordNature] = useState<'PERSONAL' | 'ENTERPRISE'>('PERSONAL');
@@ -526,7 +531,9 @@ export function RegisterLandlordModal({
     }
   };
 
-  // Initialize defaults when opening in create mode
+  // Initialize defaults when opening in create mode.
+  // Room-type drafts are applied in a separate effect so a late landlordDetail
+  // can fill them without resetting the wizard step.
   useEffect(() => {
     if (!open) {
       continueCentralizedHydratedRef.current = false;
@@ -612,6 +619,32 @@ export function RegisterLandlordModal({
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, mode, defaultBusinessType, continueCentralizedProject]);
+
+  // Re-run when the project or its detail arrives. Does not move the wizard step.
+  useEffect(() => {
+    const incomingDraft =
+      continueCentralizedProject && landlordDetail?.incompleteCentralizedProject
+        ? landlordDetail.centralizedRoomTypesDraft ?? []
+        : null;
+    const resolved = resolveCentralizedRoomTypesForWizardSession(
+      {
+        sessionKey: roomTypesSessionKeyRef.current,
+        roomTypes: roomTypesRef.current,
+        userEdited: roomTypesUserEditedRef.current,
+      },
+      {
+        open,
+        sessionKey: `${housingId ?? 'new'}:${continueCentralizedProject ? 'continue' : mode}`,
+        incomingDraft,
+      },
+    );
+    roomTypesSessionKeyRef.current = resolved.sessionKey;
+    roomTypesUserEditedRef.current = resolved.userEdited;
+    if (resolved.roomTypes !== roomTypesRef.current) {
+      roomTypesRef.current = resolved.roomTypes;
+      setRoomTypes(resolved.roomTypes);
+    }
+  }, [open, housingId, mode, continueCentralizedProject, landlordDetail]);
 
   // Apply store default settings when loaded in create mode
   useEffect(() => {
@@ -883,24 +916,13 @@ export function RegisterLandlordModal({
     if (continueCentralizedProject && landlordDetail.incompleteCentralizedProject) {
       if (!continueCentralizedHydratedRef.current) {
         continueCentralizedHydratedRef.current = true;
-        setWizardStep(2);
-        const drafts = landlordDetail.centralizedRoomTypesDraft ?? [];
-        if (drafts.length > 0) {
-          setRoomTypes(
-            drafts.map((rt) => ({
-              roomTypeName: String(rt.roomTypeName ?? '标准单间'),
-              pricingAmount: String(rt.pricingAmount ?? '2800.00'),
-              insideAreaSqm: String(rt.insideAreaSqm ?? '26.00'),
-              roomNumbersText: Array.isArray(rt.roomNumbers) ? rt.roomNumbers.join(', ') : '',
-            })),
-          );
-        }
+        setWizardStep((prev) => (prev >= 3 ? prev : 2));
       }
     }
     // Hydrate once when the landlord record opens. `today` / `defaultEnd` are
     // fallbacks for that snapshot, not live inputs.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, isEditOrPerfect, continueCentralizedProject, landlordDetail]);
+  }, [open, isEditOrPerfect, continueCentralizedProject, housingId, mode, landlordDetail]);
 
   // Escape key handler
   useEffect(() => {
@@ -2195,7 +2217,7 @@ export function RegisterLandlordModal({
                 <button
                   type="button"
                   onClick={() =>
-                    setRoomTypes((prev) => [
+                    commitRoomTypes((prev) => [
                       ...prev,
                       {
                         roomTypeName: `房型${prev.length + 1}`,
@@ -2222,7 +2244,7 @@ export function RegisterLandlordModal({
                         onChange={(e) => {
                           const next = [...roomTypes];
                           next[idx] = { ...rt, roomTypeName: e.target.value };
-                          setRoomTypes(next);
+                          commitRoomTypes(next);
                         }}
                         className="h-[34px] w-full rounded-[6px] border border-[#dce4ec] bg-white px-2.5"
                       />
@@ -2234,7 +2256,7 @@ export function RegisterLandlordModal({
                         onChange={(e) => {
                           const next = [...roomTypes];
                           next[idx] = { ...rt, pricingAmount: e.target.value };
-                          setRoomTypes(next);
+                          commitRoomTypes(next);
                         }}
                         className="h-[34px] w-full rounded-[6px] border border-[#dce4ec] bg-white px-2.5 font-mono"
                       />
@@ -2246,7 +2268,7 @@ export function RegisterLandlordModal({
                         onChange={(e) => {
                           const next = [...roomTypes];
                           next[idx] = { ...rt, insideAreaSqm: e.target.value };
-                          setRoomTypes(next);
+                          commitRoomTypes(next);
                         }}
                         className="h-[34px] w-full rounded-[6px] border border-[#dce4ec] bg-white px-2.5 font-mono"
                       />
@@ -2258,7 +2280,7 @@ export function RegisterLandlordModal({
                         onChange={(e) => {
                           const next = [...roomTypes];
                           next[idx] = { ...rt, roomNumbersText: e.target.value };
-                          setRoomTypes(next);
+                          commitRoomTypes(next);
                         }}
                         placeholder="如 201, 202, 203"
                         className="h-[34px] w-full rounded-[6px] border border-[#dce4ec] bg-white px-2.5 font-mono"
@@ -2268,7 +2290,7 @@ export function RegisterLandlordModal({
                       {roomTypes.length > 1 && (
                         <button
                           type="button"
-                          onClick={() => setRoomTypes((prev) => prev.filter((_, i) => i !== idx))}
+                          onClick={() => commitRoomTypes((prev) => prev.filter((_, i) => i !== idx))}
                           className="rounded p-2 text-[#a43e42] hover:bg-[#fff6f5]"
                         >
                           <Trash2 className="h-4 w-4" />

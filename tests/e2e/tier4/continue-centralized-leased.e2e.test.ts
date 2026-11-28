@@ -389,11 +389,11 @@ describe('集中式租赁项目继续登记', () => {
       expect(previewAmounts.stages.length).toBeGreaterThan(0);
       const previewStageSum = previewAmounts.stages.reduce((sum, s) => sum + Number(s.stageAmount), 0);
       expect(Number(previewAmounts.payableTotal)).toBeCloseTo(previewStageSum, 2);
-      const expectedPeriodRent = (Number(joePrice) * paymentMonths).toFixed(2);
+      const periodRentGross = (Number(joePrice) * paymentMonths!).toFixed(2);
+      const firstPeriodGross = (Number(joePrice) * paymentMonths! + Number(depositMoney)).toFixed(2);
       for (const st of previewAmounts.stages) {
-        if (st.payCount > 1) {
-          expect(st.stageAmount).toBe(expectedPeriodRent);
-        }
+        const expectedPreviewGross = st.payCount === 1 ? firstPeriodGross : periodRentGross;
+        expect(st.stageAmount).toBe(expectedPreviewGross);
       }
 
       await clickDialogButtonByText(browser, '确认登记并生成账单');
@@ -424,13 +424,37 @@ describe('集中式租赁项目继续登记', () => {
       expect(stages.length).toBeGreaterThan(0);
       expect(bills.length).toBe(stages.length);
       expect(stages.length).toBe(previewAmounts.stages.length);
+      const previewApi = assertApiSuccess(
+        await client.post<{
+          stages: Array<{ payCount: number; stageAmount: string; netPayableOrReceivable: string }>;
+        }>('/api/v1/housings/expend-bill-preview', {
+          trustType: 'LEASED_FROM_LANDLORD',
+          hostingStartTime: '2026-04-01',
+          hostingEndTime: '2027-03-31',
+          joePrice,
+          depositMoney,
+          paymentMethod: paymentMonths,
+        }),
+        200,
+      );
+      const billedTotal = bills.reduce((sum, b) => sum + Number(b.receivableAmount), 0);
+      expect(billedTotal).toBeCloseTo(Number(previewAmounts.payableTotal), 2);
       for (const st of stages) {
-        const previewStage = previewAmounts.stages.find((p) => p.payCount === st.payCount);
-        expect(previewStage, `预览第 ${st.payCount} 期`).toBeTruthy();
-        expect(st.stageAmount).toBe(previewStage!.stageAmount);
+        const previewStage = previewAmounts.stages.find((s) => s.payCount === st.payCount);
+        expect(previewStage).toBeTruthy();
+        const expectedPreviewNet =
+          st.payCount === 1 ? firstPeriodGross : periodRentGross;
+        expect(previewStage!.stageAmount).toBe(expectedPreviewNet);
+        expect(st.stageAmount).toBe(periodRentGross);
+        const apiStage = previewApi.stages.find((s) => s.payCount === st.payCount);
+        expect(apiStage).toBeTruthy();
+        expect(apiStage!.stageAmount).toBe(expectedPreviewNet);
+        if (st.payCount === 1) {
+          expect(st.stageAmount).not.toBe(apiStage!.stageAmount);
+        }
         const bill = bills.find((b) => b.billTerm === `第${st.payCount}期`);
-        expect(bill?.receivableAmount).toBe(st.stageAmount);
-        expect(Number(st.stageAmount)).toBeGreaterThan(0);
+        expect(bill).toBeTruthy();
+        expect(bill!.receivableAmount).toBe(apiStage!.netPayableOrReceivable);
       }
     } finally {
       await browser.close();

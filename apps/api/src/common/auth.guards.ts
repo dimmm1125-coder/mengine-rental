@@ -5,7 +5,12 @@ import type { FastifyRequest } from 'fastify';
 import * as jwt from 'jsonwebtoken';
 import { DomainHttpException } from './http-envelope';
 import { resolveJwtSecret } from './security-env';
-import { IS_PUBLIC_KEY, REQUIRED_PERMISSIONS_KEY, type TenantContext } from './tenant.context';
+import {
+  ALLOW_MEDIA_ACCESS_QUERY_KEY,
+  IS_PUBLIC_KEY,
+  REQUIRED_PERMISSIONS_KEY,
+  type TenantContext,
+} from './tenant.context';
 import { buildWorkContextOptions } from './work-context';
 import { TenantPrismaService } from './tenant-prisma.service';
 
@@ -20,7 +25,7 @@ export function getJwtSecret(): string {
   return resolveJwtSecret();
 }
 
-const DEFAULT_VISIBLE_RANGE: VisibleRangePolicyDto = {
+export const DEFAULT_VISIBLE_RANGE: VisibleRangePolicyDto = {
   viewRefineDataMode: 1,
   primaryScopeMode: 'ALL',
   canSeeCityIds: [],
@@ -61,7 +66,16 @@ export class JwtAuthGuard implements CanActivate {
     }
 
     const req = context.switchToHttp().getRequest<FastifyRequest & { id?: string; tenant?: TenantContext }>();
+    const allowMediaAccessQuery = this.reflector.getAllAndOverride<boolean>(ALLOW_MEDIA_ACCESS_QUERY_KEY, [
+      context.getHandler(),
+      context.getClass(),
+    ]);
     const authHeader = req.headers.authorization;
+    const queryMediaAccess = req.query as Record<string, unknown> | undefined;
+    const mediaAccessParam = queryMediaAccess?.mediaAccess;
+    if (allowMediaAccessQuery && typeof mediaAccessParam === 'string' && mediaAccessParam.trim()) {
+      return true;
+    }
     if (!authHeader || !authHeader.startsWith('Bearer ')) {
       throw new DomainHttpException(HttpStatus.UNAUTHORIZED, ERROR_CODES.UNAUTHORIZED, 'Missing Bearer token');
     }

@@ -11,12 +11,14 @@ import {
   Post,
   Put,
   Query,
+  Req,
   Res,
 } from '@nestjs/common';
 import type { FastifyReply } from 'fastify';
 import { z } from 'zod';
 import {
   AUTH_CODES,
+  ERROR_CODES,
   BatchRoomPricingRequestSchema,
   BusinessTypeSchema,
   ConfigScopeTypeSchema,
@@ -39,8 +41,16 @@ import {
   uuidSchema,
 } from '@mengine/contracts';
 import { sendExcelReply } from '../../common/excel.util';
-import { paginated } from '../../common/http-envelope';
-import { CurrentTenant, Public, RequirePermission, type TenantContext } from '../../common/tenant.context';
+import { DomainHttpException, paginated } from '../../common/http-envelope';
+import { resolveTenantFromBearer } from '../../common/resolve-tenant-bearer';
+import { TenantPrismaService } from '../../common/tenant-prisma.service';
+import {
+  AllowMediaAccessQuery,
+  CurrentTenant,
+  Public,
+  RequirePermission,
+  type TenantContext,
+} from '../../common/tenant.context';
 import { ParseOptionalUuidPipe, ZodValidationPipe } from '../../common/zod-validation.pipe';
 import { assertHasAnyPermission } from './property-staff.service';
 import { PropertyService } from './property.service';
@@ -143,6 +153,7 @@ export class PropertyController {
   constructor(
     private readonly propertyService: PropertyService,
     private readonly roomMediaService: RoomMediaService,
+    private readonly tenantPrisma: TenantPrismaService,
   ) {}
 
   @Get('properties/communities')
@@ -466,7 +477,7 @@ export class PropertyController {
   }
 
   @Post('housings/register-project')
-  @RequirePermission(AUTH_CODES.LEASE_HOUSING_WRITE)
+  @RequirePermission(AUTH_CODES.LEASE_HOUSING_WRITE, AUTH_CODES.FOCUS_ADD_HOUSING)
   registerCentralizedProjectOnly(
     @CurrentTenant() tenant: TenantContext,
     @Body(new ZodValidationPipe(FlexibleBodySchema)) body: Record<string, unknown>,
@@ -476,7 +487,7 @@ export class PropertyController {
 
   @Post('housings/:housingId/complete-centralized-registration/preview')
   @HttpCode(HttpStatus.OK)
-  @RequirePermission(AUTH_CODES.LEASE_HOUSING_WRITE)
+  @RequirePermission(AUTH_CODES.LEASE_HOUSING_WRITE, AUTH_CODES.FOCUS_ADD_HOUSING)
   previewCompleteCentralizedRegistration(
     @CurrentTenant() tenant: TenantContext,
     @Param('housingId', ParseUUIDPipe) housingId: string,
@@ -486,7 +497,7 @@ export class PropertyController {
   }
 
   @Post('housings/:housingId/complete-centralized-registration')
-  @RequirePermission(AUTH_CODES.LEASE_HOUSING_WRITE)
+  @RequirePermission(AUTH_CODES.LEASE_HOUSING_WRITE, AUTH_CODES.FOCUS_ADD_HOUSING)
   completeCentralizedProjectRegistration(
     @CurrentTenant() tenant: TenantContext,
     @Param('housingId', ParseUUIDPipe) housingId: string,
@@ -894,17 +905,36 @@ export class PropertyController {
     await this.roomMediaService.deleteRoomMedia(tenant, roomId, mediaId);
   }
 
-  @Public()
+  @AllowMediaAccessQuery()
   @Get('media/files/:companyId/:fileToken')
-  async servePublicMediaFile(
+  async serveMediaFile(
+    @Req() req: { headers: { authorization?: string }; id?: string },
     @Param('companyId') companyId: string,
     @Param('fileToken') fileToken: string,
+    @Query('mediaAccess') mediaAccess: string | undefined,
     @Res() reply: FastifyReply,
   ) {
-    const file = await this.roomMediaService.readPublicMediaFile(companyId, fileToken);
+    const requestId = req.id || 'req-media';
+    let file: { buffer: Buffer; mimeType: string; fileName: string };
+    const bearer = req.headers.authorization;
+    if (bearer?.startsWith('Bearer ')) {
+      const tenant = await resolveTenantFromBearer(
+        this.tenantPrisma,
+        bearer,
+        requestId,
+      );
+      if (!tenant) {
+        throw new DomainHttpException(HttpStatus.UNAUTHORIZED, ERROR_CODES.UNAUTHORIZED, 'Unauthenticated request');
+      }
+      file = await this.roomMediaService.readAuthorizedMediaFile(tenant, companyId, fileToken);
+    } else if (mediaAccess) {
+      file = await this.roomMediaService.readMediaFileWithAccessToken(companyId, fileToken, mediaAccess);
+    } else {
+      throw new DomainHttpException(HttpStatus.UNAUTHORIZED, ERROR_CODES.UNAUTHORIZED, 'Unauthenticated request');
+    }
     reply
       .header('Content-Type', file.mimeType)
-      .header('Cache-Control', 'public, max-age=300')
+      .header('Cache-Control', 'private, max-age=60')
       .header('Content-Disposition', `inline; filename="${encodeURIComponent(file.fileName)}"`)
       .send(file.buffer);
   }

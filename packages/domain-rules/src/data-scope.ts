@@ -33,17 +33,27 @@ export function buildRoomDataScopeWhere(ctx: MemberScopeContext): Record<string,
   const primaryStoreFilter =
     primaryStoreIds.length === 1 ? { storeId: primaryStoreIds[0] } : { storeId: { in: primaryStoreIds } };
 
+  // QFT 本人(SELF)数据范围不对 roomButlerMemberId 做默认直系匹配（房管家≠收房业务员）。
+  const directRoomMemberMatchers =
+    ctx.dataRange === 'SELF'
+      ? [
+          { salesmanMemberId: ctx.memberId },
+          { helperMemberId: ctx.memberId },
+          { butlerMemberId: ctx.memberId },
+        ]
+      : [
+          { salesmanMemberId: ctx.memberId },
+          { helperMemberId: ctx.memberId },
+          { butlerMemberId: ctx.memberId },
+          { roomButlerMemberId: ctx.memberId },
+        ];
+
   const orBranches: Record<string, unknown>[] = [
     // Always see rooms directly assigned within primary store scope
     // (Do NOT put housing.* here so frozen-room exclusion invariants hold.)
     {
       ...primaryStoreFilter,
-      OR: [
-        { salesmanMemberId: ctx.memberId },
-        { helperMemberId: ctx.memberId },
-        { butlerMemberId: ctx.memberId },
-        { roomButlerMemberId: ctx.memberId },
-      ],
+      OR: directRoomMemberMatchers,
     },
   ];
 
