@@ -232,6 +232,26 @@ interface InitialLandlordEditSnapshot {
   gasCardNo: string;
 }
 
+/** mengine 内部文案，非全房通原文。编辑 / 完善 / 续登详情未返回时共用。 */
+const LANDLORD_DETAIL_LOADING_MESSAGE = '正在加载房东信息，请稍候';
+
+/** 续登房型租金含掩码时拦住提交，避免把 `***` 写成金额或换成示例租金。 */
+const MASKED_ROOM_PRICE_MESSAGE = '金额已遮蔽，不能把掩码提交为房型租金';
+
+function containsMaskMarker(value: string): boolean {
+  return value.includes('*');
+}
+
+function landlordDetailLoadFailedMessage(error: unknown): string {
+  const status =
+    typeof error === 'object' && error !== null && 'status' in error && typeof (error as { status: unknown }).status === 'number'
+      ? (error as { status: number }).status
+      : undefined;
+  if (status === 403) return '房东信息加载失败：无权查看该项目';
+  if (status === 404) return '房东信息加载失败：未找到该项目';
+  return '房东信息加载失败，请稍后重试';
+}
+
 function isValidCalendarDate(iso: string): boolean {
   const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso);
   if (!m) return false;
@@ -494,7 +514,11 @@ export function RegisterLandlordModal({
       (await apiRequest<Record<string, unknown>>(`/api/v1/leasing/sets/default/${businessType}`)).data,
   });
 
-  const { data: landlordDetail } = useQuery({
+  const {
+    data: landlordDetail,
+    isError: landlordDetailIsError,
+    error: landlordDetailError,
+  } = useQuery({
     queryKey: ['housing-landlord-detail', housingId],
     enabled: open && (isEditOrPerfect || continueCentralizedProject) && Boolean(housingId),
     queryFn: async () => (await apiRequest<LandlordDetailResp>(`/api/v1/housings/${housingId}/landlord-detail`)).data,
@@ -620,12 +644,20 @@ export function RegisterLandlordModal({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, mode, defaultBusinessType, continueCentralizedProject]);
 
-  // Re-run when the project or its detail arrives. Does not move the wizard step.
+  // 续登详情加载失败时直接提示，避免用户对着示例房号继续点确认。
+  useEffect(() => {
+    if (!open || !continueCentralizedProject || !housingId || !landlordDetailIsError) return;
+    setErrorMsg(landlordDetailLoadFailedMessage(landlordDetailError));
+  }, [open, continueCentralizedProject, housingId, landlordDetailIsError, landlordDetailError]);
+
+  // 项目或详情到达时重算房型，不改向导步骤。续登的空草稿不回落到示例房号。
   useEffect(() => {
     const incomingDraft =
-      continueCentralizedProject && landlordDetail?.incompleteCentralizedProject
-        ? landlordDetail.centralizedRoomTypesDraft ?? []
-        : null;
+      continueCentralizedProject && landlordDetailIsError
+        ? []
+        : continueCentralizedProject && landlordDetail
+          ? (landlordDetail.centralizedRoomTypesDraft ?? [])
+          : null;
     const resolved = resolveCentralizedRoomTypesForWizardSession(
       {
         sessionKey: roomTypesSessionKeyRef.current,
@@ -636,6 +668,7 @@ export function RegisterLandlordModal({
         open,
         sessionKey: `${housingId ?? 'new'}:${continueCentralizedProject ? 'continue' : mode}`,
         incomingDraft,
+        emptyDraftClearsExampleRooms: continueCentralizedProject,
       },
     );
     roomTypesSessionKeyRef.current = resolved.sessionKey;
@@ -644,7 +677,7 @@ export function RegisterLandlordModal({
       roomTypesRef.current = resolved.roomTypes;
       setRoomTypes(resolved.roomTypes);
     }
-  }, [open, housingId, mode, continueCentralizedProject, landlordDetail]);
+  }, [open, housingId, mode, continueCentralizedProject, landlordDetail, landlordDetailIsError]);
 
   // Apply store default settings when loaded in create mode
   useEffect(() => {
@@ -1042,15 +1075,21 @@ export function RegisterLandlordModal({
     const mappedCentralizedRoomTypes =
       businessType === 'CENTRALIZED' && includeRoomTypes
         ? roomTypes
-            .map((rt) => ({
-              roomTypeName: rt.roomTypeName.trim() || '标准间',
-              pricingAmount: normalizeMoneyInput(rt.pricingAmount || defaultPricingAmount, '2500.00'),
-              insideAreaSqm: rt.insideAreaSqm.trim() ? normalizeMoneyInput(rt.insideAreaSqm) : null,
-              roomNumbers: rt.roomNumbersText
-                .split(/[,，、\s\n]+/)
-                .map((s) => s.trim())
-                .filter(Boolean),
-            }))
+            .map((rt) => {
+              const priceRaw = rt.pricingAmount.trim();
+              const areaRaw = rt.insideAreaSqm.trim();
+              return {
+                roomTypeName: rt.roomTypeName.trim() || '标准间',
+                ...(containsMaskMarker(priceRaw)
+                  ? {}
+                  : { pricingAmount: normalizeMoneyInput(rt.pricingAmount || defaultPricingAmount, '2500.00') }),
+                insideAreaSqm: areaRaw && !containsMaskMarker(areaRaw) ? normalizeMoneyInput(rt.insideAreaSqm) : null,
+                roomNumbers: rt.roomNumbersText
+                  .split(/[,，、\s\n]+/)
+                  .map((s) => s.trim())
+                  .filter(Boolean),
+              };
+            })
             .filter((rt) => rt.roomNumbers.length > 0)
         : [];
 
@@ -1543,7 +1582,12 @@ export function RegisterLandlordModal({
   };
 
   const validateForm = (opts?: { requireCentralizedRooms?: boolean }): string | null => {
-    if (isEditOrPerfect && !landlordDetail) return '正在加载房东信息，请稍候';
+    if (continueCentralizedProject && housingId && landlordDetailIsError) {
+      return landlordDetailLoadFailedMessage(landlordDetailError);
+    }
+    if ((isEditOrPerfect || (continueCentralizedProject && Boolean(housingId))) && !landlordDetail) {
+      return LANDLORD_DETAIL_LOADING_MESSAGE;
+    }
     if (!storeId) return '请选择所属店面';
     if (!communityId) return '请选择所属小区 / 项目';
     if (!houseCode.trim()) return '请填写房源编号';
@@ -1609,6 +1653,9 @@ export function RegisterLandlordModal({
           }
         }
       }
+    }
+    if (continueCentralizedProject && roomTypes.some((rt) => containsMaskMarker(rt.pricingAmount))) {
+      return MASKED_ROOM_PRICE_MESSAGE;
     }
     return null;
   };
@@ -1763,6 +1810,13 @@ export function RegisterLandlordModal({
     setErrorMsg(null);
     setLoading(true);
     try {
+      if (continueCentralizedProject && housingId) {
+        const blocked = validateForm();
+        if (blocked) {
+          setErrorMsg(blocked);
+          return;
+        }
+      }
       const payload = buildPayload();
       if (continueCentralizedProject && housingId) {
         await apiRequest(`/api/v1/housings/${housingId}/complete-centralized-registration`, {
@@ -1841,6 +1895,8 @@ export function RegisterLandlordModal({
     }
   };
 
+  const continueDetailLoadFailed =
+    continueCentralizedProject && Boolean(housingId) && landlordDetailIsError;
   const isCentralizedWizard =
     businessType === 'CENTRALIZED' && ((mode === 'create' && !continueCentralizedProject) || continueCentralizedProject);
   const modalTitle =
@@ -1888,7 +1944,7 @@ export function RegisterLandlordModal({
             {wizardStep === 1 && (
               <button
                 type="button"
-                disabled={loading}
+                disabled={loading || continueDetailLoadFailed}
                 onClick={() => void saveCentralizedProjectOnly()}
                 className="mw-btn-secondary px-4 py-1.5 text-[12.5px] font-medium"
               >
@@ -1897,7 +1953,7 @@ export function RegisterLandlordModal({
             )}
             <button
               type="button"
-              disabled={loading}
+              disabled={loading || continueDetailLoadFailed}
               onClick={() => void advanceCentralizedWizard()}
               className="mw-btn-primary px-4 py-1.5 text-[12.5px] font-medium"
             >
@@ -1917,7 +1973,7 @@ export function RegisterLandlordModal({
             )}
             <button
               type="button"
-              disabled={loading}
+              disabled={loading || continueDetailLoadFailed}
               onClick={() => void runCheckAndPreview(false)}
               className="mw-btn-primary inline-flex items-center gap-1.5 px-4 py-1.5 text-[12.5px] font-medium"
             >

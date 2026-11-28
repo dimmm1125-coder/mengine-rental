@@ -39,8 +39,9 @@ function isDefaultRoomTypes(drafts: CentralizedRoomTypeDraft[]): boolean {
 }
 
 /**
- * The wizard stays mounted across projects. A new session must not keep the previous
- * project's room types, and a late draft must not overwrite edits made in the current session.
+ * 向导在项目之间保持挂载。新会话不能带上一个项目的房型，晚到的草稿也不能覆盖本会话里用户已经改过的房型。
+ * `emptyDraftClearsExampleRooms` 只给续登用：详情已经给出空草稿时不要回落到示例房号。
+ * 创建 / 编辑不传该开关，返回值与原先一致。
  */
 export function resolveCentralizedRoomTypesForWizardSession(
   state: {
@@ -52,23 +53,45 @@ export function resolveCentralizedRoomTypesForWizardSession(
     open: boolean;
     sessionKey: string;
     incomingDraft?: IncomingRoomTypeDraft[] | null;
+    emptyDraftClearsExampleRooms?: boolean;
   },
 ): { sessionKey: string | null; roomTypes: CentralizedRoomTypeDraft[]; userEdited: boolean } {
   if (!event.open) {
     return { sessionKey: null, roomTypes: DEFAULT_CENTRALIZED_ROOM_TYPES, userEdited: false };
   }
   const draft = event.incomingDraft && event.incomingDraft.length > 0 ? mapIncomingRoomTypeDrafts(event.incomingDraft) : null;
+  const explicitEmptyDraft =
+    event.emptyDraftClearsExampleRooms === true && Array.isArray(event.incomingDraft) && event.incomingDraft.length === 0;
+  if (!event.emptyDraftClearsExampleRooms) {
+    if (state.sessionKey !== event.sessionKey) {
+      return {
+        sessionKey: event.sessionKey,
+        roomTypes: draft ?? DEFAULT_CENTRALIZED_ROOM_TYPES,
+        userEdited: false,
+      };
+    }
+    if (state.userEdited) {
+      return state;
+    }
+    if (draft && isDefaultRoomTypes(state.roomTypes)) {
+      return { sessionKey: event.sessionKey, roomTypes: draft, userEdited: false };
+    }
+    return { ...state, sessionKey: event.sessionKey };
+  }
   if (state.sessionKey !== event.sessionKey) {
     return {
       sessionKey: event.sessionKey,
-      roomTypes: draft ?? DEFAULT_CENTRALIZED_ROOM_TYPES,
+      roomTypes: explicitEmptyDraft ? [] : (draft ?? DEFAULT_CENTRALIZED_ROOM_TYPES),
       userEdited: false,
     };
   }
   if (state.userEdited) {
     return state;
   }
-  if (draft && isDefaultRoomTypes(state.roomTypes)) {
+  if (explicitEmptyDraft) {
+    return { sessionKey: event.sessionKey, roomTypes: [], userEdited: false };
+  }
+  if (draft) {
     return { sessionKey: event.sessionKey, roomTypes: draft, userEdited: false };
   }
   return { ...state, sessionKey: event.sessionKey };
