@@ -3290,7 +3290,11 @@ export class PropertyRegistrationService {
               endDate: parseIsoDate(stage.endDate, 'stage.endDate'),
               dueDate: parseIsoDate(stage.dueDate, 'stage.dueDate'),
               freeRentDays: stage.freeRentDays,
-              stageAmount: stage.grossRent,
+              stageAmount: landlordExpendStageGrossAmount({
+                payCount: stage.payCount,
+                grossRent: stage.grossRent,
+                depositAmount: stage.depositAmount,
+              }),
               generatedBillId: bill.id,
             },
           });
@@ -4684,7 +4688,11 @@ export class PropertyRegistrationService {
                 endDate: parseIsoDate(stage.endDate, 'stage.endDate'),
                 dueDate: parseIsoDate(stage.dueDate, 'stage.dueDate'),
                 freeRentDays: stage.freeRentDays,
-                stageAmount: stage.grossRent,
+                stageAmount: landlordExpendStageGrossAmount({
+                  payCount: stage.payCount,
+                  grossRent: stage.grossRent,
+                  depositAmount: stage.depositAmount,
+                }),
                 generatedBillId: billId,
               },
             });
