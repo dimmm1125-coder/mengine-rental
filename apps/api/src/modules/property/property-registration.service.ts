@@ -4633,7 +4633,7 @@ export class PropertyRegistrationService {
                 endDate: parseIsoDate(stage.endDate, 'stage.endDate'),
                 dueDate: parseIsoDate(stage.dueDate, 'stage.dueDate'),
                 freeRentDays: stage.freeRentDays,
-                stageAmount: stage.netPayableOrReceivable,
+                stageAmount: stage.grossRent,
                 generatedBillId: billId,
               },
             });
