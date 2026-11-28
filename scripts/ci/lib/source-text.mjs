@@ -6,11 +6,17 @@
 export function countRedactionLiterals(source) {
   let count = 0;
   walk(source, {
-    onString(value, quote) {
-      if ((quote === "'" || quote === '"') && value === '***') count += 1;
+    onString(value, quote, _startLine, tail) {
+      if (quote !== "'" && quote !== '"') return;
+      if (value === '***' || (value === '*' && isStarRepeatThree(tail))) count += 1;
     },
   });
   return count;
+}
+
+/** `'*'.repeat(3)` 和 `"*".repeat(3)` 与三个星号字面量等价。长度不是字面量 3 的不算。 */
+function isStarRepeatThree(tail) {
+  return /^\s*\.\s*repeat\s*\(\s*3\s*\)/.test(tail || '');
 }
 
 /** 去掉注释和字符串后的代码，用来数 expect( / it(，避免注释里的字样干扰。 */
@@ -125,7 +131,7 @@ function walk(source, visitor) {
       const parsed = readQuoted(source, index, line);
       index = parsed.end;
       line = parsed.line;
-      if (parsed.closed) visitor.onString?.(parsed.value, parsed.quote, parsed.startLine);
+      if (parsed.closed) visitor.onString?.(parsed.value, parsed.quote, parsed.startLine, source.slice(parsed.end));
       continue;
     }
     if (current === '`') {

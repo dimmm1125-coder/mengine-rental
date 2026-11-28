@@ -110,7 +110,7 @@ PR 正文用 `env:` 传入，不要写进 `run:` 脚本，避免正文被当成 
 
 ### 脱敏字面量棘轮
 
-扫描 head 上 `apps/api/src/**/*.ts` 里的 `'***'` 和 `"***"`。不扫测试，不扫注释，不扫模板字符串正文；`${}` 里面的引号字符串仍然计数。`packages/domain-rules/src/field-redaction.ts` 不在这个目录里，共用常量写在那里。
+扫描 head 上 `apps/api/src/**/*.ts` 里的 `'***'`、`"***"`，以及等价的 `'*'.repeat(3)`、`"*".repeat(3)`（引号和括号旁可以有空白）。不扫测试，不扫注释，不扫模板字符串正文；`${}` 里面的引号字符串仍然计数。`'*'.repeat(n)` 这种长度不是字面量 3 的写法不算。`packages/domain-rules/src/field-redaction.ts` 不在这个目录里，共用常量写在那里。
 
 和 `scripts/ci/baselines/redaction-literals.json` 比：
 
@@ -121,7 +121,7 @@ PR 正文用 `env:` 传入，不要写进 `run:` 脚本，避免正文被当成 
 
 本 PR 写入的现状是 4 个文件、共 80 处：`contract.service.ts` 20，`property-registration.service.ts` 3，`property.service.ts` 52，`qft-room-detail.helpers.ts` 5。注释里的字样（例如 GAP-02）没有计入。
 
-棘轮只认引号里的三个星号。`'*'.repeat(3)`、模板字符串、或者干脆不脱敏，都数不到。新模块有没有调用共用函数，还要靠评审和接口测试。
+模板字符串正文、`'*'.repeat(变量)`，或者干脆不脱敏，都数不到。新模块有没有调用共用函数，还要靠评审和接口测试。
 
 ## 自测
 

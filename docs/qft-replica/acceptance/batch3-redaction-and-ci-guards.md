@@ -81,7 +81,7 @@
 | `guard-protected-files` | 引导模式下新增 `scripts/ci/**` 与 `.github/workflows/ci.yml`；只增不减文件只加断言 | 改 work-context 四个文件；非引导模式改 `scripts/ci/**`、`ci.yml`、eslint、vitest 配置、`tests/support/vitest-global-setup.ts`、`tests/e2e/lib/cdp-browser.ts`；只增不减文件删除断言行。豁免只读 base 上的 `scripts/ci/allowlist.json` |
 | `guard-empty-commits` | 每个非合并提交都有文件 | `git diff-tree --no-commit-id --name-only -r` 为空的提交 |
 | `guard-pr-description` | 八个二级标题都在，且「双向权限验收清单」里没有未勾选的 `- [ ]`、小节非空 | 缺标题、清单小节为空、存在 `- [ ]`。仅 `pull_request` 且作者不是 dependabot |
-| `guard-redaction-literals` | 与基线相同，或某文件数量下降（只警告，要求同步下调基线） | 某文件数量上升，或基线里没有的新文件出现 `'***'` / `"***"` |
+| `guard-redaction-literals` | 与基线相同，或某文件数量下降（只警告，要求同步下调基线）。`'*'.repeat(n)` 这种长度不是字面量 3 的写法不算 | 某文件数量上升，或基线里没有的新文件出现 `'***'` / `"***"` / `'*'.repeat(3)` / `"*".repeat(3)` |
 | 入口 | `push` 没有 before/after 时直接通过；有 before/after 时只查冻结文件和脱敏棘轮。比较范围一律是 merge-base。base 已有入口脚本时用 base 版本检查 head，`--bootstrap` 不能关掉冻结 | 比较基准上没有入口脚本时才是引导模式：不因本 PR 新增 `scripts/ci/**` 和 `ci.yml` 失败，其余规则照常。PR 落后于 base 尖端时，不把尖端上新增的测试文件当成被删除 |
 
 `push` 事件没有 diff 可比时必须通过，避免 `main` 上的推送被这步打红。

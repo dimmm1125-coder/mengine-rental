@@ -17,6 +17,20 @@ test('只统计引号里的三个星号，不统计注释和模板正文', () =>
   assert.equal(countRedactionLiterals(source), 4);
 });
 
+test('星号 repeat(3) 算一处，可变长度和注释不算', () => {
+  const source = [
+    "const built = '*'.repeat(3);",
+    'const double = "*".repeat(3);',
+    "const spaced = '*' . repeat( 3 );",
+    "const nested = `${'*'.repeat(3)}`;",
+    "const wider = '*'.repeat(4);",
+    "const dynamic = '*'.repeat(clean.length - 1);",
+    "// const hidden = '*'.repeat(3);",
+    "const text = \"'*'.repeat(3)\";",
+  ].join('\n');
+  assert.equal(countRedactionLiterals(source), 4);
+});
+
 test('与基线相同则通过', () => {
   const result = compareRedactionCounts(
     { 'apps/api/src/a.ts': 2 },
