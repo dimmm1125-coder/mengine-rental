@@ -1,6 +1,6 @@
 'use client';
 
-import React, { Suspense, useEffect, useMemo, useState } from 'react';
+import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
@@ -23,6 +23,9 @@ import {
 } from 'lucide-react';
 import { AUTH_CODES } from '@mengine/contracts';
 import { AppShell } from '@/components/app-shell';
+import { ArrearsTabPanel, ArrearsTabRoot, ArrearsTabSubTabs, ArrearsTabToolbar } from '@/components/finance/arrears-tab';
+import { PlanTabPanel, PlanTabRoot, PlanTabSubTabs, PlanTabToolbar } from '@/components/finance/plan-tab';
+import { PayoutsTabPanel, PayoutsTabRoot, PayoutsTabSubTabs, PayoutsTabToolbar } from '@/components/finance/payouts-tab';
 import { useWorkStores } from '@/lib/work-stores';
 import { useAuth } from '@/components/auth-provider';
 import { MwSelect } from '@/components/mw-select';
@@ -38,7 +41,6 @@ import {
   qftFlowAuditCellLabel,
   INVOICE_STATUS_LABELS,
   PAYMENT_METHOD_LABELS,
-  PAYOUT_STATUS_BADGES,
   READ_SYNC_LABELS,
 } from '@/lib/labels';
 
@@ -179,27 +181,6 @@ interface FlowRow {
   version: number;
 }
 
-interface PayoutRow {
-  id: string;
-  orderNo: string;
-  batchNo: string | null;
-  financeFlowId: string;
-  storeName?: string | null;
-  publicTag?: string;
-  merchantNo?: string | null;
-  shouldAmount: string;
-  platformFee: string;
-  channelFee: string;
-  finalNetAmount: string;
-  payeeName: string;
-  bankAccountMasked: string;
-  bankName?: string;
-  orderStatus: string;
-  channelRetMsg?: string | null;
-  actualPaidAt?: string | null;
-  createdAt?: string;
-}
-
 interface InvoiceRow {
   id: string;
   invoiceNo: string | null;
@@ -274,15 +255,11 @@ function FinanceContent() {
   const [billColModalOpen, setBillColModalOpen] = useState(false);
   const [selectedFlowIds, setSelectedFlowIds] = useState<string[]>([]);
 
-  const [arrearsSubTab, setArrearsSubTab] = useState<'OTHER_TO_US' | 'US_TO_OTHER' | 'INTER_BRANCH'>('OTHER_TO_US');
-  const [arrearsStatusFilter, setArrearsStatusFilter] = useState<'ALL' | 'UNPAID' | 'BAD_DEBT'>('ALL');
-  const [arrearsCounterparty, setArrearsCounterparty] = useState<string>('');
-  const [planHousingFilter, setPlanHousingFilter] = useState<string>('true');
-  const [payoutSubTab, setPayoutSubTab] = useState<'BILL_BATCH' | 'FILE_BATCH' | 'ENTRUST'>('BILL_BATCH');
-  const [payoutStoreFilter, setPayoutStoreFilter] = useState('');
-  const [payoutPayeeFilter, setPayoutPayeeFilter] = useState('');
-  const [payoutBankFilter, setPayoutBankFilter] = useState('');
   const [walletSubTab, setWalletSubTab] = useState<'invoices' | 'wallets'>('invoices');
+  const payoutResetRef = useRef<() => void>(() => undefined);
+  const registerPayoutReset = useCallback((reset: () => void) => {
+    payoutResetRef.current = reset;
+  }, []);
 
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(20);
@@ -475,27 +452,6 @@ function FinanceContent() {
     queryFn: async () => (await apiRequest<FlowRow[]>(`/api/v1/finance/flows?${flowQueryString}`)).data,
   });
 
-  const { data: payouts } = useQuery({
-    queryKey: ['finance-payouts', profile?.companyId, payoutStoreFilter],
-    enabled: Boolean(profile && tab === 'payouts' && hasPermission(AUTH_CODES.FINANCE_PAYOUT_MANAGE)),
-    queryFn: async () => (await apiRequest<PayoutRow[]>(`/api/v1/finance/payouts?pageSize=100${payoutStoreFilter ? `&storeId=${payoutStoreFilter}` : ''}`)).data,
-  });
-
-  const { data: payoutSummary } = useQuery({
-    queryKey: ['finance-payout-summary', profile?.companyId, payoutStoreFilter],
-    enabled: Boolean(profile && tab === 'payouts' && hasPermission(AUTH_CODES.FINANCE_PAYOUT_MANAGE)),
-    queryFn: async () =>
-      (
-        await apiRequest<{
-          totalCount: number;
-          totalShouldAmount: string;
-          totalPlatformFee: string;
-          totalChannelFee: string;
-          totalFinalNetAmount: string;
-        }>(`/api/v1/finance/payouts/summary${payoutStoreFilter ? `?storeId=${payoutStoreFilter}` : ''}`)
-      ).data,
-  });
-
   const { data: wallets } = useQuery({
     queryKey: ['finance-wallets', profile?.companyId],
     enabled: Boolean(profile && (tab === 'wallets' || payoutOpen) && hasPermission(AUTH_CODES.FINANCE_PAYOUT_MANAGE)),
@@ -567,45 +523,6 @@ function FinanceContent() {
       ).data,
   });
 
-  const { data: arrearsData } = useQuery({
-    queryKey: ['finance-arrears', profile?.companyId, arrearsCounterparty],
-    enabled: Boolean(profile && tab === 'arrears'),
-    queryFn: async () =>
-      (
-        await apiRequest<{
-          summary: {
-            totalCount: number;
-            arrearageMoney: string;
-            realPayMoney: string;
-            restTotalMoney: string;
-            overdueBuckets: { d1_3: number; d4_7: number; d8_15: number; d15plus: number };
-          };
-          items: Array<BillRow & { counterpartyType: string }>;
-        }>(`/api/v1/finance/arrears${arrearsCounterparty ? `?counterpartyType=${arrearsCounterparty}` : ''}`)
-      ).data,
-  });
-
-  const { data: planData } = useQuery({
-    queryKey: ['finance-plan', profile?.companyId, planHousingFilter],
-    enabled: Boolean(profile && tab === 'plan'),
-    queryFn: async () =>
-      (
-        await apiRequest<
-          Array<{
-            month: string;
-            receivableTotal: string;
-            payableTotal: string;
-            settledReceivable: string;
-            settledPayable: string;
-            openReceivable: string;
-            openPayable: string;
-            netPlanned: string;
-            billCount: number;
-          }>
-        >(`/api/v1/finance/plan${planHousingFilter ? `?hasHousing=${planHousingFilter}` : ''}`)
-      ).data,
-  });
-
   const refreshFinance = async () => {
     await queryClient.invalidateQueries({ queryKey: ['finance-bills'] });
     await queryClient.invalidateQueries({ queryKey: ['finance-bill-items'] });
@@ -631,9 +548,7 @@ function FinanceContent() {
     setFlowDirectionFilter('');
     setFlowMethodFilter('');
     setFlowAuditFilter('');
-    setPayoutStoreFilter('');
-    setPayoutPayeeFilter('');
-    setPayoutBankFilter('');
+    payoutResetRef.current();
     setPage(1);
   };
 
@@ -846,23 +761,6 @@ function FinanceContent() {
         );
         setStatusNotice(`已导出实收付流水 Excel：${fname}`);
         return;
-      }
-      if (tab === 'arrears') {
-        const qs = arrearsCounterparty ? `?counterpartyType=${encodeURIComponent(arrearsCounterparty)}` : '';
-        const fname = await apiDownloadFile(`/api/v1/finance/arrears/export${qs}`, `欠款统计明细_${today}.xlsx`);
-        setStatusNotice(`已导出欠款统计 Excel：${fname}`);
-        return;
-      }
-      if (tab === 'plan') {
-        const qs = planHousingFilter ? `?hasHousing=${encodeURIComponent(planHousingFilter)}` : '';
-        const fname = await apiDownloadFile(`/api/v1/finance/plan/export${qs}`, `收支计划汇总_${today}.xlsx`);
-        setStatusNotice(`已导出收支计划 Excel：${fname}`);
-        return;
-      }
-      if (tab === 'payouts') {
-        const qs = payoutStoreFilter ? `?storeId=${encodeURIComponent(payoutStoreFilter)}` : '';
-        const fname = await apiDownloadFile(`/api/v1/finance/payouts/export${qs}`, `代付清分报表_${today}.xlsx`);
-        setStatusNotice(`已导出代付报表 Excel：${fname}`);
       }
     } catch (err) {
       setErrorMsg((err as Error).message || '导出 Excel 失败');
@@ -1184,43 +1082,6 @@ function FinanceContent() {
     return { income, expense, net: income - expense };
   }, [flowList]);
 
-  const filteredArrears = useMemo(() => {
-    const kw = keyword.trim().toLowerCase();
-    return (arrearsData?.items || []).filter((b) => {
-      if (arrearsSubTab === 'OTHER_TO_US' && b.tradeDirection !== 'RECEIVABLE') return false;
-      if (arrearsSubTab === 'US_TO_OTHER' && b.tradeDirection !== 'PAYABLE') return false;
-      if (arrearsSubTab === 'INTER_BRANCH' && b.counterpartyType !== 'OTHER') return false;
-      if (arrearsStatusFilter === 'UNPAID' && b.isBadDebt) return false;
-      if (arrearsStatusFilter === 'BAD_DEBT' && !b.isBadDebt) return false;
-      if (kw) {
-        const hit =
-          b.billCode.toLowerCase().includes(kw) ||
-          b.counterpartyName.toLowerCase().includes(kw) ||
-          (b.propertyAddressSnapshot || '').toLowerCase().includes(kw);
-        if (!hit) return false;
-      }
-      return true;
-    });
-  }, [arrearsData, arrearsSubTab, arrearsStatusFilter, keyword]);
-
-  const pagedArrears = useMemo(() => {
-    const start = (page - 1) * pageSize;
-    return filteredArrears.slice(start, start + pageSize);
-  }, [filteredArrears, page, pageSize]);
-
-  const filteredPayouts = useMemo(() => {
-    return (payouts || []).filter((p) => {
-      if (payoutPayeeFilter.trim() && !p.payeeName.toLowerCase().includes(payoutPayeeFilter.trim().toLowerCase())) return false;
-      if (payoutBankFilter.trim() && !(p.bankName || '').toLowerCase().includes(payoutBankFilter.trim().toLowerCase())) return false;
-      return true;
-    });
-  }, [payouts, payoutPayeeFilter, payoutBankFilter]);
-
-  const pagedPayouts = useMemo(() => {
-    const start = (page - 1) * pageSize;
-    return filteredPayouts.slice(start, start + pageSize);
-  }, [filteredPayouts, page, pageSize]);
-
   const pagedInvoices = useMemo(() => {
     const list = invoices || [];
     const start = (page - 1) * pageSize;
@@ -1232,6 +1093,81 @@ function FinanceContent() {
 
   return (
     <AppShell>
+      <ArrearsTabRoot
+        active={tab === 'arrears'}
+        companyId={profile?.companyId}
+        profileReady={Boolean(profile)}
+        keyword={keyword}
+        onKeywordChange={(value) => {
+          setKeyword(value);
+          setPage(1);
+        }}
+        page={page}
+        pageSize={pageSize}
+        onPageChange={setPage}
+        onPageSizeChange={(size) => {
+          setPageSize(size);
+          setPage(1);
+        }}
+        onResetFilters={resetFilters}
+        onViewBill={(id) => {
+          setBillDetailTab('info');
+          setBillDetailId(id);
+        }}
+        onSettleBill={(row) => {
+          setModalError(null);
+          setSettleTarget(row);
+          setSettleAmount(row.debtAmount);
+        }}
+        onNotice={setStatusNotice}
+        onError={setErrorMsg}
+      >
+      <PlanTabRoot
+        active={tab === 'plan'}
+        companyId={profile?.companyId}
+        profileReady={Boolean(profile)}
+        canCreateBill={hasPermission(AUTH_CODES.FINANCE_BILL_CREATE)}
+        page={page}
+        pageSize={pageSize}
+        onPageChange={setPage}
+        onPageSizeChange={(size) => {
+          setPageSize(size);
+          setPage(1);
+        }}
+        onAddPlan={() => {
+          setModalError(null);
+          setCreateBillOpen(true);
+        }}
+        onNotice={setStatusNotice}
+        onError={setErrorMsg}
+      >
+      <PayoutsTabRoot
+        active={tab === 'payouts'}
+        companyId={profile?.companyId}
+        profileReady={Boolean(profile)}
+        canManagePayout={hasPermission(AUTH_CODES.FINANCE_PAYOUT_MANAGE)}
+        stores={stores}
+        page={page}
+        pageSize={pageSize}
+        onPageChange={setPage}
+        onPageSizeChange={(size) => {
+          setPageSize(size);
+          setPage(1);
+        }}
+        onResetFilters={resetFilters}
+        onRegisterReset={registerPayoutReset}
+        onOpenImport={() => {
+          setModalError(null);
+          setImportResult(null);
+          setImportModalKind('payouts');
+        }}
+        onOpenPayout={() => {
+          setModalError(null);
+          setPayoutOpen(true);
+        }}
+        onNotice={setStatusNotice}
+        onError={setErrorMsg}
+      >
       <div className="space-y-3">
         <h1 className="sr-only">财务中心</h1>
 
@@ -1260,74 +1196,11 @@ function FinanceContent() {
                   </button>
                 ))}
 
-              {tab === 'arrears' &&
-                [
-                  { id: 'OTHER_TO_US' as const, label: '他人欠公司' },
-                  { id: 'US_TO_OTHER' as const, label: '公司欠他人' },
-                  { id: 'INTER_BRANCH' as const, label: '分公司之间借款' },
-                ].map((t) => (
-                  <button
-                    key={t.id}
-                    type="button"
-                    onClick={() => {
-                      setArrearsSubTab(t.id);
-                      setPage(1);
-                    }}
-                    className={`relative whitespace-nowrap py-2.5 text-[13px] transition ${
-                      arrearsSubTab === t.id
-                        ? 'font-semibold text-[#245ce5] after:absolute after:inset-x-0 after:bottom-0 after:h-[2px] after:bg-[#245ce5]'
-                        : 'text-[#526077] hover:text-[#191b2e]'
-                    }`}
-                  >
-                    {t.label}
-                  </button>
-                ))}
+              <ArrearsTabSubTabs />
 
-              {tab === 'plan' &&
-                [
-                  { id: 'true', label: '与房源有关收支计划' },
-                  { id: 'false', label: '与房源无关收支计划' },
-                  { id: '', label: '全部计划' },
-                ].map((t) => (
-                  <button
-                    key={t.id || 'all'}
-                    type="button"
-                    onClick={() => {
-                      setPlanHousingFilter(t.id);
-                      setPage(1);
-                    }}
-                    className={`relative whitespace-nowrap py-2.5 text-[13px] transition ${
-                      planHousingFilter === t.id
-                        ? 'font-semibold text-[#245ce5] after:absolute after:inset-x-0 after:bottom-0 after:h-[2px] after:bg-[#245ce5]'
-                        : 'text-[#526077] hover:text-[#191b2e]'
-                    }`}
-                  >
-                    {t.label}
-                  </button>
-                ))}
+              <PlanTabSubTabs />
 
-              {tab === 'payouts' &&
-                [
-                  { id: 'BILL_BATCH' as const, label: '账单批量代付' },
-                  { id: 'FILE_BATCH' as const, label: '文件批量代付' },
-                  { id: 'ENTRUST' as const, label: '轻托管代付' },
-                ].map((t) => (
-                  <button
-                    key={t.id}
-                    type="button"
-                    onClick={() => {
-                      setPayoutSubTab(t.id);
-                      setPage(1);
-                    }}
-                    className={`relative whitespace-nowrap py-2.5 text-[13px] transition ${
-                      payoutSubTab === t.id
-                        ? 'font-semibold text-[#245ce5] after:absolute after:inset-x-0 after:bottom-0 after:h-[2px] after:bg-[#245ce5]'
-                        : 'text-[#526077] hover:text-[#191b2e]'
-                    }`}
-                  >
-                    {t.label}
-                  </button>
-                ))}
+              <PayoutsTabSubTabs />
 
               {tab === 'wallets' &&
                 [
@@ -1397,78 +1270,11 @@ function FinanceContent() {
                 </button>
               )}
 
-              {tab === 'arrears' && (
-                <button
-                  type="button"
-                  onClick={() => void handleDownloadExcel()}
-                  className="mw-btn-secondary inline-flex h-[32px] items-center gap-1 px-2.5 text-[12px]"
-                >
-                  <Download className="h-3.5 w-3.5 text-[#245ce5]" />
-                  <span>导出欠款</span>
-                </button>
-              )}
+              <ArrearsTabToolbar />
 
-              {tab === 'plan' && (
-                <>
-                  {hasPermission(AUTH_CODES.FINANCE_BILL_CREATE) && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setModalError(null);
-                        setCreateBillOpen(true);
-                      }}
-                      className="mw-btn-primary inline-flex h-[32px] items-center gap-1 px-3 text-[12px] font-medium"
-                    >
-                      <Plus className="h-3.5 w-3.5" />
-                      <span>添加计划</span>
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => void handleDownloadExcel()}
-                    className="mw-btn-secondary inline-flex h-[32px] items-center gap-1 px-2.5 text-[12px]"
-                  >
-                    <Download className="h-3.5 w-3.5 text-[#245ce5]" />
-                    <span>导出计划</span>
-                  </button>
-                </>
-              )}
+              <PlanTabToolbar />
 
-              {tab === 'payouts' && hasPermission(AUTH_CODES.FINANCE_PAYOUT_MANAGE) && (
-                <>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setModalError(null);
-                      setImportResult(null);
-                      setImportModalKind('payouts');
-                    }}
-                    className="mw-btn-secondary inline-flex h-[32px] items-center gap-1 px-2.5 text-[12px]"
-                  >
-                    <Upload className="h-3.5 w-3.5 text-[#245ce5]" />
-                    <span>批量代付导入</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => void handleDownloadExcel()}
-                    className="mw-btn-secondary inline-flex h-[32px] items-center gap-1 px-2.5 text-[12px]"
-                  >
-                    <Download className="h-3.5 w-3.5 text-[#245ce5]" />
-                    <span>导出报表</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setModalError(null);
-                      setPayoutOpen(true);
-                    }}
-                    className="mw-btn-primary inline-flex h-[32px] items-center gap-1 px-3 text-[12px] font-medium"
-                  >
-                    <Plus className="h-3.5 w-3.5" />
-                    <span>发起代付出款单</span>
-                  </button>
-                </>
-              )}
+              <PayoutsTabToolbar />
 
               {tab === 'wallets' && (
                 <>
@@ -2571,385 +2377,12 @@ function FinanceContent() {
             </div>
           )}
 
-          {/* TAB 3B: ARREARS STATISTICS (No oversized KPI cards, QFT 13 cols) */}
-          {tab === 'arrears' && (
-            <div className="flex flex-1 flex-col">
-              <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-[#e5eaf2] bg-[#fafbfd] px-4 py-2 text-[12px]">
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="text-[#647189]">
-                    共 <strong className="font-semibold text-[#191b2e]">{arrearsData?.summary.totalCount ?? 0}</strong> 笔未结 · 净欠款{' '}
-                    <strong className="font-mono text-[#a43e42]">¥{arrearsData?.summary.restTotalMoney ?? '0.00'}</strong>
-                  </span>
-                  <span className="rounded-full border border-[#f3d9a8] bg-[#fef7ec] px-2 py-0.5 text-[11px] text-[#9a5b10]">
-                    1-3天: {arrearsData?.summary.overdueBuckets.d1_3 ?? 0}
-                  </span>
-                  <span className="rounded-full border border-[#f3d9a8] bg-[#fef7ec] px-2 py-0.5 text-[11px] text-[#9a5b10]">
-                    4-7天: {arrearsData?.summary.overdueBuckets.d4_7 ?? 0}
-                  </span>
-                  <span className="rounded-full border border-[#f3c9cb] bg-[#fff6f5] px-2 py-0.5 text-[11px] text-[#a43e42]">
-                    8-15天: {arrearsData?.summary.overdueBuckets.d8_15 ?? 0}
-                  </span>
-                  <span className="rounded-full border border-[#f3c9cb] bg-[#fff6f5] px-2 py-0.5 text-[11px] text-[#a43e42]">
-                    15天以上: {arrearsData?.summary.overdueBuckets.d15plus ?? 0}
-                  </span>
-                </div>
-                <div className="flex flex-wrap items-center gap-2">
-                  <input
-                    value={keyword}
-                    onChange={(e) => {
-                      setKeyword(e.target.value);
-                      setPage(1);
-                    }}
-                    placeholder="账单号 / 物业地址 / 欠款人"
-                    className="h-[28px] w-48 rounded-[6px] border border-[#dce4ec] bg-white px-2.5 text-[12px] focus:border-[#245ce5] focus:outline-none"
-                  />
-                  <MwSelect
-                    aria-label="欠款人身份筛选"
-                    size="xs"
-                    value={arrearsCounterparty}
-                    onChange={(e) => {
-                      setArrearsCounterparty(e.target.value);
-                      setPage(1);
-                    }}
-                    className="min-w-[120px]"
-                  >
-                    <option value="">全部欠款人身份</option>
-                    <option value="TENANT">仅租客欠款</option>
-                    <option value="LANDLORD">仅房东欠款</option>
-                  </MwSelect>
-                  <MwSelect
-                    aria-label="欠款状态筛选"
-                    size="xs"
-                    value={arrearsStatusFilter}
-                    onChange={(e) => {
-                      setArrearsStatusFilter(e.target.value as 'ALL' | 'UNPAID' | 'BAD_DEBT');
-                      setPage(1);
-                    }}
-                    className="min-w-[110px]"
-                  >
-                    <option value="ALL">全部欠款状态</option>
-                    <option value="UNPAID">正常欠款</option>
-                    <option value="BAD_DEBT">坏账标记</option>
-                  </MwSelect>
-                  <button
-                    type="button"
-                    onClick={resetFilters}
-                    className="mw-btn-secondary inline-flex h-[28px] items-center gap-1 px-2.5 text-[12px]"
-                  >
-                    <RotateCcw className="h-3 w-3" />
-                    重置
-                  </button>
-                </div>
-              </div>
+          <ArrearsTabPanel />
 
-              <div className="mw-saas-sheet-body max-h-[calc(100vh-340px)] overflow-auto">
-                <table className="mw-qft-table">
-                  <thead>
-                    <tr>
-                      <th>账单编号</th>
-                      <th>店面</th>
-                      <th>房源编号</th>
-                      <th>物业地址</th>
-                      <th>收付款人</th>
-                      <th>收付身份</th>
-                      <th>应收付日</th>
-                      <th>逾期天数</th>
-                      <th>应收付金额</th>
-                      <th>已核销金额</th>
-                      <th>欠款总额</th>
-                      <th>坏账标记</th>
-                      <th>收付状态</th>
-                      <th className="mw-qft-sticky-right">操作</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {pagedArrears.length === 0 ? (
-                      <tr>
-                        <td colSpan={14} className="px-4 py-12 text-center text-[12.5px] text-[#8b8fa3]">
-                          暂无匹配的欠款账单记录
-                        </td>
-                      </tr>
-                    ) : (
-                      pagedArrears.map((b) => {
-                        const sb = BILL_STATUS_BADGES[b.billStatus] || BILL_STATUS_BADGES.PENDING;
-                        return (
-                          <tr key={b.id} className="hover:bg-[#f8fbff]">
-                            <td className="whitespace-nowrap px-3 py-2 font-mono font-semibold text-[#245ce5]">{b.billCode}</td>
-                            <td className="whitespace-nowrap px-3 py-2 text-[#4f5368]">{b.storeName || '—'}</td>
-                            <td className="whitespace-nowrap px-3 py-2 font-mono text-[#4f5368]">{b.houseCode || '—'}</td>
-                            <td className="max-w-[180px] truncate px-3 py-2 text-[#191b2e]" title={b.propertyAddressSnapshot || ''}>
-                              {b.propertyAddressSnapshot || '综合账目'}
-                            </td>
-                            <td className="whitespace-nowrap px-3 py-2 font-medium text-[#191b2e]">{b.counterpartyName}</td>
-                            <td className="whitespace-nowrap px-3 py-2 text-[#4f5368]">
-                              {b.counterpartyType === 'TENANT' ? '租客' : b.counterpartyType === 'LANDLORD' ? '房东' : '其他'}
-                            </td>
-                            <td className="whitespace-nowrap px-3 py-2 font-mono text-[#4f5368]">{b.tradeDate}</td>
-                            <td className="whitespace-nowrap px-3 py-2 font-mono tabular-nums">
-                              {b.isOverdue ? (
-                                <span className="font-semibold text-[#a43e42]">逾期 {b.overdueDays} 天</span>
-                              ) : (
-                                <span className="text-[#8b8fa3]">未逾期</span>
-                              )}
-                            </td>
-                            <td className="whitespace-nowrap px-3 py-2 font-mono text-[#191b2e] tabular-nums">¥{b.receivableAmount}</td>
-                            <td className="whitespace-nowrap px-3 py-2 font-mono text-[#216c54] tabular-nums">¥{b.realAmount}</td>
-                            <td className="whitespace-nowrap px-3 py-2 font-mono font-semibold text-[#a43e42] tabular-nums">¥{b.debtAmount}</td>
-                            <td className="whitespace-nowrap px-3 py-2">
-                              {b.isBadDebt ? (
-                                <span className="rounded-full border border-[#f3c9cb] bg-[#fff6f5] px-2 py-0.5 text-[11px] text-[#a43e42]">坏账</span>
-                              ) : (
-                                <span className="text-[#8b8fa3]">正常</span>
-                              )}
-                            </td>
-                            <td className="whitespace-nowrap px-3 py-2">
-                              <span className={sb.className}>{sb.label}</span>
-                            </td>
-                            <td className="mw-qft-sticky-right">
-                              <div className="flex items-center justify-end gap-1.5">
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setBillDetailTab('info');
-                                    setBillDetailId(b.id);
-                                  }}
-                                  className="mw-qft-btn-view"
-                                >
-                                  查看
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setModalError(null);
-                                    setSettleTarget(b);
-                                    setSettleAmount(b.debtAmount);
-                                  }}
-                                  className="mw-qft-btn-more"
-                                >
-                                  立即补缴平账
-                                </button>
-                              </div>
-                            </td>
-                          </tr>
-                        );
-                      })
-                    )}
-                  </tbody>
-                </table>
-              </div>
 
-              <QftPagination
-                page={page}
-                pageSize={pageSize}
-                total={filteredArrears.length}
-                onPageChange={setPage}
-                onPageSizeChange={(n) => {
-                  setPageSize(n);
-                  setPage(1);
-                }}
-              />
-            </div>
-          )}
+          <PlanTabPanel />
 
-          {/* TAB 3C: INCOME & EXPENDITURE MONTHLY PLAN */}
-          {tab === 'plan' && (
-            <div className="flex flex-1 flex-col">
-              <div className="mw-saas-sheet-body max-h-[calc(100vh-300px)] overflow-auto">
-                <table className="mw-qft-table">
-                  <thead>
-                    <tr>
-                      <th>账期月份</th>
-                      <th>关联账单数</th>
-                      <th>计划应收总额</th>
-                      <th>已收金额</th>
-                      <th>未收金额</th>
-                      <th>计划应付总额</th>
-                      <th>已付金额</th>
-                      <th>未付金额</th>
-                      <th>当期净现金流预算</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {(planData || []).length === 0 ? (
-                      <tr>
-                        <td colSpan={9} className="px-4 py-12 text-center text-[12.5px] text-[#8b8fa3]">
-                          暂无收支计划数据
-                        </td>
-                      </tr>
-                    ) : (
-                      (planData || []).slice((page - 1) * pageSize, page * pageSize).map((m) => (
-                        <tr key={m.month} className="hover:bg-[#f8fbff]">
-                          <td className="whitespace-nowrap px-4 py-2.5 font-mono font-semibold text-[#191b2e]">{m.month}</td>
-                          <td className="whitespace-nowrap px-4 py-2.5 font-mono text-[#647189] tabular-nums">{m.billCount} 笔</td>
-                          <td className="whitespace-nowrap px-4 py-2.5 font-mono text-[#216c54] tabular-nums">¥{m.receivableTotal}</td>
-                          <td className="whitespace-nowrap px-4 py-2.5 font-mono text-[#4f5368] tabular-nums">¥{m.settledReceivable}</td>
-                          <td className="whitespace-nowrap px-4 py-2.5 font-mono text-[#a43e42] tabular-nums">¥{m.openReceivable}</td>
-                          <td className="whitespace-nowrap px-4 py-2.5 font-mono text-[#9a5b10] tabular-nums">¥{m.payableTotal}</td>
-                          <td className="whitespace-nowrap px-4 py-2.5 font-mono text-[#4f5368] tabular-nums">¥{m.settledPayable}</td>
-                          <td className="whitespace-nowrap px-4 py-2.5 font-mono text-[#9a5b10] tabular-nums">¥{m.openPayable}</td>
-                          <td
-                            className={`whitespace-nowrap px-4 py-2.5 font-mono font-semibold tabular-nums ${
-                              Number(m.netPlanned) >= 0 ? 'text-[#245ce5]' : 'text-[#a43e42]'
-                            }`}
-                          >
-                            ¥{m.netPlanned}
-                          </td>
-                        </tr>
-                      ))
-                    )}
-                  </tbody>
-                </table>
-              </div>
-              <QftPagination
-                page={page}
-                pageSize={pageSize}
-                total={(planData || []).length}
-                onPageChange={setPage}
-                onPageSizeChange={(n) => {
-                  setPageSize(n);
-                  setPage(1);
-                }}
-              />
-            </div>
-          )}
-
-          {/* TAB 3: PAYOUTS (No oversized KPI cards, QFT 14 cols) */}
-          {tab === 'payouts' && (
-            <div className="flex flex-1 flex-col">
-              <div className="flex flex-wrap items-center gap-2.5 border-b border-[#e5eaf2] bg-[#fafbfd] px-4 py-2 text-[12px]">
-                <span className="rounded bg-[#eef4ff] px-2 py-0.5 text-[11px] font-medium text-[#245ce5]">
-                  {payoutSubTab === 'BILL_BATCH' ? '账单批量代付' : payoutSubTab === 'FILE_BATCH' ? '导入文件批次' : '委托付款授权'}
-                </span>
-                <div className="flex items-center gap-1">
-                  <span className="text-[#647189]">店面：</span>
-                  <MwSelect
-                    aria-label="代付店面筛选"
-                    size="xs"
-                    value={payoutStoreFilter}
-                    onChange={(e) => {
-                      setPayoutStoreFilter(e.target.value);
-                      setPage(1);
-                    }}
-                    className="min-w-[116px]"
-                  >
-                    <option value="">全部店面</option>
-                    {(stores || []).map((s) => (
-                      <option key={s.id} value={s.id}>
-                        {s.storeName}
-                      </option>
-                    ))}
-                  </MwSelect>
-                </div>
-                <input
-                  value={payoutPayeeFilter}
-                  onChange={(e) => {
-                    setPayoutPayeeFilter(e.target.value);
-                    setPage(1);
-                  }}
-                  placeholder="收款人姓名"
-                  className="h-[28px] w-36 rounded-[6px] border border-[#dce4ec] bg-white px-2.5 text-[12px] focus:border-[#245ce5] focus:outline-none"
-                />
-                <input
-                  value={payoutBankFilter}
-                  onChange={(e) => {
-                    setPayoutBankFilter(e.target.value);
-                    setPage(1);
-                  }}
-                  placeholder="收款银行名称"
-                  className="h-[28px] w-36 rounded-[6px] border border-[#dce4ec] bg-white px-2.5 text-[12px] focus:border-[#245ce5] focus:outline-none"
-                />
-                <button
-                  type="button"
-                  onClick={resetFilters}
-                  className="mw-btn-secondary inline-flex h-[28px] items-center gap-1 px-2.5 text-[12px]"
-                >
-                  <RotateCcw className="h-3 w-3" />
-                  重置
-                </button>
-              </div>
-
-              <div className="mw-saas-sheet-body max-h-[calc(100vh-340px)] overflow-auto">
-                <table className="mw-qft-table">
-                  <thead>
-                    <tr>
-                      <th>代付单号</th>
-                      <th>批次号</th>
-                      <th>店面</th>
-                      <th>收款人</th>
-                      <th>公私标识</th>
-                      <th>收款银行</th>
-                      <th>银行账号</th>
-                      <th>商户号</th>
-                      <th>应代付金额</th>
-                      <th>平台服务费</th>
-                      <th>通道手续费</th>
-                      <th>实际到账净额</th>
-                      <th>出款状态</th>
-                      <th>出款/创建时间</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {pagedPayouts.length === 0 ? (
-                      <tr>
-                        <td colSpan={14} className="px-4 py-12 text-center text-[12.5px] text-[#8b8fa3]">
-                          暂无匹配的代付流水记录
-                        </td>
-                      </tr>
-                    ) : (
-                      pagedPayouts.map((p) => {
-                        const pb = PAYOUT_STATUS_BADGES[p.orderStatus] || PAYOUT_STATUS_BADGES.QUEUED;
-                        return (
-                          <tr key={p.id} className="hover:bg-[#f8fbff]">
-                            <td className="whitespace-nowrap px-3 py-2 font-mono font-semibold text-[#191b2e]">{p.orderNo}</td>
-                            <td className="whitespace-nowrap px-3 py-2 font-mono text-[#647189]">{p.batchNo || '—'}</td>
-                            <td className="whitespace-nowrap px-3 py-2 text-[#4f5368]">{p.storeName || '—'}</td>
-                            <td className="whitespace-nowrap px-3 py-2 font-medium text-[#191b2e]">{p.payeeName}</td>
-                            <td className="whitespace-nowrap px-3 py-2 text-[#4f5368]">
-                              {p.publicTag === 'CORPORATE_PUBLIC' ? '对公' : p.publicTag === 'PRIVATE_PERSON' ? '对私' : p.publicTag || '对私'}
-                            </td>
-                            <td className="whitespace-nowrap px-3 py-2 text-[#4f5368]">{p.bankName || '—'}</td>
-                            <td className="whitespace-nowrap px-3 py-2 font-mono text-[#647189]">{p.bankAccountMasked}</td>
-                            <td className="whitespace-nowrap px-3 py-2 font-mono text-[#647189]">{p.merchantNo || '—'}</td>
-                            <td className="whitespace-nowrap px-3 py-2 font-mono text-[#191b2e] tabular-nums">¥{p.shouldAmount}</td>
-                            <td className="whitespace-nowrap px-3 py-2 font-mono text-[#9a5b10] tabular-nums">-¥{p.platformFee}</td>
-                            <td className="whitespace-nowrap px-3 py-2 font-mono text-[#9a5b10] tabular-nums">-¥{p.channelFee}</td>
-                            <td className="whitespace-nowrap px-3 py-2 font-mono font-semibold text-[#216c54] tabular-nums">¥{p.finalNetAmount}</td>
-                            <td className="whitespace-nowrap px-3 py-2">
-                              <span className={pb.className}>{pb.label}</span>
-                            </td>
-                            <td className="whitespace-nowrap px-3 py-2 font-mono text-[#647189]">
-                              {(p.actualPaidAt || p.createdAt || '').slice(0, 16).replace('T', ' ') || '—'}
-                            </td>
-                          </tr>
-                        );
-                      })
-                    )}
-                  </tbody>
-                </table>
-              </div>
-
-              <QftPagination
-                page={page}
-                pageSize={pageSize}
-                total={filteredPayouts.length}
-                onPageChange={setPage}
-                onPageSizeChange={(n) => {
-                  setPageSize(n);
-                  setPage(1);
-                }}
-                leftSummary={
-                  payoutSummary ? (
-                    <div className="flex flex-wrap items-center gap-4 font-mono text-[11.5px] text-[#526077] tabular-nums">
-                      <span>应代付：<strong className="text-[#191b2e]">¥{payoutSummary.totalShouldAmount}</strong></span>
-                      <span>平台费：<strong className="text-[#9a5b10]">-¥{payoutSummary.totalPlatformFee}</strong></span>
-                      <span>通道费：<strong className="text-[#9a5b10]">-¥{payoutSummary.totalChannelFee}</strong></span>
-                      <span>实到净额：<strong className="text-[#216c54]">¥{payoutSummary.totalFinalNetAmount}</strong></span>
-                    </div>
-                  ) : null
-                }
-              />
-            </div>
-          )}
+          <PayoutsTabPanel />
 
           {/* TAB 4: INVOICE MANAGEMENT & MERCHANT WALLETS */}
           {tab === 'wallets' && walletSubTab === 'invoices' && (
@@ -4116,6 +3549,9 @@ function FinanceContent() {
           </div>
         )}
       </div>
+      </PayoutsTabRoot>
+      </PlanTabRoot>
+      </ArrearsTabRoot>
     </AppShell>
   );
 }
