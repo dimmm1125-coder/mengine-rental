@@ -24,6 +24,7 @@ import {
 import { AUTH_CODES } from '@mengine/contracts';
 import { AppShell } from '@/components/app-shell';
 import { ArrearsTabPanel, ArrearsTabRoot, ArrearsTabSubTabs, ArrearsTabToolbar } from '@/components/finance/arrears-tab';
+import { PlanTabPanel, PlanTabRoot, PlanTabSubTabs, PlanTabToolbar } from '@/components/finance/plan-tab';
 import { useWorkStores } from '@/lib/work-stores';
 import { useAuth } from '@/components/auth-provider';
 import { MwSelect } from '@/components/mw-select';
@@ -275,7 +276,6 @@ function FinanceContent() {
   const [billColModalOpen, setBillColModalOpen] = useState(false);
   const [selectedFlowIds, setSelectedFlowIds] = useState<string[]>([]);
 
-  const [planHousingFilter, setPlanHousingFilter] = useState<string>('true');
   const [payoutSubTab, setPayoutSubTab] = useState<'BILL_BATCH' | 'FILE_BATCH' | 'ENTRUST'>('BILL_BATCH');
   const [payoutStoreFilter, setPayoutStoreFilter] = useState('');
   const [payoutPayeeFilter, setPayoutPayeeFilter] = useState('');
@@ -565,27 +565,6 @@ function FinanceContent() {
       ).data,
   });
 
-  const { data: planData } = useQuery({
-    queryKey: ['finance-plan', profile?.companyId, planHousingFilter],
-    enabled: Boolean(profile && tab === 'plan'),
-    queryFn: async () =>
-      (
-        await apiRequest<
-          Array<{
-            month: string;
-            receivableTotal: string;
-            payableTotal: string;
-            settledReceivable: string;
-            settledPayable: string;
-            openReceivable: string;
-            openPayable: string;
-            netPlanned: string;
-            billCount: number;
-          }>
-        >(`/api/v1/finance/plan${planHousingFilter ? `?hasHousing=${planHousingFilter}` : ''}`)
-      ).data,
-  });
-
   const refreshFinance = async () => {
     await queryClient.invalidateQueries({ queryKey: ['finance-bills'] });
     await queryClient.invalidateQueries({ queryKey: ['finance-bill-items'] });
@@ -825,12 +804,6 @@ function FinanceContent() {
           `${tab === 'reversals' ? '冲红流水' : '流水账'}${vm === 'items' ? '明细' : '汇总'}列表_${today}.xlsx`,
         );
         setStatusNotice(`已导出实收付流水 Excel：${fname}`);
-        return;
-      }
-      if (tab === 'plan') {
-        const qs = planHousingFilter ? `?hasHousing=${encodeURIComponent(planHousingFilter)}` : '';
-        const fname = await apiDownloadFile(`/api/v1/finance/plan/export${qs}`, `收支计划汇总_${today}.xlsx`);
-        setStatusNotice(`已导出收支计划 Excel：${fname}`);
         return;
       }
       if (tab === 'payouts') {
@@ -1211,6 +1184,25 @@ function FinanceContent() {
         onNotice={setStatusNotice}
         onError={setErrorMsg}
       >
+      <PlanTabRoot
+        active={tab === 'plan'}
+        companyId={profile?.companyId}
+        profileReady={Boolean(profile)}
+        canCreateBill={hasPermission(AUTH_CODES.FINANCE_BILL_CREATE)}
+        page={page}
+        pageSize={pageSize}
+        onPageChange={setPage}
+        onPageSizeChange={(size) => {
+          setPageSize(size);
+          setPage(1);
+        }}
+        onAddPlan={() => {
+          setModalError(null);
+          setCreateBillOpen(true);
+        }}
+        onNotice={setStatusNotice}
+        onError={setErrorMsg}
+      >
       <div className="space-y-3">
         <h1 className="sr-only">财务中心</h1>
 
@@ -1241,28 +1233,7 @@ function FinanceContent() {
 
               <ArrearsTabSubTabs />
 
-              {tab === 'plan' &&
-                [
-                  { id: 'true', label: '与房源有关收支计划' },
-                  { id: 'false', label: '与房源无关收支计划' },
-                  { id: '', label: '全部计划' },
-                ].map((t) => (
-                  <button
-                    key={t.id || 'all'}
-                    type="button"
-                    onClick={() => {
-                      setPlanHousingFilter(t.id);
-                      setPage(1);
-                    }}
-                    className={`relative whitespace-nowrap py-2.5 text-[13px] transition ${
-                      planHousingFilter === t.id
-                        ? 'font-semibold text-[#245ce5] after:absolute after:inset-x-0 after:bottom-0 after:h-[2px] after:bg-[#245ce5]'
-                        : 'text-[#526077] hover:text-[#191b2e]'
-                    }`}
-                  >
-                    {t.label}
-                  </button>
-                ))}
+              <PlanTabSubTabs />
 
               {tab === 'payouts' &&
                 [
@@ -1357,31 +1328,7 @@ function FinanceContent() {
 
               <ArrearsTabToolbar />
 
-              {tab === 'plan' && (
-                <>
-                  {hasPermission(AUTH_CODES.FINANCE_BILL_CREATE) && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setModalError(null);
-                        setCreateBillOpen(true);
-                      }}
-                      className="mw-btn-primary inline-flex h-[32px] items-center gap-1 px-3 text-[12px] font-medium"
-                    >
-                      <Plus className="h-3.5 w-3.5" />
-                      <span>添加计划</span>
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => void handleDownloadExcel()}
-                    className="mw-btn-secondary inline-flex h-[32px] items-center gap-1 px-2.5 text-[12px]"
-                  >
-                    <Download className="h-3.5 w-3.5 text-[#245ce5]" />
-                    <span>导出计划</span>
-                  </button>
-                </>
-              )}
+              <PlanTabToolbar />
 
               {tab === 'payouts' && hasPermission(AUTH_CODES.FINANCE_PAYOUT_MANAGE) && (
                 <>
@@ -2523,67 +2470,7 @@ function FinanceContent() {
           <ArrearsTabPanel />
 
 
-          {/* TAB 3C: INCOME & EXPENDITURE MONTHLY PLAN */}
-          {tab === 'plan' && (
-            <div className="flex flex-1 flex-col">
-              <div className="mw-saas-sheet-body max-h-[calc(100vh-300px)] overflow-auto">
-                <table className="mw-qft-table">
-                  <thead>
-                    <tr>
-                      <th>账期月份</th>
-                      <th>关联账单数</th>
-                      <th>计划应收总额</th>
-                      <th>已收金额</th>
-                      <th>未收金额</th>
-                      <th>计划应付总额</th>
-                      <th>已付金额</th>
-                      <th>未付金额</th>
-                      <th>当期净现金流预算</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {(planData || []).length === 0 ? (
-                      <tr>
-                        <td colSpan={9} className="px-4 py-12 text-center text-[12.5px] text-[#8b8fa3]">
-                          暂无收支计划数据
-                        </td>
-                      </tr>
-                    ) : (
-                      (planData || []).slice((page - 1) * pageSize, page * pageSize).map((m) => (
-                        <tr key={m.month} className="hover:bg-[#f8fbff]">
-                          <td className="whitespace-nowrap px-4 py-2.5 font-mono font-semibold text-[#191b2e]">{m.month}</td>
-                          <td className="whitespace-nowrap px-4 py-2.5 font-mono text-[#647189] tabular-nums">{m.billCount} 笔</td>
-                          <td className="whitespace-nowrap px-4 py-2.5 font-mono text-[#216c54] tabular-nums">¥{m.receivableTotal}</td>
-                          <td className="whitespace-nowrap px-4 py-2.5 font-mono text-[#4f5368] tabular-nums">¥{m.settledReceivable}</td>
-                          <td className="whitespace-nowrap px-4 py-2.5 font-mono text-[#a43e42] tabular-nums">¥{m.openReceivable}</td>
-                          <td className="whitespace-nowrap px-4 py-2.5 font-mono text-[#9a5b10] tabular-nums">¥{m.payableTotal}</td>
-                          <td className="whitespace-nowrap px-4 py-2.5 font-mono text-[#4f5368] tabular-nums">¥{m.settledPayable}</td>
-                          <td className="whitespace-nowrap px-4 py-2.5 font-mono text-[#9a5b10] tabular-nums">¥{m.openPayable}</td>
-                          <td
-                            className={`whitespace-nowrap px-4 py-2.5 font-mono font-semibold tabular-nums ${
-                              Number(m.netPlanned) >= 0 ? 'text-[#245ce5]' : 'text-[#a43e42]'
-                            }`}
-                          >
-                            ¥{m.netPlanned}
-                          </td>
-                        </tr>
-                      ))
-                    )}
-                  </tbody>
-                </table>
-              </div>
-              <QftPagination
-                page={page}
-                pageSize={pageSize}
-                total={(planData || []).length}
-                onPageChange={setPage}
-                onPageSizeChange={(n) => {
-                  setPageSize(n);
-                  setPage(1);
-                }}
-              />
-            </div>
-          )}
+          <PlanTabPanel />
 
           {/* TAB 3: PAYOUTS (No oversized KPI cards, QFT 14 cols) */}
           {tab === 'payouts' && (
@@ -3888,6 +3775,7 @@ function FinanceContent() {
           </div>
         )}
       </div>
+      </PlanTabRoot>
       </ArrearsTabRoot>
     </AppShell>
   );
