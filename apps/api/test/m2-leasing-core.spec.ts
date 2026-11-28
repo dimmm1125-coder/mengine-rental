@@ -2020,7 +2020,8 @@ describe('M2 Backend Leasing Core (F1-F9 + M3 Sync)', () => {
       const firstStage = contract!.rentStages.find((s) => s.payCount === 1);
       expect(firstBill).toBeTruthy();
       expect(firstStage).toBeTruthy();
-      expect(toMoneyStr(firstStage!.stageAmount)).toBe(toMoneyStr(firstBill!.receivableAmount));
+      expect(toMoneyStr(firstBill!.receivableAmount)).not.toBe(toMoneyStr(firstStage!.stageAmount));
+      expect(Number(firstBill!.receivableAmount)).toBeGreaterThan(Number(firstStage!.stageAmount));
       expect(toMoneyStr(contract!.depositMoney)).toBe('4200.00');
     });
 
@@ -6292,7 +6293,7 @@ describe('M2 Backend Leasing Core (F1-F9 + M3 Sync)', () => {
     expect(aContracts.json.data[0].helperName).toBe('徐汇示例店长');
     expect(aLcDetail.status).toBe(200);
     expect(aLcDetail.json.data.rentPrice).toBe('7913.45');
-    expect(aLcDetail.json.data.rentStages[0].stageAmount).toBe('15913.45');
+    expect(aLcDetail.json.data.rentStages[0].stageAmount).toBe('7913.45');
     expect(aLcDetail.json.data.rentStages[1].stageAmount).toBe('7913.45');
     expect(aTcDetail.status).toBe(200);
     expect(aTcDetail.json.data.rentPrice).toBe('9200.00');
@@ -6899,6 +6900,9 @@ describe('M2 Backend Leasing Core (F1-F9 + M3 Sync)', () => {
     expect(r3Ld.json.data.payeeAccount?.accountNumberMasked).toBeNull();
     expect(r3Ld.json.data.payeeAccount?.transferAccounts ?? '').not.toContain('8901');
     expect(r3Ld.json.data.payeeAccount?.accountNumberMasked ?? '').not.toMatch(/8901/);
+    const r3LdText = JSON.stringify(r3Ld.json.data);
+    expect(r3LdText).not.toContain(landlordPayeeName);
+    expect(r3LdText).not.toContain('8901');
 
     // 5. Privileged admin account still sees full plaintext enterprise, bank & cohabitant data
     const [aEntTc, aEntLc, aEntLd] = await Promise.all([

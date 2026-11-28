@@ -589,13 +589,10 @@ export class PropertyService {
         ownerFloorPrice: canSeeFloor && h.ownerFloorPrice ? toMoneyStr(h.ownerFloorPrice) : null,
         rooms: h.rooms.map((r) => {
           const roomProj = projectRoomWithFieldMasking(r, tenant);
-          const housingSelfDataRange = tenant.dataRange === 'SELF';
           const roomSelf = {
             isCreator: r.creatorMemberId === tenant.memberId,
             isSalesman: r.salesmanMemberId === tenant.memberId,
-            isButler:
-              r.butlerMemberId === tenant.memberId ||
-              (!housingSelfDataRange && r.roomButlerMemberId === tenant.memberId),
+            isButler: r.butlerMemberId === tenant.memberId,
           };
           const canSeeHelper =
             perms.viewTenantsHelperName &&
@@ -603,12 +600,9 @@ export class PropertyService {
           const canSeeRoomSalesman =
             perms.viewTenantsSalesmanName &&
             canAccessCoreField(tenant, coreCtx, r.businessType, 'TENANT', 'salesmanName', roomSelf);
-          const canSeeRoomFloor =
-            perms.viewHouseJoePrice &&
-            canAccessCoreField(tenant, coreCtx, r.businessType, 'LANDLORD', 'purchasePrice', roomSelf);
           return {
             ...roomProj,
-            ownerFloorPrice: canSeeRoomFloor ? roomProj.ownerFloorPrice : null,
+            ownerFloorPrice: null,
             salesmanName: r.salesman?.displayName
               ? canSeeRoomSalesman
                 ? r.salesman.displayName
@@ -3000,7 +2994,6 @@ export class PropertyService {
         AND: [workStoreWhere(tenant), scopeWhere, { id: room.id }],
       };
       const isCentralized = room.businessType === 'CENTRALIZED';
-      const selfDataRange = tenant.dataRange === 'SELF';
       const [
         mediaRows,
         devices,
@@ -3312,9 +3305,7 @@ export class PropertyService {
               isCreator: c.creatorMemberId === tenant.memberId || room.creatorMemberId === tenant.memberId,
               isSalesman: c.salesmanMemberId === tenant.memberId || room.salesmanMemberId === tenant.memberId,
               isButler:
-                c.housekeeperMemberId === tenant.memberId ||
-                room.butlerMemberId === tenant.memberId ||
-                (!selfDataRange && room.roomButlerMemberId === tenant.memberId),
+                c.housekeeperMemberId === tenant.memberId || room.butlerMemberId === tenant.memberId,
             };
       const canSeeContractPartyName = (c: ContractAuthShape) => {
         const isLandlord = c.rentType === 'LANDLORD_PAYABLE';
@@ -4300,7 +4291,6 @@ export class PropertyService {
       const canSeeFloor =
         perms.viewHouseJoePrice &&
         canAccessCoreField(tenant, coreCtx, housing.businessType, 'LANDLORD', 'purchasePrice', selfMatch);
-      const housingSelfDataRange = tenant.dataRange === 'SELF';
       const roomById = new Map(housing.rooms.map((r) => [r.id, r]));
       const billSelfButlerMatchBundle = (b: {
         tradeDirection: string;
@@ -4325,8 +4315,7 @@ export class PropertyService {
             (targetRoom?.salesmanMemberId ?? housing.salesmanMemberId) === tenant.memberId,
           isButler:
             b.butlerMemberId === tenant.memberId ||
-            (targetRoom?.butlerMemberId ?? housing.butlerMemberId) === tenant.memberId ||
-            (!housingSelfDataRange && targetRoom?.roomButlerMemberId === tenant.memberId),
+            (targetRoom?.butlerMemberId ?? housing.butlerMemberId) === tenant.memberId,
         };
       };
       const canSeeDepositEarnestBillAmountBundle = (b: {

@@ -54,6 +54,44 @@ function maskIdCard(val: string): string {
 
 const LANDLORD_EXPEND_PREVIEW_AMOUNT_MASK = '***';
 
+/** Period rent stored on ContractRentStage (excludes deposit; repair lives in preview/bills). */
+function landlordExpendStageRentAmount(stage: { payCount: number; grossRent: string }): string {
+  return toMoneyStr(stage.grossRent);
+}
+
+function parseStoredPayCount(row: Record<string, unknown>, fallbackIndex: number): number {
+  const raw = row.payCount;
+  if (typeof raw === 'number' && Number.isFinite(raw) && raw >= 1) {
+    return Math.trunc(raw);
+  }
+  if (typeof raw === 'string' && raw.trim() !== '') {
+    const parsed = Number.parseInt(raw, 10);
+    if (Number.isFinite(parsed) && parsed >= 1) return parsed;
+  }
+  return fallbackIndex + 1;
+}
+
+function legacyNetToGrossRentStageAmount(
+  netPayable: string,
+  payCount: number,
+  depositMoney: string,
+  row: Record<string, unknown>,
+): string {
+  const net = toDecimal(netPayable);
+  if (payCount !== 1) {
+    return toMoneyStr(net);
+  }
+  const depositDec = toDecimal(depositMoney);
+  const repair =
+    row.repairDeduction != null && row.repairDeduction !== ''
+      ? toDecimal(String(row.repairDeduction))
+      : row.extendRepairAmount != null && row.extendRepairAmount !== ''
+        ? toDecimal(String(row.extendRepairAmount))
+        : toDecimal('0');
+  const grossRent = net.minus(depositDec).plus(repair);
+  return toMoneyStr(grossRent.gte(0) ? grossRent : toDecimal('0'));
+}
+
 type ContractRentStageInput = z.infer<typeof ContractRentStageInputSchema>;
 
 type LandlordExpendPreviewPayload = ReturnType<typeof previewLandlordPayableBills> & {
@@ -447,50 +485,51 @@ function normalizeStoredIrregularPayTerms(
   depositMoney: string,
 ): LandlordBillPreviewInput['irregularPayList'] | undefined {
   if (!stored || stored.length === 0) return undefined;
-  const depositDec = toDecimal(depositMoney);
   const rows: Record<string, unknown>[] = [];
   for (let i = 0; i < stored.length; i += 1) {
     const raw = stored[i];
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue;
     const row = raw as Record<string, unknown>;
-    if (row.startDate && row.endDate && row.dueDate) {
-      const grossPreferred = row.grossRent ?? row.grossRentAmount;
-      const stageAmount =
-        grossPreferred != null && grossPreferred !== ''
-          ? grossPreferred
-          : row.stageAmount ?? row.amount;
-      rows.push({
-        payCount: row.payCount ?? i + 1,
-        startDate: row.startDate,
-        endDate: row.endDate,
-        dueDate: row.dueDate,
-        freeRentDays: row.freeRentDays ?? 0,
-        stageAmount,
-      });
+    const payCount = parseStoredPayCount(row, i);
+  const startDate = row.startDate;
+  const endDate = row.endDate;
+  if (typeof startDate !== 'string' || !startDate.trim() || typeof endDate !== 'string' || !endDate.trim()) {
       continue;
     }
-    const gross = row.grossRent ?? row.grossRentAmount ?? row.stageAmount ?? row.amount;
-    let stageAmount: unknown = gross;
-    if (stageAmount == null && row.netPayableOrReceivable != null) {
-      const payCount = typeof row.payCount === 'number' ? row.payCount : i + 1;
-      const net = toDecimal(String(row.netPayableOrReceivable));
-      const dep =
-        payCount === 1 && row.depositAmount != null
-          ? toDecimal(String(row.depositAmount))
-          : payCount === 1
-            ? depositDec
-            : toDecimal('0');
-      stageAmount = toMoneyStr(net.gte(dep) ? net.minus(dep) : toDecimal('0'));
+    const dueDate =
+      typeof row.dueDate === 'string' && row.dueDate.trim()
+        ? row.dueDate
+        : typeof row.payDate === 'string' && row.payDate.trim()
+          ? row.payDate
+          : startDate;
+    const grossPreferred = row.grossRent ?? row.grossRentAmount;
+    let stageAmount: unknown =
+      grossPreferred != null && grossPreferred !== ''
+        ? grossPreferred
+        : row.stageAmount ?? row.amount;
+    if (
+      (stageAmount == null || stageAmount === '') &&
+      row.netPayableOrReceivable != null &&
+      row.netPayableOrReceivable !== ''
+    ) {
+      stageAmount = legacyNetToGrossRentStageAmount(
+        String(row.netPayableOrReceivable),
+        payCount,
+        depositMoney,
+        row,
+      );
     }
+    if (stageAmount == null || stageAmount === '') continue;
     rows.push({
-      payCount: row.payCount ?? i + 1,
-      startDate: row.startDate,
-      endDate: row.endDate,
-      dueDate: row.dueDate ?? row.startDate,
+      payCount,
+      startDate,
+      endDate,
+      dueDate,
       freeRentDays: row.freeRentDays ?? 0,
       stageAmount,
     });
   }
+  if (rows.length === 0) return undefined;
   try {
     return parseContractRentStageInputs(rows, 'irregularPayConfig');
   } catch {
@@ -3282,7 +3321,7 @@ export class PropertyRegistrationService {
               endDate: parseIsoDate(stage.endDate, 'stage.endDate'),
               dueDate: parseIsoDate(stage.dueDate, 'stage.dueDate'),
               freeRentDays: stage.freeRentDays,
-              stageAmount: stage.netPayableOrReceivable,
+              stageAmount: landlordExpendStageRentAmount(stage),
               generatedBillId: bill.id,
             },
           });
@@ -4509,7 +4548,14 @@ export class PropertyRegistrationService {
               const matchedStage = preview.stages.find((stage) => {
                 if (!sbStart || !sbEnd) return false;
                 if (stage.startDate !== sbStart || stage.endDate !== sbEnd) return false;
-                if (sb.billTerm && sb.billTerm !== `第${stage.payCount}期`) return false;
+                if (sb.billTerm) {
+                  const fromTerm = parseHostingBillPeriodIndex(sb.billTerm);
+                  if (fromTerm != null) {
+                    if (fromTerm !== stage.payCount) return false;
+                  } else if (sb.billTerm !== `第${stage.payCount}期`) {
+                    return false;
+                  }
+                }
                 return !settledBillIdByPayCount.has(stage.payCount);
               });
               if (!matchedStage) {
@@ -4676,7 +4722,7 @@ export class PropertyRegistrationService {
                 endDate: parseIsoDate(stage.endDate, 'stage.endDate'),
                 dueDate: parseIsoDate(stage.dueDate, 'stage.dueDate'),
                 freeRentDays: stage.freeRentDays,
-                stageAmount: stage.netPayableOrReceivable,
+                stageAmount: landlordExpendStageRentAmount(stage),
                 generatedBillId: billId,
               },
             });

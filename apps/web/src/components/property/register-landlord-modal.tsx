@@ -883,17 +883,19 @@ export function RegisterLandlordModal({
     if (continueCentralizedProject && landlordDetail.incompleteCentralizedProject) {
       if (!continueCentralizedHydratedRef.current) {
         continueCentralizedHydratedRef.current = true;
-        setWizardStep(2);
+        setWizardStep((prev) => (prev >= 3 ? prev : 2));
         const drafts = landlordDetail.centralizedRoomTypesDraft ?? [];
         if (drafts.length > 0) {
-          setRoomTypes(
-            drafts.map((rt) => ({
+          setRoomTypes((prev) => {
+            const hasEditedRooms = prev.some((rt) => rt.roomNumbersText.trim().length > 0);
+            if (hasEditedRooms) return prev;
+            return drafts.map((rt) => ({
               roomTypeName: String(rt.roomTypeName ?? '标准单间'),
               pricingAmount: String(rt.pricingAmount ?? '2800.00'),
               insideAreaSqm: String(rt.insideAreaSqm ?? '26.00'),
               roomNumbersText: Array.isArray(rt.roomNumbers) ? rt.roomNumbers.join(', ') : '',
-            })),
-          );
+            }));
+          });
         }
       }
     }

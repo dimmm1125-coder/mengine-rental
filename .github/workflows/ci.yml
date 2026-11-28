@@ -62,6 +62,9 @@ jobs:
       - name: Domain-rules unit tests
         run: pnpm --filter @mengine/domain-rules test
 
+      - name: Web component unit tests
+        run: pnpm exec vitest run --config apps/web/vitest.config.ts
+
   db-tests:
     name: Postgres tests
     runs-on: ubuntu-latest
@@ -92,7 +95,7 @@ jobs:
       DEPLOYMENT_MODE: multi_tenant
       API_PORT: "4000"
       API_INTERNAL_URL: http://127.0.0.1:4000
-      E2E_SEED_PASSWORD: DemoPass123!
+      E2E_SEED_PASSWORD: ${{ secrets.E2E_SEED_PASSWORD || 'DemoPass123!' }}
     steps:
       - uses: actions/checkout@v4
 
