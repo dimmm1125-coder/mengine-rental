@@ -61,6 +61,17 @@ type LandlordExpendPreviewPayload = ReturnType<typeof previewLandlordPayableBill
   expendBillList?: ReturnType<typeof previewLandlordPayableBills>['stages'];
 };
 
+function landlordExpendStageGrossAmount(stage: {
+  payCount: number;
+  grossRent: string;
+  depositAmount: string;
+}): string {
+  if (stage.payCount === 1) {
+    return toMoneyStr(toDecimal(stage.grossRent).plus(toDecimal(stage.depositAmount)));
+  }
+  return stage.grossRent;
+}
+
 function maskLandlordExpendPreviewAmounts(
   preview: LandlordExpendPreviewPayload,
   canViewPrice: boolean,
@@ -73,11 +84,10 @@ function maskLandlordExpendPreviewAmounts(
     canViewComposite ? value : LANDLORD_EXPEND_PREVIEW_AMOUNT_MASK;
   const mapStage = (stage: LandlordExpendPreviewPayload['stages'][number]) => {
     const isFirstPeriod = stage.payCount === 1;
+    const stageGross = landlordExpendStageGrossAmount(stage);
     return {
       ...stage,
-      stageAmount: isFirstPeriod
-        ? maskComposite(stage.netPayableOrReceivable)
-        : maskRent(stage.netPayableOrReceivable),
+      stageAmount: isFirstPeriod ? maskComposite(stageGross) : maskRent(stage.grossRent),
       grossRentAmount: maskRent(stage.grossRent),
       grossRent: maskRent(stage.grossRent),
       netPayableOrReceivable: isFirstPeriod
@@ -114,6 +124,19 @@ function parsePaymentMethodFromBody(rawInput: Record<string, unknown>): number {
   return rawInput.paymentMethod !== undefined && rawInput.paymentMethod !== null
     ? parseStrictInt(rawInput.paymentMethod, 'paymentMethod', { min: -1, max: 120 })
     : 1;
+}
+
+export function assertRegistrationBodyHasNoMaskedPlaceholders(
+  rawInput: Record<string, unknown>,
+  phase: string,
+): void {
+  if (containsMaskMarkerDeep(rawInput)) {
+    throw new DomainHttpException(
+      HttpStatus.BAD_REQUEST,
+      ERROR_CODES.VALIDATION_ERROR,
+      `${phase}请求体包含脱敏掩码字符（*），不可提交脱敏占位符`,
+    );
+  }
 }
 
 export function stripUntrustedRegistrationBodyFlags(rawInput: Record<string, unknown>): Record<string, unknown> {
@@ -1976,13 +1999,13 @@ export class PropertyRegistrationService {
       expendBillList: result.stages.map((s) => ({
         ...s,
         grossRentAmount: s.grossRent,
-        stageAmount: s.grossRent,
+        stageAmount: landlordExpendStageGrossAmount(s),
         netPayableOrReceivable: s.netPayableOrReceivable,
       })),
       stages: result.stages.map((s) => ({
         ...s,
         grossRentAmount: s.grossRent,
-        stageAmount: s.grossRent,
+        stageAmount: landlordExpendStageGrossAmount(s),
         netPayableOrReceivable: s.netPayableOrReceivable,
       })),
     };
@@ -2269,6 +2292,10 @@ export class PropertyRegistrationService {
   ) {
     const projectSaveOnly = options?.projectSaveOnly === true;
     const finalizeExistingHousingId = options?.finalizeExistingHousingId;
+    assertRegistrationBodyHasNoMaskedPlaceholders(
+      rawInput,
+      projectSaveOnly ? '保存并结束' : finalizeExistingHousingId ? '继续登记' : '房源登记',
+    );
     if (finalizeExistingHousingId) {
       assertFocusAddHousingPermission(tenant);
     }
@@ -3396,6 +3423,9 @@ export class PropertyRegistrationService {
         assertNoMaskedValue(oi.ownerIdCard, '产权人证件号');
         assertNoMaskedValue(oi.ownerPhone, '产权人电话');
       }
+      if (rawInput.partners !== undefined) assertNoMaskedValue(rawInput.partners, '合伙人(partners)');
+      if (rawInput.withdraw !== undefined) assertNoMaskedValue(rawInput.withdraw, '房东扣款(withdraw)');
+      if (rawInput.coverWithdraw !== undefined) assertNoMaskedValue(rawInput.coverWithdraw, '包扣项(coverWithdraw)');
       if (rawInput.salesmanMemberId !== undefined) {
         assertOptionalUuid(rawInput.salesmanMemberId, 'salesmanMemberId');
       }
@@ -4333,6 +4363,27 @@ export class PropertyRegistrationService {
         const prevIrregularPayList = Array.isArray(landlordContract.irregularPayConfig)
           ? (landlordContract.irregularPayConfig as unknown[])
           : undefined;
+
+        const curEnd = formatDateOnly(landlordContract.contractEnd)!;
+        if (
+          rawInput.hostingEndTime !== undefined &&
+          nextEnd !== curEnd &&
+          nextPaymentMethod === -1 &&
+          rawInput.needRemakeBill !== true
+        ) {
+          const coverageTerms = normalizeStoredIrregularPayTerms(prevIrregularPayList, nextDeposit);
+          if (!coverageTerms || coverageTerms.length === 0) {
+            throw new DomainHttpException(
+              HttpStatus.BAD_REQUEST,
+              ERROR_CODES.VALIDATION_ERROR,
+              '托管结束日变更后与不规则分期覆盖范围不一致，须设置 needRemakeBill=true 重算账单',
+            );
+          }
+          parseContractRentStageInputs(coverageTerms as unknown[], 'irregularPayConfig', {
+            hostingStartTime: nextStart,
+            hostingEndTime: nextEnd,
+          });
+        }
 
         if (existing.businessType === 'CENTRALIZED' && nextPaymentMethod === -1) {
           throw new DomainHttpException(

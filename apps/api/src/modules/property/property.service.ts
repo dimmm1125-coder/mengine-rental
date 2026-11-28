@@ -54,6 +54,7 @@ import {
   collectionStatusLabel,
   formatBillValidityPeriod,
   isBillExcludedFromSummary,
+  payableCollectionStatusLabel,
   splitReceivableBillAmounts,
 } from './qft-room-detail.helpers';
 
@@ -4349,6 +4350,7 @@ export class PropertyService {
       const canSeeBillPayableAmount = (b: {
         tradeDirection: string;
         sourceType?: string;
+        billTerm?: string | null;
         roomId?: string | null;
         salesmanMemberId?: string | null;
         butlerMemberId?: string | null;
@@ -4358,10 +4360,18 @@ export class PropertyService {
           return canSeeDepositEarnestBillAmountBundle(b);
         }
         const bSelf = billSelfButlerMatchBundle(b);
-        return (
+        const canSeePrice =
           perms.viewHouseJoePrice &&
-          canAccessCoreField(tenant, coreCtx, housing.businessType, 'LANDLORD', 'purchasePrice', bSelf)
-        );
+          canAccessCoreField(tenant, coreCtx, housing.businessType, 'LANDLORD', 'purchasePrice', bSelf);
+        const isFirstHostingPeriod =
+          b.sourceType === 'CONTRACT_CYCLE' && typeof b.billTerm === 'string' && /^第1期/.test(b.billTerm);
+        if (isFirstHostingPeriod) {
+          const canSeeDeposit =
+            perms.viewHouseDepositMoney &&
+            canAccessCoreField(tenant, coreCtx, housing.businessType, 'LANDLORD', 'houseDeposit', bSelf);
+          return canSeePrice && canSeeDeposit;
+        }
+        return canSeePrice;
       };
       const canSeeBillReceivableAmount = (b: {
         tradeDirection: string;
@@ -4666,7 +4676,7 @@ export class PropertyService {
         otherPlans: bills
           .filter((b) => b.sourceType !== 'CONTRACT_CYCLE')
           .map((b) => {
-            const canSeeBillName = b.tradeDirection === 'PAYABLE' ? canSeeLandlordName : canSeeTenantName;
+            const canSeeBillName = canSeeBillCounterpartyNameBundle(b);
             const maskBillAmount = !(b.tradeDirection === 'PAYABLE'
               ? canSeeBillPayableAmount(b)
               : b.tradeDirection === 'RECEIVABLE'
@@ -5196,6 +5206,7 @@ export class PropertyService {
     const tenantBills = profile.tenantBills.map((b) => {
       const meta = billMetaMap.get(b.id);
       const maskAmounts = b.receivableAmount === '***';
+      const isPayable = b.tradeDirection === 'PAYABLE';
       const itemSlices =
         meta?.items.map((it) => ({
           level2Code: it.level2Code,
@@ -5203,15 +5214,18 @@ export class PropertyService {
           subjectName: it.feeSubject?.subjectName ?? null,
           amount: String(it.amount),
         })) ?? [];
-      const split = splitReceivableBillAmounts(
-        { sourceType: meta?.sourceType ?? b.sourceType, items: itemSlices },
-        maskAmounts,
-      );
+      const split = isPayable
+        ? { rent: '0.00', deposit: '0.00', other: '0.00' }
+        : splitReceivableBillAmounts(
+            { sourceType: meta?.sourceType ?? b.sourceType, items: itemSlices },
+            maskAmounts,
+          );
       const overdueFee = maskAmounts
         ? '***'
         : meta?.lateFeeAmount
           ? toMoneyStr(meta.lateFeeAmount)
           : '0.00';
+      const payableAmount = isPayable ? b.receivableAmount : '0.00';
       return {
         id: b.id,
         tradeDirection: b.tradeDirection,
@@ -5222,10 +5236,13 @@ export class PropertyService {
           : '—',
         rentReceivable: split.rent,
         depositReceivable: split.deposit,
-        otherReceivable: split.other,
-        overdueFee,
-        receivableAmount: b.receivableAmount,
-        collectionStatus: collectionStatusLabel(b.billStatus, b.debtAmount),
+        otherReceivable: isPayable ? payableAmount : split.other,
+        overdueFee: isPayable ? '0.00' : overdueFee,
+        receivableAmount: isPayable ? '0.00' : b.receivableAmount,
+        payableAmount,
+        collectionStatus: isPayable
+          ? payableCollectionStatusLabel(b.billStatus, b.debtAmount)
+          : collectionStatusLabel(b.billStatus, b.debtAmount),
         receivedAmount: b.realAmount,
         collectionTrail: '—',
         billStatus: b.billStatus,

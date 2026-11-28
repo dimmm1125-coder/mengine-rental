@@ -1,6 +1,14 @@
 export const API_BASE_URL = (process.env.E2E_API_BASE_URL ?? 'http://127.0.0.1:4000').replace(/\/+$/, '');
 export const WEB_BASE_URL = (process.env.E2E_WEB_BASE_URL ?? 'http://localhost:3000').replace(/\/+$/, '');
-export const SEED_PASSWORD = process.env.E2E_SEED_PASSWORD ?? 'DemoPass123!';
+function requireE2ESeedPassword(): string {
+  const value = process.env.E2E_SEED_PASSWORD;
+  if (!value) {
+    throw new Error('E2E_SEED_PASSWORD must be set for E2E tests');
+  }
+  return value;
+}
+
+export const SEED_PASSWORD = requireE2ESeedPassword();
 export const CHROME_EXECUTABLE_PATH =
   process.env.E2E_CHROME_PATH ?? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
 

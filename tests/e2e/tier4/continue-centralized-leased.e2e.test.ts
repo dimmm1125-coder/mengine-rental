@@ -425,11 +425,10 @@ describe('集中式租赁项目继续登记', () => {
       expect(bills.length).toBe(stages.length);
       expect(stages.length).toBe(previewAmounts.stages.length);
       for (const st of stages) {
-        expect(st.stageAmount).toBe(periodRentGross);
+        const expectedGross = st.payCount === 1 ? firstPeriodGross : periodRentGross;
+        expect(st.stageAmount).toBe(expectedGross);
         const bill = bills.find((b) => b.billTerm === `第${st.payCount}期`);
-        expect(bill?.receivableAmount).toBeTruthy();
-        expect(Number(bill!.receivableAmount)).toBeGreaterThan(0);
-        expect(Number(st.stageAmount)).toBeGreaterThan(0);
+        expect(bill?.receivableAmount).toBe(expectedGross);
       }
     } finally {
       await browser.close();
