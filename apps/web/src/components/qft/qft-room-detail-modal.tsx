@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useMemo, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Plus } from 'lucide-react';
 import { QftDetailModal } from '@/components/qft-detail-modal';
@@ -44,7 +44,13 @@ function PlaceholderPane({ tabLabel }: { tabLabel: string }) {
   );
 }
 
-function RightRail({ data }: { data: QftRoomDetailModalData['rightRail'] }) {
+function RightRail({
+  data,
+  onPreviewMediaError,
+}: {
+  data: QftRoomDetailModalData['rightRail'];
+  onPreviewMediaError?: () => void;
+}) {
   const items = [
     { label: '房间图片', value: data.photoCount > 0 ? `${data.photoCount} 张` : '未设置' },
     { label: '视频', value: data.videoCount > 0 ? `${data.videoCount} 个` : '未设置' },
@@ -74,6 +80,7 @@ function RightRail({ data }: { data: QftRoomDetailModalData['rightRail'] }) {
           src={data.media.photos[0].url}
           alt="房间预览图"
           className="h-24 w-full rounded-lg border border-[#e5ebf3] object-cover"
+          onError={() => onPreviewMediaError?.()}
         />
       )}
     </div>
@@ -98,7 +105,17 @@ export function QftRoomDetailModal({ roomId, initialTab = 'info', onClose }: Qft
       (await apiRequest<QftRoomDetailModalData>(`/api/v1/qft-replica/rooms/${roomId}/detail-modal`)).data,
   });
 
-  const refresh = () => queryClient.invalidateQueries({ queryKey: ['qft-room-detail-modal', roomId] });
+  const refresh = useCallback(
+    () => queryClient.invalidateQueries({ queryKey: ['qft-room-detail-modal', roomId] }),
+    [queryClient, roomId],
+  );
+  const previewMediaRefreshRef = useRef(new Set<string>());
+  const handlePreviewMediaError = useCallback(() => {
+    const previewKey = data?.rightRail.media.photos[0]?.url ?? roomId;
+    if (previewMediaRefreshRef.current.has(previewKey)) return;
+    previewMediaRefreshRef.current.add(previewKey);
+    void refresh();
+  }, [data?.rightRail.media.photos, roomId, refresh]);
 
   const createFollow = useMutation({
     mutationFn: async () => {
@@ -184,7 +201,7 @@ export function QftRoomDetailModal({ roomId, initialTab = 'info', onClose }: Qft
       secondaryTabs={row2}
       activeTab={activeTab}
       onTabChange={(key) => setActiveTab(key as QftRoomDetailTabKey)}
-      rightRail={data ? <RightRail data={data.rightRail} /> : null}
+      rightRail={data ? <RightRail data={data.rightRail} onPreviewMediaError={handlePreviewMediaError} /> : null}
       maxWidthClass="max-w-[1280px]"
       onClose={onClose}
     >

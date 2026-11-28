@@ -252,7 +252,7 @@ function supplementValueRejectedByMask(_key: string, val: unknown): boolean {
   return containsMaskMarkerDeep(val);
 }
 
-function assertFocusAddHousingPermission(tenant: TenantContext): void {
+export function assertFocusAddHousingPermission(tenant: TenantContext): void {
   if (tenant.isSuperManager) return;
   if (!tenant.authCodes.includes(AUTH_CODES.FOCUS_ADD_HOUSING)) {
     throw new DomainHttpException(
@@ -335,6 +335,7 @@ function parseContractRentStageInputs(
     out.push(parsed.data);
   }
   validateIrregularStageContinuity(out, fieldLabel, hosting);
+  out.sort((a, b) => a.payCount - b.payCount);
   return out;
 }
 
@@ -416,14 +417,13 @@ function resolveIrregularPayTermsFromInput(
     );
   }
   const label = irregular && irregular.length > 0 ? 'irregularPayList' : 'expendBillList';
+  const hostingStartRaw =
+    rawInput.hostingStartTime ?? rawInput.contractStart ?? rawInput.leaseStarttime;
+  const hostingEndRaw = rawInput.hostingEndTime ?? rawInput.contractEnd ?? rawInput.leaseEndtime;
   const hostingStart =
-    typeof rawInput.hostingStartTime === 'string' && rawInput.hostingStartTime.trim()
-      ? rawInput.hostingStartTime.trim()
-      : undefined;
+    typeof hostingStartRaw === 'string' && hostingStartRaw.trim() ? hostingStartRaw.trim() : undefined;
   const hostingEnd =
-    typeof rawInput.hostingEndTime === 'string' && rawInput.hostingEndTime.trim()
-      ? rawInput.hostingEndTime.trim()
-      : undefined;
+    typeof hostingEndRaw === 'string' && hostingEndRaw.trim() ? hostingEndRaw.trim() : undefined;
   const hosting =
     hostingStart && hostingEnd ? { hostingStartTime: hostingStart, hostingEndTime: hostingEnd } : undefined;
   return parseContractRentStageInputs(rawList, label, hosting);
@@ -509,6 +509,13 @@ function mergeDraftWithFinalizeSupplement(
   draft: ProjectRegistrationDraft | null,
   supplement: Record<string, unknown>,
 ): Record<string, unknown> {
+  if (containsMaskMarkerDeep(supplement)) {
+    throw new DomainHttpException(
+      HttpStatus.BAD_REQUEST,
+      ERROR_CODES.VALIDATION_ERROR,
+      '继续登记补丁含非法掩码，不可提交脱敏占位符',
+    );
+  }
   const merged: Record<string, unknown> = draft?.hostingContractTerms
     ? { ...draft.hostingContractTerms }
     : {};
@@ -1969,12 +1976,14 @@ export class PropertyRegistrationService {
       expendBillList: result.stages.map((s) => ({
         ...s,
         grossRentAmount: s.grossRent,
-        stageAmount: s.netPayableOrReceivable,
+        stageAmount: s.grossRent,
+        netPayableOrReceivable: s.netPayableOrReceivable,
       })),
       stages: result.stages.map((s) => ({
         ...s,
         grossRentAmount: s.grossRent,
-        stageAmount: s.netPayableOrReceivable,
+        stageAmount: s.grossRent,
+        netPayableOrReceivable: s.netPayableOrReceivable,
       })),
     };
     if (!applyFieldMask) {
@@ -3254,7 +3263,7 @@ export class PropertyRegistrationService {
               endDate: parseIsoDate(stage.endDate, 'stage.endDate'),
               dueDate: parseIsoDate(stage.dueDate, 'stage.dueDate'),
               freeRentDays: stage.freeRentDays,
-              stageAmount: stage.netPayableOrReceivable,
+              stageAmount: stage.grossRent,
               generatedBillId: bill.id,
             },
           });

@@ -147,6 +147,32 @@ describe('M2 Backend Leasing Core (F1-F9 + M3 Sync)', () => {
     expect(betaLogin.status).toBe(200);
     betaAdminToken = betaLogin.json.data.tokens.accessToken;
 
+    await tenantPrisma.withTenant(DEMO_IDS.companyAlpha, async (tx) => {
+      const agentMember = await tx.companyMember.findFirst({
+        where: { userId: DEMO_IDS.userAgent, companyId: DEMO_IDS.companyAlpha },
+        select: { positionId: true },
+      });
+      expect(agentMember).toBeTruthy();
+      const existing = await tx.positionPermission.findFirst({
+        where: { positionId: agentMember!.positionId, authCode: 'focus_add_housing' },
+      });
+      if (!existing) {
+        const catalog = await tx.platformPermissionCatalog.findFirst({
+          where: { authCode: 'focus_add_housing' },
+          select: { id: true },
+        });
+        expect(catalog).toBeTruthy();
+        await tx.positionPermission.create({
+          data: {
+            companyId: DEMO_IDS.companyAlpha,
+            positionId: agentMember!.positionId,
+            permissionId: catalog!.id,
+            authCode: 'focus_add_housing',
+          },
+        });
+      }
+    });
+
     const agentLogin = await req('POST', '/api/v1/auth/login', {
       body: { account: 'agent@demo.local', password: 'DemoPass123!', companyId: DEMO_IDS.companyAlpha },
     });
@@ -1335,12 +1361,13 @@ describe('M2 Backend Leasing Core (F1-F9 + M3 Sync)', () => {
       'POST',
       `/api/v1/housings/${randomUUID()}/complete-centralized-registration`,
       {
-        token: adminToken,
+        token: agentToken,
         body: { roomTypes: [{ roomTypeName: '标间', pricingAmount: '2800.00', roomNumbers: ['G1'] }] },
       },
     );
-    expect(crossComplete.status).toBe(403);
+    expect(crossComplete.status).toBe(404);
     expect(ghostComplete.status).toBe(404);
+    expect(crossComplete.json.error?.message).toBe(ghostComplete.json.error?.message);
 
     const quotaBeforeRooms = await tenantPrisma.withTenant(DEMO_IDS.companyAlpha, async (tx) => {
       const ledger = await tx.tenantQuotaLedger.findUnique({
@@ -1724,6 +1751,7 @@ describe('M2 Backend Leasing Core (F1-F9 + M3 Sync)', () => {
           'lease:housing:write',
           'whole_look__housing_info',
           'contract:treaty:view',
+          'focus_add_housing',
         ],
         fieldMaskingConfig: {},
         corePermissions: { WHOLE: roGroupSlice, JOINT: roGroupSlice, CENTRALIZED: roGroupSlice },
@@ -1807,7 +1835,7 @@ describe('M2 Backend Leasing Core (F1-F9 + M3 Sync)', () => {
       body: { roomTypes: [{ roomTypeName: '房', pricingAmount: '2700.00', roomNumbers: [`R${roSuffix}`] }] },
     });
     expect(readOnlyWriteDenied.status).toBe(403);
-    expect(readOnlyWriteDenied.json.error?.message).toMatch(/无权|focus_add_housing/);
+    expect(readOnlyWriteDenied.json.error?.message).toContain('无权');
   });
 
   it('F6-PR6f: 能看价不能看押金时预览防反推；登记服务端重算分期且拒绝掩码 expendBillList', async () => {
@@ -1992,7 +2020,10 @@ describe('M2 Backend Leasing Core (F1-F9 + M3 Sync)', () => {
       const firstStage = contract!.rentStages.find((s) => s.payCount === 1);
       expect(firstBill).toBeTruthy();
       expect(firstStage).toBeTruthy();
-      expect(toMoneyStr(firstBill!.receivableAmount)).toBe(toMoneyStr(firstStage!.stageAmount));
+      expect(toMoneyStr(firstStage!.stageAmount)).not.toBe(toMoneyStr(firstBill!.receivableAmount));
+      expect(toMoneyStr(firstBill!.receivableAmount)).toBe(
+        toMoneyStr(Number(toMoneyStr(firstStage!.stageAmount)) + Number(toMoneyStr(contract!.depositMoney))),
+      );
       expect(toMoneyStr(contract!.depositMoney)).toBe('4200.00');
     });
 
@@ -6264,7 +6295,7 @@ describe('M2 Backend Leasing Core (F1-F9 + M3 Sync)', () => {
     expect(aContracts.json.data[0].helperName).toBe('徐汇示例店长');
     expect(aLcDetail.status).toBe(200);
     expect(aLcDetail.json.data.rentPrice).toBe('7913.45');
-    expect(aLcDetail.json.data.rentStages[0].stageAmount).toBe('15913.45');
+    expect(aLcDetail.json.data.rentStages[0].stageAmount).toBe('7913.45');
     expect(aLcDetail.json.data.rentStages[1].stageAmount).toBe('7913.45');
     expect(aTcDetail.status).toBe(200);
     expect(aTcDetail.json.data.rentPrice).toBe('9200.00');
@@ -6869,6 +6900,8 @@ describe('M2 Backend Leasing Core (F1-F9 + M3 Sync)', () => {
     });
     expect(r3Ld.json.data.payeeAccount.transferAccounts).not.toBe(landlordPayeeName);
     expect(r3Ld.json.data.payeeAccount?.accountNumberMasked).toBeNull();
+  const r3LdText = JSON.stringify(r3Ld.json.data);
+  expect(r3LdText).not.toContain(landlordPayeeName);
 
     // 5. Privileged admin account still sees full plaintext enterprise, bank & cohabitant data
     const [aEntTc, aEntLc, aEntLd] = await Promise.all([

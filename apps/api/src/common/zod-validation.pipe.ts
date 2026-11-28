@@ -57,7 +57,7 @@ export function containsMaskMarkerDeep(val: unknown): boolean {
 }
 
 export function assertNoMaskedValue(value: unknown, fieldName: string): void {
-  if (typeof value === 'string' && value.includes('*')) {
+  if (containsMaskMarkerDeep(value)) {
     throw new DomainHttpException(
       HttpStatus.BAD_REQUEST,
       ERROR_CODES.VALIDATION_ERROR,

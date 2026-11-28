@@ -209,6 +209,15 @@ export async function resolveTenantForMediaMember(
         }
       : DEFAULT_VISIBLE_RANGE;
 
+    const liveSession = await prisma.runtime.refreshSession.findFirst({
+      where: {
+        userId: member.userId,
+        currentCompanyId: companyId,
+        revokedAt: null,
+        expiresAt: { gt: new Date() },
+      },
+      orderBy: { createdAt: 'desc' },
+    });
     const { options: workContextOptions, primaryVisibleStoreIds } = buildWorkContextOptions(
       {
         storeId: member.storeId,
@@ -218,11 +227,17 @@ export async function resolveTenantForMediaMember(
         visibleRangePolicy,
       },
       stores.map(({ city, ...store }) => ({ ...store, cityName: city.cityName })),
-      {
-        workScopeMode: 'STORE',
-        currentWorkCityId: member.store.cityId,
-        currentWorkStoreId: member.storeId,
-      },
+      liveSession
+        ? {
+            workScopeMode: liveSession.workScopeMode ?? 'STORE',
+            currentWorkCityId: liveSession.currentWorkCityId ?? member.store.cityId,
+            currentWorkStoreId: liveSession.currentWorkStoreId ?? member.storeId,
+          }
+        : {
+            workScopeMode: 'STORE',
+            currentWorkCityId: member.store.cityId,
+            currentWorkStoreId: member.storeId,
+          },
     );
 
     return {
@@ -231,7 +246,7 @@ export async function resolveTenantForMediaMember(
       userId: member.userId,
       memberId: member.id,
       companyId,
-      sessionId: '',
+      sessionId: liveSession?.id ?? '',
       storeId: member.storeId,
       groupId: member.groupId,
       cityId: member.store.cityId,

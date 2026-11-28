@@ -6,6 +6,9 @@ import path from 'node:path';
  * and reset the database in a separate tsx process, the same way `pnpm db:bootstrap` runs.
  */
 export default function setup(): void {
+  if (!process.env.E2E_SEED_PASSWORD) {
+    process.env.E2E_SEED_PASSWORD = 'DemoPass123!';
+  }
   const root = path.resolve(__dirname, '../..');
   const script = path.join(root, 'tests/support/reset-demo-database.ts');
   // `pnpm exec` resolves workspace dependencies such as dotenv. A bare

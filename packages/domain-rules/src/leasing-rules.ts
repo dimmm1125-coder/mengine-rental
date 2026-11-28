@@ -930,7 +930,8 @@ export function previewLandlordPayableBills(input: LandlordBillPreviewInput): La
   const stages: BillStageDetail[] = [];
 
   if (input.paymentMethod === -1 && input.irregularPayList && input.irregularPayList.length > 0) {
-    const stageRanges = input.irregularPayList.map((row) => ({
+    const irregularStages = [...input.irregularPayList].sort((a, b) => a.payCount - b.payCount);
+    const stageRanges = irregularStages.map((row) => ({
       startDate: row.startDate,
       endDate: row.endDate,
       yearIndex: computeCalendarYearsSpan(effectiveStart, row.startDate),
@@ -949,8 +950,8 @@ export function previewLandlordPayableBills(input: LandlordBillPreviewInput): La
     let totalOtherDeduct = new Decimal(0);
     let totalPayable = new Decimal(0);
 
-    input.irregularPayList.forEach((row, idx) => {
-      const isFirst = idx === 0;
+    irregularStages.forEach((row, idx) => {
+      const isFirst = row.payCount === 1;
       const yearIndex = stageRanges[idx].yearIndex;
       const gross = toDecimal(row.stageAmount);
       const dep = isFirst ? depositDecimal : new Decimal(0);

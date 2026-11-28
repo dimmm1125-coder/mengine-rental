@@ -487,7 +487,7 @@ export class PropertyController {
 
   @Post('housings/:housingId/complete-centralized-registration/preview')
   @HttpCode(HttpStatus.OK)
-  @RequirePermission(AUTH_CODES.LEASE_HOUSING_WRITE)
+  @RequirePermission(AUTH_CODES.LEASE_HOUSING_WRITE, AUTH_CODES.FOCUS_ADD_HOUSING)
   previewCompleteCentralizedRegistration(
     @CurrentTenant() tenant: TenantContext,
     @Param('housingId', ParseUUIDPipe) housingId: string,

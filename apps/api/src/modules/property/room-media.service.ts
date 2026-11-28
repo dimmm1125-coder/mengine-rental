@@ -619,13 +619,17 @@ export class RoomMediaService {
       payload.memberId,
       'req-media',
     );
-    return this.readAuthorizedMediaFile(tenant, companyId, fileToken);
+    if (!UUID_RE.test(payload.roomId)) {
+      throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, 'Media asset not found');
+    }
+    return this.readAuthorizedMediaFile(tenant, companyId, fileToken, payload.roomId);
   }
 
   async readAuthorizedMediaFile(
     tenant: TenantContext,
     companyId: string,
     fileToken: string,
+    expectedRoomId?: string,
   ): Promise<{ buffer: Buffer; mimeType: string; fileName: string }> {
     if (tenant.companyId !== companyId) {
       throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, 'Media asset not found');
@@ -635,7 +639,7 @@ export class RoomMediaService {
     }
     return this.prisma.withTenant(tenant.companyId, async (tx) => {
       const asset = await tx.roomMediaAsset.findFirst({ where: { companyId, fileToken } });
-      if (!asset) {
+      if (!asset || (expectedRoomId && asset.roomId !== expectedRoomId)) {
         throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, 'Media asset not found');
       }
       const scopeWhere = buildRoomDataScopeWhere({
