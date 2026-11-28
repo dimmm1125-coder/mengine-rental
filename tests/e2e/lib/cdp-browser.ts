@@ -427,12 +427,9 @@ export class CdpBrowser {
    */
   private async waitForReactHydrated(selector: string, timeoutMs = 15_000): Promise<void> {
     const deadline = Date.now() + timeoutMs;
+    const expression = `(() => { const el = document.querySelector(${JSON.stringify(selector)}); if (!el) return false; const names = Object.getOwnPropertyNames(el); for (let i = 0; i < names.length; i += 1) { if (names[i].indexOf('__reactFiber$') === 0) return true; } return false; })()`;
     while (Date.now() < deadline) {
-      const hydrated = await this.evaluate((sel: string) => {
-        const el = document.querySelector(sel);
-        if (!el) return false;
-        return Object.getOwnPropertyNames(el).some((key) => key.startsWith('__reactFiber$'));
-      }, selector);
+      const hydrated = await this.evaluate(expression);
       if (hydrated) return;
       await new Promise((r) => setTimeout(r, 50));
     }
@@ -447,26 +444,24 @@ export class CdpBrowser {
     password: string,
   ): Promise<void> {
     const deadline = Date.now() + 5_000;
+    const expression = `(() => {
+      const accountEl = document.querySelector(${JSON.stringify(accountSelector)});
+      const passwordEl = document.querySelector(${JSON.stringify(passwordSelector)});
+      const button = document.querySelector(${JSON.stringify(submitSelector)});
+      const propValue = (el) => {
+        if (!el) return undefined;
+        const names = Object.getOwnPropertyNames(el);
+        for (let i = 0; i < names.length; i += 1) {
+          if (names[i].indexOf('__reactProps$') === 0) return el[names[i]] && el[names[i]].value;
+        }
+        return undefined;
+      };
+      if (!(button instanceof HTMLButtonElement) || button.disabled) return false;
+      if (!(button.closest('form') instanceof HTMLFormElement)) return false;
+      return propValue(accountEl) === ${JSON.stringify(account)} && propValue(passwordEl) === ${JSON.stringify(password)};
+    })()`;
     while (Date.now() < deadline) {
-      const ready = await this.evaluate(
-        (accountSel: string, passwordSel: string, submitSel: string, expectedAccount: string, expectedPassword: string) => {
-          const accountEl = document.querySelector(accountSel);
-          const passwordEl = document.querySelector(passwordSel);
-          const button = document.querySelector(submitSel);
-          const accountKey = accountEl ? Object.getOwnPropertyNames(accountEl).find((name) => name.startsWith('__reactProps$')) : undefined;
-          const passwordKey = passwordEl ? Object.getOwnPropertyNames(passwordEl).find((name) => name.startsWith('__reactProps$')) : undefined;
-          const accountValue = accountKey ? (accountEl as unknown as Record<string, { value?: unknown }>)[accountKey]?.value : undefined;
-          const passwordValue = passwordKey ? (passwordEl as unknown as Record<string, { value?: unknown }>)[passwordKey]?.value : undefined;
-          if (!(button instanceof HTMLButtonElement) || button.disabled) return false;
-          if (!(button.closest('form') instanceof HTMLFormElement)) return false;
-          return accountValue === expectedAccount && passwordValue === expectedPassword;
-        },
-        accountSelector,
-        passwordSelector,
-        submitSelector,
-        account,
-        password,
-      );
+      const ready = await this.evaluate(expression);
       if (ready) return;
       await new Promise((r) => setTimeout(r, 50));
     }
@@ -474,15 +469,9 @@ export class CdpBrowser {
   }
 
   private async submitLoginForm(submitSelector: string): Promise<void> {
-    await this.evaluate((sel: string) => {
-      const button = document.querySelector(sel);
-      const form = button?.closest('form');
-      if (!(button instanceof HTMLButtonElement) || button.disabled) {
-        throw new Error('Login submit button is not enabled');
-      }
-      if (!(form instanceof HTMLFormElement)) throw new Error('Login form not found');
-      form.requestSubmit(button);
-    }, submitSelector);
+    await this.evaluate(
+      `(() => { const button = document.querySelector(${JSON.stringify(submitSelector)}); const form = button && button.closest('form'); if (!(button instanceof HTMLButtonElement) || button.disabled) throw new Error('Login submit button is not enabled'); if (!(form instanceof HTMLFormElement)) throw new Error('Login form not found'); form.requestSubmit(button); return true; })()`,
+    );
   }
 
   async loginWebUi(
@@ -504,17 +493,15 @@ export class CdpBrowser {
     const deadline = Date.now() + waitForAuthMs;
     let last = { pathname: '', button: '', access: false, refresh: false };
     while (Date.now() < deadline) {
-      const authState = await this.evaluate(() => {
-        const form = document.querySelector('form');
-        const errorEl = form?.querySelector('div[class*="fff6f5"]');
-        return {
-          pathname: window.location.pathname,
-          accessToken: window.localStorage.getItem('mengine_access_token'),
-          refreshToken: window.localStorage.getItem('mengine_refresh_token'),
-          button: document.querySelector('button[type="submit"].mw-btn-primary')?.textContent?.trim() ?? '',
-          error: errorEl?.textContent?.trim() ?? '',
-        };
-      });
+      const authState = await this.evaluate<{
+        pathname: string;
+        accessToken: string | null;
+        refreshToken: string | null;
+        button: string;
+        error: string;
+      }>(
+        `(() => { const form = document.querySelector('form'); const errorEl = form ? form.querySelector('div[class*="fff6f5"]') : null; const button = document.querySelector('button[type="submit"].mw-btn-primary'); return { pathname: window.location.pathname, accessToken: window.localStorage.getItem('mengine_access_token'), refreshToken: window.localStorage.getItem('mengine_refresh_token'), button: button && button.textContent ? button.textContent.trim() : '', error: errorEl && errorEl.textContent ? errorEl.textContent.trim() : '' }; })()`,
+      );
       last = {
         pathname: authState.pathname,
         button: authState.button,
