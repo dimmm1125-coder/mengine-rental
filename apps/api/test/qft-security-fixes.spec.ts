@@ -47,7 +47,8 @@ describe('QFT Security Fixes regression suite', () => {
   let tenantPrisma: TenantPrismaService;
   let adminToken = '';
   let betaAdminToken = '';
-  let agentToken = '';
+  /** Agent with housing write but intentionally without focus_add_housing (isolated from m2 suite mutation). */
+  let writeNoFocusToken = '';
   const createdHousingIds: string[] = [];
   const createdRoomIds: string[] = [];
   const createdMediaIds: string[] = [];
@@ -103,11 +104,85 @@ describe('QFT Security Fixes regression suite', () => {
     expect(betaLogin.status).toBe(200);
     betaAdminToken = betaLogin.json.data.tokens.accessToken;
 
-    const agentLogin = await req('POST', '/api/v1/auth/login', {
-      body: { account: 'agent@demo.local', password: SEED_PASSWORD, companyId: DEMO_IDS.companyAlpha },
+    const noFocusStamp = Date.now().toString().slice(-6);
+    const noFocusPos = await req('POST', '/api/v1/rbac/positions', {
+      token: adminToken,
+      body: {
+        roleCode: `QFT-NOFOCUS-${noFocusStamp}`,
+        roleName: `无集中新增-${noFocusStamp}`,
+        dataRange: 'COMPANY',
+        viewHousingDataMode: 1,
+        authCodes: ['lease:housing:view', 'lease:housing:write'],
+        fieldMaskingConfig: {},
+        corePermissions: {
+          WHOLE: CORE_SLICE_ALL_VISIBLE,
+          JOINT: CORE_SLICE_ALL_VISIBLE,
+          CENTRALIZED: CORE_SLICE_ALL_VISIBLE,
+        },
+        visibleRangePolicy: {
+          viewRefineDataMode: 1,
+          primaryScopeMode: 'ALL',
+          canSeeCityIds: [],
+          canSeeStoreIds: [DEMO_IDS.storePudong],
+          canSeeStoreGroupIds: [],
+          canSeeOtherDepositStatus: true,
+          canSeeOtherTreatCheckOut: true,
+          canSeeOtherTreatBarter: true,
+          canSeeOtherTreatSublease: true,
+          canSeeRoomIsFreeze: true,
+          otherStoreCityIds: [],
+          otherStoreIds: [],
+          otherStoreGroupIds: [],
+          otherStoreNotRented: true,
+          otherStoreOneselfDepositStatus: true,
+          otherStoreOneselfAlreadyRented: true,
+          otherStoreOneselfAlreadyRecv: true,
+          otherStoreOtherTreatCheckOut: true,
+          otherStoreOtherTreatBarter: true,
+          otherStoreOtherTreatSublease: true,
+          otherStoreRoomIsFreeze: true,
+        },
+      },
     });
-    expect(agentLogin.status).toBe(200);
-    agentToken = agentLogin.json.data.tokens.accessToken;
+    expect(noFocusPos.status).toBe(201);
+    createdPositionIds.push(noFocusPos.json.data.id as string);
+    const noFocusUserId = randomUUID();
+    const noFocusMemberId = randomUUID();
+    createdUserIds.push(noFocusUserId);
+    createdMemberIds.push(noFocusMemberId);
+    const noFocusUsername = `qft.nofocus.${noFocusStamp}@demo.local`;
+    await tenantPrisma.runtime.userAccount.create({
+      data: {
+        id: noFocusUserId,
+        username: noFocusUsername,
+        realName: '无集中新增权限',
+        phoneEncrypted: `enc-${noFocusUserId}`,
+        phoneHash: `ph-${noFocusUserId}`,
+        phoneMasked: '138****1111',
+        passwordHash: hashPassword(SEED_PASSWORD),
+        status: 'ACTIVE',
+      },
+    });
+    await tenantPrisma.withTenant(DEMO_IDS.companyAlpha, async (tx) => {
+      await tx.companyMember.create({
+        data: {
+          id: noFocusMemberId,
+          companyId: DEMO_IDS.companyAlpha,
+          userId: noFocusUserId,
+          displayName: '无集中新增权限',
+          userNumber: `QFTNF${noFocusStamp}`,
+          departmentId: DEMO_IDS.deptAlphaPudong,
+          storeId: DEMO_IDS.storePudong,
+          positionId: noFocusPos.json.data.id as string,
+          employmentStatus: 'ACTIVE',
+        },
+      });
+    });
+    const noFocusLogin = await req('POST', '/api/v1/auth/login', {
+      body: { account: noFocusUsername, password: SEED_PASSWORD, companyId: DEMO_IDS.companyAlpha },
+    });
+    expect(noFocusLogin.status).toBe(200);
+    writeNoFocusToken = noFocusLogin.json.data.tokens.accessToken as string;
 
     await tenantPrisma.withTenant(DEMO_IDS.companyAlpha, async (tx) => {
       const gates = await tx.businessRuleConfig.findUnique({
@@ -248,11 +323,11 @@ describe('QFT Security Fixes regression suite', () => {
       salesmanMemberId: DEMO_IDS.memberAlphaAdmin,
     };
 
-    const proj = await req('POST', '/api/v1/housings/register-project', { token: agentToken, body: base });
+    const proj = await req('POST', '/api/v1/housings/register-project', { token: writeNoFocusToken, body: base });
     expect(proj.status).toBe(403);
 
     const reg = await req('POST', '/api/v1/housings/register', {
-      token: agentToken,
+      token: writeNoFocusToken,
       body: {
         ...base,
         roomTypes: [{ roomTypeName: '大床房', pricingAmount: '3200.00', roomNumbers: ['F1'] }],
@@ -263,7 +338,7 @@ describe('QFT Security Fixes regression suite', () => {
     expect(reg.status).toBe(403);
 
     const create = await req('POST', '/api/v1/housings', {
-      token: agentToken,
+      token: writeNoFocusToken,
       body: {
         ...base,
         doorNumber: `D-${stamp}`,
@@ -280,7 +355,7 @@ describe('QFT Security Fixes regression suite', () => {
     createdHousingIds.push(housingId);
 
     const complete = await req('POST', `/api/v1/housings/${housingId}/complete-centralized-registration`, {
-      token: agentToken,
+      token: writeNoFocusToken,
       body: {
         roomTypes: [{ roomTypeName: '大床房', pricingAmount: '3200.00', roomNumbers: ['F3'] }],
         hostingStartTime: '2027-01-01',
@@ -842,7 +917,7 @@ describe('QFT Security Fixes regression suite', () => {
     XLSX.utils.book_append_sheet(importWb, importWs, '房源导入');
     const importBuf = XLSX.write(importWb, { type: 'buffer', bookType: 'xlsx' }) as Buffer;
     const importDenied = await req('POST', '/api/v1/rooms/import', {
-      token: agentToken,
+      token: writeNoFocusToken,
       body: { dataBase64: importBuf.toString('base64') },
     });
     expect(importDenied.status).toBe(403);
@@ -876,7 +951,7 @@ describe('QFT Security Fixes regression suite', () => {
     expect(approve.status).toBe(200);
 
     const convertDenied = await req('POST', `/api/v1/crm/reserve-housings/${rhId}/convert`, {
-      token: agentToken,
+      token: writeNoFocusToken,
       body: {
         communityId: DEMO_IDS.communityAlpha1,
         doorNumber: `CEN-${stamp}`,
@@ -903,7 +978,7 @@ describe('QFT Security Fixes regression suite', () => {
     createdHousingIds.push(housingId);
 
     const previewDenied = await req('POST', `/api/v1/housings/${housingId}/complete-centralized-registration/preview`, {
-      token: agentToken,
+      token: writeNoFocusToken,
       body: {
         roomTypes: [{ roomTypeName: '大床房', pricingAmount: '3200.00', roomNumbers: ['P1'] }],
         hostingStartTime: '2027-01-01',
