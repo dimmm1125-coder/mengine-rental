@@ -208,7 +208,7 @@ describe('巡房管理页对齐全房通', () => {
     expect(includesText(host, '暂无巡房计划')).toBe(true);
   });
 
-  it('计划页按列头显示计划名与真实起止日期，旧规则退回周期文案', async () => {
+  it('计划页按列头显示计划名与真实起止日期，旧规则日期显示 -', async () => {
     apiRequest.mockImplementation(async (path: string) => {
       if (String(path).includes('butlerCountId=')) {
         return { data: { ...emptyOverview(), butlerRoomCounts: { CENTRALIZED: 2, JOINT: 1, WHOLE: 3, total: 6 } } };
