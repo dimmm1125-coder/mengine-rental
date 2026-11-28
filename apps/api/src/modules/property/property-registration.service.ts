@@ -24,9 +24,12 @@ import {
   maskPhone,
   previewLandlordPayableBills,
   decryptPii,
-  computeRepairDeductionEmbeddedInLegacyNet,
-  inferGrossRentFromLegacyNetPayable,
+  displayLandlordRentStageAmounts,
+  grossRentFromLegacyNetPayable,
+  LANDLORD_RENT_STAGE_AMOUNT_KIND_GROSS,
+  landlordPayableStageAdjustments,
   toDecimal,
+  type LandlordPayableAdjustmentTerms,
   toMoneyStr,
   type LandlordBillPreviewInput,
 } from '@mengine/domain-rules';
@@ -61,63 +64,98 @@ function landlordExpendStageRentAmount(stage: { payCount: number; grossRent: str
   return toMoneyStr(stage.grossRent);
 }
 
-function parseStoredPayCount(row: Record<string, unknown>, fallbackIndex: number): number {
+function requireStoredPayCount(row: Record<string, unknown>, index: number): number {
   const raw = row.payCount;
-  if (typeof raw === 'number' && Number.isFinite(raw) && raw >= 1) {
-    return Math.trunc(raw);
-  }
-  if (typeof raw === 'string' && raw.trim() !== '') {
-    const parsed = Number.parseInt(raw, 10);
-    if (Number.isFinite(parsed) && parsed >= 1) return parsed;
-  }
-  return fallbackIndex + 1;
-}
-
-type LegacyIrregularNormalizeContext = {
-  /** Deposit recorded with the contract when net rows were saved (not the incoming request deposit). */
-  storedContractDeposit: string;
-  extendType?: number | null;
-  repairPlanAmount?: string | null;
-  hostingStartTime?: string;
-  hostingEndTime?: string;
-};
-
-function resolveLegacyDepositForRow(
-  row: Record<string, unknown>,
-  payCount: number,
-  ctx: LegacyIrregularNormalizeContext,
-): string {
-  if (row.depositAmount != null && String(row.depositAmount).trim() !== '') {
-    return toMoneyStr(row.depositAmount);
-  }
-  if (payCount === 1) {
-    return toMoneyStr(ctx.storedContractDeposit);
-  }
-  return '0.00';
-}
-
-function resolveStoredRentStageDisplayAmount(input: {
-  payCount: number;
-  stageAmount: string;
-  storedContractDeposit: string;
-  extendType: number | null;
-  repairPlanAmount: string | null;
-  billNetAmount: string | undefined;
-}): string {
-  const raw = toMoneyStr(input.stageAmount);
-  if (!input.billNetAmount || toMoneyStr(input.billNetAmount) !== raw) {
+  if (typeof raw === 'number' && Number.isInteger(raw) && raw >= 1) {
     return raw;
   }
-  const repairInNet =
-    input.extendType === 3 && input.payCount === 1
-      ? toMoneyStr(input.repairPlanAmount ?? '0')
-      : '0.00';
-  return inferGrossRentFromLegacyNetPayable({
-    netPayableOrReceivable: raw,
-    payCount: input.payCount,
-    depositForBackCalc: input.storedContractDeposit,
-    repairAlreadyInNet: repairInNet,
-  });
+  if (typeof raw === 'string' && /^[1-9]\d*$/.test(raw.trim())) {
+    const parsed = Number(raw.trim());
+    if (Number.isSafeInteger(parsed) && parsed >= 1) return parsed;
+  }
+  throw new DomainHttpException(
+    HttpStatus.BAD_REQUEST,
+    ERROR_CODES.VALIDATION_ERROR,
+    `irregularPayConfig[${index}].payCount 无法解析为从 1 开始的整数`,
+  );
+}
+
+function coerceLandlordOtherFees(raw: unknown): LandlordPayableAdjustmentTerms['coverWithdraw'] {
+  if (!Array.isArray(raw)) return undefined;
+  const fees: NonNullable<LandlordPayableAdjustmentTerms['coverWithdraw']> = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+    const row = item as Record<string, unknown>;
+    const costMethod = typeof row.costMethod === 'number' ? row.costMethod : Number(row.costMethod);
+    if (!Number.isFinite(costMethod)) continue;
+    fees.push({
+      costName: typeof row.costName === 'string' ? row.costName : '',
+      costMethod,
+      costMoney: row.costMoney == null ? '0' : String(row.costMoney),
+    });
+  }
+  return fees;
+}
+
+function readRentStageAmountKind(extras: unknown): string | null {
+  if (!extras || typeof extras !== 'object' || Array.isArray(extras)) return null;
+  const kind = (extras as Record<string, unknown>).rentStageAmountKind;
+  return typeof kind === 'string' ? kind : null;
+}
+
+function storedLandlordAdjustmentTerms(contract: {
+  contractStart: Date;
+  contractEnd: Date;
+  depositMoney: { toString(): string } | string | number;
+  repairPlanType: number | null;
+  repairPlanAmount: { toString(): string } | string | number | null;
+  otherExpensesSnapshot: unknown;
+  withdrawTermsSnapshot: unknown;
+  freeRentType: number | null;
+  freeRentConfig: unknown;
+}): LandlordPayableAdjustmentTerms {
+  const freeCfg =
+    contract.freeRentConfig && typeof contract.freeRentConfig === 'object' && !Array.isArray(contract.freeRentConfig)
+      ? (contract.freeRentConfig as Record<string, unknown>)
+      : {};
+  const preDays = freeCfg.externalPreFreeRentDays;
+  return {
+    hostingStartTime: formatDateOnly(contract.contractStart)!,
+    hostingEndTime: formatDateOnly(contract.contractEnd)!,
+    depositMoney: toMoneyStr(contract.depositMoney),
+    extendType: contract.repairPlanType,
+    extendRepairAmount: contract.repairPlanAmount != null ? toMoneyStr(contract.repairPlanAmount) : '0.00',
+    coverWithdraw: coerceLandlordOtherFees(contract.otherExpensesSnapshot),
+    withdraw: coerceLandlordOtherFees(contract.withdrawTermsSnapshot),
+    freeRentType: contract.freeRentType,
+    externalPreFreeRentDays:
+      typeof preDays === 'number' && Number.isFinite(preDays)
+        ? preDays
+        : typeof preDays === 'string' && preDays.trim() !== '' && Number.isFinite(Number(preDays))
+          ? Number(preDays)
+          : undefined,
+    freeRentYear: Number(freeCfg.freeRentYear ?? 0) || 0,
+    freeRentMonth: Number(freeCfg.freeRentMonth ?? 0) || 0,
+    freeRentDay: Number(freeCfg.freeRentDay ?? 0) || 0,
+  };
+}
+
+function billNetByPayCount(
+  bills: Array<{ billTerm: string | null; receivableAmount: { toString(): string } | string | number; sourceType: string; billStatus: string }>,
+): Map<number, string> {
+  const amounts = new Map<number, string>();
+  const sources = new Map<number, string>();
+  for (const bill of bills) {
+    if (bill.billStatus === 'CANCELLED') continue;
+    const payCount = parseHostingBillPeriodIndex(bill.billTerm);
+    if (payCount == null) continue;
+    const existing = sources.get(payCount);
+    if (existing === 'CONTRACT_CYCLE') continue;
+    if (existing && bill.sourceType !== 'CONTRACT_CYCLE') continue;
+    amounts.set(payCount, toMoneyStr(bill.receivableAmount));
+    sources.set(payCount, bill.sourceType);
+  }
+  return amounts;
 }
 
 type ContractRentStageInput = z.infer<typeof ContractRentStageInputSchema>;
@@ -510,7 +548,7 @@ function resolveIrregularPayTermsFromInput(
 
 function normalizeStoredIrregularPayTerms(
   stored: unknown[] | undefined,
-  ctx: LegacyIrregularNormalizeContext,
+  terms: LandlordPayableAdjustmentTerms,
 ): LandlordBillPreviewInput['irregularPayList'] | undefined {
   if (!stored || stored.length === 0) return undefined;
   const pending: Array<{
@@ -524,7 +562,7 @@ function normalizeStoredIrregularPayTerms(
     const raw = stored[i];
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue;
     const row = raw as Record<string, unknown>;
-    const payCount = parseStoredPayCount(row, i);
+    const payCount = requireStoredPayCount(row, i);
     const startDate = row.startDate;
     const endDate = row.endDate;
     if (typeof startDate !== 'string' || !startDate.trim() || typeof endDate !== 'string' || !endDate.trim()) {
@@ -540,14 +578,9 @@ function normalizeStoredIrregularPayTerms(
   }
   if (pending.length === 0) return undefined;
   pending.sort((a, b) => a.payCount - b.payCount);
-  const hostingStart = ctx.hostingStartTime ?? pending[0]!.startDate;
-  const hostingEnd = ctx.hostingEndTime ?? pending[pending.length - 1]!.endDate;
-  const repairEmbedded = computeRepairDeductionEmbeddedInLegacyNet(
-    pending.map((p) => ({ startDate: p.startDate, endDate: p.endDate })),
-    hostingStart,
-    hostingEnd,
-    ctx.extendType,
-    ctx.repairPlanAmount,
+  const adjustments = landlordPayableStageAdjustments(
+    pending.map((p) => ({ payCount: p.payCount, startDate: p.startDate, endDate: p.endDate })),
+    terms,
   );
   const rows: Record<string, unknown>[] = [];
   pending.forEach((p, idx) => {
@@ -562,12 +595,17 @@ function normalizeStoredIrregularPayTerms(
       row.netPayableOrReceivable != null &&
       row.netPayableOrReceivable !== ''
     ) {
-      const depositForBackCalc = resolveLegacyDepositForRow(row, payCount, ctx);
-      stageAmount = inferGrossRentFromLegacyNetPayable({
+      const adj = adjustments[idx]!;
+      const depositAmount =
+        row.depositAmount != null && String(row.depositAmount).trim() !== ''
+          ? toMoneyStr(row.depositAmount)
+          : adj.depositAmount;
+      stageAmount = grossRentFromLegacyNetPayable({
         netPayableOrReceivable: String(row.netPayableOrReceivable),
-        payCount,
-        depositForBackCalc,
-        repairAlreadyInNet: toMoneyStr(repairEmbedded[idx] ?? 0),
+        depositAmount,
+        repairDeduction: adj.repairDeduction,
+        otherFeeAdd: adj.otherFeeAdd,
+        otherFeeDeduct: adj.otherFeeDeduct,
       });
     }
     if (stageAmount == null || stageAmount === '') return;
@@ -3285,6 +3323,7 @@ export class PropertyRegistrationService {
               limitYear: Number(rawInput.limitYear ?? 0),
               limitMonth: Number(rawInput.limitMonth ?? 0),
               limitDay: Number(rawInput.limitDay ?? 0),
+              rentStageAmountKind: LANDLORD_RENT_STAGE_AMOUNT_KIND_GROSS,
             } as Prisma.InputJsonValue,
             salesmanMemberId: housingSalesmanId,
             helperMemberId: housingHelperId,
@@ -4445,14 +4484,7 @@ export class PropertyRegistrationService {
         const prevIrregularPayList = Array.isArray(landlordContract.irregularPayConfig)
           ? (landlordContract.irregularPayConfig as unknown[])
           : undefined;
-        const storedContractDeposit = toMoneyStr(landlordContract.depositMoney);
-        const legacyIrregularNormalizeCtx: LegacyIrregularNormalizeContext = {
-          storedContractDeposit,
-          extendType: nextExtendType,
-          repairPlanAmount: nextExtendRepair,
-          hostingStartTime: nextStart,
-          hostingEndTime: nextEnd,
-        };
+        const legacyIrregularNormalizeCtx = storedLandlordAdjustmentTerms(landlordContract);
 
         const curEnd = formatDateOnly(landlordContract.contractEnd)!;
         if (
@@ -4673,7 +4705,17 @@ export class PropertyRegistrationService {
             escalationType: nextEscalationType,
             escalationConfig: nextEscalationConfig as Prisma.InputJsonValue,
             ...(rawInput.needRemakeBill === true && preview
-              ? { irregularPayConfig: irregularConfigAfterRemake }
+              ? {
+                  irregularPayConfig: irregularConfigAfterRemake,
+                  contractExtrasJson: {
+                    ...(landlordContract.contractExtrasJson &&
+                    typeof landlordContract.contractExtrasJson === 'object' &&
+                    !Array.isArray(landlordContract.contractExtrasJson)
+                      ? (landlordContract.contractExtrasJson as Record<string, unknown>)
+                      : {}),
+                    rentStageAmountKind: LANDLORD_RENT_STAGE_AMOUNT_KIND_GROSS,
+                  } as Prisma.InputJsonValue,
+                }
               : {}),
             repairPlanType: nextExtendType,
             repairPlanDays: nextExtendDays,
@@ -5051,29 +5093,28 @@ export class PropertyRegistrationService {
               addType: lc.escalationType,
               escalationType: lc.escalationType,
               escalationConfig: lc.escalationConfig,
-              rentStages: lc.rentStages.map((s) => {
-                const billForPeriod = lc.financeBills.find((b) => {
-                  const idx = parseHostingBillPeriodIndex(b.billTerm);
-                  return idx === s.payCount;
+              rentStages: (() => {
+                const displayAmounts = displayLandlordRentStageAmounts({
+                  rentStageAmountKind: readRentStageAmountKind(lc.contractExtrasJson),
+                  stages: lc.rentStages.map((s) => ({
+                    payCount: s.payCount,
+                    startDate: formatDateOnly(s.startDate)!,
+                    endDate: formatDateOnly(s.endDate)!,
+                    stageAmount: toMoneyStr(s.stageAmount),
+                  })),
+                  billNetByPayCount: billNetByPayCount(lc.financeBills),
+                  terms: storedLandlordAdjustmentTerms(lc),
                 });
-                const displayAmount = resolveStoredRentStageDisplayAmount({
-                  payCount: s.payCount,
-                  stageAmount: toMoneyStr(s.stageAmount),
-                  storedContractDeposit: toMoneyStr(lc.depositMoney),
-                  extendType: lc.repairPlanType,
-                  repairPlanAmount: lc.repairPlanAmount ? toMoneyStr(lc.repairPlanAmount) : null,
-                  billNetAmount: billForPeriod ? toMoneyStr(billForPeriod.receivableAmount) : undefined,
-                });
-                return {
+                return lc.rentStages.map((s, idx) => ({
                   payCount: s.payCount,
                   startDate: formatDateOnly(s.startDate),
                   endDate: formatDateOnly(s.endDate),
                   dueDate: formatDateOnly(s.dueDate),
                   freeRentDays: s.freeRentDays,
-                  stageAmount: maskCompositeMoney(displayAmount, s.payCount),
+                  stageAmount: maskCompositeMoney(displayAmounts[idx] ?? toMoneyStr(s.stageAmount), s.payCount),
                   generatedBillId: s.generatedBillId,
-                };
-              }),
+                }));
+              })(),
               bills: lc.financeBills.map((b) => {
                 const fromTerm = parseHostingBillPeriodIndex(b.billTerm);
                 const billPayCount = fromTerm ?? 2;

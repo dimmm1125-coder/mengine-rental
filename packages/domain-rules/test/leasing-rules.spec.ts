@@ -20,6 +20,10 @@ import {
   evaluateFieldPermissions,
   evaluateRoomAvailableActions,
   parseChineseIdCard,
+  displayLandlordRentStageAmounts,
+  grossRentFromLegacyNetPayable,
+  LANDLORD_RENT_STAGE_AMOUNT_KIND_GROSS,
+  landlordPayableStageAdjustments,
   previewLandlordPayableBills,
   previewTenantReceivableBills,
   projectRoomWithFieldMasking,
@@ -1389,5 +1393,94 @@ describe('@mengine/domain-rules — M1 QFT Leasing Rules', () => {
         }).success,
       ).toBe(true);
     });
+  });
+});
+
+describe('legacy net payable inverse', () => {
+  const annualTerms = {
+    hostingStartTime: '2026-01-01',
+    hostingEndTime: '2028-06-30',
+    depositMoney: '0.00',
+    extendType: 5 as const,
+    extendRepairAmount: '500.00',
+    freeRentType: 4 as const,
+    externalPreFreeRentDays: 200,
+  };
+  const annualStages = [
+    { payCount: 1, startDate: '2026-01-01', endDate: '2027-06-30', dueDate: '2026-01-01', stageAmount: '9500.00' },
+    { payCount: 2, startDate: '2027-07-01', endDate: '2028-06-30', dueDate: '2027-07-01', stageAmount: '9500.00' },
+  ];
+
+  it('round-trips irregular nets with pre-free annual repair back to the original gross rents', () => {
+    const preview = previewLandlordPayableBills({
+      trustType: 'LEASED_FROM_LANDLORD',
+      joePrice: '3000.00',
+      paymentMethod: -1,
+      ...annualTerms,
+      irregularPayList: annualStages,
+    });
+    expect(preview.stages.map((stage) => stage.netPayableOrReceivable)).toEqual(['9000.00', '8500.00']);
+    const adjustments = landlordPayableStageAdjustments(annualStages, annualTerms);
+    const recovered = preview.stages.map((stage, idx) =>
+      grossRentFromLegacyNetPayable({
+        netPayableOrReceivable: stage.netPayableOrReceivable,
+        depositAmount: adjustments[idx]!.depositAmount,
+        repairDeduction: adjustments[idx]!.repairDeduction,
+        otherFeeAdd: adjustments[idx]!.otherFeeAdd,
+        otherFeeDeduct: adjustments[idx]!.otherFeeDeduct,
+      }),
+    );
+    expect(recovered).toEqual(['9500.00', '9500.00']);
+    const replay = previewLandlordPayableBills({
+      trustType: 'LEASED_FROM_LANDLORD',
+      joePrice: '3000.00',
+      paymentMethod: -1,
+      ...annualTerms,
+      irregularPayList: annualStages.map((stage, idx) => ({ ...stage, stageAmount: recovered[idx]! })),
+    });
+    expect(replay.stages.map((stage) => stage.netPayableOrReceivable)).toEqual(['9000.00', '8500.00']);
+  });
+
+  it('does not treat a gross stage equal to the bill as a legacy net when a deduction cancels the deposit', () => {
+    const stages = [
+      { payCount: 1, startDate: '2027-01-01', endDate: '2027-03-31', stageAmount: '9000.00' },
+    ];
+    const terms = {
+      hostingStartTime: '2027-01-01',
+      hostingEndTime: '2027-03-31',
+      depositMoney: '3000.00',
+      withdraw: [{ costName: '首期扣款', costMethod: 1, costMoney: '3000.00' }],
+    };
+    const displayed = displayLandlordRentStageAmounts({
+      stages,
+      billNetByPayCount: new Map([[1, '9000.00']]),
+      terms,
+    });
+    expect(displayed).toEqual(['9000.00']);
+    const legacyNet = displayLandlordRentStageAmounts({
+      stages: [{ payCount: 1, startDate: '2027-01-01', endDate: '2027-06-30', stageAmount: '11500.00' }],
+      billNetByPayCount: new Map([[1, '11500.00']]),
+      terms: {
+        hostingStartTime: '2027-01-01',
+        hostingEndTime: '2027-06-30',
+        depositMoney: '3000.00',
+        extendType: 3,
+        extendRepairAmount: '500.00',
+      },
+    });
+    expect(legacyNet).toEqual(['9000.00']);
+    const marked = displayLandlordRentStageAmounts({
+      rentStageAmountKind: LANDLORD_RENT_STAGE_AMOUNT_KIND_GROSS,
+      stages: [{ ...stages[0]!, stageAmount: '11500.00' }],
+      billNetByPayCount: new Map([[1, '11500.00']]),
+      terms: {
+        hostingStartTime: '2027-01-01',
+        hostingEndTime: '2027-03-31',
+        depositMoney: '3000.00',
+        extendType: 3,
+        extendRepairAmount: '500.00',
+      },
+    });
+    expect(marked).toEqual(['11500.00']);
   });
 });

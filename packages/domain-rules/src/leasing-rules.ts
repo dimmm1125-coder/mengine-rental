@@ -804,6 +804,185 @@ function allocateFeesToStages(
   return perStage;
 }
 
+/** New writes store period gross rent on ContractRentStage.stageAmount. Legacy rows stored the bill net. */
+export const LANDLORD_RENT_STAGE_AMOUNT_KIND_GROSS = 'GROSS';
+
+export interface LandlordPayableAdjustmentTerms {
+  hostingStartTime: string;
+  hostingEndTime: string;
+  depositMoney?: DecimalInput | null;
+  extendType?: number | null;
+  extendRepairAmount?: DecimalInput | null;
+  coverWithdraw?: OtherFeePreviewInput[];
+  withdraw?: OtherFeePreviewInput[];
+  freeRentType?: number | null;
+  externalPreFreeRentDays?: number | null;
+  freeRentYear?: number;
+  freeRentMonth?: number;
+  freeRentDay?: number;
+}
+
+/** Same pre-free shift preview uses before allocating annual repair and other fees. */
+export function resolveLandlordPayableAllocationWindow(input: {
+  hostingStartTime: string;
+  hostingEndTime: string;
+  freeRentType?: number | null;
+  externalPreFreeRentDays?: number | null;
+  freeRentYear?: number;
+  freeRentMonth?: number;
+  freeRentDay?: number;
+}): { allocationStart: string; allocationEnd: string; preFreeShiftDays: number } {
+  const freeRentType = input.freeRentType ?? 0;
+  const preFreeShiftDays =
+    freeRentType === 4
+      ? input.externalPreFreeRentDays !== undefined && input.externalPreFreeRentDays !== null
+        ? Math.max(0, Math.floor(Number(input.externalPreFreeRentDays)))
+        : computeTotalVacancyDays(input.freeRentYear ?? 0, input.freeRentMonth ?? 0, input.freeRentDay ?? 0)
+      : 0;
+  const allocationStart =
+    preFreeShiftDays > 0 ? addDaysIso(input.hostingStartTime, preFreeShiftDays) : input.hostingStartTime;
+  const allocationEnd =
+    preFreeShiftDays > 0 ? addDaysIso(input.hostingEndTime, preFreeShiftDays) : input.hostingEndTime;
+  return { allocationStart, allocationEnd, preFreeShiftDays };
+}
+
+export interface LandlordStagePayableAdjustment {
+  depositAmount: string;
+  repairDeduction: string;
+  otherFeeAdd: string;
+  otherFeeDeduct: string;
+}
+
+/** Deposit, repair, and other add/deduct embedded in a stage net. Shared by preview and legacy inverse. */
+export function landlordPayableStageAdjustments(
+  stages: Array<{ payCount: number; startDate: string; endDate: string }>,
+  terms: LandlordPayableAdjustmentTerms,
+): LandlordStagePayableAdjustment[] {
+  const { allocationStart, allocationEnd } = resolveLandlordPayableAllocationWindow(terms);
+  const depositDecimal = toDecimal(terms.depositMoney ?? '0');
+  const repairAmt = toDecimal(terms.extendRepairAmount ?? '0');
+  const stageRanges = stages.map((row) => ({
+    startDate: row.startDate,
+    endDate: row.endDate,
+    yearIndex: 1,
+  }));
+  const coverPerStage = allocateFeesToStages(stageRanges, terms.coverWithdraw, allocationStart, allocationEnd);
+  const withdrawPerStage = allocateFeesToStages(stageRanges, terms.withdraw, allocationStart, allocationEnd);
+  const repairPerStage =
+    terms.extendType === 5
+      ? allocateAnnualAmountToStages(stageRanges, allocationStart, allocationEnd, repairAmt)
+      : stageRanges.map(() => new Decimal(0));
+  return stages.map((row, idx) => {
+    const isFirst = row.payCount === 1;
+    let repair = new Decimal(0);
+    if (terms.extendType === 3 && isFirst) repair = repairAmt;
+    else if (terms.extendType === 5) repair = repairPerStage[idx] ?? new Decimal(0);
+    return {
+      depositAmount: toMoneyStr(isFirst ? depositDecimal : 0),
+      repairDeduction: toMoneyStr(repair),
+      otherFeeAdd: toMoneyStr(coverPerStage[idx] ?? 0),
+      otherFeeDeduct: toMoneyStr(withdrawPerStage[idx] ?? 0),
+    };
+  });
+}
+
+/** Strict inverse of net = max(0, gross - free + deposit + otherAdd - repair - otherDeduct) when net was not clamped. */
+export function grossRentFromLegacyNetPayable(input: {
+  netPayableOrReceivable: DecimalInput;
+  depositAmount?: DecimalInput;
+  repairDeduction?: DecimalInput;
+  otherFeeAdd?: DecimalInput;
+  otherFeeDeduct?: DecimalInput;
+  freeRentDeduction?: DecimalInput;
+}): string {
+  const gross = toDecimal(input.netPayableOrReceivable)
+    .minus(toDecimal(input.depositAmount ?? 0))
+    .minus(toDecimal(input.otherFeeAdd ?? 0))
+    .plus(toDecimal(input.repairDeduction ?? 0))
+    .plus(toDecimal(input.otherFeeDeduct ?? 0))
+    .plus(toDecimal(input.freeRentDeduction ?? 0));
+  return toMoneyStr(Decimal.max(0, gross));
+}
+
+/** Forward half of the same identity used by preview stage nets (before the zero clamp). */
+export function netPayableFromGrossRent(input: {
+  grossRent: DecimalInput;
+  depositAmount?: DecimalInput;
+  repairDeduction?: DecimalInput;
+  otherFeeAdd?: DecimalInput;
+  otherFeeDeduct?: DecimalInput;
+  freeRentDeduction?: DecimalInput;
+}): string {
+  const net = toDecimal(input.grossRent)
+    .minus(toDecimal(input.freeRentDeduction ?? 0))
+    .plus(toDecimal(input.depositAmount ?? 0))
+    .plus(toDecimal(input.otherFeeAdd ?? 0))
+    .minus(toDecimal(input.repairDeduction ?? 0))
+    .minus(toDecimal(input.otherFeeDeduct ?? 0));
+  return toMoneyStr(Decimal.max(0, net));
+}
+
+/**
+ * Display gross rent.
+ * Marked GROSS rows are returned as stored.
+ * Unmarked rows are treated as legacy nets only when forward(stored) does not reproduce the bill
+ * and forward(inverse(stored)) does. Equality of bill and stageAmount alone is not enough.
+ */
+export function resolveDisplayedLandlordStageRent(input: {
+  storedStageAmount: DecimalInput;
+  rentStageAmountKind?: string | null;
+  billNetAmount?: DecimalInput | null;
+  depositAmount?: DecimalInput;
+  repairDeduction?: DecimalInput;
+  otherFeeAdd?: DecimalInput;
+  otherFeeDeduct?: DecimalInput;
+  freeRentDeduction?: DecimalInput;
+}): string {
+  const stored = toMoneyStr(input.storedStageAmount);
+  if (input.rentStageAmountKind === LANDLORD_RENT_STAGE_AMOUNT_KIND_GROSS) return stored;
+  if (input.billNetAmount == null || String(input.billNetAmount).trim() === '') return stored;
+  const components = {
+    depositAmount: input.depositAmount,
+    repairDeduction: input.repairDeduction,
+    otherFeeAdd: input.otherFeeAdd,
+    otherFeeDeduct: input.otherFeeDeduct,
+    freeRentDeduction: input.freeRentDeduction,
+  };
+  const bill = toMoneyStr(input.billNetAmount);
+  if (netPayableFromGrossRent({ grossRent: stored, ...components }) === bill) return stored;
+  const inferred = grossRentFromLegacyNetPayable({ netPayableOrReceivable: stored, ...components });
+  if (netPayableFromGrossRent({ grossRent: inferred, ...components }) === bill) return inferred;
+  return stored;
+}
+
+export function displayLandlordRentStageAmounts(input: {
+  rentStageAmountKind?: string | null;
+  stages: Array<{ payCount: number; startDate: string; endDate: string; stageAmount: DecimalInput }>;
+  billNetByPayCount?: ReadonlyMap<number, string> | null;
+  terms: LandlordPayableAdjustmentTerms;
+}): string[] {
+  const adjustments = landlordPayableStageAdjustments(
+    input.stages.map((stage) => ({
+      payCount: stage.payCount,
+      startDate: stage.startDate,
+      endDate: stage.endDate,
+    })),
+    input.terms,
+  );
+  return input.stages.map((stage, idx) => {
+    const adj = adjustments[idx]!;
+    return resolveDisplayedLandlordStageRent({
+      storedStageAmount: stage.stageAmount,
+      rentStageAmountKind: input.rentStageAmountKind,
+      billNetAmount: input.billNetByPayCount?.get(stage.payCount),
+      depositAmount: adj.depositAmount,
+      repairDeduction: adj.repairDeduction,
+      otherFeeAdd: adj.otherFeeAdd,
+      otherFeeDeduct: adj.otherFeeDeduct,
+    });
+  });
+}
+
 export interface LandlordBillPreviewInput {
   trustType: 'LEASED_FROM_LANDLORD' | 'SELF_OWNED';
   hostingStartTime: string;
@@ -880,17 +1059,18 @@ export function previewLandlordPayableBills(input: LandlordBillPreviewInput): La
     throw new Error('hostingEndTime must be >= hostingStartTime');
   }
 
-  const preFreeShiftDays =
-    freeRentType === 4
-      ? input.externalPreFreeRentDays !== undefined && input.externalPreFreeRentDays !== null
-        ? Math.max(0, Math.floor(input.externalPreFreeRentDays))
-        : computeTotalVacancyDays(input.freeRentYear ?? 0, input.freeRentMonth ?? 0, input.freeRentDay ?? 0)
-      : 0;
-
-  const effectiveStart =
-    preFreeShiftDays > 0 ? addDaysIso(input.hostingStartTime, preFreeShiftDays) : input.hostingStartTime;
-  const effectiveEnd =
-    preFreeShiftDays > 0 ? addDaysIso(input.hostingEndTime, preFreeShiftDays) : input.hostingEndTime;
+  const allocationWindow = resolveLandlordPayableAllocationWindow({
+    hostingStartTime: input.hostingStartTime,
+    hostingEndTime: input.hostingEndTime,
+    freeRentType,
+    externalPreFreeRentDays: input.externalPreFreeRentDays,
+    freeRentYear: input.freeRentYear,
+    freeRentMonth: input.freeRentMonth,
+    freeRentDay: input.freeRentDay,
+  });
+  const preFreeShiftDays = allocationWindow.preFreeShiftDays;
+  const effectiveStart = allocationWindow.allocationStart;
+  const effectiveEnd = allocationWindow.allocationEnd;
 
   const postFreeDays =
     freeRentType === 5
@@ -924,8 +1104,6 @@ export function previewLandlordPayableBills(input: LandlordBillPreviewInput): La
 
   const beforePostpone = input.beforePostpone ?? 'ADVANCE';
   const advanceDay = input.advanceDay ?? 5;
-  const depositDecimal = toDecimal(input.depositMoney ?? '0.00');
-  const repairAmtDecimal = toDecimal(input.extendRepairAmount ?? '0.00');
 
   const stages: BillStageDetail[] = [];
 
@@ -936,12 +1114,20 @@ export function previewLandlordPayableBills(input: LandlordBillPreviewInput): La
       endDate: row.endDate,
       yearIndex: computeCalendarYearsSpan(effectiveStart, row.startDate),
     }));
-    const coverPerStage = allocateFeesToStages(stageRanges, input.coverWithdraw, effectiveStart, effectiveEnd);
-    const withdrawPerStage = allocateFeesToStages(stageRanges, input.withdraw, effectiveStart, effectiveEnd);
-    const repairPerStage =
-      input.extendType === 5
-        ? allocateAnnualAmountToStages(stageRanges, effectiveStart, effectiveEnd, repairAmtDecimal)
-        : stageRanges.map(() => new Decimal(0));
+    const payableAdjustments = landlordPayableStageAdjustments(irregularStages, {
+      hostingStartTime: input.hostingStartTime,
+      hostingEndTime: input.hostingEndTime,
+      depositMoney: input.depositMoney,
+      extendType: input.extendType,
+      extendRepairAmount: input.extendRepairAmount,
+      coverWithdraw: input.coverWithdraw,
+      withdraw: input.withdraw,
+      freeRentType,
+      externalPreFreeRentDays: input.externalPreFreeRentDays,
+      freeRentYear: input.freeRentYear,
+      freeRentMonth: input.freeRentMonth,
+      freeRentDay: input.freeRentDay,
+    });
 
     let totalRent = new Decimal(0);
     let totalDeposit = new Decimal(0);
@@ -951,18 +1137,13 @@ export function previewLandlordPayableBills(input: LandlordBillPreviewInput): La
     let totalPayable = new Decimal(0);
 
     irregularStages.forEach((row, idx) => {
-      const isFirst = row.payCount === 1;
       const yearIndex = stageRanges[idx].yearIndex;
       const gross = toDecimal(row.stageAmount);
-      const dep = isFirst ? depositDecimal : new Decimal(0);
-      let rep = new Decimal(0);
-      if (input.extendType === 3 && isFirst) {
-        rep = repairAmtDecimal;
-      } else if (input.extendType === 5) {
-        rep = repairPerStage[idx];
-      }
-      const addFee = coverPerStage[idx];
-      const dedFee = withdrawPerStage[idx];
+      const adj = payableAdjustments[idx]!;
+      const dep = toDecimal(adj.depositAmount);
+      const rep = toDecimal(adj.repairDeduction);
+      const addFee = toDecimal(adj.otherFeeAdd);
+      const dedFee = toDecimal(adj.otherFeeDeduct);
       const net = Decimal.max(0, gross.plus(dep).plus(addFee).minus(rep).minus(dedFee));
 
       totalRent = totalRent.plus(gross);
@@ -1018,17 +1199,27 @@ export function previewLandlordPayableBills(input: LandlordBillPreviewInput): La
       addType,
     }),
   );
-  const stageRanges = periods.map((period, idx) => ({
-    startDate: period.startDate,
-    endDate: period.endDate,
-    yearIndex: periodRents[idx].yearIndex,
-  }));
-  const coverPerStage = allocateFeesToStages(stageRanges, input.coverWithdraw, effectiveStart, effectiveEnd);
-  const withdrawPerStage = allocateFeesToStages(stageRanges, input.withdraw, effectiveStart, effectiveEnd);
-  const repairPerStage =
-    input.extendType === 5
-      ? allocateAnnualAmountToStages(stageRanges, effectiveStart, effectiveEnd, repairAmtDecimal)
-      : stageRanges.map(() => new Decimal(0));
+  const payableAdjustments = landlordPayableStageAdjustments(
+    periods.map((period, idx) => ({
+      payCount: idx + 1,
+      startDate: period.startDate,
+      endDate: period.endDate,
+    })),
+    {
+      hostingStartTime: input.hostingStartTime,
+      hostingEndTime: input.hostingEndTime,
+      depositMoney: input.depositMoney,
+      extendType: input.extendType,
+      extendRepairAmount: input.extendRepairAmount,
+      coverWithdraw: input.coverWithdraw,
+      withdraw: input.withdraw,
+      freeRentType,
+      externalPreFreeRentDays: input.externalPreFreeRentDays,
+      freeRentYear: input.freeRentYear,
+      freeRentMonth: input.freeRentMonth,
+      freeRentDay: input.freeRentDay,
+    },
+  );
 
   // Compute remaining free-rent days bucket per year or total
   let firstStageFreeRemaining =
@@ -1070,7 +1261,6 @@ export function previewLandlordPayableBills(input: LandlordBillPreviewInput): La
   let totalPayable = new Decimal(0);
 
   periods.forEach((period, idx) => {
-    const isFirst = idx === 0;
     const { yearIndex, grossRent: gross } = periodRents[idx];
 
     let freeDays = 0;
@@ -1108,16 +1298,11 @@ export function previewLandlordPayableBills(input: LandlordBillPreviewInput): La
         ? gross.mul(freeDays).div(Math.max(1, period.days)).toDecimalPlaces(2, Decimal.ROUND_HALF_UP)
         : new Decimal(0);
 
-    let repDed = new Decimal(0);
-    if (input.extendType === 3 && isFirst) {
-      repDed = repairAmtDecimal;
-    } else if (input.extendType === 5) {
-      repDed = repairPerStage[idx];
-    }
-
-    const dep = isFirst ? depositDecimal : new Decimal(0);
-    const addFee = coverPerStage[idx];
-    const dedFee = withdrawPerStage[idx];
+    const adj = payableAdjustments[idx]!;
+    const repDed = toDecimal(adj.repairDeduction);
+    const dep = toDecimal(adj.depositAmount);
+    const addFee = toDecimal(adj.otherFeeAdd);
+    const dedFee = toDecimal(adj.otherFeeDeduct);
     const net = Decimal.max(0, gross.minus(freeDed).plus(dep).plus(addFee).minus(repDed).minus(dedFee));
 
     totalRent = totalRent.plus(gross);
@@ -1160,40 +1345,57 @@ export function previewLandlordPayableBills(input: LandlordBillPreviewInput): La
   };
 }
 
-/** Repair already baked into legacy irregular rows' netPayableOrReceivable (contract-level plan). */
+/** Repair already baked into legacy irregular rows, using the same allocation window as preview. */
 export function computeRepairDeductionEmbeddedInLegacyNet(
   stageRanges: Array<{ startDate: string; endDate: string }>,
   hostingStartTime: string,
   hostingEndTime: string,
   extendType: number | null | undefined,
   repairPlanAmount: string | null | undefined,
+  allocation?: {
+    freeRentType?: number | null;
+    externalPreFreeRentDays?: number | null;
+    freeRentYear?: number;
+    freeRentMonth?: number;
+    freeRentDay?: number;
+  },
 ): Decimal[] {
-  const perStage = stageRanges.map(() => new Decimal(0));
-  const repair = toDecimal(repairPlanAmount ?? '0');
-  if (repair.lte(0)) return perStage;
-  const ext = extendType ?? 0;
-  if (ext === 3) {
-    if (perStage.length > 0) perStage[0] = repair;
-    return perStage;
-  }
-  if (ext === 5) {
-    return allocateAnnualAmountToStages(stageRanges, hostingStartTime, hostingEndTime, repair);
-  }
-  return perStage;
+  const adjustments = landlordPayableStageAdjustments(
+    stageRanges.map((range, idx) => ({ payCount: idx + 1, startDate: range.startDate, endDate: range.endDate })),
+    {
+      hostingStartTime,
+      hostingEndTime,
+      depositMoney: '0',
+      extendType,
+      extendRepairAmount: repairPlanAmount,
+      freeRentType: allocation?.freeRentType,
+      externalPreFreeRentDays: allocation?.externalPreFreeRentDays,
+      freeRentYear: allocation?.freeRentYear,
+      freeRentMonth: allocation?.freeRentMonth,
+      freeRentDay: allocation?.freeRentDay,
+    },
+  );
+  return adjustments.map((row) => toDecimal(row.repairDeduction));
 }
 
-/** Undo net = gross ± deposit ∓ repair for a stored legacy irregular row. */
+/** Undo a stored legacy net with the adjustments that were baked in when it was written. */
 export function inferGrossRentFromLegacyNetPayable(input: {
   netPayableOrReceivable: string;
   payCount: number;
   depositForBackCalc: string;
   repairAlreadyInNet: string;
+  otherFeeAddAlreadyInNet?: string;
+  otherFeeDeductAlreadyInNet?: string;
+  freeRentDeductionAlreadyInNet?: string;
 }): string {
-  const net = toDecimal(input.netPayableOrReceivable);
-  const dep = input.payCount === 1 ? toDecimal(input.depositForBackCalc) : new Decimal(0);
-  const repair = toDecimal(input.repairAlreadyInNet);
-  const gross = input.payCount === 1 ? net.minus(dep).plus(repair) : net.plus(repair);
-  return toMoneyStr(Decimal.max(0, gross));
+  return grossRentFromLegacyNetPayable({
+    netPayableOrReceivable: input.netPayableOrReceivable,
+    depositAmount: input.payCount === 1 ? input.depositForBackCalc : '0',
+    repairDeduction: input.repairAlreadyInNet,
+    otherFeeAdd: input.otherFeeAddAlreadyInNet,
+    otherFeeDeduct: input.otherFeeDeductAlreadyInNet,
+    freeRentDeduction: input.freeRentDeductionAlreadyInNet,
+  });
 }
 
 export interface TenantBillPreviewInput {

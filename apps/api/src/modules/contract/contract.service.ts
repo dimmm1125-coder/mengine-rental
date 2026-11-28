@@ -23,11 +23,14 @@ import {
   NEW_CONTRACT_LIFECYCLE_VERSION,
   shanghaiContractToday,
   summarizeContractStatuses,
+  displayLandlordRentStageAmounts,
   toDecimal,
   toMoneyStr,
   type CheckoutAdjustmentItem,
+  type LandlordPayableAdjustmentTerms,
   type RentStagePreview,
 } from '@mengine/domain-rules';
+import { parseHostingBillPeriodIndex } from '../property/hosting-bill-term';
 
 function maskIdCard(val: string): string {
   const trimmed = val.trim();
@@ -35,6 +38,78 @@ function maskIdCard(val: string): string {
     return `${trimmed.slice(0, 4)}****${trimmed.slice(-4)}`;
   }
   return '****';
+}
+
+function coerceContractOtherFees(raw: unknown): LandlordPayableAdjustmentTerms['withdraw'] {
+  if (!Array.isArray(raw)) return undefined;
+  const fees: NonNullable<LandlordPayableAdjustmentTerms['withdraw']> = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+    const row = item as Record<string, unknown>;
+    const costMethod = typeof row.costMethod === 'number' ? row.costMethod : Number(row.costMethod);
+    if (!Number.isFinite(costMethod)) continue;
+    fees.push({
+      costName: typeof row.costName === 'string' ? row.costName : '',
+      costMethod,
+      costMoney: row.costMoney == null ? '0' : String(row.costMoney),
+    });
+  }
+  return fees;
+}
+
+function landlordAdjustmentTermsFromContract(contract: {
+  contractStart: Date;
+  contractEnd: Date;
+  depositMoney: { toString(): string } | string | number;
+  repairPlanType: number | null;
+  repairPlanAmount: { toString(): string } | string | number | null;
+  otherExpensesSnapshot: unknown;
+  withdrawTermsSnapshot: unknown;
+  freeRentType: number | null;
+  freeRentConfig: unknown;
+}): LandlordPayableAdjustmentTerms {
+  const freeCfg =
+    contract.freeRentConfig && typeof contract.freeRentConfig === 'object' && !Array.isArray(contract.freeRentConfig)
+      ? (contract.freeRentConfig as Record<string, unknown>)
+      : {};
+  const preDays = freeCfg.externalPreFreeRentDays;
+  return {
+    hostingStartTime: contract.contractStart.toISOString().slice(0, 10),
+    hostingEndTime: contract.contractEnd.toISOString().slice(0, 10),
+    depositMoney: toMoneyStr(contract.depositMoney),
+    extendType: contract.repairPlanType,
+    extendRepairAmount: contract.repairPlanAmount != null ? toMoneyStr(contract.repairPlanAmount) : '0.00',
+    coverWithdraw: coerceContractOtherFees(contract.otherExpensesSnapshot),
+    withdraw: coerceContractOtherFees(contract.withdrawTermsSnapshot),
+    freeRentType: contract.freeRentType,
+    externalPreFreeRentDays:
+      typeof preDays === 'number' && Number.isFinite(preDays)
+        ? preDays
+        : typeof preDays === 'string' && preDays.trim() !== '' && Number.isFinite(Number(preDays))
+          ? Number(preDays)
+          : undefined,
+    freeRentYear: Number(freeCfg.freeRentYear ?? 0) || 0,
+    freeRentMonth: Number(freeCfg.freeRentMonth ?? 0) || 0,
+    freeRentDay: Number(freeCfg.freeRentDay ?? 0) || 0,
+  };
+}
+
+function landlordBillNetByPayCount(
+  bills: Array<{ billTerm: string | null; receivableAmount: { toString(): string } | string | number; sourceType: string; billStatus: string }>,
+): Map<number, string> {
+  const amounts = new Map<number, string>();
+  const sources = new Map<number, string>();
+  for (const bill of bills) {
+    if (bill.billStatus === 'CANCELLED') continue;
+    const payCount = parseHostingBillPeriodIndex(bill.billTerm);
+    if (payCount == null) continue;
+    const existing = sources.get(payCount);
+    if (existing === 'CONTRACT_CYCLE') continue;
+    if (existing && bill.sourceType !== 'CONTRACT_CYCLE') continue;
+    amounts.set(payCount, toMoneyStr(bill.receivableAmount));
+    sources.set(payCount, bill.sourceType);
+  }
+  return amounts;
 }
 
 function normalizeOptionalUseType(raw: unknown): string | null | undefined {
@@ -826,6 +901,10 @@ export class ContractService {
             salesman: { select: { displayName: true } },
             helper: { select: { displayName: true } },
             rentStages: { orderBy: { payCount: 'asc' } },
+            financeBills: {
+              where: { deletedAt: null },
+              select: { billTerm: true, receivableAmount: true, sourceType: true, billStatus: true },
+            },
           },
         }),
         loadContractCoreFieldContext(tx, tenant.companyId, tenant.positionId),
@@ -1033,21 +1112,39 @@ export class ContractService {
         otherInfo: c.otherInfoData,
         attachmentUrls: c.attachmentUrls,
         contractExtrasJson: projectedExtrasJson,
-        rentStages: c.rentStages.map((s) => ({
-          payCount: s.payCount,
-          startDate: canSeeLeaseStart ? s.startDate.toISOString().slice(0, 10) : '***',
-          endDate: canSeeLeaseEnd ? s.endDate.toISOString().slice(0, 10) : '***',
-          dueDate: canSeeLeaseStart ? s.dueDate.toISOString().slice(0, 10) : '***',
-          freeRentDays: canSeeGiveDays ? s.freeRentDays : '***',
-          stageAmount:
-            s.payCount === 1
-              ? canSeePrice && canSeeDeposit
-                ? toMoneyStr(s.stageAmount)
-                : '***'
-              : canSeePrice
-                ? toMoneyStr(s.stageAmount)
-                : '***',
-        })),
+        rentStages: (() => {
+          const stageDates = c.rentStages.map((s) => ({
+            payCount: s.payCount,
+            startDate: s.startDate.toISOString().slice(0, 10),
+            endDate: s.endDate.toISOString().slice(0, 10),
+            stageAmount: toMoneyStr(s.stageAmount),
+          }));
+          const displayed =
+            c.rentType === 'LANDLORD_PAYABLE'
+              ? displayLandlordRentStageAmounts({
+                  rentStageAmountKind:
+                    extras.rentStageAmountKind == null ? null : String(extras.rentStageAmountKind),
+                  stages: stageDates,
+                  billNetByPayCount: landlordBillNetByPayCount(c.financeBills),
+                  terms: landlordAdjustmentTermsFromContract(c),
+                })
+              : stageDates.map((s) => s.stageAmount);
+          return c.rentStages.map((s, idx) => ({
+            payCount: s.payCount,
+            startDate: canSeeLeaseStart ? s.startDate.toISOString().slice(0, 10) : '***',
+            endDate: canSeeLeaseEnd ? s.endDate.toISOString().slice(0, 10) : '***',
+            dueDate: canSeeLeaseStart ? s.dueDate.toISOString().slice(0, 10) : '***',
+            freeRentDays: canSeeGiveDays ? s.freeRentDays : '***',
+            stageAmount:
+              s.payCount === 1
+                ? canSeePrice && canSeeDeposit
+                  ? displayed[idx]
+                  : '***'
+                : canSeePrice
+                  ? displayed[idx]
+                  : '***',
+          }));
+        })(),
       };
     });
   }

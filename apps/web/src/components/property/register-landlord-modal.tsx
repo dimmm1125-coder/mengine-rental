@@ -42,6 +42,11 @@ import { QftFormDialog } from '@/components/qft/qft-form-dialog';
 import { RegisterProjectStepBar, useRegisterFormUnsaved, type RegisterProjectWizardStep } from '@/components/qft/register-form-qft';
 import { apiRequest } from '@/lib/api';
 import { normalizeMoneyInput } from '@/lib/format';
+import {
+  DEFAULT_CENTRALIZED_ROOM_TYPES,
+  resolveCentralizedRoomTypesForWizardSession,
+  type CentralizedRoomTypeDraft,
+} from '@/components/property/register-landlord-room-types';
 
 export interface RegisterLandlordModalProps {
   open: boolean;
@@ -237,13 +242,6 @@ function isValidCalendarDate(iso: string): boolean {
   return dt.getUTCFullYear() === y && dt.getUTCMonth() === mo - 1 && dt.getUTCDate() === d;
 }
 
-interface CentralizedRoomTypeDraft {
-  roomTypeName: string;
-  pricingAmount: string;
-  insideAreaSqm: string;
-  roomNumbersText: string;
-}
-
 function computeDistributedFreeDays(totalDays: number, years: number): number[] {
   const safeYears = Math.max(1, years);
   const base = Math.floor(totalDays / safeYears);
@@ -306,25 +304,12 @@ export function RegisterLandlordModal({
   const [projectDescription, setProjectDescription] = useState('');
 
   // Centralized room types (Step 2 & 3)
-  const DEFAULT_CENTRALIZED_ROOM_TYPES: CentralizedRoomTypeDraft[] = [
-    { roomTypeName: '标准单间', pricingAmount: '2800.00', insideAreaSqm: '26.00', roomNumbersText: '201, 202, 203' },
-  ];
   const [roomTypes, setRoomTypes] = useState<CentralizedRoomTypeDraft[]>(DEFAULT_CENTRALIZED_ROOM_TYPES);
+  const roomTypesRef = useRef(roomTypes);
+  roomTypesRef.current = roomTypes;
   const roomTypesUserEditedRef = useRef(false);
+  const roomTypesSessionKeyRef = useRef<string | null>(null);
 
-  const isUneditedDefaultRoomTypes = (drafts: CentralizedRoomTypeDraft[]): boolean => {
-    if (roomTypesUserEditedRef.current) return false;
-    if (drafts.length !== DEFAULT_CENTRALIZED_ROOM_TYPES.length) return false;
-    return drafts.every((rt, idx) => {
-      const d = DEFAULT_CENTRALIZED_ROOM_TYPES[idx]!;
-      return (
-        rt.roomTypeName === d.roomTypeName &&
-        rt.pricingAmount === d.pricingAmount &&
-        rt.insideAreaSqm === d.insideAreaSqm &&
-        rt.roomNumbersText === d.roomNumbersText
-      );
-    });
-  };
   const commitRoomTypes = (updater: React.SetStateAction<CentralizedRoomTypeDraft[]>) => {
     roomTypesUserEditedRef.current = true;
     setRoomTypes(updater);
@@ -548,9 +533,30 @@ export function RegisterLandlordModal({
 
   // Initialize defaults when opening in create mode
   useEffect(() => {
+    const incomingDraft =
+      continueCentralizedProject && landlordDetail?.incompleteCentralizedProject
+        ? landlordDetail.centralizedRoomTypesDraft ?? []
+        : null;
+    const resolved = resolveCentralizedRoomTypesForWizardSession(
+      {
+        sessionKey: roomTypesSessionKeyRef.current,
+        roomTypes: roomTypesRef.current,
+        userEdited: roomTypesUserEditedRef.current,
+      },
+      {
+        open,
+        sessionKey: `${housingId ?? 'new'}:${continueCentralizedProject ? 'continue' : mode}`,
+        incomingDraft,
+      },
+    );
+    roomTypesSessionKeyRef.current = resolved.sessionKey;
+    roomTypesUserEditedRef.current = resolved.userEdited;
+    if (resolved.roomTypes !== roomTypesRef.current) {
+      roomTypesRef.current = resolved.roomTypes;
+      setRoomTypes(resolved.roomTypes);
+    }
     if (!open) {
       continueCentralizedHydratedRef.current = false;
-      roomTypesUserEditedRef.current = false;
       return;
     }
     setErrorMsg(null);
@@ -905,24 +911,12 @@ export function RegisterLandlordModal({
       if (!continueCentralizedHydratedRef.current) {
         continueCentralizedHydratedRef.current = true;
         setWizardStep((prev) => (prev >= 3 ? prev : 2));
-        const drafts = landlordDetail.centralizedRoomTypesDraft ?? [];
-        if (drafts.length > 0) {
-          setRoomTypes((prev) => {
-            if (!isUneditedDefaultRoomTypes(prev)) return prev;
-            return drafts.map((rt) => ({
-              roomTypeName: String(rt.roomTypeName ?? '标准单间'),
-              pricingAmount: String(rt.pricingAmount ?? '2800.00'),
-              insideAreaSqm: String(rt.insideAreaSqm ?? '26.00'),
-              roomNumbersText: Array.isArray(rt.roomNumbers) ? rt.roomNumbers.join(', ') : '',
-            }));
-          });
-        }
       }
     }
     // Hydrate once when the landlord record opens. `today` / `defaultEnd` are
     // fallbacks for that snapshot, not live inputs.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, isEditOrPerfect, continueCentralizedProject, landlordDetail]);
+  }, [open, isEditOrPerfect, continueCentralizedProject, housingId, mode, landlordDetail]);
 
   // Escape key handler
   useEffect(() => {

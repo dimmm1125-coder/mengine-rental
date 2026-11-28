@@ -487,6 +487,20 @@ describe('QFT Security Fixes regression suite', () => {
     expect(bill1.receivableAmount).toBe('11500.00');
     expect(stage1.stageAmount).toBe('9000.00');
     expect(stage1.stageAmount).not.toBe(bill1.receivableAmount);
+    await tenantPrisma.withTenant(DEMO_IDS.companyAlpha, async (tx) => {
+      const lc = await tx.contractTreaty.findFirst({
+        where: { housingId, rentType: 'LANDLORD_PAYABLE', deletedAt: null },
+        select: { id: true },
+      });
+      const storedStage = await tx.contractRentStage.findFirst({
+        where: { contractId: lc!.id, payCount: 1 },
+      });
+      const storedBill = await tx.financeBill.findFirst({
+        where: { contractId: lc!.id, billTerm: '第1期', deletedAt: null, billStatus: { not: 'CANCELLED' } },
+      });
+      expect(toMoneyStr(storedStage!.stageAmount)).toBe('9000.00');
+      expect(toMoneyStr(storedBill!.receivableAmount)).toBe('11500.00');
+    });
   });
 
   it('legacy disordered irregularPayConfig net-only remakes period bills 21000 and 18000', async () => {
@@ -692,6 +706,401 @@ describe('QFT Security Fixes regression suite', () => {
     expect(bill1?.receivableAmount).toBe('11500.00');
   });
 
+  it('legacy net back-calc keeps stored repair 500 when remake changes repair to 800', async () => {
+    const stamp = Date.now().toString().slice(-6);
+    const reg = await req('POST', '/api/v1/housings/register', {
+      token: adminToken,
+      body: {
+        storeId: DEMO_IDS.storePudong,
+        communityId: DEMO_IDS.communityAlpha1,
+        businessType: 'WHOLE',
+        trustType: 'LEASED_FROM_LANDLORD',
+        houseCode: `QFT-R800-${stamp}`,
+        doorNumber: `R800-${stamp}`,
+        roomCount: 1,
+        defaultPricingAmount: '3000.00',
+        landlordNature: 'PERSONAL',
+        landlordName: '改维修回推',
+        landlordPhone: '13800139586',
+        hostingStartTime: '2027-01-01',
+        hostingEndTime: '2027-12-31',
+        joePrice: '3000.00',
+        depositMoney: '3000.00',
+        paymentMethod: -1,
+        extendType: 3,
+        extendRepairAmount: '500.00',
+        irregularPayList: [
+          {
+            payCount: 1,
+            startDate: '2027-01-01',
+            endDate: '2027-06-30',
+            dueDate: '2027-01-01',
+            stageAmount: '9000.00',
+          },
+          {
+            payCount: 2,
+            startDate: '2027-07-01',
+            endDate: '2027-12-31',
+            dueDate: '2027-07-01',
+            stageAmount: '9000.00',
+          },
+        ],
+      },
+    });
+    expect(reg.status).toBe(201);
+    const housingId = reg.json.data.id as string;
+    createdHousingIds.push(housingId);
+    await tenantPrisma.withTenant(DEMO_IDS.companyAlpha, async (tx) => {
+      const lc = await tx.contractTreaty.findFirst({
+        where: { housingId, rentType: 'LANDLORD_PAYABLE', deletedAt: null },
+        select: { id: true },
+      });
+      expect(lc).toBeTruthy();
+      await tx.contractTreaty.update({
+        where: { id: lc!.id },
+        data: {
+          irregularPayConfig: [
+            {
+              payCount: 1,
+              startDate: '2027-01-01',
+              endDate: '2027-06-30',
+              dueDate: '2027-01-01',
+              netPayableOrReceivable: '11500.00',
+            },
+            {
+              payCount: 2,
+              startDate: '2027-07-01',
+              endDate: '2027-12-31',
+              dueDate: '2027-07-01',
+              stageAmount: '9000.00',
+            },
+          ] as Prisma.InputJsonValue,
+        },
+      });
+      await tx.financeBill.deleteMany({ where: { housingId, tradeDirection: 'PAYABLE' } });
+      await tx.contractRentStage.deleteMany({ where: { contractId: lc!.id } });
+    });
+    const detail = await req('GET', `/api/v1/housings/${housingId}/landlord-detail`, { token: adminToken });
+    const remake = await req('PUT', `/api/v1/housings/${housingId}/landlord`, {
+      token: adminToken,
+      body: {
+        version: detail.json.data.version,
+        needRemakeBill: true,
+        paymentMethod: -1,
+        extendType: 3,
+        extendRepairAmount: '800.00',
+      },
+    });
+    expect(remake.status).toBe(200);
+    const after = await req('GET', `/api/v1/housings/${housingId}/landlord-detail`, { token: adminToken });
+    const stage1 = after.json.data.landlordContract.rentStages.find((s: { payCount: number }) => s.payCount === 1);
+    const bill1 = after.json.data.landlordContract.bills.find((b: { billTerm: string }) => b.billTerm === '第1期');
+    expect(stage1?.stageAmount).toBe('9000.00');
+    expect(bill1?.receivableAmount).toBe('11200.00');
+    await tenantPrisma.withTenant(DEMO_IDS.companyAlpha, async (tx) => {
+      const lc = await tx.contractTreaty.findFirst({
+        where: { housingId, rentType: 'LANDLORD_PAYABLE', deletedAt: null },
+        select: { id: true },
+      });
+      const storedStage = await tx.contractRentStage.findFirst({ where: { contractId: lc!.id, payCount: 1 } });
+      const storedBill = await tx.financeBill.findFirst({
+        where: { contractId: lc!.id, billTerm: '第1期', deletedAt: null, billStatus: { not: 'CANCELLED' } },
+      });
+      expect(toMoneyStr(storedStage!.stageAmount)).toBe('9000.00');
+      expect(toMoneyStr(storedBill!.receivableAmount)).toBe('11200.00');
+    });
+  });
+
+  it('annual repair with pre-free round-trips legacy nets to 9000 and 8500', async () => {
+    const stamp = Date.now().toString().slice(-6);
+    const reg = await req('POST', '/api/v1/housings/register', {
+      token: adminToken,
+      body: {
+        storeId: DEMO_IDS.storePudong,
+        communityId: DEMO_IDS.communityAlpha1,
+        businessType: 'WHOLE',
+        trustType: 'LEASED_FROM_LANDLORD',
+        houseCode: `QFT-ANN-${stamp}`,
+        doorNumber: `ANN-${stamp}`,
+        roomCount: 1,
+        defaultPricingAmount: '3000.00',
+        landlordNature: 'PERSONAL',
+        landlordName: '按年维修回推',
+        landlordPhone: '13800139587',
+        hostingStartTime: '2026-01-01',
+        hostingEndTime: '2028-06-30',
+        joePrice: '3000.00',
+        depositMoney: '0.00',
+        paymentMethod: -1,
+        freeRentType: 4,
+        externalPreFreeRentDays: 200,
+        extendType: 5,
+        extendRepairAmount: '500.00',
+        irregularPayList: [
+          {
+            payCount: 1,
+            startDate: '2026-01-01',
+            endDate: '2027-06-30',
+            dueDate: '2026-01-01',
+            stageAmount: '9500.00',
+          },
+          {
+            payCount: 2,
+            startDate: '2027-07-01',
+            endDate: '2028-06-30',
+            dueDate: '2027-07-01',
+            stageAmount: '9500.00',
+          },
+        ],
+      },
+    });
+    expect(reg.status).toBe(201);
+    const housingId = reg.json.data.id as string;
+    createdHousingIds.push(housingId);
+    await tenantPrisma.withTenant(DEMO_IDS.companyAlpha, async (tx) => {
+      const lc = await tx.contractTreaty.findFirst({
+        where: { housingId, rentType: 'LANDLORD_PAYABLE', deletedAt: null },
+        select: { id: true },
+      });
+      expect(lc).toBeTruthy();
+      await tx.contractTreaty.update({
+        where: { id: lc!.id },
+        data: {
+          irregularPayConfig: [
+            {
+              payCount: 1,
+              startDate: '2026-01-01',
+              endDate: '2027-06-30',
+              dueDate: '2026-01-01',
+              netPayableOrReceivable: '9000.00',
+            },
+            {
+              payCount: 2,
+              startDate: '2027-07-01',
+              endDate: '2028-06-30',
+              dueDate: '2027-07-01',
+              netPayableOrReceivable: '8500.00',
+            },
+          ] as Prisma.InputJsonValue,
+        },
+      });
+      await tx.financeBill.deleteMany({ where: { housingId, tradeDirection: 'PAYABLE' } });
+      await tx.contractRentStage.deleteMany({ where: { contractId: lc!.id } });
+    });
+    const detail = await req('GET', `/api/v1/housings/${housingId}/landlord-detail`, { token: adminToken });
+    const remake = await req('PUT', `/api/v1/housings/${housingId}/landlord`, {
+      token: adminToken,
+      body: { version: detail.json.data.version, needRemakeBill: true, paymentMethod: -1 },
+    });
+    expect(remake.status).toBe(200);
+    const after = await req('GET', `/api/v1/housings/${housingId}/landlord-detail`, { token: adminToken });
+    const bills = after.json.data.landlordContract.bills as Array<{ billTerm: string; receivableAmount: string }>;
+    const stages = after.json.data.landlordContract.rentStages as Array<{ payCount: number; stageAmount: string }>;
+    expect(bills.find((b) => b.billTerm === '第1期')?.receivableAmount).toBe('9000.00');
+    expect(bills.find((b) => b.billTerm === '第2期')?.receivableAmount).toBe('8500.00');
+    expect(stages.find((s) => s.payCount === 1)?.stageAmount).toBe('9500.00');
+    expect(stages.find((s) => s.payCount === 2)?.stageAmount).toBe('9500.00');
+  });
+
+  it('legacy net back-calc restores period-1 withdraw 200 so remake payable stays 11800', async () => {
+    const stamp = Date.now().toString().slice(-6);
+    const reg = await req('POST', '/api/v1/housings/register', {
+      token: adminToken,
+      body: {
+        storeId: DEMO_IDS.storePudong,
+        communityId: DEMO_IDS.communityAlpha1,
+        businessType: 'WHOLE',
+        trustType: 'LEASED_FROM_LANDLORD',
+        houseCode: `QFT-WD-${stamp}`,
+        doorNumber: `WD-${stamp}`,
+        roomCount: 1,
+        defaultPricingAmount: '3000.00',
+        landlordNature: 'PERSONAL',
+        landlordName: '加扣回推',
+        landlordPhone: '13800139588',
+        hostingStartTime: '2027-01-01',
+        hostingEndTime: '2027-12-31',
+        joePrice: '3000.00',
+        depositMoney: '3000.00',
+        paymentMethod: -1,
+        withdraw: [{ costName: '首期扣款', costMethod: 1, costMoney: '200.00' }],
+        irregularPayList: [
+          {
+            payCount: 1,
+            startDate: '2027-01-01',
+            endDate: '2027-06-30',
+            dueDate: '2027-01-01',
+            stageAmount: '9000.00',
+          },
+          {
+            payCount: 2,
+            startDate: '2027-07-01',
+            endDate: '2027-12-31',
+            dueDate: '2027-07-01',
+            stageAmount: '9000.00',
+          },
+        ],
+      },
+    });
+    expect(reg.status).toBe(201);
+    const housingId = reg.json.data.id as string;
+    createdHousingIds.push(housingId);
+    await tenantPrisma.withTenant(DEMO_IDS.companyAlpha, async (tx) => {
+      const lc = await tx.contractTreaty.findFirst({
+        where: { housingId, rentType: 'LANDLORD_PAYABLE', deletedAt: null },
+        select: { id: true },
+      });
+      expect(lc).toBeTruthy();
+      await tx.contractTreaty.update({
+        where: { id: lc!.id },
+        data: {
+          irregularPayConfig: [
+            {
+              payCount: 1,
+              startDate: '2027-01-01',
+              endDate: '2027-06-30',
+              dueDate: '2027-01-01',
+              netPayableOrReceivable: '11800.00',
+            },
+            {
+              payCount: 2,
+              startDate: '2027-07-01',
+              endDate: '2027-12-31',
+              dueDate: '2027-07-01',
+              netPayableOrReceivable: '9000.00',
+            },
+          ] as Prisma.InputJsonValue,
+        },
+      });
+      await tx.financeBill.deleteMany({ where: { housingId, tradeDirection: 'PAYABLE' } });
+      await tx.contractRentStage.deleteMany({ where: { contractId: lc!.id } });
+    });
+    const detail = await req('GET', `/api/v1/housings/${housingId}/landlord-detail`, { token: adminToken });
+    const remake = await req('PUT', `/api/v1/housings/${housingId}/landlord`, {
+      token: adminToken,
+      body: { version: detail.json.data.version, needRemakeBill: true, paymentMethod: -1 },
+    });
+    expect(remake.status).toBe(200);
+    const after = await req('GET', `/api/v1/housings/${housingId}/landlord-detail`, { token: adminToken });
+    const bill1 = after.json.data.landlordContract.bills.find((b: { billTerm: string }) => b.billTerm === '第1期');
+    const stage1 = after.json.data.landlordContract.rentStages.find((s: { payCount: number }) => s.payCount === 1);
+    expect(stage1?.stageAmount).toBe('9000.00');
+    expect(bill1?.receivableAmount).toBe('11800.00');
+  });
+
+  it('landlord detail and contract page keep gross 9000 when period-1 deduction cancels deposit', async () => {
+    const stamp = Date.now().toString().slice(-6);
+    const reg = await req('POST', '/api/v1/housings/register', {
+      token: adminToken,
+      body: {
+        storeId: DEMO_IDS.storePudong,
+        communityId: DEMO_IDS.communityAlpha1,
+        businessType: 'WHOLE',
+        trustType: 'LEASED_FROM_LANDLORD',
+        houseCode: `QFT-CAN-${stamp}`,
+        doorNumber: `CAN-${stamp}`,
+        roomCount: 1,
+        defaultPricingAmount: '3000.00',
+        landlordNature: 'PERSONAL',
+        landlordName: '扣款抵押金',
+        landlordPhone: '13800139589',
+        hostingStartTime: '2027-01-01',
+        hostingEndTime: '2027-03-31',
+        joePrice: '3000.00',
+        depositMoney: '3000.00',
+        paymentMethod: 3,
+        withdraw: [{ costName: '首期扣款', costMethod: 1, costMoney: '3000.00' }],
+      },
+    });
+    expect(reg.status).toBe(201);
+    const housingId = reg.json.data.id as string;
+    createdHousingIds.push(housingId);
+    const stored = await tenantPrisma.withTenant(DEMO_IDS.companyAlpha, async (tx) => {
+      const lc = await tx.contractTreaty.findFirst({
+        where: { housingId, rentType: 'LANDLORD_PAYABLE', deletedAt: null },
+        select: { id: true },
+      });
+      const stage = await tx.contractRentStage.findFirst({ where: { contractId: lc!.id, payCount: 1 } });
+      const bill = await tx.financeBill.findFirst({
+        where: { contractId: lc!.id, billTerm: '第1期', deletedAt: null },
+      });
+      return { contractId: lc!.id, stageAmount: toMoneyStr(stage!.stageAmount), billAmount: toMoneyStr(bill!.receivableAmount) };
+    });
+    expect(stored.stageAmount).toBe('9000.00');
+    expect(stored.billAmount).toBe('9000.00');
+    const detail = await req('GET', `/api/v1/housings/${housingId}/landlord-detail`, { token: adminToken });
+    expect(detail.status).toBe(200);
+    const stage1 = detail.json.data.landlordContract.rentStages.find((s: { payCount: number }) => s.payCount === 1);
+    expect(stage1?.stageAmount).toBe('9000.00');
+    const contract = await req('GET', `/api/v1/contracts/${stored.contractId}`, { token: adminToken });
+    expect(contract.status).toBe(200);
+    const contractStage = contract.json.data.rentStages.find((s: { payCount: number }) => s.payCount === 1);
+    expect(contractStage?.stageAmount).toBe('9000.00');
+  });
+
+  it('unmarked legacy stageAmount 11500 displays gross 9000 on landlord-detail and contract page', async () => {
+    const stamp = Date.now().toString().slice(-6);
+    const reg = await req('POST', '/api/v1/housings/register', {
+      token: adminToken,
+      body: {
+        storeId: DEMO_IDS.storePudong,
+        communityId: DEMO_IDS.communityAlpha1,
+        businessType: 'WHOLE',
+        trustType: 'LEASED_FROM_LANDLORD',
+        houseCode: `QFT-LEGACY-DISP-${stamp}`,
+        doorNumber: `LD-${stamp}`,
+        roomCount: 1,
+        defaultPricingAmount: '3000.00',
+        landlordNature: 'PERSONAL',
+        landlordName: '旧分期展示',
+        landlordPhone: '13800139590',
+        hostingStartTime: '2027-01-01',
+        hostingEndTime: '2027-12-31',
+        joePrice: '3000.00',
+        depositMoney: '3000.00',
+        paymentMethod: 3,
+        extendType: 3,
+        extendRepairAmount: '500.00',
+      },
+    });
+    expect(reg.status).toBe(201);
+    const housingId = reg.json.data.id as string;
+    createdHousingIds.push(housingId);
+    const contractId = await tenantPrisma.withTenant(DEMO_IDS.companyAlpha, async (tx) => {
+      const lc = await tx.contractTreaty.findFirst({
+        where: { housingId, rentType: 'LANDLORD_PAYABLE', deletedAt: null },
+      });
+      expect(lc).toBeTruthy();
+      const extras =
+        lc!.contractExtrasJson && typeof lc!.contractExtrasJson === 'object' && !Array.isArray(lc!.contractExtrasJson)
+          ? { ...(lc!.contractExtrasJson as Record<string, unknown>) }
+          : {};
+      delete extras.rentStageAmountKind;
+      await tx.contractTreaty.update({
+        where: { id: lc!.id },
+        data: { contractExtrasJson: extras as Prisma.InputJsonValue },
+      });
+      await tx.contractRentStage.updateMany({
+        where: { contractId: lc!.id, payCount: 1 },
+        data: { stageAmount: '11500.00' },
+      });
+      return lc!.id;
+    });
+    const detail = await req('GET', `/api/v1/housings/${housingId}/landlord-detail`, { token: adminToken });
+    expect(detail.status).toBe(200);
+    const stage1 = detail.json.data.landlordContract.rentStages.find((s: { payCount: number }) => s.payCount === 1);
+    expect(stage1?.stageAmount).toBe('9000.00');
+    const contract = await req('GET', `/api/v1/contracts/${contractId}`, { token: adminToken });
+    expect(contract.status).toBe(200);
+    const contractStage = contract.json.data.rentStages.find((s: { payCount: number }) => s.payCount === 1);
+    expect(contractStage?.stageAmount).toBe('9000.00');
+    const stillNet = await tenantPrisma.withTenant(DEMO_IDS.companyAlpha, async (tx) => {
+      const stage = await tx.contractRentStage.findFirst({ where: { contractId, payCount: 1 } });
+      return toMoneyStr(stage!.stageAmount);
+    });
+    expect(stillNet).toBe('11500.00');
+  });
+
   it('legacy irregular net-only remake uses row deposit for gross when deposit changes on contract', async () => {
     const stamp = Date.now().toString().slice(-6);
     const reg = await req('POST', '/api/v1/housings/register', {
@@ -876,6 +1285,18 @@ describe('QFT Security Fixes regression suite', () => {
     const after = await req('GET', `/api/v1/housings/${housingId}/landlord-detail`, { token: adminToken });
     expect(after.json.data.landlordContract.rentStages.length).toBe(2);
     expect(after.json.data.landlordContract.bills.length).toBe(2);
+    const stage1 = after.json.data.landlordContract.rentStages.find(
+      (s: { payCount: number }) => s.payCount === 1,
+    );
+    const stage2 = after.json.data.landlordContract.rentStages.find(
+      (s: { payCount: number }) => s.payCount === 2,
+    );
+    const bill1 = after.json.data.landlordContract.bills.find((b: { billTerm: string }) => b.billTerm === '第1期');
+    const bill2 = after.json.data.landlordContract.bills.find((b: { billTerm: string }) => b.billTerm === '第2期');
+    expect(stage1?.stageAmount).toBe('18000.00');
+    expect(stage2?.stageAmount).toBe('18000.00');
+    expect(bill1?.receivableAmount).toBe('21000.00');
+    expect(bill2?.receivableAmount).toBe('18000.00');
   });
 
   it('remake with settled 1/N bill term reuses generatedBillId', async () => {
@@ -2479,6 +2900,12 @@ describe('QFT Security Fixes regression suite', () => {
     );
     expect(billP1Admin).toBeTruthy();
     expect(billP1Admin.receivableAmount).toBe('12000.00');
+    expect(bundleAdmin.json.data.flows.length).toBeGreaterThanOrEqual(1);
+    expect(bundlePrice.json.data.flows.length).toBeGreaterThanOrEqual(1);
+    expect(bundleAdmin.json.data.flows.some((f: { tradeAmount: string }) => f.tradeAmount === '12000.00')).toBe(true);
+    for (const fl of bundlePrice.json.data.flows) {
+      expect(fl.tradeAmount).toBe('***');
+    }
 
     const fullSlice = {
       landlordFields: {
@@ -2826,6 +3253,227 @@ describe('QFT Security Fixes regression suite', () => {
     const storeDetail = await req('GET', `/api/v1/housings/${housingId}`, { token: storeToken });
     expect(storeDetail.status).toBe(200);
     expect(storeDetail.json.data.rooms[0].ownerFloorPrice).toBeNull();
+  });
+
+  it('STORE room handler is not treated as butler for floor price on housing, room, and classic bundle', async () => {
+    const stamp = Date.now().toString().slice(-6);
+    const reg = await req('POST', '/api/v1/housings/register', {
+      token: adminToken,
+      body: {
+        storeId: DEMO_IDS.storePudong,
+        communityId: DEMO_IDS.communityAlpha1,
+        businessType: 'WHOLE',
+        trustType: 'LEASED_FROM_LANDLORD',
+        houseCode: `QFT-RB-${stamp}`,
+        doorNumber: `RB-${stamp}`,
+        roomCount: 1,
+        defaultPricingAmount: '3200.00',
+        landlordNature: 'PERSONAL',
+        landlordName: '房间经办',
+        landlordPhone: '13800139591',
+        hostingStartTime: '2027-01-01',
+        hostingEndTime: '2027-12-31',
+        joePrice: '3200.00',
+        depositMoney: '3000.00',
+        paymentMethod: 3,
+      },
+    });
+    expect(reg.status).toBe(201);
+    const housingId = reg.json.data.id as string;
+    const roomId = reg.json.data.rooms[0].id as string;
+    createdHousingIds.push(housingId);
+    createdRoomIds.push(roomId);
+    const slice = {
+      landlordFields: {
+        landlordName: true,
+        landlordPhone: true,
+        purchasePrice: false,
+        houseDeposit: true,
+      },
+      tenantFields: {
+        tenantName: true,
+        tenantPhone: true,
+        leasePrice: true,
+        tenantDeposit: true,
+        assistantName: true,
+      },
+      creatorSelfBypass: false,
+      salesmanSelfBypass: false,
+      butlerSelfBypass: true,
+    };
+    const posRes = await req('POST', '/api/v1/rbac/positions', {
+      token: adminToken,
+      body: {
+        roleCode: `QFT-RB-${stamp}`,
+        roleName: `房间经办-${stamp}`,
+        dataRange: 'STORE',
+        viewHousingDataMode: 1,
+        authCodes: ['lease:housing:view'],
+        fieldMaskingConfig: { viewHouseJoePrice: true, viewHouseDepositMoney: true },
+        corePermissions: { WHOLE: slice, JOINT: slice, CENTRALIZED: slice },
+        visibleRangePolicy: {
+          viewRefineDataMode: 1,
+          primaryScopeMode: 'ALL',
+          canSeeCityIds: [],
+          canSeeStoreIds: [DEMO_IDS.storePudong],
+          canSeeStoreGroupIds: [],
+          canSeeOtherDepositStatus: false,
+          canSeeOtherTreatCheckOut: false,
+          canSeeOtherTreatBarter: false,
+          canSeeOtherTreatSublease: false,
+          canSeeRoomIsFreeze: false,
+          otherStoreCityIds: [],
+          otherStoreIds: [],
+          otherStoreGroupIds: [],
+          otherStoreNotRented: false,
+          otherStoreOneselfDepositStatus: false,
+          otherStoreOneselfAlreadyRented: false,
+          otherStoreOneselfAlreadyRecv: false,
+          otherStoreOtherTreatCheckOut: false,
+          otherStoreOtherTreatBarter: false,
+          otherStoreOtherTreatSublease: false,
+          otherStoreRoomIsFreeze: false,
+        },
+      },
+    });
+    expect(posRes.status).toBe(201);
+    createdPositionIds.push(posRes.json.data.id as string);
+    const userId = randomUUID();
+    const memberId = randomUUID();
+    createdUserIds.push(userId);
+    createdMemberIds.push(memberId);
+    const account = `qft.rb.${stamp}@demo.local`;
+    await tenantPrisma.runtime.userAccount.create({
+      data: {
+        id: userId,
+        username: account,
+        realName: '房间经办',
+        phoneEncrypted: `enc-${userId}`,
+        phoneHash: `ph-${userId}`,
+        phoneMasked: '138****5959',
+        passwordHash: hashPassword(SEED_PASSWORD),
+        status: 'ACTIVE',
+      },
+    });
+    await tenantPrisma.withTenant(DEMO_IDS.companyAlpha, async (tx) => {
+      await tx.companyMember.create({
+        data: {
+          id: memberId,
+          companyId: DEMO_IDS.companyAlpha,
+          userId,
+          displayName: '房间经办',
+          userNumber: `QFTRB${stamp}`,
+          departmentId: DEMO_IDS.deptAlphaPudong,
+          storeId: DEMO_IDS.storePudong,
+          positionId: posRes.json.data.id,
+          employmentStatus: 'ACTIVE',
+        },
+      });
+      await tx.room.update({
+        where: { id: roomId },
+        data: {
+          roomButlerMemberId: memberId,
+          butlerMemberId: null,
+          salesmanMemberId: DEMO_IDS.memberAlphaAgent,
+          creatorMemberId: DEMO_IDS.memberAlphaAgent,
+          ownerFloorPrice: '2900.00',
+        },
+      });
+      await tx.housing.update({
+        where: { id: housingId },
+        data: {
+          butlerMemberId: null,
+          salesmanMemberId: DEMO_IDS.memberAlphaAgent,
+          creatorMemberId: DEMO_IDS.memberAlphaAgent,
+          ownerFloorPrice: '2900.00',
+        },
+      });
+    });
+    const login = await req('POST', '/api/v1/auth/login', {
+      body: { account, password: SEED_PASSWORD, companyId: DEMO_IDS.companyAlpha },
+    });
+    expect(login.status).toBe(200);
+    const token = login.json.data.tokens.accessToken as string;
+    const housing = await req('GET', `/api/v1/housings/${housingId}`, { token });
+    const room = await req('GET', `/api/v1/rooms/${roomId}`, { token });
+    const bundle = await req('GET', `/api/v1/housings/${housingId}/classic-bundle`, { token });
+    expect(housing.status).toBe(200);
+    expect(room.status).toBe(200);
+    expect(bundle.status).toBe(200);
+    expect(housing.json.data.rooms[0].ownerFloorPrice).toBeNull();
+    expect(room.json.data.ownerFloorPrice).toBeNull();
+    expect(bundle.json.data.rooms[0].ownerFloorPrice).toBeNull();
+  });
+
+  it('unparseable irregular payCount is rejected instead of falling back to the row index', async () => {
+    const stamp = Date.now().toString().slice(-6);
+    const reg = await req('POST', '/api/v1/housings/register', {
+      token: adminToken,
+      body: {
+        storeId: DEMO_IDS.storePudong,
+        communityId: DEMO_IDS.communityAlpha1,
+        businessType: 'WHOLE',
+        trustType: 'LEASED_FROM_LANDLORD',
+        houseCode: `QFT-PC-${stamp}`,
+        doorNumber: `PC-${stamp}`,
+        roomCount: 1,
+        defaultPricingAmount: '3000.00',
+        landlordNature: 'PERSONAL',
+        landlordName: '期次解析',
+        landlordPhone: '13800139592',
+        hostingStartTime: '2027-01-01',
+        hostingEndTime: '2027-12-31',
+        joePrice: '3000.00',
+        depositMoney: '3000.00',
+        paymentMethod: -1,
+        irregularPayList: [
+          {
+            payCount: 1,
+            startDate: '2027-01-01',
+            endDate: '2027-06-30',
+            dueDate: '2027-01-01',
+            stageAmount: '18000.00',
+          },
+          {
+            payCount: 2,
+            startDate: '2027-07-01',
+            endDate: '2027-12-31',
+            dueDate: '2027-07-01',
+            stageAmount: '18000.00',
+          },
+        ],
+      },
+    });
+    expect(reg.status).toBe(201);
+    const housingId = reg.json.data.id as string;
+    createdHousingIds.push(housingId);
+    await tenantPrisma.withTenant(DEMO_IDS.companyAlpha, async (tx) => {
+      const lc = await tx.contractTreaty.findFirst({
+        where: { housingId, rentType: 'LANDLORD_PAYABLE', deletedAt: null },
+        select: { id: true },
+      });
+      await tx.contractTreaty.update({
+        where: { id: lc!.id },
+        data: {
+          irregularPayConfig: [
+            {
+              payCount: '2x',
+              startDate: '2027-01-01',
+              endDate: '2027-06-30',
+              dueDate: '2027-01-01',
+              netPayableOrReceivable: '21000.00',
+            },
+          ] as Prisma.InputJsonValue,
+        },
+      });
+    });
+    const detail = await req('GET', `/api/v1/housings/${housingId}/landlord-detail`, { token: adminToken });
+    const remake = await req('PUT', `/api/v1/housings/${housingId}/landlord`, {
+      token: adminToken,
+      body: { version: detail.json.data.version, needRemakeBill: true, paymentMethod: -1 },
+    });
+    expect(remake.status).toBe(400);
+    expect(String(remake.json.error?.message ?? '')).toMatch(/payCount/);
   });
 
   it('landlord remark-only edit without irregular config and needRemakeBill false succeeds', async () => {
