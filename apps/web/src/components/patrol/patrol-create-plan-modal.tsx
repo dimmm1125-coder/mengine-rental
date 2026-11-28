@@ -18,6 +18,7 @@ export function PatrolCreatePlanModal({
   onClose,
   onCreated,
   rooms,
+  planRoomsTruncated = false,
   butlers,
   stores,
 }: {
@@ -25,10 +26,13 @@ export function PatrolCreatePlanModal({
   onClose: () => void;
   onCreated: (message: string) => void;
   rooms: PatrolPlanRoom[];
+  planRoomsTruncated?: boolean;
   butlers: Array<{ id: string; displayName: string; storeName: string }>;
   stores: Array<{ id: string; storeName: string }>;
 }) {
   const [mode, setMode] = useState<PlanMode>('BY_HOUSING');
+  /** 计划名称不是全房通采集到的必填项，留空时由服务端生成「按房源巡房 / 按管家巡房」默认名。 */
+  const [ruleName, setRuleName] = useState('');
   const [businessType, setBusinessType] = useState<'CENTRALIZED' | 'JOINT' | 'WHOLE'>('CENTRALIZED');
   const [includeFrozen, setIncludeFrozen] = useState(false);
   const [storeId, setStoreId] = useState('');
@@ -97,6 +101,7 @@ export function PatrolCreatePlanModal({
     const body =
       mode === 'BY_HOUSING'
         ? {
+            ...(ruleName.trim() ? { ruleName: ruleName.trim() } : {}),
             planMode: 'BY_HOUSING' as const,
             businessType,
             patrolType: 'CUSTOM' as const,
@@ -117,6 +122,7 @@ export function PatrolCreatePlanModal({
             abnormalRemind,
           }
         : {
+            ...(ruleName.trim() ? { ruleName: ruleName.trim() } : {}),
             planMode: 'BY_BUTLER' as const,
             patrolType: 'ALL' as const,
             includeFrozen,
@@ -152,6 +158,18 @@ export function PatrolCreatePlanModal({
     <dialog open className="mw-qft-dialog" data-testid="patrol-create-plan-dialog">
       <form className="flex max-h-[86vh] w-[720px] max-w-[96vw] flex-col gap-3 overflow-auto p-5" onSubmit={(event) => void submit(event)}>
         <h2 className="text-[15px] font-semibold text-[#191b2e]">创建计划</h2>
+        <label className="flex flex-col gap-1 text-[12px] text-[#526077]">
+          计划名称
+          <input
+            className="mw-input"
+            data-testid="patrol-plan-name"
+            aria-label="计划名称"
+            placeholder="留空则用按房源巡房 / 按管家巡房加日期"
+            value={ruleName}
+            onChange={(event) => setRuleName(event.target.value)}
+          />
+          <span className="text-[#8b8fa3]">全房通采集未含此字段，留空由服务端生成默认名。</span>
+        </label>
         <div className="flex gap-2">
           <button type="button" data-testid="patrol-plan-mode-housing" className={mode === 'BY_HOUSING' ? 'mw-btn mw-btn-primary' : 'mw-btn mw-btn-outline'} onClick={() => setMode('BY_HOUSING')}>
             按房源创建计划
@@ -229,6 +247,11 @@ export function PatrolCreatePlanModal({
             </div>
             <div className="text-[12px] text-[#526077]">
               选择房源
+              {planRoomsTruncated ? (
+                <p className="mt-1 text-[#a43e42]" data-testid="patrol-plan-rooms-truncated">
+                  当前范围房源超过 500 套，列表只显示前 500 套。请用楼层、门牌号或店面缩小范围，或改用按管家创建计划。
+                </p>
+              ) : null}
               <ul className="mt-1 max-h-36 overflow-auto rounded border border-[#e6ebf2] p-2">
                 {visibleRooms.length === 0 ? <li>暂无数据</li> : null}
                 {visibleRooms.map((room) => (

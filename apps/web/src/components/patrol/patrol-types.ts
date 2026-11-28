@@ -19,6 +19,8 @@ export interface PatrolRuleRow {
   planMode?: string | null;
   includeFrozen?: boolean;
   skipHolidays?: boolean;
+  planStartDate?: string | null;
+  planEndDate?: string | null;
   planTimeStart?: string | null;
   planTimeEnd?: string | null;
   overdueRemind?: string | null;
@@ -100,6 +102,8 @@ export interface PatrolOverviewData {
   tasks: PatrolTaskRow[];
   candidateRooms: Array<{ id: string; housingId?: string; storeId: string; label: string; businessType: string }>;
   planRooms?: PatrolPlanRoom[];
+  /** 候选房源超过一次下发上限时为 true，界面提示缩小范围，不静默截断。 */
+  planRoomsTruncated?: boolean;
   candidateButlers?: PatrolButlerOption[];
   butlerRoomCounts?: PatrolRoomCounts | null;
   stores: Array<{ id: string; storeName: string }>;
@@ -121,8 +125,9 @@ export const PATROL_TASK_COLUMNS = [
 ] as const;
 
 export const PATROL_PLAN_COLUMNS = [
-  '计划类型',
+  '计划名称',
   '计划巡房日期',
+  '计划周期',
   '巡房类型',
   '计划巡房人',
   '店面',
@@ -134,3 +139,9 @@ export const PATROL_PLAN_COLUMNS = [
 
 /** 待与全房通核对：房间巡房事项下拉只采集到「日常巡房」。 */
 export const PATROL_ROOM_ITEM_PRESET = '日常巡房';
+
+/** 计划模式。空表示升级前的旧规则，没有创建模式。 */
+export const PATROL_PLAN_MODE_LABELS: Record<string, string> = {
+  BY_HOUSING: '按房源创建',
+  BY_BUTLER: '按管家创建',
+};

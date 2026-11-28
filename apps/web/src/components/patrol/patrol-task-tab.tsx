@@ -312,6 +312,7 @@ export function PatrolTaskTab() {
       <PatrolCreatePlanModal
         open={createOpen}
         rooms={data?.planRooms ?? []}
+        planRoomsTruncated={data?.planRoomsTruncated === true}
         butlers={data?.candidateButlers ?? []}
         stores={data?.stores ?? []}
         onClose={() => setCreateOpen(false)}

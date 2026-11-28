@@ -7,7 +7,19 @@ import { useAuth } from '@/components/auth-provider';
 import { QftPagination } from '@/components/qft-pagination';
 import { apiRequest } from '@/lib/api';
 import { BUSINESS_TYPE_LABELS, PATROL_CYCLE_LABELS, PATROL_RULE_MODE_LABELS } from '@/lib/labels';
-import { PATROL_PLAN_COLUMNS, type PatrolOverviewData, type PatrolRuleRow } from './patrol-types';
+import { PATROL_PLAN_COLUMNS, PATROL_PLAN_MODE_LABELS, type PatrolOverviewData, type PatrolRuleRow } from './patrol-types';
+
+/** 计划起止日期。旧规则没有这一段，显示 `-`，不拿周期顶替日期列。 */
+export function formatPlanDateRange(rule: Pick<PatrolRuleRow, 'planStartDate' | 'planEndDate'>): string {
+  if (rule.planStartDate && rule.planEndDate) {
+    return rule.planStartDate === rule.planEndDate
+      ? rule.planStartDate
+      : `${rule.planStartDate} 至 ${rule.planEndDate}`;
+  }
+  if (rule.planStartDate) return `${rule.planStartDate} 起`;
+  if (rule.planEndDate) return `至 ${rule.planEndDate}`;
+  return '-';
+}
 
 export function PatrolPlanTab() {
   const { profile, hasPermission } = useAuth();
@@ -94,7 +106,7 @@ export function PatrolPlanTab() {
   return (
     <div>
       <p className="mx-4 mt-3 text-[12px] text-[#8b8fa3]" data-testid="patrol-plan-pending">
-        巡房计划的列和筛选待采集，暂沿用现有规则列表。
+        巡房计划的筛选待采集。列头与内容已按现有规则字段一一对应。
       </p>
       <div className="flex items-center gap-2 px-4 py-2">
         <input
@@ -127,8 +139,10 @@ export function PatrolPlanTab() {
               paged.map((rule) => (
                 <tr key={rule.id}>
                   <td>{rule.ruleName}</td>
+                  <td>{formatPlanDateRange(rule)}</td>
                   <td>{PATROL_CYCLE_LABELS[rule.cycleType] || rule.cycleType}</td>
                   <td>
+                    {rule.planMode ? `${PATROL_PLAN_MODE_LABELS[rule.planMode] ?? rule.planMode} · ` : ''}
                     {PATROL_RULE_MODE_LABELS[rule.ruleMode || 'CUSTOM'] || rule.ruleMode || '自定义'} · {rule.businessType === 'ALL' ? '全部业态' : BUSINESS_TYPE_LABELS[rule.businessType] || rule.businessType}
                   </td>
                   <td>{rule.assigneeName}</td>
