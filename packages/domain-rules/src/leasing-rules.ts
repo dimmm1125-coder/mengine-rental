@@ -1160,6 +1160,42 @@ export function previewLandlordPayableBills(input: LandlordBillPreviewInput): La
   };
 }
 
+/** Repair already baked into legacy irregular rows' netPayableOrReceivable (contract-level plan). */
+export function computeRepairDeductionEmbeddedInLegacyNet(
+  stageRanges: Array<{ startDate: string; endDate: string }>,
+  hostingStartTime: string,
+  hostingEndTime: string,
+  extendType: number | null | undefined,
+  repairPlanAmount: string | null | undefined,
+): Decimal[] {
+  const perStage = stageRanges.map(() => new Decimal(0));
+  const repair = toDecimal(repairPlanAmount ?? '0');
+  if (repair.lte(0)) return perStage;
+  const ext = extendType ?? 0;
+  if (ext === 3) {
+    if (perStage.length > 0) perStage[0] = repair;
+    return perStage;
+  }
+  if (ext === 5) {
+    return allocateAnnualAmountToStages(stageRanges, hostingStartTime, hostingEndTime, repair);
+  }
+  return perStage;
+}
+
+/** Undo net = gross ± deposit ∓ repair for a stored legacy irregular row. */
+export function inferGrossRentFromLegacyNetPayable(input: {
+  netPayableOrReceivable: string;
+  payCount: number;
+  depositForBackCalc: string;
+  repairAlreadyInNet: string;
+}): string {
+  const net = toDecimal(input.netPayableOrReceivable);
+  const dep = input.payCount === 1 ? toDecimal(input.depositForBackCalc) : new Decimal(0);
+  const repair = toDecimal(input.repairAlreadyInNet);
+  const gross = input.payCount === 1 ? net.minus(dep).plus(repair) : net.plus(repair);
+  return toMoneyStr(Decimal.max(0, gross));
+}
+
 export interface TenantBillPreviewInput {
   leaseStarttime: string;
   leaseEndtime: string;

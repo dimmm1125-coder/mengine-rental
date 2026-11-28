@@ -600,9 +600,12 @@ export class PropertyService {
           const canSeeRoomSalesman =
             perms.viewTenantsSalesmanName &&
             canAccessCoreField(tenant, coreCtx, r.businessType, 'TENANT', 'salesmanName', roomSelf);
+          const canSeeRoomFloor =
+            perms.viewHouseJoePrice &&
+            canAccessCoreField(tenant, coreCtx, r.businessType, 'LANDLORD', 'purchasePrice', roomSelf);
           return {
             ...roomProj,
-            ownerFloorPrice: null,
+            ownerFloorPrice: canSeeRoomFloor ? roomProj.ownerFloorPrice : null,
             salesmanName: r.salesman?.displayName
               ? canSeeRoomSalesman
                 ? r.salesman.displayName

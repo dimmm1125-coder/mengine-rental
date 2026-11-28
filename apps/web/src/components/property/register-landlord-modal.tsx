@@ -306,9 +306,29 @@ export function RegisterLandlordModal({
   const [projectDescription, setProjectDescription] = useState('');
 
   // Centralized room types (Step 2 & 3)
-  const [roomTypes, setRoomTypes] = useState<CentralizedRoomTypeDraft[]>([
+  const DEFAULT_CENTRALIZED_ROOM_TYPES: CentralizedRoomTypeDraft[] = [
     { roomTypeName: '标准单间', pricingAmount: '2800.00', insideAreaSqm: '26.00', roomNumbersText: '201, 202, 203' },
-  ]);
+  ];
+  const [roomTypes, setRoomTypes] = useState<CentralizedRoomTypeDraft[]>(DEFAULT_CENTRALIZED_ROOM_TYPES);
+  const roomTypesUserEditedRef = useRef(false);
+
+  const isUneditedDefaultRoomTypes = (drafts: CentralizedRoomTypeDraft[]): boolean => {
+    if (roomTypesUserEditedRef.current) return false;
+    if (drafts.length !== DEFAULT_CENTRALIZED_ROOM_TYPES.length) return false;
+    return drafts.every((rt, idx) => {
+      const d = DEFAULT_CENTRALIZED_ROOM_TYPES[idx]!;
+      return (
+        rt.roomTypeName === d.roomTypeName &&
+        rt.pricingAmount === d.pricingAmount &&
+        rt.insideAreaSqm === d.insideAreaSqm &&
+        rt.roomNumbersText === d.roomNumbersText
+      );
+    });
+  };
+  const commitRoomTypes = (updater: React.SetStateAction<CentralizedRoomTypeDraft[]>) => {
+    roomTypesUserEditedRef.current = true;
+    setRoomTypes(updater);
+  };
 
   // Landlord & contract fields
   const [landlordNature, setLandlordNature] = useState<'PERSONAL' | 'ENTERPRISE'>('PERSONAL');
@@ -530,6 +550,7 @@ export function RegisterLandlordModal({
   useEffect(() => {
     if (!open) {
       continueCentralizedHydratedRef.current = false;
+      roomTypesUserEditedRef.current = false;
       return;
     }
     setErrorMsg(null);
@@ -887,8 +908,7 @@ export function RegisterLandlordModal({
         const drafts = landlordDetail.centralizedRoomTypesDraft ?? [];
         if (drafts.length > 0) {
           setRoomTypes((prev) => {
-            const hasEditedRooms = prev.some((rt) => rt.roomNumbersText.trim().length > 0);
-            if (hasEditedRooms) return prev;
+            if (!isUneditedDefaultRoomTypes(prev)) return prev;
             return drafts.map((rt) => ({
               roomTypeName: String(rt.roomTypeName ?? '标准单间'),
               pricingAmount: String(rt.pricingAmount ?? '2800.00'),
@@ -2197,7 +2217,7 @@ export function RegisterLandlordModal({
                 <button
                   type="button"
                   onClick={() =>
-                    setRoomTypes((prev) => [
+                    commitRoomTypes((prev) => [
                       ...prev,
                       {
                         roomTypeName: `房型${prev.length + 1}`,
@@ -2224,7 +2244,7 @@ export function RegisterLandlordModal({
                         onChange={(e) => {
                           const next = [...roomTypes];
                           next[idx] = { ...rt, roomTypeName: e.target.value };
-                          setRoomTypes(next);
+                          commitRoomTypes(next);
                         }}
                         className="h-[34px] w-full rounded-[6px] border border-[#dce4ec] bg-white px-2.5"
                       />
@@ -2236,7 +2256,7 @@ export function RegisterLandlordModal({
                         onChange={(e) => {
                           const next = [...roomTypes];
                           next[idx] = { ...rt, pricingAmount: e.target.value };
-                          setRoomTypes(next);
+                          commitRoomTypes(next);
                         }}
                         className="h-[34px] w-full rounded-[6px] border border-[#dce4ec] bg-white px-2.5 font-mono"
                       />
@@ -2248,7 +2268,7 @@ export function RegisterLandlordModal({
                         onChange={(e) => {
                           const next = [...roomTypes];
                           next[idx] = { ...rt, insideAreaSqm: e.target.value };
-                          setRoomTypes(next);
+                          commitRoomTypes(next);
                         }}
                         className="h-[34px] w-full rounded-[6px] border border-[#dce4ec] bg-white px-2.5 font-mono"
                       />
@@ -2260,7 +2280,7 @@ export function RegisterLandlordModal({
                         onChange={(e) => {
                           const next = [...roomTypes];
                           next[idx] = { ...rt, roomNumbersText: e.target.value };
-                          setRoomTypes(next);
+                          commitRoomTypes(next);
                         }}
                         placeholder="如 201, 202, 203"
                         className="h-[34px] w-full rounded-[6px] border border-[#dce4ec] bg-white px-2.5 font-mono"
@@ -2270,7 +2290,7 @@ export function RegisterLandlordModal({
                       {roomTypes.length > 1 && (
                         <button
                           type="button"
-                          onClick={() => setRoomTypes((prev) => prev.filter((_, i) => i !== idx))}
+                          onClick={() => commitRoomTypes((prev) => prev.filter((_, i) => i !== idx))}
                           className="rounded p-2 text-[#a43e42] hover:bg-[#fff6f5]"
                         >
                           <Trash2 className="h-4 w-4" />
