@@ -420,9 +420,10 @@ export class CdpBrowser {
   }
 
   /**
-   * Production SSR paints the login form before React attaches onSubmit.
-   * Filling or clicking in that window is either wiped on hydration or
-   * becomes a native navigation that never stores tokens.
+   * The login document is server-rendered. The inputs are visible before React
+   * hydrates. A submit in that window is a native navigation back to /login and
+   * never calls login(), and a fill in that window is wiped when hydration
+   * resets the controlled inputs.
    */
   private async waitForReactHydrated(selector: string, timeoutMs = 15_000): Promise<void> {
     const deadline = Date.now() + timeoutMs;
@@ -438,13 +439,49 @@ export class CdpBrowser {
     throw new Error(`Timed out waiting for React hydration of ${selector}`);
   }
 
+  private async waitForCommittedLoginFields(
+    accountSelector: string,
+    passwordSelector: string,
+    submitSelector: string,
+    account: string,
+    password: string,
+  ): Promise<void> {
+    const deadline = Date.now() + 5_000;
+    while (Date.now() < deadline) {
+      const ready = await this.evaluate(
+        (accountSel: string, passwordSel: string, submitSel: string, expectedAccount: string, expectedPassword: string) => {
+          const accountEl = document.querySelector(accountSel);
+          const passwordEl = document.querySelector(passwordSel);
+          const button = document.querySelector(submitSel);
+          const accountKey = accountEl ? Object.getOwnPropertyNames(accountEl).find((name) => name.startsWith('__reactProps$')) : undefined;
+          const passwordKey = passwordEl ? Object.getOwnPropertyNames(passwordEl).find((name) => name.startsWith('__reactProps$')) : undefined;
+          const accountValue = accountKey ? (accountEl as unknown as Record<string, { value?: unknown }>)[accountKey]?.value : undefined;
+          const passwordValue = passwordKey ? (passwordEl as unknown as Record<string, { value?: unknown }>)[passwordKey]?.value : undefined;
+          if (!(button instanceof HTMLButtonElement) || button.disabled) return false;
+          if (!(button.closest('form') instanceof HTMLFormElement)) return false;
+          return accountValue === expectedAccount && passwordValue === expectedPassword;
+        },
+        accountSelector,
+        passwordSelector,
+        submitSelector,
+        account,
+        password,
+      );
+      if (ready) return;
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    throw new Error('Login form was not ready: React had not committed the account and password, or the submit button was disabled');
+  }
+
   private async submitLoginForm(submitSelector: string): Promise<void> {
     await this.evaluate((sel: string) => {
       const button = document.querySelector(sel);
       const form = button?.closest('form');
+      if (!(button instanceof HTMLButtonElement) || button.disabled) {
+        throw new Error('Login submit button is not enabled');
+      }
       if (!(form instanceof HTMLFormElement)) throw new Error('Login form not found');
-      const submitter = button instanceof HTMLButtonElement ? button : undefined;
-      form.requestSubmit(submitter);
+      form.requestSubmit(button);
     }, submitSelector);
   }
 
@@ -461,26 +498,11 @@ export class CdpBrowser {
     await this.waitForReactHydrated(submitSelector);
     await this.fillInput(accountSelector, account);
     await this.fillInput(passwordSelector, password);
-    const fieldsKept = await this.evaluate(
-      (accountSel: string, passwordSel: string, expectedAccount: string, expectedPassword: string) => {
-        const accountEl = document.querySelector(accountSel) as HTMLInputElement | null;
-        const passwordEl = document.querySelector(passwordSel) as HTMLInputElement | null;
-        return accountEl?.value === expectedAccount && passwordEl?.value === expectedPassword;
-      },
-      accountSelector,
-      passwordSelector,
-      account,
-      password,
-    );
-    if (!fieldsKept) {
-      throw new Error('Login fields did not keep the filled account and password');
-    }
+    await this.waitForCommittedLoginFields(accountSelector, passwordSelector, submitSelector, account, password);
     await this.submitLoginForm(submitSelector);
 
     const deadline = Date.now() + waitForAuthMs;
-    let resubmits = 0;
-    let sawIdleSubmitAt = Date.now();
-    let last = { pathname: '', button: '' };
+    let last = { pathname: '', button: '', access: false, refresh: false };
     while (Date.now() < deadline) {
       const authState = await this.evaluate(() => {
         const form = document.querySelector('form');
@@ -493,26 +515,22 @@ export class CdpBrowser {
           error: errorEl?.textContent?.trim() ?? '',
         };
       });
-      last = { pathname: authState.pathname, button: authState.button };
+      last = {
+        pathname: authState.pathname,
+        button: authState.button,
+        access: Boolean(authState.accessToken),
+        refresh: Boolean(authState.refreshToken),
+      };
       if (authState.pathname !== '/login' && authState.accessToken && authState.refreshToken) {
         return;
       }
       if (authState.error) {
         throw new Error(`Web UI login failed: ${authState.error}`);
       }
-      if (authState.button === '登录') {
-        if (resubmits < 1 && Date.now() - sawIdleSubmitAt >= 500) {
-          await this.submitLoginForm(submitSelector);
-          resubmits += 1;
-          sawIdleSubmitAt = Date.now();
-        }
-      } else {
-        sawIdleSubmitAt = Date.now();
-      }
       await new Promise((r) => setTimeout(r, 150));
     }
     throw new Error(
-      `Timed out waiting for Web UI login redirect and localStorage tokens (path=${last.pathname || 'n/a'}, button=${last.button || 'n/a'})`,
+      `Timed out waiting for Web UI login redirect and localStorage tokens (path=${last.pathname || 'n/a'}, button=${last.button || 'n/a'}, access=${last.access}, refresh=${last.refresh})`,
     );
   }
 
