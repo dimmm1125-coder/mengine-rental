@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { HttpStatus } from '@nestjs/common';
 import {
   ContractRentStageInputSchema,
+  PayOtherFeeRowSchema,
   AUTH_CODES,
   ERROR_CODES,
   normalizeCoreField3BizMatrix,
@@ -641,22 +642,6 @@ function normalizeStoredIrregularPayTerms(
   }
 }
 
-/** 未打 GROSS、且只有净额、没有可直接采用的毛租或分期金额。 */
-function isLegacyNetIrregularRow(raw: unknown): boolean {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false;
-  const row = raw as Record<string, unknown>;
-  const grossPreferred = row.grossRent ?? row.grossRentAmount;
-  const stageAmount =
-    grossPreferred != null && grossPreferred !== '' ? grossPreferred : (row.stageAmount ?? row.amount);
-  const hasStage = stageAmount != null && String(stageAmount).trim() !== '';
-  const hasNet = row.netPayableOrReceivable != null && String(row.netPayableOrReceivable).trim() !== '';
-  return hasNet && !hasStage;
-}
-
-function storedIrregularHasLegacyNetRow(stored: unknown[] | undefined): boolean {
-  return Boolean(stored?.some((row) => isLegacyNetIrregularRow(row)));
-}
-
 /** 与 requireStoredPayCount 同一口径，但失败时不抛错，留给「整份保留」分支。 */
 function canParseStoredPayCount(row: Record<string, unknown>): boolean {
   const raw = row.payCount;
@@ -698,8 +683,52 @@ function tryConvertEveryStoredIrregularRow(
   return normalized;
 }
 
-function landlordFeeSnapshotsEqual(left: unknown, right: unknown): boolean {
-  return JSON.stringify(coerceLandlordOtherFees(left) ?? []) === JSON.stringify(coerceLandlordOtherFees(right) ?? []);
+/**
+ * 与登记接口的 PayOtherFeeRowSchema 同一口径：costName 为字符串，costMethod 为整数，costMoney 为非负金额。
+ * 比较回推基础和写入快照都用这份规范化结果。
+ */
+function requireLandlordFeeSnapshot(
+  raw: unknown,
+  fieldName: string,
+): Array<{ costName: string; costMethod: number; costMoney: string }> {
+  if (!Array.isArray(raw)) {
+    throw new DomainHttpException(
+      HttpStatus.BAD_REQUEST,
+      ERROR_CODES.VALIDATION_ERROR,
+      `${fieldName} 必须为数组`,
+    );
+  }
+  return raw.map((item, index) => {
+    const parsed = PayOtherFeeRowSchema.safeParse(item);
+    if (!parsed.success) {
+      throw new DomainHttpException(
+        HttpStatus.BAD_REQUEST,
+        ERROR_CODES.VALIDATION_ERROR,
+        `${fieldName}[${index}] 不合法：costName 须为字符串，costMethod 须为整数，costMoney 须为非负金额`,
+      );
+    }
+    return {
+      costName: parsed.data.costName,
+      costMethod: parsed.data.costMethod,
+      costMoney: parsed.data.costMoney,
+    };
+  });
+}
+
+/** 已落库的旧快照只用于比较。非法旧值不抛错，避免一次无关更新把合同卡死。 */
+function canonicalLandlordFeeSignature(raw: unknown): string {
+  if (!Array.isArray(raw) || raw.length === 0) return '[]';
+  const rows: Array<{ costName: string; costMethod: number; costMoney: string }> = [];
+  for (const item of raw) {
+    const parsed = PayOtherFeeRowSchema.safeParse(item);
+    if (!parsed.success) return JSON.stringify(coerceLandlordOtherFees(raw) ?? []);
+    rows.push({
+      costName: parsed.data.costName,
+      costMethod: parsed.data.costMethod,
+      costMoney: parsed.data.costMoney,
+    });
+  }
+  return JSON.stringify(rows);
 }
 
 
@@ -4557,10 +4586,14 @@ export class PropertyRegistrationService {
         const prevWithdraw = Array.isArray(landlordContract.withdrawTermsSnapshot)
           ? (landlordContract.withdrawTermsSnapshot as unknown[])
           : [];
-        const nextCoverWithdraw = Array.isArray(rawInput.coverWithdraw)
-          ? rawInput.coverWithdraw
-          : prevCoverWithdraw;
-        const nextWithdraw = Array.isArray(rawInput.withdraw) ? rawInput.withdraw : prevWithdraw;
+        const parsedCoverWithdraw =
+          rawInput.coverWithdraw !== undefined
+            ? requireLandlordFeeSnapshot(rawInput.coverWithdraw, 'coverWithdraw')
+            : undefined;
+        const parsedWithdraw =
+          rawInput.withdraw !== undefined ? requireLandlordFeeSnapshot(rawInput.withdraw, 'withdraw') : undefined;
+        const nextCoverWithdraw = parsedCoverWithdraw ?? prevCoverWithdraw;
+        const nextWithdraw = parsedWithdraw ?? prevWithdraw;
         let prevIrregularPayList = Array.isArray(landlordContract.irregularPayConfig)
           ? (landlordContract.irregularPayConfig as unknown[])
           : undefined;
@@ -4577,15 +4610,15 @@ export class PropertyRegistrationService {
           (Number(nextFreeRentConfig.freeRentYear) || 0) !== (legacyIrregularNormalizeCtx.freeRentYear ?? 0) ||
           (Number(nextFreeRentConfig.freeRentMonth) || 0) !== (legacyIrregularNormalizeCtx.freeRentMonth ?? 0) ||
           (Number(nextFreeRentConfig.freeRentDay) || 0) !== (legacyIrregularNormalizeCtx.freeRentDay ?? 0) ||
-          !landlordFeeSnapshotsEqual(nextCoverWithdraw, prevCoverWithdraw) ||
-          !landlordFeeSnapshotsEqual(nextWithdraw, prevWithdraw);
+          canonicalLandlordFeeSignature(nextCoverWithdraw) !== canonicalLandlordFeeSignature(prevCoverWithdraw) ||
+          canonicalLandlordFeeSignature(nextWithdraw) !== canonicalLandlordFeeSignature(prevWithdraw);
         // 请求自带完整合法新分期且要求重算时，不回推旧行，避免坏期号挡住新列表。
-        const incomingIrregularList = Array.isArray(rawInput.irregularPayList) ? rawInput.irregularPayList : undefined;
+        // irregularPayList 与 expendBillList 都算完整新分期。
+        const hasIncomingIrregularRows =
+          (Array.isArray(rawInput.irregularPayList) && rawInput.irregularPayList.length > 0) ||
+          (Array.isArray(rawInput.expendBillList) && rawInput.expendBillList.length > 0);
         const hasCompleteIncomingIrregularList = Boolean(
-          rawInput.needRemakeBill === true &&
-          nextPaymentMethod === -1 &&
-          incomingIrregularList &&
-          incomingIrregularList.length > 0,
+          rawInput.needRemakeBill === true && nextPaymentMethod === -1 && hasIncomingIrregularRows,
         );
         const prefetchedIncomingIrregularTerms = hasCompleteIncomingIrregularList
           ? resolveIrregularPayTermsFromInput(rawInput, { required: false, paymentMethod: -1 })
@@ -4596,13 +4629,15 @@ export class PropertyRegistrationService {
         const alreadyGross =
           readRentStageAmountKind(landlordContract.contractExtrasJson) === LANDLORD_RENT_STAGE_AMOUNT_KIND_GROSS;
         let materializedIrregular: LandlordBillPreviewInput['irregularPayList'] | undefined;
-        // 与请求里的新付款方式无关：库里仍有未标记 GROSS 的净额行，且回推基础变了，才冻结。
+        // 未打 GROSS 且回推基础变了，就尝试冻结，与配置行存的是 stageAmount 还是净额无关。
+        // 只有每一行都转换成功才覆盖配置并把分期表写成毛租；任一行失败则整份配置原样保留，不打 GROSS。
         // 已是 GROSS 的合同不再改写 irregularPayConfig。
         if (
           !alreadyGross &&
           !skipLegacyRowFreeze &&
           inverseBasisChanged &&
-          storedIrregularHasLegacyNetRow(prevIrregularPayList)
+          prevIrregularPayList &&
+          prevIrregularPayList.length > 0
         ) {
           materializedIrregular = tryConvertEveryStoredIrregularRow(
             prevIrregularPayList,
@@ -4623,7 +4658,6 @@ export class PropertyRegistrationService {
           !persistFrozenIrregular &&
           inverseBasisChanged &&
           rawInput.needRemakeBill !== true &&
-          !storedIrregularHasLegacyNetRow(prevIrregularPayList) &&
           !(prevIrregularPayList && prevIrregularPayList.length > 0);
 
         const curEnd = formatDateOnly(landlordContract.contractEnd)!;
@@ -4737,10 +4771,8 @@ export class PropertyRegistrationService {
                 irregularIncreaseList: nextEscalationConfig.irregularIncreaseList,
                 extendType: nextExtendType,
                 extendRepairAmount: nextExtendRepair,
-                coverWithdraw: Array.isArray(rawInput.coverWithdraw)
-                  ? rawInput.coverWithdraw
-                  : prevCoverWithdraw,
-                withdraw: Array.isArray(rawInput.withdraw) ? rawInput.withdraw : prevWithdraw,
+                coverWithdraw: nextCoverWithdraw,
+                withdraw: nextWithdraw,
                 irregularPayList: irregularPayListForPreview,
               })
             : null;
@@ -4849,11 +4881,10 @@ export class PropertyRegistrationService {
             const storedBills = await tx.financeBill.findMany({
               where: {
                 companyId: tenant.companyId,
-                housingId,
                 contractId: landlordContract.id,
                 deletedAt: null,
-                tradeDirection: 'PAYABLE',
               },
+              orderBy: { tradeDate: 'asc' },
               select: { billTerm: true, receivableAmount: true, sourceType: true, billStatus: true },
             });
             const stageInputs = storedStages.map((stage) => ({
@@ -4869,19 +4900,14 @@ export class PropertyRegistrationService {
               terms: legacyIrregularNormalizeCtx,
             });
             for (let index = 0; index < storedStages.length; index += 1) {
-              const amount = displayed[index];
-              const stage = storedStages[index];
-              if (!amount || !stage) {
-                markUnmarkedStagesGross = false;
-                break;
-              }
+              const stage = storedStages[index]!;
               await tx.contractRentStage.updateMany({
                 where: {
                   companyId: tenant.companyId,
                   contractId: landlordContract.id,
                   payCount: stage.payCount,
                 },
-                data: { stageAmount: amount },
+                data: { stageAmount: displayed[index]! },
               });
             }
           }
@@ -4929,11 +4955,11 @@ export class PropertyRegistrationService {
             ...(markUnmarkedStagesGross
               ? { contractExtrasJson: withGrossRentStageKind(landlordContract.contractExtrasJson) }
               : {}),
-            ...(Array.isArray(rawInput.coverWithdraw)
-              ? { otherExpensesSnapshot: rawInput.coverWithdraw as Prisma.InputJsonValue }
+            ...(parsedCoverWithdraw !== undefined
+              ? { otherExpensesSnapshot: parsedCoverWithdraw as Prisma.InputJsonValue }
               : {}),
-            ...(Array.isArray(rawInput.withdraw)
-              ? { withdrawTermsSnapshot: rawInput.withdraw as Prisma.InputJsonValue }
+            ...(parsedWithdraw !== undefined
+              ? { withdrawTermsSnapshot: parsedWithdraw as Prisma.InputJsonValue }
               : {}),
             repairPlanType: nextExtendType,
             repairPlanDays: nextExtendDays,

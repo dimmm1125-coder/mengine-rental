@@ -612,6 +612,92 @@ describe('房东合同不规则付款旧净额冻结', () => {
     expect(billOf(after, '第2期'), '期 2 无押金无首期维修').toBe('7000.00');
   });
 
+  it('配置行存毛租且分期表存净额时仅保存仍按旧条款冻结为9000', async () => {
+    const housingId = await registerIrregularLandlord('grossrow');
+    await rewriteLegacyNet(
+      housingId,
+      [
+        { payCount: 1, ...PERIOD1, stageAmount: GROSS_RENT },
+        { payCount: 2, ...PERIOD2, stageAmount: PERIOD2_RENT },
+      ],
+      { stage1Amount: NET_BEFORE },
+    );
+    const before = await req('GET', `/api/v1/housings/${housingId}/landlord-detail`, { token: adminToken });
+    const saveOnly = await req('PUT', `/api/v1/housings/${housingId}/landlord`, {
+      token: adminToken,
+      body: {
+        version: before.json.data?.version,
+        needRemakeBill: false,
+        extendType: 3,
+        extendRepairAmount: REPAIR_AFTER,
+      },
+    });
+    expect(saveOnly.status, '仅保存应成功').toBe(200);
+    const afterSave = await req('GET', `/api/v1/housings/${housingId}/landlord-detail`, { token: adminToken });
+    expect(stageOf(afterSave, 1), '详情当期租金必须仍是毛租 9000，不能按新维修推成 9300').toBe(GROSS_RENT);
+    expect(billOf(afterSave, '第1期'), '仅保存不得改账单净额').toBe(NET_BEFORE);
+    const saved = await loadContract(housingId);
+    expect((saved.contractExtrasJson as JsonRecord).rentStageAmountKind, '应打上 GROSS').toBe('GROSS');
+    const remake = await req('PUT', `/api/v1/housings/${housingId}/landlord`, {
+      token: adminToken,
+      body: { version: afterSave.json.data?.version, needRemakeBill: true, paymentMethod: -1 },
+    });
+    expect(remake.status, '重算应成功').toBe(200);
+    const after = await req('GET', `/api/v1/housings/${housingId}/landlord-detail`, { token: adminToken });
+    expect(stageOf(after, 1), '重算后期 1 当期租金仍是毛租').toBe(GROSS_RENT);
+    expect(billOf(after, '第1期'), '重算后期 1 账单为 9000+3000-800').toBe(NET_AFTER_REMAKE);
+  });
+
+  it('非法其他费用金额仅保存返回400且详情仍可打开', async () => {
+    const housingId = await registerIrregularLandlord('badfee');
+    const beforeContract = await loadContract(housingId);
+    const beforeSnapshot = JSON.stringify(beforeContract.otherExpensesSnapshot);
+    const before = await req('GET', `/api/v1/housings/${housingId}/landlord-detail`, { token: adminToken });
+    expect(before.status, '保存前详情应能打开').toBe(200);
+    const saveOnly = await req('PUT', `/api/v1/housings/${housingId}/landlord`, {
+      token: adminToken,
+      body: {
+        version: before.json.data?.version,
+        needRemakeBill: false,
+        coverWithdraw: [{ costName: '测试-勿用 坏金额', costMethod: 1, costMoney: 'abc' }],
+      },
+    });
+    const after = await req('GET', `/api/v1/housings/${housingId}/landlord-detail`, { token: adminToken });
+    expect({ save: saveOnly.status, detail: after.status }, '非法金额必须返回 400，详情仍应能打开').toEqual({
+      save: 400,
+      detail: 200,
+    });
+    const saved = await loadContract(housingId);
+    expect(JSON.stringify(saved.otherExpensesSnapshot), '快照必须保持原样').toBe(beforeSnapshot);
+  });
+
+  it('expendBillList 提交新分期时坏期号不阻断重算', async () => {
+    const housingId = await registerIrregularLandlord('expend');
+    await rewriteLegacyNet(housingId, [
+      { payCount: '2x', ...PERIOD1, netPayableOrReceivable: NET_BEFORE },
+    ]);
+    const before = await req('GET', `/api/v1/housings/${housingId}/landlord-detail`, { token: adminToken });
+    const remake = await req('PUT', `/api/v1/housings/${housingId}/landlord`, {
+      token: adminToken,
+      body: {
+        version: before.json.data?.version,
+        needRemakeBill: true,
+        paymentMethod: -1,
+        extendType: 3,
+        extendRepairAmount: REPAIR_AFTER,
+        expendBillList: [
+          { payCount: 1, ...PERIOD1, stageAmount: '8000.00' },
+          { payCount: 2, ...PERIOD2, stageAmount: '7000.00' },
+        ],
+      },
+    });
+    expect(remake.status, 'expendBillList 新分期应返回 200 而不是被旧期号打成 400').toBe(200);
+    const after = await req('GET', `/api/v1/housings/${housingId}/landlord-detail`, { token: adminToken });
+    expect(stageOf(after, 1), '期 1 按新列表毛租 8000').toBe('8000.00');
+    expect(billOf(after, '第1期'), '期 1 账单 8000+3000-800').toBe('10200.00');
+    expect(billOf(after, '第2期'), '期 2 无押金无首期维修').toBe('7000.00');
+  });
+
   it('仅改退租扣款也会冻结并写入快照', async () => {
     const housingId = await registerIrregularLandlord('fee');
     await rewriteLegacyNet(housingId, [

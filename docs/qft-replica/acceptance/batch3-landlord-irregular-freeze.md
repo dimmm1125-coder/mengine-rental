@@ -62,7 +62,11 @@
 另两条金额相关用例：
 
 - 两行旧配置，一行完整、一行缺起止日。仅保存后两行都在，整份配置没有 `GROSS`，账单不变。
-- 旧配置含 `payCount: "2x"`，请求自带完整合法新 `irregularPayList` 且 `needRemakeBill: true`。响应 200，账单按新列表计算，不是 400。
+- 旧配置含 `payCount: "2x"`，请求自带完整合法新 `irregularPayList` 且 `needRemakeBill: true`。响应 200，账单按新列表计算，不是 400。`expendBillList` 同样视为完整新分期。
+
+#13 之前的旧形状也要冻结：`irregularPayConfig` 每行存毛租 `stageAmount`（`9000.00`），分期表存净额 `11500.00`，没有 `GROSS`。仅保存把维修改成 `800.00` 后，详情当期租金仍是 `9000.00`，账单仍是 `11500.00`，并打上 `GROSS`；再重算，期 1 账单 `11200.00`。
+
+其他费用和退租扣款写入快照前按登记 schema 校验：`costName` 为字符串，`costMethod` 为整数，`costMoney` 为非负金额。非法金额返回 400，快照不变，详情仍能打开。比较回推基础和写入快照用同一份规范化结果。
 
 ## 5. 待采集
 
