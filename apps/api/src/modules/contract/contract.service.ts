@@ -16,6 +16,8 @@ import {
   encryptPii,
   evaluateFieldPermissions,
   generateContractRentStages,
+  resolveBillAmountVisible,
+  resolveFieldVisible,
   hmacBlindIndex,
   maskBankAccount,
   maskPersonName,
@@ -196,6 +198,8 @@ import {
   normalizeTenantCreateInput,
   parseOptionalBooleanFlag,
   previewQftTenantSchedule,
+  redactTenantReceivablePreview,
+  tenantPreviewHasDepositSignal,
   tenantUpdateAuthCodesForBiz,
   validateAndEnrichTenantPreSignInTx,
   type ContractCoreFieldContext,
@@ -1218,6 +1222,30 @@ export class ContractService {
     return sum;
   }
 
+  private async redactTenantReceivablePreviewForActor<T extends Record<string, unknown>>(
+    tx: Prisma.TransactionClient,
+    tenant: TenantContext,
+    businessType: 'CENTRALIZED' | 'WHOLE' | 'JOINT',
+    preview: T,
+  ): Promise<T> {
+    const coreCtx = await loadContractCoreFieldContext(tx, tenant.companyId, tenant.positionId);
+    const actor = {
+      isSuperManager: tenant.isSuperManager,
+      fieldFlags: evaluateFieldPermissions(tenant),
+      companyCoreConfig: coreCtx.companyCoreConfig,
+      positionCorePerms: coreCtx.positionCorePerms,
+    };
+    const rentVisible = resolveFieldVisible(actor, { party: 'TENANT', businessType, field: 'rent' });
+    const depositVisible = resolveFieldVisible(actor, { party: 'TENANT', businessType, field: 'deposit' });
+    const receivableVisible = resolveBillAmountVisible(actor, {
+      tradeDirection: 'RECEIVABLE',
+      hasDepositSignal: tenantPreviewHasDepositSignal(preview),
+      isFirstHostingPayableCycle: false,
+      businessType,
+    });
+    return redactTenantReceivablePreview(preview, { rentVisible, depositVisible, receivableVisible });
+  }
+
   async previewContractBills(tenant: TenantContext, rawInput: Record<string, unknown>) {
     return this.prisma.withTenant(tenant.companyId, async (tx) => {
       const housingId =
@@ -1229,6 +1257,10 @@ export class ContractService {
           ? assertOptionalUuid(rawInput.roomId, 'roomId') ?? null
           : null;
       const rentType = rawInput.rentType === 'LANDLORD_PAYABLE' ? 'LANDLORD_PAYABLE' : 'TENANT_RECEIVABLE';
+      let previewBusinessType: 'CENTRALIZED' | 'WHOLE' | 'JOINT' =
+        rawInput.businessType === 'CENTRALIZED' || rawInput.businessType === 'WHOLE' || rawInput.businessType === 'JOINT'
+          ? rawInput.businessType
+          : 'WHOLE';
       const alignLandlordFlag = parseOptionalBooleanFlag(rawInput.alignLandlord);
 
       let insideAreaSqm: string | null = null;
@@ -1240,6 +1272,7 @@ export class ContractService {
             id: true,
             storeId: true,
             groupId: true,
+            businessType: true,
             salesmanMemberId: true,
             helperMemberId: true,
             butlerMemberId: true,
@@ -1248,6 +1281,13 @@ export class ContractService {
         });
         if (!housing) {
           throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, 'Housing not found');
+        }
+        if (
+          housing.businessType === 'CENTRALIZED' ||
+          housing.businessType === 'WHOLE' ||
+          housing.businessType === 'JOINT'
+        ) {
+          previewBusinessType = housing.businessType;
         }
         await assertHousingInScope(tx as unknown as Parameters<typeof assertHousingInScope>[0], tenant, housing);
       }
@@ -1358,7 +1398,9 @@ export class ContractService {
         hasQftOtherFees;
 
       if (isQftPreview) {
-        return previewQftTenantSchedule(effectiveRawInput, earnestDeduction, insideAreaSqm);
+        const preview = previewQftTenantSchedule(effectiveRawInput, earnestDeduction, insideAreaSqm);
+        if (rentType !== 'TENANT_RECEIVABLE') return preview;
+        return this.redactTenantReceivablePreviewForActor(tx, tenant, previewBusinessType, preview);
       }
 
       const input = effectiveRawInput as {
@@ -1437,7 +1479,7 @@ export class ContractService {
         couponTotal = addMoney(couponTotal, p.appliedCoupon);
       }
 
-      return {
+      const legacyPreview = {
         totalStages: plan.length,
         billsToGenerateCount: plan.filter((p) => p.willGenerateBill).length,
         totalAmount,
@@ -1467,6 +1509,8 @@ export class ContractService {
           stageTotalAmount: p.stageBillTotal,
         })),
       };
+      if (rentType !== 'TENANT_RECEIVABLE') return legacyPreview;
+      return this.redactTenantReceivablePreviewForActor(tx, tenant, previewBusinessType, legacyPreview);
     });
   }
 
