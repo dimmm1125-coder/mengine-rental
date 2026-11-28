@@ -8,6 +8,7 @@ import { NestFactory } from '@nestjs/core';
 import { FastifyAdapter, type NestFastifyApplication } from '@nestjs/platform-fastify';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { encryptPii, hashPassword, hmacBlindIndex, maskPhone } from '@mengine/domain-rules';
+import type { Prisma } from '@mengine/database';
 import { DEMO_IDS } from '@mengine/database/scripts/seed-demo';
 import { AppModule } from '../src/app.module';
 import { TenantPrismaService } from '../src/common/tenant-prisma.service';
@@ -422,6 +423,27 @@ describe('QFT Security Fixes regression suite', () => {
     expect(stage0.netPayableOrReceivable).toBe('12000.00');
   });
 
+  it('landlord expend preview period-1 stageAmount follows net payable after repair deduction', async () => {
+    const res = await req('POST', '/api/v1/housings/expend-bill-preview', {
+      token: adminToken,
+      body: {
+        trustType: 'LEASED_FROM_LANDLORD',
+        hostingStartTime: '2027-01-01',
+        hostingEndTime: '2027-12-31',
+        joePrice: '3000.00',
+        depositMoney: '3000.00',
+        paymentMethod: 3,
+        extendType: 3,
+        extendRepairAmount: '500.00',
+      },
+    });
+    expect(res.status).toBe(200);
+    const stage0 = res.json.data.stages[0];
+    expect(stage0.grossRentAmount).toBe('9000.00');
+    expect(stage0.stageAmount).toBe('11500.00');
+    expect(stage0.netPayableOrReceivable).toBe('11500.00');
+  });
+
   it('tenant earnest refund PAYABLE uses tenant deposit permission (bidirectional roles)', async () => {
     const stamp = Date.now().toString().slice(-6);
     await tenantPrisma.withTenant(DEMO_IDS.companyAlpha, async (tx) => {
@@ -684,6 +706,8 @@ describe('QFT Security Fixes regression suite', () => {
     expect(refundRow.collectionStatus).not.toBe('未收');
     expect(refundRow.receivableAmount).toBe('0.00');
     expect(refundRow.payableAmount).toBe('500.00');
+    expect(refundRow.otherReceivable).toBe('0.00');
+    expect(refundRow.receivedAmount).toBe('0.00');
 
     const profB = await req('GET', `/api/v1/rooms/${roomId}/profile`, { token: canLandlordNotTenant });
     expect(profB.status).toBe(200);
@@ -1234,10 +1258,89 @@ describe('QFT Security Fixes regression suite', () => {
     createdHousingIds.push(housingId);
     createdRoomIds.push(roomId);
 
+    const pudongPos = await req('POST', '/api/v1/rbac/positions', {
+      token: adminToken,
+      body: {
+        roleCode: `QFT-MSIG-${stamp}`,
+        roleName: `浦东媒体签名-${stamp}`,
+        dataRange: 'STORE',
+        viewHousingDataMode: 1,
+        authCodes: ['lease:housing:view', 'whole_look_tenant_info', 'lease:housing:write'],
+        fieldMaskingConfig: {},
+        corePermissions: {
+          WHOLE: CORE_SLICE_ALL_VISIBLE,
+          JOINT: CORE_SLICE_ALL_VISIBLE,
+          CENTRALIZED: CORE_SLICE_ALL_VISIBLE,
+        },
+        visibleRangePolicy: {
+          viewRefineDataMode: 1,
+          primaryScopeMode: 'ALL',
+          canSeeCityIds: [],
+          canSeeStoreIds: [DEMO_IDS.storePudong],
+          canSeeStoreGroupIds: [],
+          canSeeOtherDepositStatus: false,
+          canSeeOtherTreatCheckOut: false,
+          canSeeOtherTreatBarter: false,
+          canSeeOtherTreatSublease: false,
+          canSeeRoomIsFreeze: false,
+          otherStoreCityIds: [],
+          otherStoreIds: [],
+          otherStoreGroupIds: [],
+          otherStoreNotRented: false,
+          otherStoreOneselfDepositStatus: false,
+          otherStoreOneselfAlreadyRented: false,
+          otherStoreOneselfAlreadyRecv: false,
+          otherStoreOtherTreatCheckOut: false,
+          otherStoreOtherTreatBarter: false,
+          otherStoreOtherTreatSublease: false,
+          otherStoreRoomIsFreeze: false,
+        },
+      },
+    });
+    expect(pudongPos.status).toBe(201);
+    createdPositionIds.push(pudongPos.json.data.id as string);
+    const userId = randomUUID();
+    const memberId = randomUUID();
+    createdUserIds.push(userId);
+    createdMemberIds.push(memberId);
+    const username = `qft.msig.${stamp}@demo.local`;
+    await tenantPrisma.runtime.userAccount.create({
+      data: {
+        id: userId,
+        username,
+        realName: '浦东签名员工',
+        phoneEncrypted: `enc-${userId}`,
+        phoneHash: `ph-${userId}`,
+        phoneMasked: '138****2222',
+        passwordHash: hashPassword(SEED_PASSWORD),
+        status: 'ACTIVE',
+      },
+    });
+    await tenantPrisma.withTenant(DEMO_IDS.companyAlpha, async (tx) => {
+      await tx.companyMember.create({
+        data: {
+          id: memberId,
+          companyId: DEMO_IDS.companyAlpha,
+          userId,
+          displayName: '浦东签名员工',
+          userNumber: `QFTMSIG${stamp}`,
+          departmentId: DEMO_IDS.deptAlphaPudong,
+          storeId: DEMO_IDS.storePudong,
+          positionId: pudongPos.json.data.id,
+          employmentStatus: 'ACTIVE',
+        },
+      });
+    });
+    const staffLogin = await req('POST', '/api/v1/auth/login', {
+      body: { account: username, password: SEED_PASSWORD, companyId: DEMO_IDS.companyAlpha },
+    });
+    expect(staffLogin.status).toBe(200);
+    const pudongStaffToken = staffLogin.json.data.tokens.accessToken as string;
+
     const tinyPng =
       'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
     const upload = await req('POST', `/api/v1/rooms/${roomId}/media`, {
-      token: adminToken,
+      token: pudongStaffToken,
       body: {
         mediaCategory: 'PHOTO',
         spaceTag: '客厅',
@@ -1255,6 +1358,9 @@ describe('QFT Security Fixes regression suite', () => {
       }
     });
     const signedUrl = upload.json.data.url as string;
+
+    const freshSig = await req('GET', signedUrl.replace(/^\/api\/v1/, '/api/v1'), { raw: true });
+    expect(freshSig.status).toBe(200);
 
     await tenantPrisma.withTenant(DEMO_IDS.companyAlpha, async (tx) => {
       await tx.storeFront.update({
@@ -1438,8 +1544,24 @@ describe('QFT Security Fixes regression suite', () => {
       receivableAmount: string;
     }>;
     const bill1 = bills.find((b) => b.billTerm === '第1期');
+    const bill2 = bills.find((b) => b.billTerm === '第2期');
     expect(bill1).toBeTruthy();
+    expect(bill2).toBeTruthy();
     expect(bill1!.receivableAmount).toBe('***');
+    expect(bill2!.receivableAmount).toBe('18000.00');
+
+    const adminDetail = await req('GET', `/api/v1/housings/${housingId}/landlord-detail`, { token: adminToken });
+    expect(adminDetail.status).toBe(200);
+    const adminBills = adminDetail.json.data.landlordContract.bills as Array<{
+      billTerm: string;
+      receivableAmount: string;
+    }>;
+    const adminBill1 = adminBills.find((b) => b.billTerm === '第1期');
+    const adminBill2 = adminBills.find((b) => b.billTerm === '第2期');
+    expect(adminBill1).toBeTruthy();
+    expect(adminBill2).toBeTruthy();
+    expect(adminBill1!.receivableAmount).toBe('21000.00');
+    expect(adminBill2!.receivableAmount).toBe('18000.00');
   });
 
   it('rejects nested mask on centralized register-project save and continue registration', async () => {
@@ -1484,6 +1606,63 @@ describe('QFT Security Fixes regression suite', () => {
     });
     expect(deniedContinue.status).toBe(400);
     expect(String(deniedContinue.json.error?.message ?? '')).toMatch(/掩码/);
+  });
+
+  it('continue centralized registration rejects merged draft nested mask when request body is clean', async () => {
+    const stamp = Date.now().toString().slice(-6);
+    const saved = await req('POST', '/api/v1/housings/register-project', {
+      token: adminToken,
+      body: {
+        storeId: DEMO_IDS.storePudong,
+        communityId: DEMO_IDS.communityAlpha1,
+        businessType: 'CENTRALIZED',
+        trustType: 'LEASED_FROM_LANDLORD',
+        houseCode: `QFT-MDR-${stamp}`,
+        projectName: '草稿掩码合并',
+        salesmanMemberId: DEMO_IDS.memberAlphaAdmin,
+        partners: [{ name: '张三', shareRatio: 50 }],
+        withdraw: [],
+      },
+    });
+    expect(saved.status).toBe(201);
+    const housingId = saved.json.data.id as string;
+    createdHousingIds.push(housingId);
+
+    await tenantPrisma.withTenant(DEMO_IDS.companyAlpha, async (tx) => {
+      const housing = await tx.housing.findFirstOrThrow({ where: { id: housingId } });
+      const draft =
+        housing.projectRegistrationDraft && typeof housing.projectRegistrationDraft === 'object'
+          ? ({ ...(housing.projectRegistrationDraft as Record<string, unknown>) } as Record<string, unknown>)
+          : { version: 1, incompleteProject: true, trustType: 'LEASED_FROM_LANDLORD' };
+      const hostingTerms = {
+        ...((draft.hostingContractTerms as Record<string, unknown> | undefined) ?? {}),
+        partners: [{ name: '张*三', shareRatio: 50 }],
+      };
+      await tx.housing.update({
+        where: { id: housingId },
+        data: {
+          projectRegistrationDraft: {
+            ...draft,
+            hostingContractTerms: hostingTerms,
+          } as Prisma.InputJsonValue,
+        },
+      });
+    });
+
+    const denied = await req('POST', `/api/v1/housings/${housingId}/complete-centralized-registration`, {
+      token: adminToken,
+      body: {
+        roomTypes: [{ roomTypeName: '标间', pricingAmount: '3000.00', roomNumbers: [`MDR${stamp}`] }],
+        hostingStartTime: '2027-01-01',
+        hostingEndTime: '2027-12-31',
+        joePrice: '3000.00',
+        depositMoney: '3000.00',
+        paymentMethod: 3,
+        partners: [{ name: '李四', shareRatio: 50 }],
+      },
+    });
+    expect(denied.status).toBe(400);
+    expect(String(denied.json.error?.message ?? '')).toMatch(/掩码/);
   });
 
   it('extending hostingEndTime without needRemakeBill re-validates irregular stage coverage', async () => {
@@ -1569,7 +1748,41 @@ describe('QFT Security Fixes regression suite', () => {
     });
     expect(reg.status).toBe(201);
     const housingId = reg.json.data.id as string;
+    const roomId = reg.json.data.rooms[0].id as string;
     createdHousingIds.push(housingId);
+    createdRoomIds.push(roomId);
+
+    await tenantPrisma.withTenant(DEMO_IDS.companyAlpha, async (tx) => {
+      const lc = await tx.contractTreaty.findFirst({
+        where: { housingId, companyId: DEMO_IDS.companyAlpha, rentType: 'LANDLORD_PAYABLE' },
+      });
+      expect(lc).toBeTruthy();
+      await tx.financeBill.create({
+        data: {
+          companyId: DEMO_IDS.companyAlpha,
+          billCode: `QFT-SLASH-${stamp}`,
+          storeId: DEMO_IDS.storePudong,
+          housingId,
+          roomId,
+          contractId: lc!.id,
+          sourceType: 'CONTRACT_CYCLE',
+          tradeDirection: 'PAYABLE',
+          counterpartyType: 'LANDLORD',
+          counterpartyName: '首期净额脱敏',
+          propertyAddressSnapshot: '示例地址',
+          houseCodeSnapshot: `QFT-P1N-${stamp}`,
+          billTerm: '1/2期',
+          billPeriodStart: new Date('2027-01-01T00:00:00Z'),
+          billPeriodEnd: new Date('2027-03-31T00:00:00Z'),
+          tradeDate: new Date('2027-01-01T00:00:00Z'),
+          receivableAmount: '12000.00',
+          realAmount: '0.00',
+          debtAmount: '12000.00',
+          billStatus: 'PENDING',
+          salesmanMemberId: DEMO_IDS.memberAlphaAdmin,
+        },
+      });
+    });
 
     const priceOnlySlice = {
       landlordFields: {
@@ -1717,16 +1930,37 @@ describe('QFT Security Fixes regression suite', () => {
     expect(bill1Price.receivableAmount).toBe('***');
     expect(bill1Dep.receivableAmount).toBe('***');
 
-    const payablePlansPrice = bundlePrice.json.data.landlordBills.filter(
-      (b: { billTerm?: string; summary?: string }) =>
-        b.billTerm === '第1期' || String(b.summary ?? '').includes('第1期'),
+    const billP1Price = bundlePrice.json.data.landlordBills.find(
+      (b: { billTerm?: string }) => b.billTerm === '第1期',
     );
-    const payablePlansDep = bundleDep.json.data.landlordBills.filter(
-      (b: { billTerm?: string; summary?: string }) =>
-        b.billTerm === '第1期' || String(b.summary ?? '').includes('第1期'),
+    const billP1Dep = bundleDep.json.data.landlordBills.find((b: { billTerm?: string }) => b.billTerm === '第1期');
+    const slashPrice = bundlePrice.json.data.landlordBills.find(
+      (b: { billTerm?: string }) => b.billTerm === '1/2期',
     );
-    if (payablePlansPrice[0]) expect(payablePlansPrice[0].receivableAmount).toBe('***');
-    if (payablePlansDep[0]) expect(payablePlansDep[0].receivableAmount).toBe('***');
+    expect(billP1Price).toBeTruthy();
+    expect(billP1Dep).toBeTruthy();
+    expect(slashPrice).toBeTruthy();
+    expect(billP1Price.receivableAmount).toBe('***');
+    expect(billP1Dep.receivableAmount).toBe('***');
+    expect(slashPrice.receivableAmount).toBe('***');
+
+    const bundleAdmin = await req('GET', `/api/v1/housings/${housingId}/classic-bundle`, { token: adminToken });
+    expect(bundleAdmin.status).toBe(200);
+    const billP1Admin = bundleAdmin.json.data.landlordBills.find(
+      (b: { billTerm?: string }) => b.billTerm === '第1期',
+    );
+    expect(billP1Admin).toBeTruthy();
+    expect(billP1Admin.receivableAmount).toBe('12000.00');
+
+    const roomProfilePrice = await req('GET', `/api/v1/rooms/${roomId}/profile`, { token: priceToken });
+    expect(roomProfilePrice.status).toBe(200);
+    const flowMasked = roomProfilePrice.json.data.financeFlows.some(
+      (f: { tradeAmount: string }) => f.tradeAmount === '***',
+    );
+    const arrearsMasked = roomProfilePrice.json.data.arrearsBills.some(
+      (b: { debtAmount: string }) => b.debtAmount === '***',
+    );
+    expect(flowMasked || arrearsMasked).toBe(true);
   });
 
   it('SELF data range: roomButlerMemberId does not grant core bypass; governance approval not visible via butler only', async () => {

@@ -57,6 +57,7 @@ import {
   payableCollectionStatusLabel,
   splitReceivableBillAmounts,
 } from './qft-room-detail.helpers';
+import { isFirstHostingPayableCycleBill } from './hosting-bill-term';
 
 @Injectable()
 export class PropertyService {
@@ -994,13 +995,10 @@ export class PropertyService {
             },
             tenant,
           );
-          const listSelfDataRange = tenant.dataRange === 'SELF';
           const selfMatch = {
             isCreator: r.creatorMemberId === tenant.memberId,
             isSalesman: r.salesmanMemberId === tenant.memberId,
-            isButler:
-              r.butlerMemberId === tenant.memberId ||
-              (!listSelfDataRange && r.roomButlerMemberId === tenant.memberId),
+            isButler: r.butlerMemberId === tenant.memberId,
           };
           const canCoreFloor = canAccessCoreField(tenant, coreCtx, r.businessType, 'LANDLORD', 'purchasePrice', selfMatch);
           const canCoreLandlordName = canAccessCoreField(tenant, coreCtx, r.businessType, 'LANDLORD', 'landlordName', selfMatch);
@@ -3228,9 +3226,7 @@ export class PropertyService {
       const selfMatch = {
         isCreator: room.creatorMemberId === tenant.memberId,
         isSalesman: room.salesmanMemberId === tenant.memberId,
-        isButler:
-          room.butlerMemberId === tenant.memberId ||
-          (!selfDataRange && room.roomButlerMemberId === tenant.memberId),
+        isButler: room.butlerMemberId === tenant.memberId,
       };
       const billSelfButlerMatch = (b: {
         tradeDirection: string;
@@ -3248,10 +3244,7 @@ export class PropertyService {
           : {
               isCreator: room.creatorMemberId === tenant.memberId,
               isSalesman: b.salesmanMemberId === tenant.memberId || room.salesmanMemberId === tenant.memberId,
-              isButler:
-                b.butlerMemberId === tenant.memberId ||
-                room.butlerMemberId === tenant.memberId ||
-                (!selfDataRange && room.roomButlerMemberId === tenant.memberId),
+              isButler: b.butlerMemberId === tenant.memberId || room.butlerMemberId === tenant.memberId,
             };
       };
       const canSeeDepositEarnestBillAmount = (b: {
@@ -3439,6 +3432,7 @@ export class PropertyService {
       const canSeeBillPayableAmount = (b: {
         tradeDirection: string;
         sourceType?: string;
+        billTerm?: string | null;
         salesmanMemberId?: string | null;
         butlerMemberId?: string | null;
       }) => {
@@ -3447,10 +3441,16 @@ export class PropertyService {
           return canSeeDepositEarnestBillAmount(b);
         }
         const bSelf = billSelfButlerMatch(b);
-        return (
+        const canSeePrice =
           fp.viewHouseJoePrice &&
-          canAccessCoreField(tenant, coreCtx, room.businessType, 'LANDLORD', 'purchasePrice', bSelf)
-        );
+          canAccessCoreField(tenant, coreCtx, room.businessType, 'LANDLORD', 'purchasePrice', bSelf);
+        if (isFirstHostingPayableCycleBill(b)) {
+          const canSeeDeposit =
+            fp.viewHouseDepositMoney &&
+            canAccessCoreField(tenant, coreCtx, room.businessType, 'LANDLORD', 'houseDeposit', bSelf);
+          return canSeePrice && canSeeDeposit;
+        }
+        return canSeePrice;
       };
 
       const canSeeBillReceivableAmount = (b: {
@@ -3476,6 +3476,7 @@ export class PropertyService {
         if (!canSeeLease) return false;
         const hasDepositSignal =
           b.sourceType === 'DEPOSIT_EARNEST' ||
+          isFirstHostingPayableCycleBill(b) ||
           (typeof b.billTerm === 'string' && b.billTerm.startsWith('1/')) ||
           (Array.isArray(b.items) &&
             b.items.some(
@@ -3819,6 +3820,7 @@ export class PropertyService {
                   canSeeBillPayableAmount({
                     tradeDirection: 'PAYABLE',
                     sourceType: a.bill.sourceType,
+                    billTerm: a.bill.billTerm ?? null,
                     salesmanMemberId: a.bill.salesmanMemberId ?? null,
                     butlerMemberId: a.bill.butlerMemberId ?? null,
                   }),
@@ -3826,6 +3828,7 @@ export class PropertyService {
               : canSeeBillPayableAmount({
                   tradeDirection: 'PAYABLE',
                   sourceType: 'CONTRACT_CYCLE',
+                  billTerm: null,
                   salesmanMemberId: null,
                   butlerMemberId: null,
                 }));
@@ -4363,9 +4366,7 @@ export class PropertyService {
         const canSeePrice =
           perms.viewHouseJoePrice &&
           canAccessCoreField(tenant, coreCtx, housing.businessType, 'LANDLORD', 'purchasePrice', bSelf);
-        const isFirstHostingPeriod =
-          b.sourceType === 'CONTRACT_CYCLE' && typeof b.billTerm === 'string' && /^第1期/.test(b.billTerm);
-        if (isFirstHostingPeriod) {
+        if (isFirstHostingPayableCycleBill(b)) {
           const canSeeDeposit =
             perms.viewHouseDepositMoney &&
             canAccessCoreField(tenant, coreCtx, housing.businessType, 'LANDLORD', 'houseDeposit', bSelf);
@@ -4783,6 +4784,7 @@ export class PropertyService {
             return {
               id: b.id,
               billCode: b.billCode,
+              billTerm: b.billTerm,
               counterpartyName: b.counterpartyName
                 ? canSeeLandlordName
                   ? b.counterpartyName
@@ -4830,6 +4832,7 @@ export class PropertyService {
                   canSeeBillPayableAmount({
                     tradeDirection: 'PAYABLE',
                     sourceType: a.bill.sourceType,
+                    billTerm: a.bill.billTerm ?? null,
                     roomId: a.bill.roomId ?? null,
                     salesmanMemberId: a.bill.salesmanMemberId ?? null,
                     butlerMemberId: a.bill.butlerMemberId ?? null,
@@ -4838,6 +4841,7 @@ export class PropertyService {
               : canSeeBillPayableAmount({
                   tradeDirection: 'PAYABLE',
                   sourceType: 'CONTRACT_CYCLE',
+                  billTerm: null,
                   roomId: null,
                   salesmanMemberId: null,
                   butlerMemberId: null,
@@ -5236,14 +5240,15 @@ export class PropertyService {
           : '—',
         rentReceivable: split.rent,
         depositReceivable: split.deposit,
-        otherReceivable: isPayable ? payableAmount : split.other,
+        otherReceivable: split.other,
         overdueFee: isPayable ? '0.00' : overdueFee,
         receivableAmount: isPayable ? '0.00' : b.receivableAmount,
         payableAmount,
         collectionStatus: isPayable
           ? payableCollectionStatusLabel(b.billStatus, b.debtAmount)
           : collectionStatusLabel(b.billStatus, b.debtAmount),
-        receivedAmount: b.realAmount,
+        receivedAmount: isPayable ? '0.00' : b.realAmount,
+        paidAmount: isPayable ? b.realAmount : '0.00',
         collectionTrail: '—',
         billStatus: b.billStatus,
         isOverdue: b.isOverdue,

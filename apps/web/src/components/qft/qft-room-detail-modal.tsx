@@ -312,20 +312,47 @@ export function QftRoomDetailModal({ roomId, initialTab = 'info', onClose }: Qft
                     </td>
                   </tr>
                 ) : (
-                  data.tenantBills.map((b) => (
-                    <tr key={b.id} className="hover:bg-[#fafcff] text-[12px]">
-                      <td className="px-3 py-2.5">{b.paymentIndex}</td>
-                      <td className="whitespace-nowrap px-3 py-2.5 font-mono">{b.receivableDate}</td>
-                      <td className="whitespace-nowrap px-3 py-2.5 font-mono text-[11px]">{b.validityPeriod}</td>
-                      <td className="px-3 py-2.5 text-right font-mono tabular-nums">{b.rentReceivable}</td>
-                      <td className="px-3 py-2.5 text-right font-mono tabular-nums">{b.otherReceivable}</td>
-                      <td className="px-3 py-2.5 text-right font-mono tabular-nums">{b.overdueFee}</td>
-                      <td className="px-3 py-2.5 text-right font-mono font-semibold tabular-nums">{b.receivableAmount}</td>
-                      <td className="px-3 py-2.5">{b.collectionStatus}</td>
-                      <td className="px-3 py-2.5 text-right font-mono tabular-nums">{b.receivedAmount}</td>
-                      <td className="px-3 py-2.5 text-[#8b8fa3]">{b.collectionTrail}</td>
-                    </tr>
-                  ))
+                  data.tenantBills.map((b) => {
+                    const isPayable = b.tradeDirection === 'PAYABLE';
+                    const payableAmt = b.payableAmount ?? '0.00';
+                    const paidOut = b.paidAmount ?? '0.00';
+                    return (
+                      <tr key={b.id} className="hover:bg-[#fafcff] text-[12px]">
+                        <td className="px-3 py-2.5">{b.paymentIndex}</td>
+                        <td className="whitespace-nowrap px-3 py-2.5 font-mono">{b.receivableDate}</td>
+                        <td className="whitespace-nowrap px-3 py-2.5 font-mono text-[11px]">{b.validityPeriod}</td>
+                        <td className="px-3 py-2.5 text-right font-mono tabular-nums">{b.rentReceivable}</td>
+                        <td className="px-3 py-2.5 text-right font-mono tabular-nums">{b.otherReceivable}</td>
+                        <td className="px-3 py-2.5 text-right font-mono tabular-nums">{b.overdueFee}</td>
+                        <td className="px-3 py-2.5 text-right font-mono font-semibold tabular-nums">
+                          {isPayable ? (
+                            <span>
+                              <span className="mr-1 text-[10px] font-normal text-[#8b8fa3]">应付</span>
+                              {payableAmt}
+                            </span>
+                          ) : (
+                            b.receivableAmount
+                          )}
+                        </td>
+                        <td className="px-3 py-2.5">{b.collectionStatus}</td>
+                        <td className="px-3 py-2.5 text-right font-mono tabular-nums">
+                          {isPayable ? (
+                            paidOut === '0.00' ? (
+                              '—'
+                            ) : (
+                              <span>
+                                <span className="mr-1 text-[10px] text-[#8b8fa3]">实退</span>
+                                {paidOut}
+                              </span>
+                            )
+                          ) : (
+                            b.receivedAmount
+                          )}
+                        </td>
+                        <td className="px-3 py-2.5 text-[#8b8fa3]">{b.collectionTrail}</td>
+                      </tr>
+                    );
+                  })
                 )}
               </tbody>
             </table>

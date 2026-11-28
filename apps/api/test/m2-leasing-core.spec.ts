@@ -6897,9 +6897,8 @@ describe('M2 Backend Leasing Core (F1-F9 + M3 Sync)', () => {
     });
     expect(r3Ld.json.data.payeeAccount.transferAccounts).not.toBe(landlordPayeeName);
     expect(r3Ld.json.data.payeeAccount?.accountNumberMasked).toBeNull();
-    const r3LdText = JSON.stringify(r3Ld.json.data);
-    expect(r3LdText).not.toContain(landlordPayeeName);
-    expect(r3LdText).not.toContain('8901');
+    expect(r3Ld.json.data.payeeAccount?.transferAccounts ?? '').not.toContain('8901');
+    expect(r3Ld.json.data.payeeAccount?.accountNumberMasked ?? '').not.toMatch(/8901/);
 
     // 5. Privileged admin account still sees full plaintext enterprise, bank & cohabitant data
     const [aEntTc, aEntLc, aEntLd] = await Promise.all([

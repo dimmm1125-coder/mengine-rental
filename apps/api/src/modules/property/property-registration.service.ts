@@ -42,6 +42,7 @@ import {
 } from '../../common/zod-validation.pipe';
 import { enqueueContractSignAudit, loadContractAuditGates } from '../contract/contract-audit.helper';
 import { assertMembersInCompany, type BizType } from './property-staff.service';
+import { parseHostingBillPeriodIndex } from './hosting-bill-term';
 
 function maskIdCard(val: string): string {
   const trimmed = val.trim();
@@ -61,17 +62,6 @@ type LandlordExpendPreviewPayload = ReturnType<typeof previewLandlordPayableBill
   expendBillList?: ReturnType<typeof previewLandlordPayableBills>['stages'];
 };
 
-function landlordExpendStageGrossAmount(stage: {
-  payCount: number;
-  grossRent: string;
-  depositAmount: string;
-}): string {
-  if (stage.payCount === 1) {
-    return toMoneyStr(toDecimal(stage.grossRent).plus(toDecimal(stage.depositAmount)));
-  }
-  return stage.grossRent;
-}
-
 function maskLandlordExpendPreviewAmounts(
   preview: LandlordExpendPreviewPayload,
   canViewPrice: boolean,
@@ -84,10 +74,10 @@ function maskLandlordExpendPreviewAmounts(
     canViewComposite ? value : LANDLORD_EXPEND_PREVIEW_AMOUNT_MASK;
   const mapStage = (stage: LandlordExpendPreviewPayload['stages'][number]) => {
     const isFirstPeriod = stage.payCount === 1;
-    const stageGross = landlordExpendStageGrossAmount(stage);
+    const stageNet = stage.netPayableOrReceivable;
     return {
       ...stage,
-      stageAmount: isFirstPeriod ? maskComposite(stageGross) : maskRent(stage.grossRent),
+      stageAmount: isFirstPeriod ? maskComposite(stageNet) : maskRent(stageNet),
       grossRentAmount: maskRent(stage.grossRent),
       grossRent: maskRent(stage.grossRent),
       netPayableOrReceivable: isFirstPeriod
@@ -482,11 +472,12 @@ function normalizeStoredIrregularPayTerms(
     const gross = row.grossRent ?? row.grossRentAmount ?? row.stageAmount ?? row.amount;
     let stageAmount: unknown = gross;
     if (stageAmount == null && row.netPayableOrReceivable != null) {
+      const payCount = typeof row.payCount === 'number' ? row.payCount : i + 1;
       const net = toDecimal(String(row.netPayableOrReceivable));
       const dep =
-        i === 0 && row.depositAmount != null
+        payCount === 1 && row.depositAmount != null
           ? toDecimal(String(row.depositAmount))
-          : i === 0
+          : payCount === 1
             ? depositDec
             : toDecimal('0');
       stageAmount = toMoneyStr(net.gte(dep) ? net.minus(dep) : toDecimal('0'));
@@ -1999,13 +1990,13 @@ export class PropertyRegistrationService {
       expendBillList: result.stages.map((s) => ({
         ...s,
         grossRentAmount: s.grossRent,
-        stageAmount: landlordExpendStageGrossAmount(s),
+        stageAmount: s.netPayableOrReceivable,
         netPayableOrReceivable: s.netPayableOrReceivable,
       })),
       stages: result.stages.map((s) => ({
         ...s,
         grossRentAmount: s.grossRent,
-        stageAmount: landlordExpendStageGrossAmount(s),
+        stageAmount: s.netPayableOrReceivable,
         netPayableOrReceivable: s.netPayableOrReceivable,
       })),
     };
@@ -2181,6 +2172,7 @@ export class PropertyRegistrationService {
       ...mergedTerms,
       roomTypes: requestBody.roomTypes,
     });
+    assertRegistrationBodyHasNoMaskedPlaceholders(rawInput, '继续登记合并草稿');
 
     const trustType = housing.trustType === 'SELF_OWNED' ? 'SELF_OWNED' : 'LEASED_FROM_LANDLORD';
     const landlordNature = housing.landlordNature === 'ENTERPRISE' ? 'ENTERPRISE' : 'PERSONAL';
@@ -3290,11 +3282,7 @@ export class PropertyRegistrationService {
               endDate: parseIsoDate(stage.endDate, 'stage.endDate'),
               dueDate: parseIsoDate(stage.dueDate, 'stage.dueDate'),
               freeRentDays: stage.freeRentDays,
-              stageAmount: landlordExpendStageGrossAmount({
-                payCount: stage.payCount,
-                grossRent: stage.grossRent,
-                depositAmount: stage.depositAmount,
-              }),
+              stageAmount: stage.netPayableOrReceivable,
               generatedBillId: bill.id,
             },
           });
@@ -4688,11 +4676,7 @@ export class PropertyRegistrationService {
                 endDate: parseIsoDate(stage.endDate, 'stage.endDate'),
                 dueDate: parseIsoDate(stage.dueDate, 'stage.dueDate'),
                 freeRentDays: stage.freeRentDays,
-                stageAmount: landlordExpendStageGrossAmount({
-                  payCount: stage.payCount,
-                  grossRent: stage.grossRent,
-                  depositAmount: stage.depositAmount,
-                }),
+                stageAmount: stage.netPayableOrReceivable,
                 generatedBillId: billId,
               },
             });
@@ -4817,11 +4801,6 @@ export class PropertyRegistrationService {
           return canViewPrice && canViewHouseDeposit ? value : '***';
         }
         return canViewPrice ? value : '***';
-      };
-      const parseBillTermPayCount = (billTerm: string | null | undefined): number | null => {
-        if (!billTerm) return null;
-        const m = /^第(\d+)期/.exec(billTerm);
-        return m ? Number(m[1]) : null;
       };
       const projectDraft = parseProjectRegistrationDraft(h.projectRegistrationDraft);
       const incompleteCentralizedProject = projectDraft?.incompleteProject === true;
@@ -4974,9 +4953,8 @@ export class PropertyRegistrationService {
                 generatedBillId: s.generatedBillId,
               })),
               bills: lc.financeBills.map((b) => {
-                const fromTerm = parseBillTermPayCount(b.billTerm);
-                const isFirstPeriod = typeof b.billTerm === 'string' && /^第1期/.test(b.billTerm);
-                const billPayCount = fromTerm ?? (isFirstPeriod ? 1 : 2);
+                const fromTerm = parseHostingBillPeriodIndex(b.billTerm);
+                const billPayCount = fromTerm ?? 2;
                 const maskAmt = (v: string | number | { toString(): string }) =>
                   maskCompositeMoney(toMoneyStr(v), billPayCount);
                 return {
