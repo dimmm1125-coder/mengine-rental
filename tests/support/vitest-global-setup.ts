@@ -1,4 +1,5 @@
 import { spawnSync } from 'node:child_process';
+import os from 'node:os';
 import path from 'node:path';
 
 /**
@@ -14,6 +15,8 @@ export default function setup(): void {
     cwd: root,
     stdio: 'inherit',
     env: process.env,
+    // pnpm is pnpm.cmd on Windows, which Node can only spawn through a shell.
+    shell: process.platform === 'win32',
   });
   if (result.status !== 0) {
     throw new Error(`reset-demo-database exited with status ${result.status ?? 'null'}`);
@@ -22,7 +25,12 @@ export default function setup(): void {
 }
 
 const API_WARMUP_MS = 30_000;
-const API_WARMUP_INTERVAL_SEC = '0.5';
+const API_WARMUP_INTERVAL_MS = 500;
+
+function sleepSync(ms: number): void {
+  // Portable blocking sleep; there is no `sleep` binary on Windows.
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
 
 function warmApiAfterReset(): void {
   const body = JSON.stringify({
@@ -38,7 +46,7 @@ function warmApiAfterReset(): void {
       [
         '-s',
         '-o',
-        '/dev/null',
+        os.devNull,
         '-w',
         '%{http_code}',
         '--max-time',
@@ -61,7 +69,7 @@ function warmApiAfterReset(): void {
       sawHttp = true;
     }
     if (Date.now() >= deadline) break;
-    spawnSync('sleep', [API_WARMUP_INTERVAL_SEC]);
+    sleepSync(API_WARMUP_INTERVAL_MS);
   }
   if (sawHttp) {
     throw new Error(

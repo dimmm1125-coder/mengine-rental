@@ -12,10 +12,26 @@ concurrency:
 permissions:
   contents: read
 
+# Both jobs run on the self-hosted Windows runner HR-20200523THMT-mengine-rental.
+# Tools preinstalled on that machine (see the PR / runner notes):
+#   C:\ci-tools\git     PortableGit (bash for `run:` steps and package.json scripts)
+#   C:\ci-tools\pgsql   PostgreSQL 16 binaries (started per job with pg_ctl, no service)
+#   C:\ci-tools\chrome-* Chrome for Testing used only by e2e (separate from any installed Chrome)
+env:
+  CI_TOOLS: C:\ci-tools
+  # package.json scripts use POSIX shell syntax such as ${VAR:-default}.
+  npm_config_script_shell: C:\ci-tools\git\bin\bash.exe
+  # GitHub-hosted runners use UTC; keep dates and DB timestamps the same here.
+  TZ: UTC
+
+defaults:
+  run:
+    shell: bash
+
 jobs:
   check:
     name: Lint, typecheck, build
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, Windows, X64]
     timeout-minutes: 20
     env:
       # prisma generate reads this and does not connect.
@@ -35,7 +51,9 @@ jobs:
       - name: Cache Prisma engines
         uses: actions/cache@v4
         with:
-          path: ~/.cache/prisma
+          path: |
+            ~/.cache/prisma
+            ~/AppData/Roaming/Prisma
           key: prisma-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}
 
       - name: Cache Next.js compile cache
@@ -64,24 +82,11 @@ jobs:
 
   db-tests:
     name: Postgres tests
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, Windows, X64]
     needs: check
     timeout-minutes: 40
-    services:
-      postgres:
-        image: postgres:16-alpine
-        env:
-          POSTGRES_USER: mengine_migrator
-          POSTGRES_PASSWORD: mengine_migrator_dev
-          POSTGRES_DB: mengine_rental
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd "pg_isready -U mengine_migrator -d mengine_rental"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 20
     env:
+      PG_BIN: C:\ci-tools\pgsql\bin
       DATABASE_URL: postgresql://mengine_app:mengine_app_dev@127.0.0.1:5432/mengine_rental
       MIGRATOR_DATABASE_URL: postgresql://mengine_migrator:mengine_migrator_dev@127.0.0.1:5432/mengine_rental
       REDIS_URL: redis://127.0.0.1:6379
@@ -92,6 +97,7 @@ jobs:
       DEPLOYMENT_MODE: multi_tenant
       API_PORT: "4000"
       API_INTERNAL_URL: http://127.0.0.1:4000
+      E2E_CHROME_PATH: C:\ci-tools\chrome-158.0.8127.88\chrome-win64\chrome.exe
     steps:
       - uses: actions/checkout@v4
 
@@ -107,7 +113,9 @@ jobs:
       - name: Cache Prisma engines
         uses: actions/cache@v4
         with:
-          path: ~/.cache/prisma
+          path: |
+            ~/.cache/prisma
+            ~/AppData/Roaming/Prisma
           key: prisma-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}
 
       - name: Cache Next.js compile cache
@@ -118,6 +126,29 @@ jobs:
           restore-keys: |
             next-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}-
             next-${{ runner.os }}-
+
+      # Replaces the Linux-only `services: postgres:16-alpine` container:
+      # a throwaway cluster in RUNNER_TEMP with the same superuser, password and database.
+      - name: Start Postgres 16
+        run: |
+          set -euo pipefail
+          PGDATA="$RUNNER_TEMP/pgdata"
+          if [ -d "$PGDATA" ]; then
+            "$PG_BIN/pg_ctl.exe" -D "$PGDATA" -m immediate -w stop || true
+            rm -rf "$PGDATA"
+          fi
+          PWFILE="$RUNNER_TEMP/pg-superuser-pw"
+          printf '%s' 'mengine_migrator_dev' > "$PWFILE"
+          "$PG_BIN/initdb.exe" -D "$PGDATA" -U mengine_migrator --pwfile="$PWFILE" \
+            --auth=scram-sha-256 --encoding=UTF8 --locale=C
+          rm -f "$PWFILE"
+          "$PG_BIN/pg_ctl.exe" -D "$PGDATA" -l "$RUNNER_TEMP/postgres.log" \
+            -o "-c listen_addresses=127.0.0.1 -c port=5432 -c timezone=UTC -c log_timezone=UTC" \
+            -w -t 60 start
+          export PGPASSWORD=mengine_migrator_dev
+          "$PG_BIN/createdb.exe" -h 127.0.0.1 -p 5432 -U mengine_migrator mengine_rental
+          "$PG_BIN/pg_isready.exe" -h 127.0.0.1 -p 5432 -U mengine_migrator -d mengine_rental
+          "$PG_BIN/psql.exe" -h 127.0.0.1 -p 5432 -U mengine_migrator -d mengine_rental -Atc 'select version()'
 
       - name: Install
         run: pnpm install --frozen-lockfile
@@ -144,84 +175,68 @@ jobs:
       - name: API tests
         run: pnpm --filter @mengine/api test
 
-      - name: Install Chrome
-        id: chrome
-        uses: browser-actions/setup-chrome@v1
-
       - name: Verify Chrome binary
+        shell: powershell
         run: |
-          test -n "${{ steps.chrome.outputs.chrome-path }}"
-          test -x "${{ steps.chrome.outputs.chrome-path }}"
-          "${{ steps.chrome.outputs.chrome-path }}" --version
+          if (-not (Test-Path -LiteralPath $env:E2E_CHROME_PATH)) { throw "Chrome not found: $env:E2E_CHROME_PATH" }
+          "Chrome for Testing " + (Get-Item -LiteralPath $env:E2E_CHROME_PATH).VersionInfo.ProductVersion
 
       - name: Reset database before e2e
         run: pnpm exec tsx tests/support/reset-demo-database.ts
 
-      - name: Start API and web
-        run: |
-          set -euo pipefail
-          # 只有 HTTP 2xx 算就绪。GET /api/v1/health 成功时为 200；5xx 不能放行 e2e。
-          is_2xx() {
-            case "$1" in
-              2[0-9][0-9]) return 0 ;;
-              *) return 1 ;;
-            esac
-          }
-          # setsid detaches the servers from this step so later steps can call them.
-          setsid pnpm --filter @mengine/api start > /tmp/mengine-api.log 2>&1 < /dev/null &
-          setsid pnpm --filter @mengine/web start > /tmp/mengine-web.log 2>&1 < /dev/null &
-          for _ in $(seq 1 60); do
-            api_code=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:4000/api/v1/health || true)
-            web_code=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:3000/ || true)
-            if is_2xx "$api_code" && is_2xx "$web_code"; then
-              echo "api=$api_code web=$web_code"
-              exit 0
-            fi
-            sleep 2
-          done
-          echo "api=$api_code web=$web_code"
-          echo '--- api log ---'
-          cat /tmp/mengine-api.log || true
-          echo '--- web log ---'
-          cat /tmp/mengine-web.log || true
-          exit 1
-
-      # Restarts the servers in this step if the runner reaped them after the health check.
-      - name: E2E tests
+      # One step starts the servers, runs e2e, and always stops the servers again.
+      # Background processes that outlive a step are unreliable on Windows runners.
+      - name: Start API and web, run E2E tests
         timeout-minutes: 20
-        env:
-          E2E_CHROME_PATH: ${{ steps.chrome.outputs.chrome-path }}
+        shell: powershell
         run: |
-          set -euo pipefail
-          is_2xx() {
-            case "$1" in
-              2[0-9][0-9]) return 0 ;;
-              *) return 1 ;;
-            esac
+          $ErrorActionPreference = 'Stop'
+          $apiLog = Join-Path $env:RUNNER_TEMP 'mengine-api.log'
+          $webLog = Join-Path $env:RUNNER_TEMP 'mengine-web.log'
+          # 只有 HTTP 2xx 算就绪。GET /api/v1/health 成功时为 200；5xx 不能放行 e2e。
+          function Get-Code([string]$url) {
+            try {
+              return [int](Invoke-WebRequest -Uri $url -UseBasicParsing -TimeoutSec 5).StatusCode
+            } catch {
+              if ($_.Exception.Response) { return [int]$_.Exception.Response.StatusCode }
+              return 0
+            }
           }
-          api_code=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:4000/api/v1/health || true)
-          web_code=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:3000/ || true)
-          if ! is_2xx "$api_code" || ! is_2xx "$web_code"; then
-            setsid pnpm --filter @mengine/api start > /tmp/mengine-api.log 2>&1 < /dev/null &
-            setsid pnpm --filter @mengine/web start > /tmp/mengine-web.log 2>&1 < /dev/null &
-            ready=0
-            for _ in $(seq 1 60); do
-              api_code=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:4000/api/v1/health || true)
-              web_code=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:3000/ || true)
-              if is_2xx "$api_code" && is_2xx "$web_code"; then
-                ready=1
-                break
-              fi
-              sleep 2
-            done
-            if [ "$ready" != "1" ]; then
-              echo "api=$api_code web=$web_code"
-              echo '--- api log ---'
-              cat /tmp/mengine-api.log || true
-              echo '--- web log ---'
-              cat /tmp/mengine-web.log || true
-              exit 1
-            fi
+          function Is-2xx([int]$code) { return ($code -ge 200 -and $code -lt 300) }
+          $api = Start-Process -FilePath cmd.exe -WindowStyle Hidden -PassThru `
+            -ArgumentList '/d', '/c', "pnpm --filter @mengine/api start > `"$apiLog`" 2>&1"
+          $web = Start-Process -FilePath cmd.exe -WindowStyle Hidden -PassThru `
+            -ArgumentList '/d', '/c', "pnpm --filter @mengine/web start > `"$webLog`" 2>&1"
+          $exitCode = 1
+          try {
+            $ready = $false
+            for ($i = 0; $i -lt 60; $i++) {
+              $apiCode = Get-Code 'http://127.0.0.1:4000/api/v1/health'
+              $webCode = Get-Code 'http://127.0.0.1:3000/'
+              if ((Is-2xx $apiCode) -and (Is-2xx $webCode)) { $ready = $true; break }
+              Start-Sleep -Seconds 2
+            }
+            "api=$apiCode web=$webCode"
+            if (-not $ready) { throw 'API or web did not become ready' }
+            & pnpm exec vitest run --config tests/e2e/vitest.config.ts
+            $exitCode = $LASTEXITCODE
+          } finally {
+            foreach ($p in @($api, $web)) {
+              if ($p -and -not $p.HasExited) { & taskkill.exe /T /F /PID $p.Id 2>&1 | Out-Null }
+            }
+            if ($exitCode -ne 0) {
+              '--- api log ---'; Get-Content -LiteralPath $apiLog -ErrorAction SilentlyContinue
+              '--- web log ---'; Get-Content -LiteralPath $webLog -ErrorAction SilentlyContinue
+            }
+          }
+          exit $exitCode
+
+      - name: Stop Postgres 16
+        if: always()
+        run: |
+          PGDATA="$RUNNER_TEMP/pgdata"
+          if [ -d "$PGDATA" ]; then
+            "$PG_BIN/pg_ctl.exe" -D "$PGDATA" -m fast -w -t 60 stop || true
+            rm -rf "$PGDATA"
           fi
-          echo "api=$api_code web=$web_code"
-          pnpm exec vitest run --config tests/e2e/vitest.config.ts
+          if [ -f "$RUNNER_TEMP/postgres.log" ]; then tail -n 50 "$RUNNER_TEMP/postgres.log" || true; fi

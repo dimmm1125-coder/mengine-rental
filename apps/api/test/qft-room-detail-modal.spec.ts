@@ -44,7 +44,13 @@ describe('QFT 房间详情弹窗 API', () => {
     // 与 vitest 全仓单库：core-e2e 会在合租 A 卧写入维修 160 + 保洁 90 + 购电 92，汇总「其他」会变成 342.00
     const repoRoot = path.resolve(__dirname, '../../..');
     const resetScript = path.join(repoRoot, 'tests/support/reset-demo-database.ts');
-    const resetRun = spawnSync('pnpm', ['exec', 'tsx', resetScript], { cwd: repoRoot, stdio: 'inherit', env: process.env });
+    const resetRun = spawnSync('pnpm', ['exec', 'tsx', resetScript], {
+      cwd: repoRoot,
+      stdio: 'inherit',
+      env: process.env,
+      // pnpm is pnpm.cmd on Windows, which Node can only spawn through a shell.
+      shell: process.platform === 'win32',
+    });
     if (resetRun.status !== 0) {
       throw new Error(`reset-demo-database exited with status ${resetRun.status ?? 'null'}`);
     }

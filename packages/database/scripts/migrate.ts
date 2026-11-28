@@ -7,7 +7,9 @@ import { resolveAppRoleLoginPassword } from '../src/app-db-password';
 const PACKAGE_DIR = path.resolve(__dirname, '..');
 const ROOT_DIR = path.resolve(PACKAGE_DIR, '../..');
 const SCHEMA_PATH = path.join(PACKAGE_DIR, 'prisma/schema.prisma');
-const PRISMA_BIN = path.join(PACKAGE_DIR, 'node_modules/.bin/prisma');
+const IS_WINDOWS = process.platform === 'win32';
+// Windows only has the .cmd shim, and Node can only spawn .cmd files through a shell.
+const PRISMA_BIN = path.join(PACKAGE_DIR, 'node_modules/.bin', IS_WINDOWS ? 'prisma.cmd' : 'prisma');
 
 export const BASELINE_MIGRATION = '20251126000000_baseline';
 
@@ -132,6 +134,7 @@ function runPrisma(args: string[]): number {
     cwd: PACKAGE_DIR,
     env: process.env,
     stdio: 'inherit',
+    shell: IS_WINDOWS,
   });
   if (result.error) {
     throw result.error;
