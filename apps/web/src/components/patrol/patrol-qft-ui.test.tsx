@@ -428,4 +428,59 @@ describe('巡房管理页对齐全房通', () => {
     expect(body?.score).toBe(96);
     expect(body?.checkResults).toEqual([{ itemName: '综合巡检评估', passed: false, note: '门锁松动' }]);
   });
+
+  it('转报修只对发现隐患且未转单的任务显示', async () => {
+    const baseTask = {
+      taskNo: 'XF-002',
+      ruleId: null,
+      roomId: 'room-1',
+      roomAddress: '示例小区A 1-1 · 101',
+      houseCode: 'H-1',
+      propertyAddress: '示例小区A',
+      doorNumber: '1-1',
+      planName: '按房源巡房',
+      storeName: '示例门店A',
+      inspectorName: '张三',
+      scheduledDate: '2026-12-01',
+      completedAt: null,
+      resultStatus: 'NOT_STARTED',
+      score: 100,
+      issueSummary: null,
+      convertedWorkOrderId: null,
+      repairStatus: '-',
+      cleaningStatus: '-',
+      remark: null,
+    };
+    apiRequest.mockImplementation(async () => ({
+      data: {
+        ...emptyOverview(),
+        summary: { ...emptyOverview().summary, totalTasks: 4, pendingCount: 1, doneTotal: 2 },
+        tasks: [
+          { ...baseTask, id: 'task-pending', status: 'PENDING', doorNumber: '勿用P01' },
+          { ...baseTask, id: 'task-issue', taskNo: 'XF-003', status: 'ISSUE_FOUND', doorNumber: '勿用P03' },
+          {
+            ...baseTask,
+            id: 'task-converted',
+            taskNo: 'XF-004',
+            status: 'ISSUE_FOUND',
+            convertedWorkOrderId: 'wo-1',
+            doorNumber: '勿用P04',
+          },
+          { ...baseTask, id: 'task-done', taskNo: 'XF-005', status: 'COMPLETED', doorNumber: '勿用P05' },
+        ],
+      },
+    }));
+    await act(async () => {
+      root.render(<Harness tab="tasks" />);
+    });
+    await settle();
+    const convertButtons = Array.from(host.querySelectorAll('[data-testid="patrol-convert-repair"]'));
+    expect(convertButtons).toHaveLength(1);
+    const rows = Array.from(host.querySelectorAll('tbody tr'));
+    const rowOf = (door: string) => rows.find((row) => (row.textContent ?? '').indexOf(door) >= 0);
+    expect(rowOf('勿用P03')?.querySelector('[data-testid="patrol-convert-repair"]')).not.toBe(null);
+    expect(rowOf('勿用P01')?.querySelector('[data-testid="patrol-convert-repair"]')).toBe(null);
+    expect(rowOf('勿用P04')?.querySelector('[data-testid="patrol-convert-repair"]')).toBe(null);
+    expect(rowOf('勿用P05')?.querySelector('[data-testid="patrol-convert-repair"]')).toBe(null);
+  });
 });
