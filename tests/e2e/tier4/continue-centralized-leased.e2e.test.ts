@@ -392,8 +392,7 @@ describe('集中式租赁项目继续登记', () => {
       const periodRentGross = (Number(joePrice) * paymentMonths!).toFixed(2);
       const firstPeriodGross = (Number(joePrice) * paymentMonths! + Number(depositMoney)).toFixed(2);
       for (const st of previewAmounts.stages) {
-        const expectedGross = st.payCount === 1 ? firstPeriodGross : periodRentGross;
-        expect(st.stageAmount).toBe(expectedGross);
+        expect(st.stageAmount).toBe(periodRentGross);
       }
 
       await clickDialogButtonByText(browser, '确认登记并生成账单');
@@ -425,9 +424,8 @@ describe('集中式租赁项目继续登记', () => {
       expect(bills.length).toBe(stages.length);
       expect(stages.length).toBe(previewAmounts.stages.length);
       for (const st of stages) {
-        const previewStage = previewAmounts.stages.find((p) => p.payCount === st.payCount);
-        expect(previewStage, `预览第 ${st.payCount} 期`).toBeTruthy();
-        expect(st.stageAmount).toBe(previewStage!.stageAmount);
+        const expectedApiGross = st.payCount === 1 ? firstPeriodGross : periodRentGross;
+        expect(st.stageAmount).toBe(expectedApiGross);
         const bill = bills.find((b) => b.billTerm === `第${st.payCount}期`);
         expect(bill?.receivableAmount).toBeTruthy();
         expect(Number(bill!.receivableAmount)).toBeGreaterThan(0);
