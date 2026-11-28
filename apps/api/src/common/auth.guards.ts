@@ -20,7 +20,7 @@ export function getJwtSecret(): string {
   return resolveJwtSecret();
 }
 
-const DEFAULT_VISIBLE_RANGE: VisibleRangePolicyDto = {
+export const DEFAULT_VISIBLE_RANGE: VisibleRangePolicyDto = {
   viewRefineDataMode: 1,
   primaryScopeMode: 'ALL',
   canSeeCityIds: [],

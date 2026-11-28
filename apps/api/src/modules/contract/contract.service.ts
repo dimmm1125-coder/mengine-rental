@@ -1039,7 +1039,14 @@ export class ContractService {
           endDate: canSeeLeaseEnd ? s.endDate.toISOString().slice(0, 10) : '***',
           dueDate: canSeeLeaseStart ? s.dueDate.toISOString().slice(0, 10) : '***',
           freeRentDays: canSeeGiveDays ? s.freeRentDays : '***',
-          stageAmount: canSeePrice ? toMoneyStr(s.stageAmount) : '***',
+          stageAmount:
+            s.payCount === 1
+              ? canSeePrice && canSeeDeposit
+                ? toMoneyStr(s.stageAmount)
+                : '***'
+              : canSeePrice
+                ? toMoneyStr(s.stageAmount)
+                : '***',
         })),
       };
     });

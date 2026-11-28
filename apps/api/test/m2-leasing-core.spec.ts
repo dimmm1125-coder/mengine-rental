@@ -6777,11 +6777,11 @@ describe('M2 Backend Leasing Core (F1-F9 + M3 Sync)', () => {
     expect(JSON.stringify(rEntLd.json.data)).not.toContain(landlordCompany);
 
     // 4. Partial bank permission check: only viewTransferBank=true masks account name and hides card number across contracts & landlord-detail (both R2 & R3)
-    const [rPartialTc, rPartialLd, r3Ld] = await Promise.all([
-      req('GET', `/api/v1/contracts/${entTcId}`, { token: bankPartialToken }),
-      req('GET', `/api/v1/housings/${entHousingId}/landlord-detail`, { token: bankPartialToken }),
-      req('GET', `/api/v1/housings/${entHousingId}/landlord-detail`, { token: r3BankToken }),
-    ]);
+    const rPartialTc = await req('GET', `/api/v1/contracts/${entTcId}`, { token: bankPartialToken });
+    const rPartialLd = await req('GET', `/api/v1/housings/${entHousingId}/landlord-detail`, {
+      token: bankPartialToken,
+    });
+    const r3Ld = await req('GET', `/api/v1/housings/${entHousingId}/landlord-detail`, { token: r3BankToken });
     expect(rPartialTc.status).toBe(200);
     expect(rPartialTc.json.data.refundBank).toEqual({
       transferAccounts: expect.stringContaining('*'),

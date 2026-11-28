@@ -946,6 +946,31 @@ describe('@mengine/domain-rules — M1 QFT Leasing Rules', () => {
       otherStoreRoomIsFreeze: false,
     };
 
+    it('excludes roomButlerMemberId from SELF direct room matchers but keeps it for STORE scope', () => {
+      const selfWhere = buildRoomDataScopeWhere({
+        memberId: 'm-1',
+        storeId: 's-1',
+        groupId: null,
+        isSuperManager: false,
+        dataRange: 'SELF',
+        visibleRangePolicy: basePolicy,
+        fieldMaskingConfig: {},
+        authCodes: [],
+      });
+      expect(JSON.stringify(selfWhere)).not.toContain('roomButlerMemberId');
+      const storeWhere = buildRoomDataScopeWhere({
+        memberId: 'm-1',
+        storeId: 's-1',
+        groupId: null,
+        isSuperManager: false,
+        dataRange: 'STORE',
+        visibleRangePolicy: basePolicy,
+        fieldMaskingConfig: {},
+        authCodes: [],
+      });
+      expect(JSON.stringify(storeWhere)).toContain('roomButlerMemberId');
+    });
+
     it('includes helperMemberId & roomButlerMemberId in room data scope without leaking housing.* into top-level OR', () => {
       const storeWhere = buildRoomDataScopeWhere({
         memberId: 'm-1',
@@ -1106,7 +1131,7 @@ describe('@mengine/domain-rules — M1 QFT Leasing Rules', () => {
         authCodes: [],
       });
       const matchedSelfMode2 = rooms.filter((r) => matchesWhere(r as unknown as Record<string, unknown>, selfMode2Where)).map((r) => r.id);
-      expect(matchedSelfMode2).toEqual(['storeA-housingButler', 'storeA-roomButler']);
+      expect(matchedSelfMode2).toEqual(['storeA-housingButler']);
 
       // 4. CITY covering Store B includes Store B rooms
       const cityWhere = buildRoomDataScopeWhere({

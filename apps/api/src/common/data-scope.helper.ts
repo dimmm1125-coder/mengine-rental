@@ -47,7 +47,9 @@ function buildPrimaryRoomOperationalScopeConditions(tenant: TenantContext): Pris
     { salesmanMemberId: tenant.memberId },
     { helperMemberId: tenant.memberId },
     { butlerMemberId: tenant.memberId },
-    { roomButlerMemberId: tenant.memberId },
+    ...(tenant.dataRange === 'SELF'
+      ? []
+      : [{ roomButlerMemberId: tenant.memberId } as Prisma.RoomWhereInput]),
     { creatorMemberId: tenant.memberId },
     { housing: { salesmanMemberId: tenant.memberId } },
     { housing: { helperMemberId: tenant.memberId } },

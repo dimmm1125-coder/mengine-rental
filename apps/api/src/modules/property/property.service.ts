@@ -23,6 +23,9 @@ import {
   assertHousingOperationalInScope,
   assertRoomOperationalInScope,
   assertStoreIdInTenantScope,
+  buildContractOperationalScopeWhere,
+  buildFinanceBillScopeWhere,
+  buildFinanceFlowScopeWhere,
   buildPrimaryRoomOperationalScopeWhere,
   isStoreIdInTenantScope,
   isUnrestrictedScope,
@@ -121,15 +124,16 @@ export class PropertyService {
                 { butlerMemberId: tenant.memberId },
               ],
             };
+    const selfRoomMemberOr: Prisma.RoomWhereInput[] = [
+      { salesmanMemberId: tenant.memberId },
+      { helperMemberId: tenant.memberId },
+      { butlerMemberId: tenant.memberId },
+      ...(tenant.dataRange === 'SELF' ? [] : [{ roomButlerMemberId: tenant.memberId }]),
+    ];
     const selfRoomBranch: Prisma.HousingWhereInput = {
       rooms: {
         some: {
-          OR: [
-            { salesmanMemberId: tenant.memberId },
-            { helperMemberId: tenant.memberId },
-            { butlerMemberId: tenant.memberId },
-            { roomButlerMemberId: tenant.memberId },
-          ],
+          OR: selfRoomMemberOr,
         },
       },
     };
@@ -188,7 +192,7 @@ export class PropertyService {
         { salesmanMemberId: tenant.memberId },
         { helperMemberId: tenant.memberId },
         { butlerMemberId: tenant.memberId },
-        { roomButlerMemberId: tenant.memberId },
+        ...(tenant.dataRange === 'SELF' ? [] : [{ roomButlerMemberId: tenant.memberId }]),
       ],
     };
     const housingSelf: Prisma.RoomWhereInput =
@@ -1353,11 +1357,16 @@ export class PropertyService {
         }),
         tx.financeBill.findMany({
           where: {
-            roomId: room.id,
-            deletedAt: null,
-            sourceType: 'DEPOSIT_EARNEST',
-            tradeDirection: 'RECEIVABLE',
-            billStatus: { in: ['PENDING', 'PARTIAL', 'SETTLED'] },
+            AND: [
+              buildFinanceBillScopeWhere(tenant),
+              {
+                roomId: room.id,
+                deletedAt: null,
+                sourceType: 'DEPOSIT_EARNEST',
+                tradeDirection: 'RECEIVABLE',
+                billStatus: { in: ['PENDING', 'PARTIAL', 'SETTLED'] },
+              },
+            ],
           },
           select: { id: true, billCode: true, receivableAmount: true, realAmount: true, counterpartyName: true },
         }),
@@ -3014,7 +3023,9 @@ export class PropertyService {
           orderBy: { deviceType: 'asc' },
         }),
         tx.financeBill.findMany({
-          where: { roomId: room.id, deletedAt: null },
+          where: {
+            AND: [buildFinanceBillScopeWhere(tenant), { roomId: room.id, deletedAt: null }],
+          },
           include: {
             items: {
               select: {
@@ -3031,7 +3042,12 @@ export class PropertyService {
           take: 100,
         }),
         tx.financeFlowRecord.findMany({
-          where: { allocations: { some: { bill: { roomId: room.id } } } },
+          where: {
+            AND: [
+              buildFinanceFlowScopeWhere(tenant),
+              { allocations: { some: { bill: { roomId: room.id, deletedAt: null } } } },
+            ],
+          },
           include: {
             allocations: {
               include: {
@@ -3061,8 +3077,13 @@ export class PropertyService {
         }),
         tx.contractTreaty.findMany({
           where: {
-            deletedAt: null,
-            OR: [{ roomId: room.id }, { housingId: room.housingId, rentType: 'LANDLORD_PAYABLE' }],
+            AND: [
+              buildContractOperationalScopeWhere(tenant),
+              {
+                deletedAt: null,
+                OR: [{ roomId: room.id }, { housingId: room.housingId, rentType: 'LANDLORD_PAYABLE' }],
+              },
+            ],
           },
           include: {
             salesman: { select: { displayName: true } },
@@ -3210,7 +3231,7 @@ export class PropertyService {
           ? room.housing.helper.displayName
           : maskPersonName(room.housing.helper.displayName)
         : null;
-      const formattedMedia = mediaRows.map((m) => this.roomMediaService.formatMediaRow(m));
+      const formattedMedia = mediaRows.map((m) => this.roomMediaService.formatMediaRow(m, { signAccess: true }));
 
       type ContractAuthShape = {
         rentType: string;
@@ -3390,6 +3411,12 @@ export class PropertyService {
             room.butlerMemberId === tenant.memberId ||
             room.roomButlerMemberId === tenant.memberId,
         };
+        if (b.sourceType === 'DEPOSIT_EARNEST') {
+          return (
+            fp.viewTenantsDepositMoney &&
+            canAccessCoreField(tenant, coreCtx, room.businessType, 'TENANT', 'tenantDeposit', bSelf)
+          );
+        }
         const canSeeLease =
           fp.viewLeasePrice &&
           canAccessCoreField(tenant, coreCtx, room.businessType, 'TENANT', 'leasePrice', bSelf);
@@ -4253,12 +4280,17 @@ export class PropertyService {
             (targetRoom?.butlerMemberId ?? housing.butlerMemberId) === tenant.memberId ||
             targetRoom?.roomButlerMemberId === tenant.memberId,
         };
+        if (b.sourceType === 'DEPOSIT_EARNEST') {
+          return (
+            perms.viewTenantsDepositMoney &&
+            canAccessCoreField(tenant, coreCtx, bizType, 'TENANT', 'tenantDeposit', bSelf)
+          );
+        }
         const canSeeLease =
           perms.viewLeasePrice &&
           canAccessCoreField(tenant, coreCtx, bizType, 'TENANT', 'leasePrice', bSelf);
         if (!canSeeLease) return false;
         const hasDepositSignal =
-          b.sourceType === 'DEPOSIT_EARNEST' ||
           (typeof b.billTerm === 'string' && b.billTerm.startsWith('1/')) ||
           (Array.isArray(b.items) &&
             b.items.some(
