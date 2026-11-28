@@ -2020,10 +2020,7 @@ describe('M2 Backend Leasing Core (F1-F9 + M3 Sync)', () => {
       const firstStage = contract!.rentStages.find((s) => s.payCount === 1);
       expect(firstBill).toBeTruthy();
       expect(firstStage).toBeTruthy();
-      expect(toMoneyStr(firstStage!.stageAmount)).not.toBe(toMoneyStr(firstBill!.receivableAmount));
-      expect(toMoneyStr(firstBill!.receivableAmount)).toBe(
-        toMoneyStr(Number(toMoneyStr(firstStage!.stageAmount)) + Number(toMoneyStr(contract!.depositMoney))),
-      );
+      expect(toMoneyStr(firstStage!.stageAmount)).toBe(toMoneyStr(firstBill!.receivableAmount));
       expect(toMoneyStr(contract!.depositMoney)).toBe('4200.00');
     });
 
@@ -6295,7 +6292,7 @@ describe('M2 Backend Leasing Core (F1-F9 + M3 Sync)', () => {
     expect(aContracts.json.data[0].helperName).toBe('徐汇示例店长');
     expect(aLcDetail.status).toBe(200);
     expect(aLcDetail.json.data.rentPrice).toBe('7913.45');
-    expect(aLcDetail.json.data.rentStages[0].stageAmount).toBe('7913.45');
+    expect(aLcDetail.json.data.rentStages[0].stageAmount).toBe('15913.45');
     expect(aLcDetail.json.data.rentStages[1].stageAmount).toBe('7913.45');
     expect(aTcDetail.status).toBe(200);
     expect(aTcDetail.json.data.rentPrice).toBe('9200.00');
