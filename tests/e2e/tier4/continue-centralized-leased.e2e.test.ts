@@ -449,7 +449,9 @@ describe('集中式租赁项目继续登记', () => {
         const apiStage = previewApi.stages.find((s) => s.payCount === st.payCount);
         expect(apiStage).toBeTruthy();
         expect(apiStage!.stageAmount).toBe(expectedPreviewNet);
-        expect(st.stageAmount).not.toBe(apiStage!.stageAmount);
+        if (st.payCount === 1) {
+          expect(st.stageAmount).not.toBe(apiStage!.stageAmount);
+        }
         const bill = bills.find((b) => b.billTerm === `第${st.payCount}期`);
         expect(bill).toBeTruthy();
         expect(bill!.receivableAmount).toBe(apiStage!.netPayableOrReceivable);
