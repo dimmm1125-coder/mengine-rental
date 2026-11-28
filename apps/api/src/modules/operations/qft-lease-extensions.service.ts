@@ -26,7 +26,15 @@ function toShanghaiDateStr(d: Date): string {
 }
 
 const HOUSING_VIEW_PERMISSION = 'lease:housing:view';
+/** 创建计划弹窗一次最多下发的候选房源数。超过时返回 planRoomsTruncated，界面提示缩小范围，不静默截断。 */
+export const PATROL_PLAN_ROOM_LIMIT = 500;
 const NO_LINKED_WORK_ORDER = '-';
+
+/** 候选房源超过上限时截断并给出标记，调用方据此在界面提示，不静默丢数据。 */
+export function splitPatrolPlanRooms<T>(rooms: T[]): { rooms: T[]; truncated: boolean } {
+  if (rooms.length <= PATROL_PLAN_ROOM_LIMIT) return { rooms, truncated: false };
+  return { rooms: rooms.slice(0, PATROL_PLAN_ROOM_LIMIT), truncated: true };
+}
 const LINKED_WORK_ORDER_STATUS_LABELS: Record<string, string> = {
   PRE_AUDIT_PENDING: '待客服审核',
   SUBMITTED: '待派单',
@@ -210,7 +218,7 @@ export class QftLeaseExtensionsService {
             },
           },
           orderBy: [{ houseCode: 'asc' }, { roomNumber: 'asc' }],
-          take: 500,
+          take: PATROL_PLAN_ROOM_LIMIT + 1,
         }),
         tx.storeFront.findMany({
           where: {
@@ -399,8 +407,10 @@ export class QftLeaseExtensionsService {
             cancelAutomaticTotal: 0,
           };
 
+      const roomPage = splitPatrolPlanRooms(rooms);
+      const planRoomsTruncated = housingVisible && roomPage.truncated;
       const planRooms = housingVisible
-        ? rooms.map((r) => ({
+        ? roomPage.rooms.map((r) => ({
             id: r.id,
             housingId: r.housingId,
             storeId: r.storeId,
@@ -437,6 +447,8 @@ export class QftLeaseExtensionsService {
           planMode: r.planMode,
           includeFrozen: r.includeFrozen,
           skipHolidays: r.skipHolidays,
+          planStartDate: r.planStartDate ? r.planStartDate.toISOString().slice(0, 10) : null,
+          planEndDate: r.planEndDate ? r.planEndDate.toISOString().slice(0, 10) : null,
           planTimeStart: r.planTimeStart,
           planTimeEnd: r.planTimeEnd,
           overdueRemind: r.overdueRemind,
@@ -500,6 +512,7 @@ export class QftLeaseExtensionsService {
           businessType: r.businessType,
         })),
         planRooms,
+        planRoomsTruncated,
         candidateButlers: housingVisible
           ? candidateButlers.map((m) => ({
               id: m.id,
@@ -879,6 +892,20 @@ export class QftLeaseExtensionsService {
         butlerMemberId: input.butlerMemberId,
       });
       const roomCounts = countRoomsByBusiness(rooms);
+      if (dates.length === 0) {
+        throw new DomainHttpException(
+          HttpStatus.BAD_REQUEST,
+          ERROR_CODES.VALIDATION_ERROR,
+          '勾选「过滤节假日」后，所选日期区间没有可巡房的工作日，请调整计划巡房日期',
+        );
+      }
+      if (roomCounts.total === 0) {
+        throw new DomainHttpException(
+          HttpStatus.BAD_REQUEST,
+          ERROR_CODES.VALIDATION_ERROR,
+          '所选范围内没有可巡房的房源，请调整房源范围或改为包含冻结房源',
+        );
+      }
       if (roomCounts.total * dates.length > 2000) {
         throw new DomainHttpException(HttpStatus.BAD_REQUEST, ERROR_CODES.VALIDATION_ERROR, '一次生成的巡房任务过多');
       }
@@ -965,6 +992,8 @@ export class QftLeaseExtensionsService {
           planMode: input.planMode,
           includeFrozen: input.includeFrozen,
           skipHolidays: input.skipHolidays,
+          planStartDate: new Date(`${input.dateStart}T00:00:00Z`),
+          planEndDate: new Date(`${input.dateEnd}T00:00:00Z`),
           planTimeStart: input.planTimeStart,
           planTimeEnd: input.planTimeEnd,
           overdueRemind: input.overdueRemind,

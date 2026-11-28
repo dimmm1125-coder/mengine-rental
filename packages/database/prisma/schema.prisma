@@ -2958,6 +2958,9 @@ model PatrolRule {
   overdueRemind  String?  @map("overdue_remind") @db.VarChar(24)
   abnormalRemind String?  @map("abnormal_remind") @db.VarChar(24)
   itemConfig     Json?    @map("item_config")
+  // 计划起止日期。旧规则没有这一段，为空。
+  planStartDate  DateTime? @map("plan_start_date") @db.Date
+  planEndDate    DateTime? @map("plan_end_date") @db.Date
   createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt      DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
 
