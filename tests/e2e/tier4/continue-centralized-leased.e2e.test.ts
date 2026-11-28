@@ -424,11 +424,31 @@ describe('集中式租赁项目继续登记', () => {
       expect(stages.length).toBeGreaterThan(0);
       expect(bills.length).toBe(stages.length);
       expect(stages.length).toBe(previewAmounts.stages.length);
+      const previewApi = assertApiSuccess(
+        await client.post<{
+          stages: Array<{ payCount: number; stageAmount: string; netPayableOrReceivable: string }>;
+        }>('/api/v1/housings/expend-bill-preview', {
+          trustType: 'LEASED_FROM_LANDLORD',
+          hostingStartTime: '2026-04-01',
+          hostingEndTime: '2027-03-31',
+          joePrice,
+          depositMoney,
+          paymentMethod: paymentMonths,
+        }),
+        200,
+      );
+      const billedTotal = bills.reduce((sum, b) => sum + Number(b.receivableAmount), 0);
+      expect(billedTotal).toBeCloseTo(Number(previewAmounts.payableTotal), 2);
       for (const st of stages) {
-        const expectedGross = st.payCount === 1 ? firstPeriodGross : periodRentGross;
-        expect(st.stageAmount).toBe(expectedGross);
+        const previewStage = previewAmounts.stages.find((s) => s.payCount === st.payCount);
+        expect(previewStage).toBeTruthy();
+        expect(st.stageAmount).toBe(previewStage!.stageAmount);
+        const apiStage = previewApi.stages.find((s) => s.payCount === st.payCount);
+        expect(apiStage).toBeTruthy();
+        expect(st.stageAmount).toBe(apiStage!.stageAmount);
         const bill = bills.find((b) => b.billTerm === `第${st.payCount}期`);
-        expect(bill?.receivableAmount).toBe(expectedGross);
+        expect(bill).toBeTruthy();
+        expect(bill!.receivableAmount).toBe(apiStage!.netPayableOrReceivable);
       }
     } finally {
       await browser.close();
