@@ -94,12 +94,10 @@ export function PatrolCreatePlanModal({
       setError('请选择巡房管家');
       return;
     }
-    const ruleName = mode === 'BY_BUTLER' ? `测试-勿用 按管家巡房 ${dateStart}至${dateEnd}` : `测试-勿用 按房源巡房 ${dateStart}至${dateEnd}`;
     const body =
       mode === 'BY_HOUSING'
         ? {
             planMode: 'BY_HOUSING' as const,
-            ruleName,
             businessType,
             patrolType: 'CUSTOM' as const,
             roomIds,
@@ -120,7 +118,6 @@ export function PatrolCreatePlanModal({
           }
         : {
             planMode: 'BY_BUTLER' as const,
-            ruleName,
             patrolType: 'ALL' as const,
             includeFrozen,
             storeId: storeId || null,

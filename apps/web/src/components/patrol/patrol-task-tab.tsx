@@ -36,6 +36,12 @@ export function PatrolTaskTab() {
   const [createOpen, setCreateOpen] = useState(false);
   const [itemsOpen, setItemsOpen] = useState(false);
   const [completeTarget, setCompleteTarget] = useState<PatrolTaskRow | null>(null);
+  const [completeForm, setCompleteForm] = useState({
+    status: 'COMPLETED' as 'COMPLETED' | 'ISSUE_FOUND',
+    score: 96,
+    issueSummary: '',
+    remark: '',
+  });
   const [changeTarget, setChangeTarget] = useState<PatrolTaskRow | null>(null);
   const [changeButlerId, setChangeButlerId] = useState('');
   const [notice, setNotice] = useState<string | null>(null);
@@ -90,12 +96,29 @@ export function PatrolTaskTab() {
     }
   };
 
+  const openComplete = (task: PatrolTaskRow) => {
+    setCompleteForm({ status: 'COMPLETED', score: 96, issueSummary: '', remark: '' });
+    setCompleteTarget(task);
+  };
+
   const complete = async (task: PatrolTaskRow) => {
     await apiRequest(`/api/v1/patrol/tasks/${task.id}/complete`, {
       method: 'POST',
-      body: { status: 'COMPLETED', score: 100, checkResults: [{ itemName: '日常巡房', passed: true }] },
+      body: {
+        status: completeForm.status,
+        score: Number(completeForm.score),
+        checkResults: [
+          {
+            itemName: '综合巡检评估',
+            passed: completeForm.status === 'COMPLETED',
+            note: completeForm.issueSummary || '巡检完成',
+          },
+        ],
+        issueSummary: completeForm.issueSummary || null,
+        remark: completeForm.remark || null,
+      },
     });
-    setNotice(`已完成巡房任务 ${task.taskNo}`);
+    setNotice(`已完成巡房任务 ${task.taskNo} 打分与结果登记`);
     setCompleteTarget(null);
   };
 
@@ -266,7 +289,7 @@ export function PatrolTaskTab() {
                     <td>{task.cleaningStatus || '-'}</td>
                     <td>
                       {task.status === 'PENDING' && canWrite ? (
-                        <button type="button" data-testid="patrol-complete" onClick={() => setCompleteTarget(task)}>完成</button>
+                        <button type="button" data-testid="patrol-complete" onClick={() => openComplete(task)}>完成</button>
                       ) : null}
                       {task.status === 'PENDING' && canChangeUser ? (
                         <button type="button" onClick={() => { setChangeTarget(task); setChangeButlerId(''); }}>换人</button>
@@ -301,17 +324,50 @@ export function PatrolTaskTab() {
       {completeTarget ? (
         <dialog open className="mw-qft-dialog" data-testid="patrol-complete-dialog">
           <form
-            className="flex w-[360px] flex-col gap-3 p-5"
+            className="flex w-[420px] max-w-[96vw] flex-col gap-3 p-5"
             onSubmit={(event) => {
               event.preventDefault();
               void run(() => complete(completeTarget));
             }}
           >
-            <h2 className="text-[15px] font-semibold">完成巡房</h2>
-            <p className="text-[12px] text-[#526077]">{completeTarget.taskNo}</p>
+            <h2 className="text-[15px] font-semibold">录入巡检结果 — {completeTarget.taskNo}</h2>
+            <div className="grid grid-cols-2 gap-2">
+              <select
+                className="mw-input"
+                aria-label="巡检结果"
+                value={completeForm.status}
+                onChange={(event) => setCompleteForm({ ...completeForm, status: event.target.value as 'COMPLETED' | 'ISSUE_FOUND' })}
+              >
+                <option value="COMPLETED">巡检合格</option>
+                <option value="ISSUE_FOUND">发现隐患(需转修)</option>
+              </select>
+              <input
+                className="mw-input"
+                type="number"
+                min={0}
+                max={100}
+                aria-label="评分"
+                value={completeForm.score}
+                onChange={(event) => setCompleteForm({ ...completeForm, score: Number(event.target.value) })}
+              />
+            </div>
+            <textarea
+              className="mw-input"
+              rows={3}
+              aria-label="隐患汇总"
+              placeholder="隐患描述 / 现场检查说明"
+              value={completeForm.issueSummary}
+              onChange={(event) => setCompleteForm({ ...completeForm, issueSummary: event.target.value })}
+            />
+            <input
+              className="mw-input"
+              aria-label="备注"
+              value={completeForm.remark}
+              onChange={(event) => setCompleteForm({ ...completeForm, remark: event.target.value })}
+            />
             <div className="flex justify-end gap-2">
               <button type="button" className="mw-btn mw-btn-outline" onClick={() => setCompleteTarget(null)}>取消</button>
-              <button type="submit" className="mw-btn mw-btn-primary" data-testid="patrol-complete-confirm">确认完成</button>
+              <button type="submit" className="mw-btn mw-btn-primary" data-testid="patrol-complete-confirm">提交结果</button>
             </div>
           </form>
         </dialog>

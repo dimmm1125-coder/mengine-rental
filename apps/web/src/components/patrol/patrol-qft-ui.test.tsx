@@ -68,6 +68,13 @@ function includesText(node: ParentNode | null | undefined, text: string): boolea
   return (node?.textContent ?? '').indexOf(text) >= 0;
 }
 
+function setControlValue(element: HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement, value: string) {
+  const setter = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(element), 'value')?.set;
+  setter?.call(element, value);
+  element.dispatchEvent(new Event('input', { bubbles: true }));
+  element.dispatchEvent(new Event('change', { bubbles: true }));
+}
+
 async function settle() {
   for (let i = 0; i < 8; i += 1) {
     await act(async () => {
@@ -192,5 +199,111 @@ describe('巡房管理页对齐全房通', () => {
     expect(headers).toEqual([...PATROL_PLAN_COLUMNS]);
     expect(includesText(host.querySelector('[data-testid="patrol-plan-pending"]'), '待采集')).toBe(true);
     expect(includesText(host, '暂无巡房计划')).toBe(true);
+  });
+
+  it('创建计划的请求不带测试-勿用前缀', async () => {
+    await act(async () => {
+      root.render(<Harness tab="tasks" />);
+    });
+    await settle();
+    const open = Array.from(host.querySelectorAll('button')).find((button) => button.textContent?.trim() === '创建计划');
+    await act(async () => {
+      open?.click();
+    });
+    const dialog = host.querySelector('[data-testid="patrol-create-plan-dialog"]');
+    const room = dialog?.querySelector('[data-testid="patrol-room-option"]') as HTMLInputElement | null;
+    const start = dialog?.querySelector('[data-testid="patrol-date-start"]') as HTMLInputElement | null;
+    const end = dialog?.querySelector('[data-testid="patrol-date-end"]') as HTMLInputElement | null;
+    const inspector = dialog?.querySelector('[data-testid="patrol-inspector"]') as HTMLSelectElement | null;
+    await act(async () => {
+      room?.click();
+      if (start) setControlValue(start, '2026-12-01');
+      if (end) setControlValue(end, '2026-12-03');
+      if (inspector) setControlValue(inspector, 'member-1');
+    });
+    const confirm = dialog?.querySelector('[data-testid="patrol-plan-confirm"]') as HTMLButtonElement | null;
+    await act(async () => {
+      confirm?.click();
+    });
+    await settle();
+    const planCall = apiRequest.mock.calls.find((call) => String(call[0]).includes('/api/v1/patrol/plans'));
+    const body = planCall?.[1]?.body as { ruleName?: string } | undefined;
+    expect(planCall?.[1]?.method).toBe('POST');
+    expect(body?.ruleName).toBe(undefined);
+    expect(JSON.stringify(body).indexOf('测试-勿用')).toBe(-1);
+  });
+
+  it('选发现隐患时完成请求带 ISSUE_FOUND 和隐患汇总', async () => {
+    apiRequest.mockImplementation(async (path: string) => {
+      if (String(path).includes('/complete')) {
+        return { data: { id: 'task-1' } };
+      }
+      return {
+        data: {
+          ...emptyOverview(),
+          summary: { ...emptyOverview().summary, totalTasks: 1, pendingCount: 1 },
+          tasks: [
+            {
+              id: 'task-1',
+              taskNo: 'XF-001',
+              ruleId: null,
+              roomId: 'room-1',
+              roomAddress: '示例小区A 1-1 · 101',
+              houseCode: 'H-1',
+              propertyAddress: '示例小区A',
+              doorNumber: '1-1',
+              planName: '按房源巡房',
+              storeName: '示例门店A',
+              inspectorName: '张三',
+              scheduledDate: '2026-12-01',
+              completedAt: null,
+              status: 'PENDING',
+              resultStatus: 'NOT_STARTED',
+              score: 100,
+              issueSummary: null,
+              convertedWorkOrderId: null,
+              repairStatus: '-',
+              cleaningStatus: '-',
+              remark: null,
+            },
+          ],
+        },
+      };
+    });
+    await act(async () => {
+      root.render(<Harness tab="tasks" />);
+    });
+    await settle();
+    const complete = host.querySelector('[data-testid="patrol-complete"]') as HTMLButtonElement | null;
+    await act(async () => {
+      complete?.click();
+    });
+    const result = host.querySelector('[aria-label="巡检结果"]') as HTMLSelectElement | null;
+    const summary = host.querySelector('[aria-label="隐患汇总"]') as HTMLTextAreaElement | null;
+    const remark = host.querySelector('[aria-label="备注"]') as HTMLInputElement | null;
+    await act(async () => {
+      if (result) setControlValue(result, 'ISSUE_FOUND');
+      if (summary) setControlValue(summary, '门锁松动');
+      if (remark) setControlValue(remark, '现场已拍照');
+    });
+    const submit = host.querySelector('[data-testid="patrol-complete-confirm"]') as HTMLButtonElement | null;
+    await act(async () => {
+      submit?.click();
+    });
+    await settle();
+    const completeCall = apiRequest.mock.calls.find((call) => String(call[0]).includes('/complete'));
+    const body = completeCall?.[1]?.body as {
+      status?: string;
+      score?: number;
+      issueSummary?: string;
+      remark?: string;
+      checkResults?: Array<{ itemName: string; passed: boolean; note?: string }>;
+    };
+    expect(completeCall?.[1]?.method).toBe('POST');
+    expect(body?.status).toBe('ISSUE_FOUND');
+    expect(body?.issueSummary).toBe('门锁松动');
+    expect(body?.remark).toBe('现场已拍照');
+    expect(body?.score).toBe(96);
+    expect(body?.checkResults).toEqual([{ itemName: '综合巡检评估', passed: false, note: '门锁松动' }]);
   });
 });
