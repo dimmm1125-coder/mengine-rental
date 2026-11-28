@@ -1326,6 +1326,23 @@ describe('巡房计划对齐全房通', () => {
     expect(row?.planStartDate).toBe('2026-12-01');
     expect(row?.planEndDate).toBe('2026-12-03');
     expect(row?.ruleName).toBe(`测试-勿用 日期${stamp}`);
+    const patched = await req('PATCH', `/api/v1/patrol/rules/${ruleId}`, {
+      token: adminToken,
+      body: {
+        ruleName: `测试-勿用 日期改名${stamp}`,
+        businessType: 'CENTRALIZED',
+        cycleType: 'MONTHLY',
+        ruleMode: 'CUSTOM',
+        checklistItems: [{ itemName: '日常巡房', required: true }],
+        assigneeName: '系统示范管理员',
+        isActive: true,
+      },
+    });
+    expect(patched.status).toBe(200);
+    const afterPatch = await prisma.withTenant(DEMO_IDS.companyAlpha, async (tx) => tx.patrolRule.findFirst({ where: { id: ruleId } }));
+    expect(afterPatch?.ruleName).toBe(`测试-勿用 日期改名${stamp}`);
+    expect(afterPatch?.planStartDate?.toISOString().slice(0, 10)).toBe('2026-12-01');
+    expect(afterPatch?.planEndDate?.toISOString().slice(0, 10)).toBe('2026-12-03');
   });
 
   it('过滤周末后区间没有工作日时不建空计划，接口返回中文错误', async () => {
