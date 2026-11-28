@@ -419,30 +419,101 @@ export class CdpBrowser {
     throw new Error(`Timed out listing MwSelect("${ariaLabel}") options`);
   }
 
+  /**
+   * Production SSR paints the login form before React attaches onSubmit.
+   * Filling or clicking in that window is either wiped on hydration or
+   * becomes a native navigation that never stores tokens.
+   */
+  private async waitForReactHydrated(selector: string, timeoutMs = 15_000): Promise<void> {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      const hydrated = await this.evaluate((sel: string) => {
+        const el = document.querySelector(sel);
+        if (!el) return false;
+        return Object.getOwnPropertyNames(el).some((key) => key.startsWith('__reactFiber$'));
+      }, selector);
+      if (hydrated) return;
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    throw new Error(`Timed out waiting for React hydration of ${selector}`);
+  }
+
+  private async submitLoginForm(submitSelector: string): Promise<void> {
+    await this.evaluate((sel: string) => {
+      const button = document.querySelector(sel);
+      const form = button?.closest('form');
+      if (!(form instanceof HTMLFormElement)) throw new Error('Login form not found');
+      const submitter = button instanceof HTMLButtonElement ? button : undefined;
+      form.requestSubmit(submitter);
+    }, submitSelector);
+  }
+
   async loginWebUi(
     account: string = SEED_ACCOUNTS.adminAlpha.account,
     password: string = SEED_PASSWORD,
     waitForAuthMs = 15_000,
   ): Promise<void> {
+    const accountSelector = 'input[placeholder="请输入用户名或手机号"]';
+    const passwordSelector = 'input[placeholder="请输入登录密码"]';
+    const submitSelector = 'button[type="submit"].mw-btn-primary';
     await this.goto(`${WEB_BASE_URL}/login`);
-    await this.waitForSelector('input[placeholder="请输入用户名或手机号"]');
-    await this.fillInput('input[placeholder="请输入用户名或手机号"]', account);
-    await this.fillInput('input[placeholder="请输入登录密码"]', password);
-    await this.click('button[type="submit"].mw-btn-primary');
+    await this.waitForSelector(accountSelector);
+    await this.waitForReactHydrated(submitSelector);
+    await this.fillInput(accountSelector, account);
+    await this.fillInput(passwordSelector, password);
+    const fieldsKept = await this.evaluate(
+      (accountSel: string, passwordSel: string, expectedAccount: string, expectedPassword: string) => {
+        const accountEl = document.querySelector(accountSel) as HTMLInputElement | null;
+        const passwordEl = document.querySelector(passwordSel) as HTMLInputElement | null;
+        return accountEl?.value === expectedAccount && passwordEl?.value === expectedPassword;
+      },
+      accountSelector,
+      passwordSelector,
+      account,
+      password,
+    );
+    if (!fieldsKept) {
+      throw new Error('Login fields did not keep the filled account and password');
+    }
+    await this.submitLoginForm(submitSelector);
 
     const deadline = Date.now() + waitForAuthMs;
+    let resubmits = 0;
+    let sawIdleSubmitAt = Date.now();
+    let last = { pathname: '', button: '' };
     while (Date.now() < deadline) {
-      const authState = await this.evaluate(() => ({
-        pathname: window.location.pathname,
-        accessToken: window.localStorage.getItem('mengine_access_token'),
-        refreshToken: window.localStorage.getItem('mengine_refresh_token'),
-      }));
+      const authState = await this.evaluate(() => {
+        const form = document.querySelector('form');
+        const errorEl = form?.querySelector('div[class*="fff6f5"]');
+        return {
+          pathname: window.location.pathname,
+          accessToken: window.localStorage.getItem('mengine_access_token'),
+          refreshToken: window.localStorage.getItem('mengine_refresh_token'),
+          button: document.querySelector('button[type="submit"].mw-btn-primary')?.textContent?.trim() ?? '',
+          error: errorEl?.textContent?.trim() ?? '',
+        };
+      });
+      last = { pathname: authState.pathname, button: authState.button };
       if (authState.pathname !== '/login' && authState.accessToken && authState.refreshToken) {
         return;
       }
+      if (authState.error) {
+        throw new Error(`Web UI login failed: ${authState.error}`);
+      }
+      if (authState.button === '登录') {
+        if (resubmits < 1 && Date.now() - sawIdleSubmitAt >= 500) {
+          await this.submitLoginForm(submitSelector);
+          resubmits += 1;
+          sawIdleSubmitAt = Date.now();
+        }
+      } else {
+        sawIdleSubmitAt = Date.now();
+      }
       await new Promise((r) => setTimeout(r, 150));
     }
-    throw new Error('Timed out waiting for Web UI login redirect and localStorage tokens');
+    throw new Error(
+      `Timed out waiting for Web UI login redirect and localStorage tokens (path=${last.pathname || 'n/a'}, button=${last.button || 'n/a'})`,
+    );
   }
 
   getConsoleErrors(): ConsoleErrorEntry[] {
