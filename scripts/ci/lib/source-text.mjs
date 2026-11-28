@@ -75,7 +75,7 @@ const TIMEOUT_KINDS = ['testTimeout', 'hookTimeout', 'timeout'];
 
 export function extractTimeouts(text) {
   const found = [];
-  const expression = /\b(testTimeout|hookTimeout|timeout)\s*[:=]\s*([^,;\n]+)/g;
+  const expression = /\b(testTimeout|hookTimeout|timeout)\s*[:=]\s*([^,;})\n)]+)/g;
   let match = expression.exec(text);
   while (match) {
     const kind = TIMEOUT_KINDS.includes(match[1]) ? match[1] : 'timeout';
@@ -87,6 +87,17 @@ export function extractTimeouts(text) {
   while (waitMatch) {
     found.push({ kind: 'waitForTimeout', raw: waitMatch[1].trim() });
     waitMatch = waitForTimeout.exec(text);
+  }
+  return found;
+}
+
+/** 用例第三个参数这类行尾数字，例如 `}, 180_000);`。只认行尾，避免把普通参数当成超时。 */
+export function extractPositionalTimeouts(text) {
+  const found = [];
+  for (const line of String(text).split('\n')) {
+    const match = /,\s*(\d[\d_]*(?:\s*\*\s*\d[\d_]*)*)\s*\)\s*;?\s*$/.exec(line.trim());
+    if (!match) continue;
+    found.push(match[1]);
   }
   return found;
 }

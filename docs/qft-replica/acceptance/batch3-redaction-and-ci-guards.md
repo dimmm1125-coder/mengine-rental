@@ -76,13 +76,13 @@
 
 | 守卫 | 必须能放过的例子 | 必须能拦住的例子 |
 | --- | --- | --- |
-| `guard-test-integrity` | 只增加断言和用例的 diff | 断言数或用例数净减少；测试文件删除；重命名后用例变少；新增 `.skip` / `.only` / `.todo` / `xit(` / `xdescribe(` / `it.skipIf` / `describe.skip` / `test.fails`；空 `catch`、catch 体里没有 `throw` / `expect`；`.catch(() => {})`、`.catch(() => undefined)`；`expect.soft`；`if (process.env.CI) return`；断言行上的 `\|\| true`；同一 hunk 里 `toBe` / `toEqual` / `toStrictEqual` / `toMatchObject` / `toHaveLength` / `toThrow` 换成 `toBeTruthy()` / `toBeDefined()` / `toBeGreaterThan(0)` / `toContain(` / `expect.anything()` / `expect.any(` / `not.toThrow()` / `expect(true)` / `expect(1)`；`timeout` 从 `15_000` 增到 `30_000`；解析不了的超时数值；新增 `retry` / `retries` / `repeat` / `bail: false` / `for (let attempt` |
+| `guard-test-integrity` | 只增加断言和用例的 diff；`retry: false` / `retry: 0`；新文件里的 `{ timeout: 15000 }` | 断言数或用例数净减少；测试文件删除；重命名后用例变少；新增 `.skip` / `.only` / `.todo` / `xit(` / `xdescribe(` / `it.skipIf` / `test.skipIf` / `describe.skipIf` / `runIf` / `describe.skip` / `test.fails`；空 `catch`、catch 体里没有 `throw` / `expect`；`.catch(() => {})`、`.catch(() => undefined)`、`.catch(() => null)`；`expect.soft`；`if (process.env.CI) return`；断言行上的 `\|\| true`；同一 hunk 里强断言换成弱断言；`timeout` 从 `15_000` 增到 `30_000`；行尾 `}, 180_000);` 增到 `}, 900_000);`；把已有超时改成无法解析的表达式；`retry` / `retries` / `repeat` 为正数或 `true`；`bail: false`；`for (let attempt`；测试脚本新增 `--passWithNoTests`、`--retry=3`，或把 `--testTimeout` 改大 |
 | 期望值变更 | `toBe` / `toEqual` 字面量被改 | 不失败，写入 job 摘要「期望值变更清单」并打 `::warning` |
 | `guard-protected-files` | 引导模式下新增 `scripts/ci/**` 与 `.github/workflows/ci.yml`；只增不减文件只加断言 | 改 work-context 四个文件；非引导模式改 `scripts/ci/**`、`ci.yml`、eslint、vitest 配置、`tests/support/vitest-global-setup.ts`、`tests/e2e/lib/cdp-browser.ts`；只增不减文件删除断言行。豁免只读 base 上的 `scripts/ci/allowlist.json` |
 | `guard-empty-commits` | 每个非合并提交都有文件 | `git diff-tree --no-commit-id --name-only -r` 为空的提交 |
 | `guard-pr-description` | 八个二级标题都在，且「双向权限验收清单」里没有未勾选的 `- [ ]`、小节非空 | 缺标题、清单小节为空、存在 `- [ ]`。仅 `pull_request` 且作者不是 dependabot |
 | `guard-redaction-literals` | 与基线相同，或某文件数量下降（只警告，要求同步下调基线） | 某文件数量上升，或基线里没有的新文件出现 `'***'` / `"***"` |
-| 入口 | `push` 到 `main` 时不比较 diff，直接通过；base 已有入口脚本时用 base 版本检查 head | base 没有入口脚本时 `--bootstrap`：不因本 PR 新增 `scripts/ci/**` 和 `ci.yml` 失败，其余规则照常 |
+| 入口 | `push` 没有 before/after 时直接通过；有 before/after 时只查冻结文件和脱敏棘轮。比较范围一律是 merge-base。base 已有入口脚本时用 base 版本检查 head，`--bootstrap` 不能关掉冻结 | 比较基准上没有入口脚本时才是引导模式：不因本 PR 新增 `scripts/ci/**` 和 `ci.yml` 失败，其余规则照常。PR 落后于 base 尖端时，不把尖端上新增的测试文件当成被删除 |
 
 `push` 事件没有 diff 可比时必须通过，避免 `main` 上的推送被这步打红。
 

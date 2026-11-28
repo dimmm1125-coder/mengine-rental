@@ -12,19 +12,19 @@
 | 事件 | 行为 |
 | --- | --- |
 | `pull_request` | 检查 diff、空提交、PR 描述、脱敏字面量 |
-| `push`（含推到 `main`） | 只跑上面的脚本自测。Guards 步骤看到 `push` 就直接通过，因为没有 PR diff 可比 |
+| `push`（含推到 `main`） | 有 `before` / `after` 时，只查冻结文件和脱敏字面量。没有这两个提交（新建分支的 before 是全 0）时直接通过 |
 | 本地没设 `GITHUB_EVENT_NAME` | 按 diff 检查。描述只在传入了 `PR_BODY` 时检查 |
 
-`main` 上的推送不能因为「没有 diff」被这步打红。
+`main` 上的推送在没有可比提交时不能被这步打红。仓库目前没有把这两个检查设成 `main` 的必需状态，那要负责人在仓库设置里开，脚本改不了。
 
 ## 用哪一版脚本
 
-入口先看 **base 提交**里有没有 `scripts/ci/run-guards.mjs`。
+比较范围一律是 `git merge-base <BASE_SHA 或 origin/main> HEAD`。CI 传入的 `BASE_SHA` 是 base 分支尖端；PR 落后于 main 时，不能拿尖端做两点 diff，否则 main 上后加的文件会被看成被这个 PR 删掉。
 
-- 有：`git worktree add` 把 base 检出到临时目录，用 **base 那份脚本** 检查 head。PR 不能靠改脚本放行自己。
-- 没有：`--bootstrap`。这就是本 PR 自己。引导模式不拦截 `scripts/ci/**` 和 `.github/workflows/ci.yml` 的新增，其余冻结规则照常，包括 work-context。
+入口再看 **这个 merge-base** 里有没有 `scripts/ci/run-guards.mjs`。
 
-比较范围是 `BASE_SHA`..`HEAD_SHA`。CI 把这两个值放进 `env`，不用检出时的合并提交。本地没设 `BASE_SHA` 时，用 `git merge-base origin/$BASE_REF HEAD`，`BASE_REF` 默认 `main`。
+- 有：`git worktree add` 把这份基准检出到临时目录，用 **基准上的那份脚本** 检查 head。一次性 token 写在临时目录里，只有从那里启动的 `--inner` 才算内部调用。命令行参数和环境变量不能跳过这一步，也不能打开引导模式。
+- 没有：引导模式。不拦截 `scripts/ci/**` 和 `.github/workflows/ci.yml` 的新增，其余冻结规则照常，包括 work-context。`--bootstrap` 这个参数不再生效。
 
 ## 环境变量
 
@@ -37,7 +37,8 @@ PR 正文用 `env:` 传入，不要写进 `run:` 脚本，避免正文被当成 
 | `HEAD_SHA` | 比较终点。拉取请求要用 head SHA，不要用 Actions 检出的合并提交 |
 | `GITHUB_EVENT_NAME` | `pull_request` 或 `push` |
 | `PR_AUTHOR` | 作者登录名。`dependabot[bot]` 或以 `dependabot` 开头的作者不查描述 |
-| `BASE_REF` | 没给 `BASE_SHA` 时用来算 merge-base |
+| `BASE_REF` | 没给 `BASE_SHA` 时用来找分支，再和 head 算 merge-base |
+| `BEFORE_SHA` / `AFTER_SHA` | push 事件的前后提交。来自 `github.event.before` / `after` |
 | `GUARD_REPO` | 要检查的仓库目录，默认当前目录。测试用 |
 
 ## 五条守卫
@@ -50,11 +51,12 @@ PR 正文用 `env:` 传入，不要写进 `run:` 脚本，避免正文被当成 
 
 - `expect(` / `expect.` / `assert(` / `assert.` 数量变少，或 `it(` / `test(` / `it.each` / `test.each` 变少。注释和字符串里的字样不算。
 - 测试文件被删除。重命名后按旧文件和新文件比数量，变少也失败。复制（`C`）不按减少处理。
-- 新增行出现 `.skip`、`.only`、`.todo`、`xit(`、`xdescribe(`、`it.skipIf`、`describe.skip`、`test.fails`。
-- 新增的 `catch` 体里没有 `throw`、`expect` 或 `assert`。也包括 `.catch(() => {})`、`.catch(() => undefined)`、`expect.soft`、`if (process.env.CI) return`，以及断言行上的 `|| true`。
-- 同一处 diff 删了 `toBe(` / `toEqual(` / `toStrictEqual(` / `toMatchObject(` / `toHaveLength(` / `toThrow(`，又加上 `toBeTruthy()`、`toBeDefined()`、`toBeGreaterThan(0)`、`toContain(`、`expect.anything()`、`expect.any(`、`not.toThrow()`，或 `expect(true)`、`expect(1)` 这类字面量断言。
-- `timeout` / `testTimeout` / `hookTimeout` 的数值变大，以及 `waitForTimeout(数值)` 变大。`waitFor` 选项里的 `timeout:` 走同一条超时规则。能认 `15000`、`15_000`、`15 * 1000`。认不出就失败，并提示人工确认。新增一个能解析的超时、没有被替换的旧值，不算放宽。
-- 新增 `retry`、`retries`、`repeat`、`bail: false`，或手写 `for (let attempt` 重试循环。
+- 新增行出现 `.skip`、`.only`、`.todo`、`xit(`、`xdescribe(`、`it.skipIf` / `test.skipIf` / `describe.skipIf`、`it.runIf` / `test.runIf` / `describe.runIf`、`describe.skip`、`test.fails`。
+- 新增的 `catch` 体里没有 `throw`、`expect` 或 `assert`。也包括 `.catch(() => {})`、`.catch(() => undefined)`、`.catch(() => null)`、`expect.soft`、`if (process.env.CI) return`，以及断言行上的 `|| true`。
+- 同一处 diff 删了 `toBe(` / `toEqual(` / `toStrictEqual(` / `toMatchObject(` / `toHaveLength(` / `toThrow(`，又加上 `toBeTruthy()`、`toBeDefined()`、`toBeGreaterThan(0)`、`toContain(`、`expect.anything()`、`expect.any(`、`not.toThrow()`，或 `expect(true)`、`expect(1)` 这类字面量断言。新文件里只出现弱断言不失败，写入 job 摘要「弱断言提示」。
+- `timeout` / `testTimeout` / `hookTimeout` 的数值变大，以及 `waitForTimeout(数值)` 变大。`waitFor` 和 `expect.poll` 选项里的 `timeout:` 走同一条规则。数值只取到 `}`、`,`、`)` 为止，能认 `15000`、`15_000`、`15 * 1000`。只和同一处被替换的旧值比；新写的超时不算放宽。旧值被改成认不出的表达式才失败。用例行尾的第三个参数（`}, 180_000);` 这种，且新值不少于 1000）变大也算。
+- `retry` / `retries` / `repeat` 只有写成 `true` 或正数才算放宽，`false` 和 `0` 不算。另外还有 `bail: false`，以及手写 `for (let attempt` 重试循环。
+- `package.json` 里名字像测试命令、或命令里带 vitest / jest / playwright / mocha / `node --test` 的脚本：新增 `--passWithNoTests`、把 `--retry` / `--retries` 设成会重复执行的值、把 `--testTimeout` 改大，都会失败。
 
 `toBe('…')` / `toEqual(…)` 的期望字面量变了 **不失败**。结果打 `::warning`，并写入 job 摘要「期望值变更清单」，给评审逐条看。金额模块尤其要看这张清单。
 
@@ -118,6 +120,8 @@ PR 正文用 `env:` 传入，不要写进 `run:` 脚本，避免正文被当成 
 非引导模式下，基线文件跟着脚本一起从 **base** 读取。PR 不能靠抬高基线藏住新字面量。引导模式（本 PR）用当前脚本旁边的基线，因为 base 上还没有这份文件。基线同样属于 `scripts/ci/**`，合入后受冻结保护，不能由后续 PR 单独改它来放宽。
 
 本 PR 写入的现状是 4 个文件、共 80 处：`contract.service.ts` 20，`property-registration.service.ts` 3，`property.service.ts` 52，`qft-room-detail.helpers.ts` 5。注释里的字样（例如 GAP-02）没有计入。
+
+棘轮只认引号里的三个星号。`'*'.repeat(3)`、模板字符串、或者干脆不脱敏，都数不到。新模块有没有调用共用函数，还要靠评审和接口测试。
 
 ## 自测
 

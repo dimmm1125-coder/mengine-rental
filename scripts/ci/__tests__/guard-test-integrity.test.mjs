@@ -103,12 +103,16 @@ for (const [name, snippet, rule] of [
   ['xit', `${T.xit}'名称', () => {});`, 'forbidden-xit'],
   ['xdescribe', `${T.xdescribe}'名称', () => {});`, 'forbidden-xdescribe'],
   ['条件跳过', `${T.skipIf}(false)('名称', () => {});`, 'forbidden-skip-if'],
+  ['套件条件跳过', `${T.describeSkipIf}(true)('名称', () => {});`, 'forbidden-skip-if'],
+  ['测试条件跳过', `${T.testSkipIf}(true)('名称', () => {});`, 'forbidden-skip-if'],
+  ['条件运行', `${T.runIfMark}(false)('名称', () => {});`, 'forbidden-skip-if'],
   ['套件跳过', `${T.describeSkip}('名称', () => {});`, 'forbidden-describe-skip'],
   ['预期失败', `${T.testFails}('名称', () => {});`, 'forbidden-test-fails'],
   ['软断言', `${T.soft}(value);`, 'expect-soft'],
   ['CI 提前返回', T.ciReturn, 'ci-early-return'],
   ['空的 promise catch', `promise${T.catchEmptyArrow};`, 'promise-catch-empty'],
   ['promise catch undefined', `promise${T.catchUndefined};`, 'promise-catch-undefined'],
+  ['promise catch null', `promise${T.catchNull};`, 'promise-catch-null'],
   ['retries', T.retries, 'retries-added'],
   ['retry', T.retry, 'retry-added'],
   ['repeat', T.repeat, 'repeat-added'],
@@ -122,6 +126,13 @@ for (const [name, snippet, rule] of [
     assert.equal(result.failures.some((item) => item.rule === rule), true, name);
   });
 }
+
+test('关闭重试的选项通过', () => {
+  const before = "it('已有', () => { expect(value).toBe(1); });\n";
+  const after = `${before}${T.retryOff}\n${T.retryZero}\n`;
+  const result = checkTestIntegrity([modified(before, after)]);
+  assert.equal(result.failures.some((item) => item.rule === 'retry-added'), false);
+});
 
 test('断言行上的恒真短路失败', () => {
   const before = 'expect(value).toBe(1);\n';
@@ -189,9 +200,65 @@ test('timeout 从 15_000 增到 30_000 失败，等值表达式通过，解析�
   assert.equal(same.failures.some((item) => item.rule === 'timeout-increased'), false);
   assert.equal(same.failures.some((item) => item.rule === 'timeout-unparsed'), false);
   const bad = checkTestIntegrity([
-    modified('const ready = true;\n', `${T.timeoutBad}\n`, 'tests/e2e/vitest.config.ts'),
+    modified(`${T.timeout15}\n`, `${T.timeoutBad}\n`, 'tests/e2e/vitest.config.ts'),
   ]);
   assert.equal(bad.failures.some((item) => item.rule === 'timeout-unparsed'), true);
+  const fresh = checkTestIntegrity([
+    modified('const ready = true;\n', `${T.pollTimeout}\n`, 'tests/e2e/sample.e2e.test.ts'),
+  ]);
+  assert.equal(fresh.failures.some((item) => item.rule === 'timeout-unparsed'), false);
+  assert.equal(fresh.failures.some((item) => item.rule === 'timeout-increased'), false);
+  const positional = checkTestIntegrity([
+    modified(`${T.positional180}\n`, `${T.positional900}\n`, 'tests/e2e/sample.e2e.test.ts'),
+  ]);
+  assert.equal(positional.failures.some((item) => item.rule === 'timeout-increased'), true);
+});
+
+test('测试脚本里的重试、空测试通过和超时变大', () => {
+  const retry = checkTestIntegrity([
+    {
+      path: 'apps/api/package.json',
+      oldPath: null,
+      status: 'M',
+      baseSource: T.pkgTest,
+      headSource: T.pkgRetry,
+      hunks: [],
+    },
+  ]);
+  assert.equal(retry.failures.some((item) => item.rule === 'test-script-retry'), true);
+  const off = checkTestIntegrity([
+    {
+      path: 'apps/api/package.json',
+      oldPath: null,
+      status: 'M',
+      baseSource: T.pkgTest,
+      headSource: T.pkgRetryOff,
+      hunks: [],
+    },
+  ]);
+  assert.equal(off.failures.some((item) => item.rule === 'test-script-retry'), false);
+  const pass = checkTestIntegrity([
+    {
+      path: 'package.json',
+      oldPath: null,
+      status: 'M',
+      baseSource: T.pkgTest,
+      headSource: T.pkgPass,
+      hunks: [],
+    },
+  ]);
+  assert.equal(pass.failures.some((item) => item.rule === 'test-script-pass-with-no-tests'), true);
+  const timeout = checkTestIntegrity([
+    {
+      path: 'apps/web/package.json',
+      oldPath: null,
+      status: 'M',
+      baseSource: T.pkgTimeout15,
+      headSource: T.pkgTimeout30,
+      hunks: [],
+    },
+  ]);
+  assert.equal(timeout.failures.some((item) => item.rule === 'timeout-increased'), true);
 });
 
 test('toBe 字面量变化只警告不失败', () => {

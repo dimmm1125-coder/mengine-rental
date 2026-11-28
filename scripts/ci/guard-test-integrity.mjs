@@ -1,4 +1,10 @@
-import { countAssertions, countCases, extractTimeouts, parseTimeoutExpression } from './lib/source-text.mjs';
+import {
+  countAssertions,
+  countCases,
+  extractPositionalTimeouts,
+  extractTimeouts,
+  parseTimeoutExpression,
+} from './lib/source-text.mjs';
 import { issue, warning } from './lib/report.mjs';
 
 const FORBIDDEN_LINE_RULES = [
@@ -7,16 +13,14 @@ const FORBIDDEN_LINE_RULES = [
   { rule: 'forbidden-todo', expression: /\.todo\b/ },
   { rule: 'forbidden-xit', expression: /\bxit\s*\(/ },
   { rule: 'forbidden-xdescribe', expression: /\bxdescribe\s*\(/ },
-  { rule: 'forbidden-skip-if', expression: /\bit\s*\.\s*skipIf\b/ },
+  { rule: 'forbidden-skip-if', expression: /\b(?:it|test|describe)\s*\.\s*(?:skipIf|runIf)\b/ },
   { rule: 'forbidden-describe-skip', expression: /\bdescribe\s*\.\s*skip\b/ },
   { rule: 'forbidden-test-fails', expression: /\btest\s*\.\s*fails\b/ },
   { rule: 'expect-soft', expression: /\bexpect\s*\.\s*soft\b/ },
   { rule: 'ci-early-return', expression: /if\s*\(\s*process\.env\.CI\s*\)\s*return\b/ },
   { rule: 'promise-catch-empty', expression: /\.catch\s*\(\s*\(\s*\)\s*=>\s*\{\s*\}\s*\)/ },
   { rule: 'promise-catch-undefined', expression: /\.catch\s*\(\s*\(\s*\)\s*=>\s*undefined\s*\)/ },
-  { rule: 'retry-added', expression: /\bretry\s*:/ },
-  { rule: 'retries-added', expression: /\bretries\s*:/ },
-  { rule: 'repeat-added', expression: /\brepeat\s*:/ },
+  { rule: 'promise-catch-null', expression: /\.catch\s*\(\s*\(\s*\)\s*=>\s*null\s*\)/ },
   { rule: 'bail-false', expression: /\bbail\s*:\s*false\b/ },
   { rule: 'manual-retry-loop', expression: /\bfor\s*\(\s*let\s+attempt\b/ },
 ];
@@ -39,12 +43,17 @@ export function checkTestIntegrity(files) {
   const failures = [];
   const warnings = [];
   for (const file of files) {
+    if (isPackageJson(file.path) || isPackageJson(file.oldPath)) {
+      checkPackageTestScripts(file, failures);
+      continue;
+    }
     if (!isIntegrityPath(file.path) && !(file.oldPath && isIntegrityPath(file.oldPath))) continue;
     checkCounts(file, failures);
     const hunks = file.hunks || [];
     for (const hunk of hunks) {
       checkAddedLines(file, hunk, failures);
-      checkWeakening(file, hunk, failures);
+      checkRetryOptions(file, hunk, failures);
+      checkWeakening(file, hunk, failures, warnings);
       checkTimeouts(file, hunk, failures);
       checkExpectationChange(file, hunk, warnings);
     }
@@ -63,6 +72,101 @@ export function isIntegrityPath(filePath) {
 export function isCountedTestFile(filePath) {
   if (!filePath) return false;
   return /\.(?:test\.(?:ts|tsx|mjs)|spec\.ts)$/.test(filePath) || /(^|\/)vitest[^/]*\.config\.[cm]?[jt]s$/.test(filePath);
+}
+
+function isPackageJson(filePath) {
+  return Boolean(filePath && filePath.endsWith('package.json'));
+}
+
+function checkPackageTestScripts(file, failures) {
+  const before = readScripts(file.baseSource);
+  const after = readScripts(file.headSource);
+  const names = new Set([...before.keys(), ...after.keys()]);
+  for (const name of names) {
+    const oldCommand = before.get(name) || '';
+    const newCommand = after.get(name) || '';
+    if (!isTestCommand(name, oldCommand) && !isTestCommand(name, newCommand)) continue;
+    if (oldCommand === newCommand) continue;
+    const line = scriptLine(file.headSource || '', name);
+    if (flagAdded(oldCommand, newCommand, /--passWithNoTests\b/)) {
+      failures.push(issue('test-script-pass-with-no-tests', '测试脚本新增 --passWithNoTests', file.path, line));
+    }
+    if (retryFlagLoosens(newCommand) && !retryFlagLoosens(oldCommand)) {
+      failures.push(issue('test-script-retry', '测试脚本把 retry 设成了会重复执行的值', file.path, line));
+    }
+    const oldTimeout = commandTimeout(oldCommand);
+    const newTimeout = commandTimeout(newCommand);
+    if (oldTimeout != null && newTimeout != null && newTimeout > oldTimeout) {
+      failures.push(issue('timeout-increased', `测试脚本的 testTimeout 从 ${oldTimeout} 增到 ${newTimeout}`, file.path, line));
+    } else if ((oldTimeout == null || newTimeout == null) && /--test-?timeout\b/i.test(newCommand) && oldCommand !== newCommand && /--test-?timeout\b/i.test(oldCommand + newCommand)) {
+      const oldHas = /--test-?timeout\b/i.test(oldCommand);
+      const newHas = /--test-?timeout\b/i.test(newCommand);
+      if (oldHas && newHas && (oldTimeout == null || newTimeout == null)) {
+        failures.push(issue('timeout-unparsed', '测试脚本的 testTimeout 无法解析', file.path, line));
+      }
+    }
+  }
+}
+
+function readScripts(source) {
+  const scripts = new Map();
+  if (!source) return scripts;
+  try {
+    const parsed = JSON.parse(source);
+    const entries = parsed && parsed.scripts && typeof parsed.scripts === 'object' ? parsed.scripts : {};
+    for (const [name, command] of Object.entries(entries)) {
+      if (typeof command === 'string') scripts.set(name, command);
+    }
+    return scripts;
+  } catch (error) {
+    if (!(error instanceof SyntaxError)) throw error;
+    return scriptsFromText(source);
+  }
+}
+
+function scriptsFromText(source) {
+  const scripts = new Map();
+  const expression = /"([^"]+)"\s*:\s*"((?:\\.|[^"\\])*)"/g;
+  let match = expression.exec(source);
+  while (match) {
+    scripts.set(match[1], match[2].replace(/\\"/g, '"'));
+    match = expression.exec(source);
+  }
+  return scripts;
+}
+
+function isTestCommand(name, command) {
+  if (/^(?:pre|post)?test(?:[:.].*)?$/.test(name)) return true;
+  return /\b(?:vitest|jest|playwright|mocha|cypress)\b|\bnode\s+--test\b/.test(command);
+}
+
+function flagAdded(before, after, expression) {
+  return expression.test(after) && !expression.test(before);
+}
+
+function retryFlagLoosens(command) {
+  const expression = /--(?:retry|retries)(?:=|\s+|$)(\S+)?/g;
+  let match = expression.exec(command);
+  while (match) {
+    const raw = match[1];
+    if (raw == null || raw === '' || raw.startsWith('-')) return true;
+    if (raw !== 'false' && raw !== '0') return true;
+    match = expression.exec(command);
+  }
+  return false;
+}
+
+function commandTimeout(command) {
+  const match = /--test-?timeout(?:=|\s+)(\S+)/i.exec(command);
+  if (!match) return null;
+  return parseTimeoutExpression(match[1]);
+}
+
+function scriptLine(source, name) {
+  const lines = source.split('\n');
+  const needle = `"${name}"`;
+  const index = lines.findIndex((line) => line.includes(needle));
+  return index >= 0 ? index + 1 : 1;
 }
 
 function checkCounts(file, failures) {
@@ -122,18 +226,53 @@ function checkAddedLines(file, hunk, failures) {
   }
 }
 
-function checkWeakening(file, hunk, failures) {
+function checkWeakening(file, hunk, failures, warnings) {
   const removedStrong = hunk.removed.some((item) => lineHasStrong(item.text));
-  if (!removedStrong) return;
   for (const item of hunk.added) {
     if (!lineHasWeak(item.text)) continue;
-    failures.push(issue('weak-assertion', '同一处改动把强断言换成了更弱的断言', file.path, item.line));
+    if (removedStrong) {
+      failures.push(issue('weak-assertion', '同一处改动把强断言换成了更弱的断言', file.path, item.line));
+    } else {
+      warnings.push(warning('weak-assertion-added', '新增了弱断言，请确认不是在放宽', file.path, item.line));
+    }
   }
 }
 
+function checkRetryOptions(file, hunk, failures) {
+  const expression = /\b(retry|retries|repeat)\s*:\s*([^,}\n]+)/g;
+  for (const item of hunk.added) {
+    expression.lastIndex = 0;
+    let match = expression.exec(item.text);
+    while (match) {
+      if (retryValueLoosens(match[2])) {
+        const rule = match[1] === 'retries' ? 'retries-added' : match[1] === 'repeat' ? 'repeat-added' : 'retry-added';
+        failures.push(issue(rule, `${match[1]} 设成了会重复执行的值`, file.path, item.line));
+      }
+      match = expression.exec(item.text);
+    }
+  }
+}
+
+function retryValueLoosens(raw) {
+  const value = String(raw).replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/, '').trim().replace(/,$/, '');
+  if (value === 'false' || value === '0') return false;
+  if (value === 'true') return true;
+  const parsed = parseTimeoutExpression(value);
+  if (parsed == null) return true;
+  return parsed > 0;
+}
+
 function checkTimeouts(file, hunk, failures) {
-  const removed = extractTimeouts(hunk.removed.map((item) => item.text).join('\n'));
-  const added = extractTimeouts(hunk.added.map((item) => item.text).join('\n'));
+  const removedText = hunk.removed.map((item) => item.text).join('\n');
+  const addedText = hunk.added.map((item) => item.text).join('\n');
+  const removed = [
+    ...extractTimeouts(removedText),
+    ...extractPositionalTimeouts(removedText).map((raw) => ({ kind: 'positional', raw })),
+  ];
+  const added = [
+    ...extractTimeouts(addedText),
+    ...extractPositionalTimeouts(addedText).map((raw) => ({ kind: 'positional', raw })),
+  ];
   const line = hunk.added[0]?.line || hunk.removed[0]?.line || 1;
   const byKind = new Map();
   for (const item of removed) {
@@ -151,18 +290,18 @@ function checkTimeouts(file, hunk, failures) {
     for (let index = 0; index < pairs; index += 1) {
       const before = group.removed[index];
       const after = group.added[index];
-      if (after == null) continue;
+      if (after == null || before == null) continue;
       const parsedAfter = parseTimeoutExpression(after);
       if (parsedAfter == null) {
         failures.push(issue('timeout-unparsed', `${kind} 的值无法解析，需要人工确认：${after}`, file.path, line));
         continue;
       }
-      if (before == null) continue;
       const parsedBefore = parseTimeoutExpression(before);
       if (parsedBefore == null) {
         failures.push(issue('timeout-unparsed', `${kind} 的原值无法解析，需要人工确认：${before}`, file.path, line));
         continue;
       }
+      if (kind === 'positional' && parsedAfter < 1000) continue;
       if (parsedAfter > parsedBefore) {
         failures.push(
           issue('timeout-increased', `${kind} 从 ${parsedBefore} 增到 ${parsedAfter}`, file.path, line),
