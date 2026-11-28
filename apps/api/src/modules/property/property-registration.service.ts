@@ -641,6 +641,67 @@ function normalizeStoredIrregularPayTerms(
   }
 }
 
+/** 未打 GROSS、且只有净额、没有可直接采用的毛租或分期金额。 */
+function isLegacyNetIrregularRow(raw: unknown): boolean {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false;
+  const row = raw as Record<string, unknown>;
+  const grossPreferred = row.grossRent ?? row.grossRentAmount;
+  const stageAmount =
+    grossPreferred != null && grossPreferred !== '' ? grossPreferred : (row.stageAmount ?? row.amount);
+  const hasStage = stageAmount != null && String(stageAmount).trim() !== '';
+  const hasNet = row.netPayableOrReceivable != null && String(row.netPayableOrReceivable).trim() !== '';
+  return hasNet && !hasStage;
+}
+
+function storedIrregularHasLegacyNetRow(stored: unknown[] | undefined): boolean {
+  return Boolean(stored?.some((row) => isLegacyNetIrregularRow(row)));
+}
+
+/** 与 requireStoredPayCount 同一口径，但失败时不抛错，留给「整份保留」分支。 */
+function canParseStoredPayCount(row: Record<string, unknown>): boolean {
+  const raw = row.payCount;
+  if (typeof raw === 'number' && Number.isInteger(raw) && raw >= 1) return true;
+  if (typeof raw === 'string' && /^[1-9]\d*$/.test(raw.trim())) {
+    const parsed = Number(raw.trim());
+    return Number.isSafeInteger(parsed) && parsed >= 1;
+  }
+  return false;
+}
+
+/**
+ * 只有每一行都能转成毛租时才返回新配置。
+ * 缺起止日、坏期号或任何一行转换失败都返回 undefined，调用方必须保留原 irregularPayConfig，不得打 GROSS。
+ * 继续登记不调用本函数：新合同按登记当时的毛租写入，不回推旧净额。
+ */
+function tryConvertEveryStoredIrregularRow(
+  stored: unknown[] | undefined,
+  terms: LandlordPayableAdjustmentTerms,
+): LandlordBillPreviewInput['irregularPayList'] | undefined {
+  if (!stored || stored.length === 0) return undefined;
+  for (const raw of stored) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+    const row = raw as Record<string, unknown>;
+    const startDate = row.startDate;
+    const endDate = row.endDate;
+    if (
+      !canParseStoredPayCount(row) ||
+      typeof startDate !== 'string' ||
+      !startDate.trim() ||
+      typeof endDate !== 'string' ||
+      !endDate.trim()
+    ) {
+      return undefined;
+    }
+  }
+  const normalized = normalizeStoredIrregularPayTerms(stored, terms);
+  if (!normalized || normalized.length !== stored.length) return undefined;
+  return normalized;
+}
+
+function landlordFeeSnapshotsEqual(left: unknown, right: unknown): boolean {
+  return JSON.stringify(coerceLandlordOtherFees(left) ?? []) === JSON.stringify(coerceLandlordOtherFees(right) ?? []);
+}
+
 
 function isWeakMoneySupplement(val: unknown): boolean {
   if (val === undefined || val === null) return true;
@@ -4496,6 +4557,10 @@ export class PropertyRegistrationService {
         const prevWithdraw = Array.isArray(landlordContract.withdrawTermsSnapshot)
           ? (landlordContract.withdrawTermsSnapshot as unknown[])
           : [];
+        const nextCoverWithdraw = Array.isArray(rawInput.coverWithdraw)
+          ? rawInput.coverWithdraw
+          : prevCoverWithdraw;
+        const nextWithdraw = Array.isArray(rawInput.withdraw) ? rawInput.withdraw : prevWithdraw;
         let prevIrregularPayList = Array.isArray(landlordContract.irregularPayConfig)
           ? (landlordContract.irregularPayConfig as unknown[])
           : undefined;
@@ -4511,25 +4576,55 @@ export class PropertyRegistrationService {
             optionalNonNegativeInt(legacyIrregularNormalizeCtx.externalPreFreeRentDays) ||
           (Number(nextFreeRentConfig.freeRentYear) || 0) !== (legacyIrregularNormalizeCtx.freeRentYear ?? 0) ||
           (Number(nextFreeRentConfig.freeRentMonth) || 0) !== (legacyIrregularNormalizeCtx.freeRentMonth ?? 0) ||
-          (Number(nextFreeRentConfig.freeRentDay) || 0) !== (legacyIrregularNormalizeCtx.freeRentDay ?? 0);
-        let materializedIrregular: LandlordBillPreviewInput['irregularPayList'] | undefined;
-        if (
-          inverseBasisChanged &&
+          (Number(nextFreeRentConfig.freeRentDay) || 0) !== (legacyIrregularNormalizeCtx.freeRentDay ?? 0) ||
+          !landlordFeeSnapshotsEqual(nextCoverWithdraw, prevCoverWithdraw) ||
+          !landlordFeeSnapshotsEqual(nextWithdraw, prevWithdraw);
+        // 请求自带完整合法新分期且要求重算时，不回推旧行，避免坏期号挡住新列表。
+        const incomingIrregularList = Array.isArray(rawInput.irregularPayList) ? rawInput.irregularPayList : undefined;
+        const hasCompleteIncomingIrregularList = Boolean(
+          rawInput.needRemakeBill === true &&
           nextPaymentMethod === -1 &&
-          prevIrregularPayList &&
-          prevIrregularPayList.length > 0
+          incomingIrregularList &&
+          incomingIrregularList.length > 0,
+        );
+        const prefetchedIncomingIrregularTerms = hasCompleteIncomingIrregularList
+          ? resolveIrregularPayTermsFromInput(rawInput, { required: false, paymentMethod: -1 })
+          : undefined;
+        const skipLegacyRowFreeze = Boolean(
+          prefetchedIncomingIrregularTerms && prefetchedIncomingIrregularTerms.length > 0,
+        );
+        const alreadyGross =
+          readRentStageAmountKind(landlordContract.contractExtrasJson) === LANDLORD_RENT_STAGE_AMOUNT_KIND_GROSS;
+        let materializedIrregular: LandlordBillPreviewInput['irregularPayList'] | undefined;
+        // 与请求里的新付款方式无关：库里仍有未标记 GROSS 的净额行，且回推基础变了，才冻结。
+        // 已是 GROSS 的合同不再改写 irregularPayConfig。
+        if (
+          !alreadyGross &&
+          !skipLegacyRowFreeze &&
+          inverseBasisChanged &&
+          storedIrregularHasLegacyNetRow(prevIrregularPayList)
         ) {
-          materializedIrregular = normalizeStoredIrregularPayTerms(
+          materializedIrregular = tryConvertEveryStoredIrregularRow(
             prevIrregularPayList,
             legacyIrregularNormalizeCtx,
           );
           if (materializedIrregular && materializedIrregular.length > 0) {
             prevIrregularPayList = materializedIrregular;
+          } else {
+            materializedIrregular = undefined;
           }
         }
         const persistFrozenIrregular =
           Boolean(materializedIrregular && materializedIrregular.length > 0) &&
           rawInput.needRemakeBill !== true;
+        // 非不规则、未标记、没有不规则行：仅保存时按写入账单当时的旧条款把分期固化成毛租。
+        let markUnmarkedStagesGross =
+          !alreadyGross &&
+          !persistFrozenIrregular &&
+          inverseBasisChanged &&
+          rawInput.needRemakeBill !== true &&
+          !storedIrregularHasLegacyNetRow(prevIrregularPayList) &&
+          !(prevIrregularPayList && prevIrregularPayList.length > 0);
 
         const curEnd = formatDateOnly(landlordContract.contractEnd)!;
         if (
@@ -4574,8 +4669,9 @@ export class PropertyRegistrationService {
           );
         }
 
-        const requestedIrregularTerms =
-          nextPaymentMethod === -1
+        const requestedIrregularTerms = hasCompleteIncomingIrregularList
+          ? prefetchedIncomingIrregularTerms
+          : nextPaymentMethod === -1
             ? resolveIrregularPayTermsFromInput(rawInput, { required: false, paymentMethod: -1 })
             : undefined;
         const irregularPayListForPreview =
@@ -4742,6 +4838,55 @@ export class PropertyRegistrationService {
           }
         }
 
+        if (markUnmarkedStagesGross) {
+          const storedStages = await tx.contractRentStage.findMany({
+            where: { companyId: tenant.companyId, contractId: landlordContract.id },
+            orderBy: { payCount: 'asc' },
+          });
+          if (storedStages.length === 0) {
+            markUnmarkedStagesGross = false;
+          } else {
+            const storedBills = await tx.financeBill.findMany({
+              where: {
+                companyId: tenant.companyId,
+                housingId,
+                contractId: landlordContract.id,
+                deletedAt: null,
+                tradeDirection: 'PAYABLE',
+              },
+              select: { billTerm: true, receivableAmount: true, sourceType: true, billStatus: true },
+            });
+            const stageInputs = storedStages.map((stage) => ({
+              payCount: stage.payCount,
+              startDate: formatDateOnly(stage.startDate) ?? '',
+              endDate: formatDateOnly(stage.endDate) ?? '',
+              stageAmount: toMoneyStr(stage.stageAmount),
+            }));
+            const displayed = displayLandlordRentStageAmounts({
+              rentStageAmountKind: null,
+              stages: stageInputs,
+              billNetByPayCount: billNetByPayCount(storedBills),
+              terms: legacyIrregularNormalizeCtx,
+            });
+            for (let index = 0; index < storedStages.length; index += 1) {
+              const amount = displayed[index];
+              const stage = storedStages[index];
+              if (!amount || !stage) {
+                markUnmarkedStagesGross = false;
+                break;
+              }
+              await tx.contractRentStage.updateMany({
+                where: {
+                  companyId: tenant.companyId,
+                  contractId: landlordContract.id,
+                  payCount: stage.payCount,
+                },
+                data: { stageAmount: amount },
+              });
+            }
+          }
+        }
+
         await tx.contractTreaty.update({
           where: { id: landlordContract.id },
           data: {
@@ -4780,6 +4925,15 @@ export class PropertyRegistrationService {
                     rentStageAmountKind: LANDLORD_RENT_STAGE_AMOUNT_KIND_GROSS,
                   } as Prisma.InputJsonValue,
                 }
+              : {}),
+            ...(markUnmarkedStagesGross
+              ? { contractExtrasJson: withGrossRentStageKind(landlordContract.contractExtrasJson) }
+              : {}),
+            ...(Array.isArray(rawInput.coverWithdraw)
+              ? { otherExpensesSnapshot: rawInput.coverWithdraw as Prisma.InputJsonValue }
+              : {}),
+            ...(Array.isArray(rawInput.withdraw)
+              ? { withdrawTermsSnapshot: rawInput.withdraw as Prisma.InputJsonValue }
               : {}),
             repairPlanType: nextExtendType,
             repairPlanDays: nextExtendDays,
