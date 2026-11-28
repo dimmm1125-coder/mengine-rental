@@ -761,6 +761,16 @@ function allocateAnnualAmountToStages(
   return perStage;
 }
 
+/** Integer costMethod, including numeric strings such as "1". Non-integers are ignored. */
+function readFeeCostMethod(raw: unknown): number | null {
+  if (typeof raw === 'number' && Number.isInteger(raw)) return raw;
+  if (typeof raw === 'string' && /^-?\d+$/.test(raw.trim())) {
+    const parsed = Number(raw.trim());
+    if (Number.isSafeInteger(parsed)) return parsed;
+  }
+  return null;
+}
+
 function allocateFeesToStages(
   stageRanges: Array<{ startDate: string; endDate: string; yearIndex: number }>,
   feeRows: OtherFeePreviewInput[] | undefined,
@@ -771,21 +781,22 @@ function allocateFeesToStages(
   if (!feeRows || feeRows.length === 0 || stageRanges.length === 0) return perStage;
 
   for (const fee of feeRows) {
+    const costMethod = readFeeCostMethod(fee.costMethod);
     const amount = toDecimal(fee.costMoney);
-    if (fee.costMethod === 0 || amount.lte(0)) continue;
+    if (costMethod == null || costMethod === 0 || amount.lte(0)) continue;
 
-    if (fee.costMethod === 1) {
+    if (costMethod === 1) {
       perStage[0] = perStage[0].plus(amount);
-    } else if (fee.costMethod === 2) {
+    } else if (costMethod === 2) {
       const targetIdx = stageRanges.length >= 2 ? 1 : 0;
       perStage[targetIdx] = perStage[targetIdx].plus(amount);
-    } else if (fee.costMethod === 3) {
+    } else if (costMethod === 3) {
       const annualPerStage = allocateAnnualAmountToStages(stageRanges, contractStartIso, contractEndIso, amount);
       for (let i = 0; i < perStage.length; i += 1) {
         perStage[i] = perStage[i].plus(annualPerStage[i]);
       }
-    } else if (fee.costMethod > 3) {
-      const cycleMonths = fee.costMethod - 3;
+    } else if (costMethod > 3) {
+      const cycleMonths = costMethod - 3;
       const cycles = splitPeriods(contractStartIso, contractEndIso, cycleMonths);
       for (const cycle of cycles) {
         const cycleAmount = amount.mul(cycle.monthsEquivalent).toDecimalPlaces(2, Decimal.ROUND_HALF_UP);

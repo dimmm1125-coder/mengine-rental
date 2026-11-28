@@ -103,6 +103,21 @@ function readRentStageAmountKind(extras: unknown): string | null {
   return typeof kind === 'string' ? kind : null;
 }
 
+function withGrossRentStageKind(extras: unknown): Prisma.InputJsonValue {
+  const base =
+    extras && typeof extras === 'object' && !Array.isArray(extras)
+      ? { ...(extras as Record<string, unknown>) }
+      : {};
+  return { ...base, rentStageAmountKind: LANDLORD_RENT_STAGE_AMOUNT_KIND_GROSS };
+}
+
+function optionalNonNegativeInt(value: unknown): number | null {
+  if (value === undefined || value === null || value === '') return null;
+  const parsed = typeof value === 'number' ? value : Number(value);
+  if (!Number.isFinite(parsed)) return null;
+  return Math.max(0, Math.floor(parsed));
+}
+
 function storedLandlordAdjustmentTerms(contract: {
   contractStart: Date;
   contractEnd: Date;
@@ -4481,10 +4496,40 @@ export class PropertyRegistrationService {
         const prevWithdraw = Array.isArray(landlordContract.withdrawTermsSnapshot)
           ? (landlordContract.withdrawTermsSnapshot as unknown[])
           : [];
-        const prevIrregularPayList = Array.isArray(landlordContract.irregularPayConfig)
+        let prevIrregularPayList = Array.isArray(landlordContract.irregularPayConfig)
           ? (landlordContract.irregularPayConfig as unknown[])
           : undefined;
         const legacyIrregularNormalizeCtx = storedLandlordAdjustmentTerms(landlordContract);
+        const inverseBasisChanged =
+          toMoneyStr(nextDeposit) !== toMoneyStr(legacyIrregularNormalizeCtx.depositMoney ?? 0) ||
+          (nextExtendType ?? null) !== (legacyIrregularNormalizeCtx.extendType ?? null) ||
+          toMoneyStr(nextExtendRepair) !== toMoneyStr(legacyIrregularNormalizeCtx.extendRepairAmount ?? 0) ||
+          nextStart !== legacyIrregularNormalizeCtx.hostingStartTime ||
+          nextEnd !== legacyIrregularNormalizeCtx.hostingEndTime ||
+          (nextFreeRentType ?? 0) !== (legacyIrregularNormalizeCtx.freeRentType ?? 0) ||
+          optionalNonNegativeInt(nextFreeRentConfig.externalPreFreeRentDays) !==
+            optionalNonNegativeInt(legacyIrregularNormalizeCtx.externalPreFreeRentDays) ||
+          (Number(nextFreeRentConfig.freeRentYear) || 0) !== (legacyIrregularNormalizeCtx.freeRentYear ?? 0) ||
+          (Number(nextFreeRentConfig.freeRentMonth) || 0) !== (legacyIrregularNormalizeCtx.freeRentMonth ?? 0) ||
+          (Number(nextFreeRentConfig.freeRentDay) || 0) !== (legacyIrregularNormalizeCtx.freeRentDay ?? 0);
+        let materializedIrregular: LandlordBillPreviewInput['irregularPayList'] | undefined;
+        if (
+          inverseBasisChanged &&
+          nextPaymentMethod === -1 &&
+          prevIrregularPayList &&
+          prevIrregularPayList.length > 0
+        ) {
+          materializedIrregular = normalizeStoredIrregularPayTerms(
+            prevIrregularPayList,
+            legacyIrregularNormalizeCtx,
+          );
+          if (materializedIrregular && materializedIrregular.length > 0) {
+            prevIrregularPayList = materializedIrregular;
+          }
+        }
+        const persistFrozenIrregular =
+          Boolean(materializedIrregular && materializedIrregular.length > 0) &&
+          rawInput.needRemakeBill !== true;
 
         const curEnd = formatDateOnly(landlordContract.contractEnd)!;
         if (
@@ -4684,6 +4729,19 @@ export class PropertyRegistrationService {
           }
         }
 
+        if (persistFrozenIrregular && materializedIrregular) {
+          for (const row of materializedIrregular) {
+            await tx.contractRentStage.updateMany({
+              where: {
+                companyId: tenant.companyId,
+                contractId: landlordContract.id,
+                payCount: row.payCount,
+              },
+              data: { stageAmount: String(row.stageAmount) },
+            });
+          }
+        }
+
         await tx.contractTreaty.update({
           where: { id: landlordContract.id },
           data: {
@@ -4704,6 +4762,12 @@ export class PropertyRegistrationService {
             freeRentConfig: nextFreeRentConfig as Prisma.InputJsonValue,
             escalationType: nextEscalationType,
             escalationConfig: nextEscalationConfig as Prisma.InputJsonValue,
+            ...(persistFrozenIrregular
+              ? {
+                  irregularPayConfig: materializedIrregular as unknown as Prisma.InputJsonValue,
+                  contractExtrasJson: withGrossRentStageKind(landlordContract.contractExtrasJson),
+                }
+              : {}),
             ...(rawInput.needRemakeBill === true && preview
               ? {
                   irregularPayConfig: irregularConfigAfterRemake,

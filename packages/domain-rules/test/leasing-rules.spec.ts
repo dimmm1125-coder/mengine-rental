@@ -1483,4 +1483,32 @@ describe('legacy net payable inverse', () => {
     });
     expect(marked).toEqual(['11500.00']);
   });
+
+  it('parses numeric-string costMethod the same way as a number', () => {
+    const base = {
+      trustType: 'LEASED_FROM_LANDLORD' as const,
+      hostingStartTime: '2027-01-01',
+      hostingEndTime: '2027-12-31',
+      joePrice: '3000.00',
+      depositMoney: '3000.00',
+      paymentMethod: -1 as const,
+      irregularPayList: [
+        { payCount: 1, startDate: '2027-01-01', endDate: '2027-06-30', dueDate: '2027-01-01', stageAmount: '9000.00' },
+        { payCount: 2, startDate: '2027-07-01', endDate: '2027-12-31', dueDate: '2027-07-01', stageAmount: '9000.00' },
+      ],
+    };
+    const numeric = previewLandlordPayableBills({
+      ...base,
+      withdraw: [{ costName: '首期扣款', costMethod: 1, costMoney: '200.00' }],
+    });
+    const textual = previewLandlordPayableBills({
+      ...base,
+      withdraw: [{ costName: '首期扣款', costMethod: '1' as unknown as number, costMoney: '200.00' }],
+    });
+    expect(numeric.stages[0]?.otherFeeDeduct).toBe('200.00');
+    expect(textual.stages.map((stage) => stage.netPayableOrReceivable)).toEqual(
+      numeric.stages.map((stage) => stage.netPayableOrReceivable),
+    );
+    expect(textual.stages[0]?.netPayableOrReceivable).toBe('11800.00');
+  });
 });

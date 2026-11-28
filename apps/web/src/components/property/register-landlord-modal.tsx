@@ -531,30 +531,10 @@ export function RegisterLandlordModal({
     }
   };
 
-  // Initialize defaults when opening in create mode
+  // Initialize defaults when opening in create mode.
+  // Room-type drafts are applied in a separate effect so a late landlordDetail
+  // can fill them without resetting the wizard step.
   useEffect(() => {
-    const incomingDraft =
-      continueCentralizedProject && landlordDetail?.incompleteCentralizedProject
-        ? landlordDetail.centralizedRoomTypesDraft ?? []
-        : null;
-    const resolved = resolveCentralizedRoomTypesForWizardSession(
-      {
-        sessionKey: roomTypesSessionKeyRef.current,
-        roomTypes: roomTypesRef.current,
-        userEdited: roomTypesUserEditedRef.current,
-      },
-      {
-        open,
-        sessionKey: `${housingId ?? 'new'}:${continueCentralizedProject ? 'continue' : mode}`,
-        incomingDraft,
-      },
-    );
-    roomTypesSessionKeyRef.current = resolved.sessionKey;
-    roomTypesUserEditedRef.current = resolved.userEdited;
-    if (resolved.roomTypes !== roomTypesRef.current) {
-      roomTypesRef.current = resolved.roomTypes;
-      setRoomTypes(resolved.roomTypes);
-    }
     if (!open) {
       continueCentralizedHydratedRef.current = false;
       return;
@@ -639,6 +619,32 @@ export function RegisterLandlordModal({
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, mode, defaultBusinessType, continueCentralizedProject]);
+
+  // Re-run when the project or its detail arrives. Does not move the wizard step.
+  useEffect(() => {
+    const incomingDraft =
+      continueCentralizedProject && landlordDetail?.incompleteCentralizedProject
+        ? landlordDetail.centralizedRoomTypesDraft ?? []
+        : null;
+    const resolved = resolveCentralizedRoomTypesForWizardSession(
+      {
+        sessionKey: roomTypesSessionKeyRef.current,
+        roomTypes: roomTypesRef.current,
+        userEdited: roomTypesUserEditedRef.current,
+      },
+      {
+        open,
+        sessionKey: `${housingId ?? 'new'}:${continueCentralizedProject ? 'continue' : mode}`,
+        incomingDraft,
+      },
+    );
+    roomTypesSessionKeyRef.current = resolved.sessionKey;
+    roomTypesUserEditedRef.current = resolved.userEdited;
+    if (resolved.roomTypes !== roomTypesRef.current) {
+      roomTypesRef.current = resolved.roomTypes;
+      setRoomTypes(resolved.roomTypes);
+    }
+  }, [open, housingId, mode, continueCentralizedProject, landlordDetail]);
 
   // Apply store default settings when loaded in create mode
   useEffect(() => {
