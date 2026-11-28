@@ -1054,6 +1054,7 @@ model Housing {
   deliveryCardNumbers                Json            @default("{}") @map("delivery_card_numbers")
   deliveryMeterReadings              Json            @default("{}") @map("delivery_meter_readings")
   roomTypesConfig                    Json            @default("[]") @map("room_types_config")
+  projectRegistrationDraft           Json            @default("{}") @map("project_registration_draft")
   projectDescription                 String?         @map("project_description") @db.Text
   landlordRemark                     String?         @map("landlord_remark") @db.VarChar(1500)
   internalRemark                     String?         @map("internal_remark") @db.VarChar(1500)

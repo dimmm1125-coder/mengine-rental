@@ -43,6 +43,7 @@ import {
   canAccessCoreField,
   loadCoreFieldAccessContext,
   PropertyRegistrationService,
+  stripUntrustedRegistrationBodyFlags,
 } from './property-registration.service';
 import { RoomMediaService } from './room-media.service';
 import {
@@ -249,7 +250,7 @@ export class PropertyService {
     return this.regHelper.registerLandlordCheck(tenant, input);
   }
   previewLandlordExpendBills(tenant: TenantContext, input: Record<string, unknown>) {
-    return this.regHelper.previewLandlordExpendBills(tenant, input);
+    return this.regHelper.previewLandlordExpendBills(tenant, input, false);
   }
   getLandlordDetail(tenant: TenantContext, housingId: string) {
     return this.regHelper.getLandlordDetail(tenant, housingId);
@@ -358,12 +359,31 @@ export class PropertyService {
       const scopeRoomWhere = buildRoomDataScopeWhere(tenant) as Prisma.RoomWhereInput;
       const storeWhere = workStoreWhere(tenant, filters.storeId);
       const useVisibleRange = !tenant.isSuperManager && tenant.dataRange !== 'COMPANY';
-      const where: Prisma.HousingWhereInput = {
-        deletedAt: null,
-        ...(filters.businessType ? { businessType: filters.businessType as Prisma.EnumBusinessTypeFilter } : {}),
-        ...storeWhere,
-        ...(useVisibleRange ? { rooms: { some: scopeRoomWhere } } : {}),
-      };
+      const visibleRoomScope: Prisma.RoomWhereInput = useVisibleRange
+        ? scopeRoomWhere
+        : { deletedAt: null };
+      const where: Prisma.HousingWhereInput =
+        filters.businessType === 'CENTRALIZED'
+          ? {
+              deletedAt: null,
+              businessType: 'CENTRALIZED',
+              ...storeWhere,
+              OR: [
+                { rooms: { some: visibleRoomScope } },
+                {
+                  projectRegistrationDraft: {
+                    path: ['incompleteProject'],
+                    equals: true,
+                  },
+                },
+              ],
+            }
+          : {
+              deletedAt: null,
+              ...(filters.businessType ? { businessType: filters.businessType as Prisma.EnumBusinessTypeFilter } : {}),
+              ...storeWhere,
+              ...(useVisibleRange ? { rooms: { some: scopeRoomWhere } } : {}),
+            };
       const [items, total, coreCtx] = await Promise.all([
         tx.housing.findMany({
           where,
@@ -429,6 +449,13 @@ export class PropertyService {
             butlerName: h.butler?.displayName ?? null,
             ownerFloorPrice: canSeeFloor && h.ownerFloorPrice ? toMoneyStr(h.ownerFloorPrice) : null,
             version: h.version,
+            incompleteCentralizedProject:
+              h._count.rooms === 0 &&
+              h.businessType === 'CENTRALIZED' &&
+              typeof h.projectRegistrationDraft === 'object' &&
+              h.projectRegistrationDraft !== null &&
+              !Array.isArray(h.projectRegistrationDraft) &&
+              (h.projectRegistrationDraft as Record<string, unknown>).incompleteProject === true,
           };
         }),
         total,
@@ -437,7 +464,31 @@ export class PropertyService {
   }
 
   async createHousingWithRooms(tenant: TenantContext, input: Record<string, unknown>) {
-    return this.regHelper.registerOrCreateHousing(tenant, input);
+    return this.regHelper.registerOrCreateHousing(tenant, stripUntrustedRegistrationBodyFlags(input));
+  }
+
+  registerCentralizedProjectOnly(tenant: TenantContext, input: Record<string, unknown>) {
+    return this.regHelper.registerCentralizedProjectOnly(tenant, input);
+  }
+
+  completeCentralizedProjectRegistration(
+    tenant: TenantContext,
+    housingId: string,
+    input: Record<string, unknown>,
+  ) {
+    return this.regHelper.completeCentralizedProjectRegistration(
+      tenant,
+      housingId,
+      stripUntrustedRegistrationBodyFlags(input),
+    );
+  }
+
+  previewCompleteCentralizedRegistration(
+    tenant: TenantContext,
+    housingId: string,
+    input: Record<string, unknown>,
+  ) {
+    return this.regHelper.previewCompleteCentralizedRegistration(tenant, housingId, input);
   }
 
   async getHousingDetail(tenant: TenantContext, housingId: string) {

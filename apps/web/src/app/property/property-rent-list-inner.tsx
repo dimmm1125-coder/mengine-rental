@@ -509,6 +509,7 @@ export function PropertyContent() {
     mode: 'create' | 'edit' | 'perfect';
     housingId?: string;
     defaultBusinessType?: 'CENTRALIZED' | 'WHOLE' | 'JOINT';
+    continueCentralizedProject?: boolean;
   }>({ open: false, mode: 'create' });
 
   const [tenantModalState, setTenantModalState] = useState<{
@@ -726,6 +727,33 @@ export function PropertyContent() {
     queryFn: async () => (await apiRequest<RoomRow[]>(`/api/v1/rooms?${queryParams.toString()}`)).data,
   });
 
+  const centralizedHousingParams = new URLSearchParams({ businessType: 'CENTRALIZED', pageSize: '200' });
+  if (storeFilter) centralizedHousingParams.set('storeId', storeFilter);
+  const { data: centralizedHousingsList } = useQuery({
+    queryKey: ['housings', profile?.companyId, centralizedHousingParams.toString()],
+    enabled: Boolean(profile) && businessType === 'CENTRALIZED',
+    queryFn: async () =>
+      (
+        await apiRequest<
+          Array<{
+            id: string;
+            houseCode: string;
+            doorNumber: string;
+            communityName: string;
+            storeName: string;
+            trustType: string;
+            huxing: string | null;
+            totalAreaSqm?: string | null;
+            insideAreaSqm?: string | null;
+            incompleteCentralizedProject?: boolean;
+            salesmanName?: string | null;
+            helperName?: string | null;
+            butlerName?: string | null;
+          }>
+        >(`/api/v1/housings?${centralizedHousingParams.toString()}`)
+      ).data,
+  });
+
   const rooms = useMemo(() => {
     const base = [...(roomsRaw || [])];
     const rtKw = extFilters.roomTypeName.trim().toLowerCase();
@@ -775,7 +803,21 @@ export function PropertyContent() {
   const groupedHousings = useMemo(() => {
     const groups = new Map<
       string,
-      { housingId: string; title: string; subtitle: string; businessType: string; rooms: RoomRow[] }
+      {
+        housingId: string;
+        title: string;
+        subtitle: string;
+        businessType: string;
+        rooms: RoomRow[];
+        incompleteProject?: boolean;
+        housingSummary?: {
+          id: string;
+          houseCode: string;
+          doorNumber: string;
+          communityName: string;
+          storeName: string;
+        };
+      }
     >();
     for (const r of rooms) {
       const existing = groups.get(r.housingId);
@@ -791,8 +833,22 @@ export function PropertyContent() {
         });
       }
     }
+    if (businessType === 'CENTRALIZED') {
+      for (const h of centralizedHousingsList ?? []) {
+        if (!h.incompleteCentralizedProject || groups.has(h.id)) continue;
+        groups.set(h.id, {
+          housingId: h.id,
+          title: `${h.communityName || '未命名小区'} · ${h.doorNumber || ''}`,
+          subtitle: `${h.storeName || ''} · ${h.houseCode} · 集中式`,
+          businessType: 'CENTRALIZED',
+          rooms: [],
+          incompleteProject: true,
+          housingSummary: h,
+        });
+      }
+    }
     return Array.from(groups.values());
-  }, [rooms]);
+  }, [rooms, businessType, centralizedHousingsList]);
 
   const { data: stats } = useQuery({
     queryKey: ['room-stats', profile?.companyId, businessType, storeFilter],
@@ -2435,15 +2491,17 @@ export function PropertyContent() {
                   )}
                   {pagedLandlordHousings.map((hg) => {
                     const lead = hg.rooms[0];
+                    const summary = hg.housingSummary;
                     const leasedCnt = hg.rooms.filter((r) => r.leaseState === 'LEASED').length;
                     const vacantCnt = hg.rooms.filter((r) => r.leaseState === 'VACANT' && !r.isFrozen).length;
                     const canTrash =
                       hasPermission(AUTH_CODES.LEASE_HOUSING_WRITE) &&
-                      hg.rooms.every((r) => r.leaseState === 'VACANT' || r.leaseState === 'EXPIRED');
+                      (hg.incompleteProject ||
+                        hg.rooms.every((r) => r.leaseState === 'VACANT' || r.leaseState === 'EXPIRED'));
                     return (
                       <tr key={hg.housingId}>
-                        <td className="font-mono text-[#526077]">{lead?.houseCode || '—'}</td>
-                        <td className="text-[#4f5368]">{lead?.storeName || '—'}</td>
+                        <td className="font-mono text-[#526077]">{lead?.houseCode || summary?.houseCode || '—'}</td>
+                        <td className="text-[#4f5368]">{lead?.storeName || summary?.storeName || '—'}</td>
                         <td className="text-[#4f5368]">{lead?.entrustMode || '轻托管'}</td>
                         <td className="text-[#191b2e]">{lead?.propertyAddress || lead?.communityName || hg.title}</td>
                         <td className="font-medium text-[#191b2e]">{lead?.doorNumber || '—'}</td>
@@ -2472,9 +2530,28 @@ export function PropertyContent() {
                         <td className="text-[#4f5368]">{lead?.housingHelperName || '—'}</td>
                         <td className="text-[#4f5368]">{lead?.housingButlerName || lead?.butlerName || '—'}</td>
                         <td className="tabular-nums text-[#4f5368]">
-                          共{hg.rooms.length}间（已租{leasedCnt}/可租{vacantCnt}）
+                          {hg.incompleteProject
+                            ? '待分配房间（继续登记）'
+                            : `共${hg.rooms.length}间（已租${leasedCnt}/可租${vacantCnt}）`}
                         </td>
                         <td className="mw-qft-sticky-right">
+                          {hg.incompleteProject && hasPermission(AUTH_CODES.LEASE_HOUSING_WRITE) ? (
+                            <button
+                              type="button"
+                              className="mw-btn-primary px-2.5 py-1 text-[12px]"
+                              onClick={() =>
+                                setLandlordModalState({
+                                  open: true,
+                                  mode: 'create',
+                                  defaultBusinessType: 'CENTRALIZED',
+                                  housingId: hg.housingId,
+                                  continueCentralizedProject: true,
+                                })
+                              }
+                            >
+                              继续登记
+                            </button>
+                          ) : (
                           <QftRowActions
                             primary={canLookHousingInfoForBiz(lead?.businessType || businessType) ? {
                               kind: 'view',
@@ -2512,6 +2589,7 @@ export function PropertyContent() {
                                 );
                               }}
                           />
+                          )}
                         </td>
                       </tr>
                     );
@@ -4133,7 +4211,8 @@ export function PropertyContent() {
           mode={landlordModalState.mode}
           defaultBusinessType={landlordModalState.defaultBusinessType}
           housingId={landlordModalState.housingId}
-          onClose={() => setLandlordModalState((prev) => ({ ...prev, open: false }))}
+          continueCentralizedProject={landlordModalState.continueCentralizedProject}
+          onClose={() => setLandlordModalState((prev) => ({ ...prev, open: false, continueCentralizedProject: false }))}
           onSuccess={async (msg) => {
             setStatusNotice(msg || '房东房源信息已保存');
             await refreshRooms();

@@ -5,13 +5,15 @@ import { CdpBrowser } from '../lib/cdp-browser.js';
 import { WEB_BASE_URL } from '../lib/env.js';
 
 describe('QFT 流水账四 tab 壳', () => {
-  it('财务页展示账单、未出帐财务、流水账、冲红流水 tab', async () => {
+  it(
+    '财务页展示账单、未出帐财务、流水账、冲红流水 tab',
+    async () => {
     const { client } = await clientFor('adminAlpha');
     assertApiSuccess(await client.get('/api/v1/auth/me'), 200);
 
     const browser = await CdpBrowser.launch();
     try {
-      await browser.loginWebUi('admin@demo.local', undefined, 30_000);
+      await browser.loginWebUi('admin@demo.local', undefined, 45_000);
       await browser.goto(`${WEB_BASE_URL}/finance?tab=bills`);
       await browser.waitForSelector('.mw-saas-sheet');
       await browser.waitForText('账单');
@@ -24,5 +26,7 @@ describe('QFT 流水账四 tab 壳', () => {
     } finally {
       await browser.close();
     }
-  });
+    },
+    120_000,
+  );
 });

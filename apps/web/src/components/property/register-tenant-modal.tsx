@@ -1,11 +1,12 @@
 'use client';
 
 import React, { useEffect, useMemo, useState } from 'react';
+import { QftFormDialog } from '@/components/qft/qft-form-dialog';
+import { RegisterFormBasicReadonly, useRegisterFormUnsaved } from '@/components/qft/register-form-qft';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   AlertTriangle,
   CheckCircle2,
-  FileText,
   Lock,
   Plus,
   ShieldAlert,
@@ -13,7 +14,6 @@ import {
   Trash2,
   Unlock,
   Users,
-  X,
 } from 'lucide-react';
 import { MwSelect } from '@/components/mw-select';
 import {
@@ -62,6 +62,11 @@ interface SignPrecheckResp {
   businessType: 'WHOLE' | 'JOINT' | 'CENTRALIZED';
   houseCode: string;
   roomNumber: string;
+  huxing: string | null;
+  insideAreaSqm: string | null;
+  totalAreaSqm: string | null;
+  storeName: string | null;
+  recordedAt: string | null;
   communityName: string;
   doorNumber: string | null;
   leaseState: 'VACANT' | 'RESERVED' | 'LEASED' | 'EXPIRED';
@@ -256,6 +261,7 @@ export function RegisterTenantModal({
   const [billPreview, setBillPreview] = useState<TenantBillPreviewResp | null>(null);
   const [unfreezing, setUnfreezing] = useState(false);
   const [freezePromptDismissed, setFreezePromptDismissed] = useState(false);
+  const formUnsaved = useRegisterFormUnsaved(open, mode === 'create');
 
   // Tenant identity & contract
   const [tenantNature, setTenantNature] = useState<'PERSONAL' | 'ENTERPRISE'>('PERSONAL');
@@ -1477,55 +1483,316 @@ export function RegisterTenantModal({
       ? '完善租客信息'
       : mode === 'edit'
         ? '修改租客信息'
-        : '登记租客签约';
+        : '登记租客信息录入';
+
+  const renderTenantFooter = (requestClose: () => void) => (
+    <div className="flex w-full flex-wrap items-center justify-end gap-2">
+      <button type="button" disabled={loading} onClick={requestClose} className="mw-btn-secondary px-4 py-1.5 text-[12.5px]">
+        取消
+      </button>
+      {billPreviewOpen ? (
+        <button
+          type="button"
+          disabled={loading}
+          onClick={() => void handleFinalSubmit()}
+          className="mw-btn-primary inline-flex items-center gap-1.5 px-4 py-1.5 text-[12.5px] font-medium"
+        >
+          <CheckCircle2 className="h-3.5 w-3.5" />
+          {loading ? '提交签约中...' : isEditOrPerfect ? '确认保存修改' : '确认签约并生成账单'}
+        </button>
+      ) : isEditOrPerfect &&
+        (isPriceRestricted ||
+          isDepositRestricted ||
+          isStartDateRestricted ||
+          isEndDateRestricted ||
+          isGiveDaysRestricted) ? (
+        <button
+          type="button"
+          disabled={loading}
+          onClick={() => void handleFinalSubmit()}
+          className="mw-btn-primary inline-flex items-center gap-1.5 px-4 py-1.5 text-[12.5px] font-medium disabled:opacity-50"
+        >
+          <CheckCircle2 className="h-3.5 w-3.5" />
+          {loading ? '保存中...' : '确认保存修改'}
+        </button>
+      ) : (
+        <button
+          type="button"
+          disabled={loading || Boolean(mode === 'create' && precheck && !precheck.canSign)}
+          onClick={() => void handleCheckAndPreview()}
+          className="mw-btn-primary inline-flex items-center gap-1.5 px-4 py-1.5 text-[12.5px] font-medium disabled:opacity-50"
+        >
+          <Sparkles className="h-3.5 w-3.5" />
+          {loading ? '校验试算中...' : '核对账单'}
+        </button>
+      )}
+    </div>
+  );
 
   return (
-    <div
-      className="fixed inset-0 z-[55] flex items-center justify-center bg-[#191b2e]/45 p-2 sm:p-4"
-      onClick={() => {
-        if (!loading) onClose();
-      }}
-    >
-      <div
-        role="dialog"
-        aria-modal="true"
-        aria-label={modalTitle}
-        onClick={(e) => e.stopPropagation()}
-        className="flex max-h-[92vh] w-[96vw] max-w-[1040px] flex-col overflow-hidden rounded-[18px] border border-[#dce4ec] bg-white shadow-2xl text-[12.5px]"
-      >
-        <header className="flex flex-wrap items-center justify-between gap-3 border-b border-[#edf1f7] bg-white px-5 py-3.5">
-          <div className="flex items-center gap-2.5">
-            <FileText className="h-4 w-4 text-[#245ce5]" />
-            <h3 className="text-[16px] font-bold text-[#191b2e]">{modalTitle}</h3>
-            {precheck && (
-              <span className="rounded bg-[#f2f5fb] px-2 py-0.5 font-mono text-[11px] text-[#526077]">
-                {precheck.communityName} {precheck.doorNumber} · {precheck.roomNumber}（{precheck.houseCode}）
-              </span>
-            )}
-            {crmPrefill?.reserveCustomerId && (
-              <span className="rounded-full bg-[#edf8f2] px-2.5 py-0.5 text-[11px] font-medium text-[#216c54]">
-                已关联 CRM 储备客源转签约
-              </span>
-            )}
-          </div>
-          <button
-            type="button"
-            aria-label="关闭登记租客弹窗"
-            onClick={onClose}
-            className="rounded-lg p-1.5 text-[#647189] hover:bg-[#f2f5fb] hover:text-[#191b2e]"
-          >
-            <X className="h-4 w-4" />
-          </button>
-        </header>
+    <>
+      <QftFormDialog
+        open={open}
+        title={modalTitle}
+        headerMeta={
+          precheck ? (
+            <span className="rounded bg-[#f2f5fb] px-2 py-0.5 font-mono text-[11px] text-[#526077]">
+              {precheck.communityName} {precheck.doorNumber} · {precheck.roomNumber}（{precheck.houseCode}）
+            </span>
+          ) : undefined
+        }
+        dirty={formUnsaved.unsaved}
+        busy={loading}
+        closeConfirmTitle="租客信息还未保存，请确认是否关闭？"
+        closeConfirmMessage="关闭后，本次填写的租客登记信息将丢失。"
+        closeConfirmDiscardLabel="确认关闭"
+        onClose={onClose}
+        actions={renderTenantFooter}
+        overlays={
+          cohabitantModalOpen ? (
+            <div
+              className="absolute inset-0 z-40 flex items-center justify-center bg-[#191b2e]/45 p-4"
+              onClick={() => setCohabitantModalOpen(false)}
+            >
+              <div
+                role="dialog"
+                aria-modal="true"
+                onClick={(e) => e.stopPropagation()}
+                className="w-full max-w-2xl space-y-3 rounded-[18px] bg-white p-5 shadow-2xl text-[12px]"
+              >
+                <div className="flex items-center justify-between border-b border-[#edf1f7] pb-2.5">
+                  <h4 className="text-[15px] font-semibold text-[#191b2e]">同住人信息登记 ({cohabitants.length} 人)</h4>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCohabitantsDirty(true);
+                      setCohabitants((p) => [
+                        ...p,
+                        {
+                          name: '',
+                          phone: '',
+                          idType: 'ID_CARD',
+                          idNumber: '',
+                          checkTime: isStartDateRestricted ? '' : leaseStarttime,
+                          moveTime: isEndDateRestricted ? '' : leaseEndtime,
+                        },
+                      ]);
+                    }}
+                    className="mw-btn-secondary inline-flex items-center gap-1 px-2.5 py-1 text-[11.5px] text-[#245ce5]"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                    新增同住人
+                  </button>
+                </div>
 
-        <div className="flex-1 space-y-4 overflow-y-auto bg-[#f8fafd] p-5">
+                <div className="max-h-72 space-y-2.5 overflow-y-auto">
+                  {cohabitants.length === 0 ? (
+                    <div className="rounded-[10px] border border-dashed border-[#dce4ec] py-8 text-center text-[#8b8fa3]">
+                      暂无同住人，点击右上角「新增同住人」添加
+                    </div>
+                  ) : (
+                    cohabitants.map((ch, idx) => {
+                      const dateOutOfRange =
+                        (!isStartDateRestricted && ch.checkTime && leaseStarttime && ch.checkTime < leaseStarttime) ||
+                        (!isEndDateRestricted && ch.moveTime && leaseEndtime && ch.moveTime > leaseEndtime);
+                      const hasMaskedMeta = Boolean(
+                        (ch.phoneMasked && !ch.clearPhone) || (ch.idNumberMasked && !ch.clearIdNumber),
+                      );
+                      return (
+                        <div key={idx} className="space-y-2 rounded-[10px] border border-[#e2e8f0] bg-[#fafbfd] p-3">
+                          <div className="grid grid-cols-4 gap-2">
+                            <input
+                              placeholder="姓名"
+                              value={ch.name}
+                              onChange={(e) => {
+                                setCohabitantsDirty(true);
+                                const next = [...cohabitants];
+                                next[idx] = { ...ch, name: e.target.value };
+                                setCohabitants(next);
+                              }}
+                              className="h-[30px] rounded border border-[#dce4ec] bg-white px-2"
+                            />
+                            <div className="flex gap-1">
+                              <input
+                                placeholder={
+                                  ch.clearPhone
+                                    ? '已清空（可填新号）'
+                                    : ch.phoneMasked
+                                      ? `原 ${ch.phoneMasked}（留空保留）`
+                                      : '手机号'
+                                }
+                                value={ch.phone}
+                                onChange={(e) => {
+                                  setCohabitantsDirty(true);
+                                  const next = [...cohabitants];
+                                  next[idx] = { ...ch, phone: e.target.value, clearPhone: false };
+                                  setCohabitants(next);
+                                }}
+                                className="h-[30px] w-full rounded border border-[#dce4ec] bg-white px-2 font-mono"
+                              />
+                              {ch.phoneMasked && !ch.phone.trim() && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setCohabitantsDirty(true);
+                                    const next = [...cohabitants];
+                                    next[idx] = { ...ch, phone: '', clearPhone: !ch.clearPhone };
+                                    setCohabitants(next);
+                                  }}
+                                  className="shrink-0 rounded border border-[#dce4ec] bg-white px-1.5 text-[10.5px] text-[#526077] hover:text-[#a43e42]"
+                                  title={ch.clearPhone ? '撤销清空手机号' : '清空原脱敏手机号'}
+                                >
+                                  {ch.clearPhone ? '撤销' : '清空'}
+                                </button>
+                              )}
+                            </div>
+                            <MwSelect
+                              size="xs"
+                              value={ch.idType}
+                              onChange={(e) => {
+                                setCohabitantsDirty(true);
+                                const next = [...cohabitants];
+                                next[idx] = { ...ch, idType: e.target.value };
+                                setCohabitants(next);
+                              }}
+                              className="w-full"
+                            >
+                              {Object.entries(CERT_TYPE_LABELS).map(([k, v]) => (
+                                <option key={k} value={k}>
+                                  {v}
+                                </option>
+                              ))}
+                            </MwSelect>
+                            <div className="flex gap-1">
+                              <input
+                                placeholder={
+                                  ch.clearIdNumber
+                                    ? '已清空（可填新证）'
+                                    : ch.idNumberMasked
+                                      ? `原 ${ch.idNumberMasked}（留空保留）`
+                                      : '证件号'
+                                }
+                                value={ch.idNumber}
+                                onChange={(e) => {
+                                  setCohabitantsDirty(true);
+                                  const next = [...cohabitants];
+                                  next[idx] = { ...ch, idNumber: e.target.value, clearIdNumber: false };
+                                  setCohabitants(next);
+                                }}
+                                className="h-[30px] w-full rounded border border-[#dce4ec] bg-white px-2 font-mono"
+                              />
+                              {ch.idNumberMasked && !ch.idNumber.trim() && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setCohabitantsDirty(true);
+                                    const next = [...cohabitants];
+                                    next[idx] = { ...ch, idNumber: '', clearIdNumber: !ch.clearIdNumber };
+                                    setCohabitants(next);
+                                  }}
+                                  className="shrink-0 rounded border border-[#dce4ec] bg-white px-1.5 text-[10.5px] text-[#526077] hover:text-[#a43e42]"
+                                  title={ch.clearIdNumber ? '撤销清空证件号' : '清空原脱敏证件号'}
+                                >
+                                  {ch.clearIdNumber ? '撤销' : '清空'}
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setCohabitantsDirty(true);
+                                  setCohabitants((p) => p.filter((_, i) => i !== idx));
+                                }}
+                                className="px-1 text-[#a43e42]"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </button>
+                            </div>
+                          </div>
+                          {hasMaskedMeta && (
+                            <div className="text-[11px] text-[#647189]">
+                              既有同住人原脱敏信息：{ch.phoneMasked && !ch.clearPhone ? `电话 ${ch.phoneMasked}` : ''}
+                              {ch.phoneMasked && !ch.clearPhone && ch.idNumberMasked && !ch.clearIdNumber ? ' · ' : ''}
+                              {ch.idNumberMasked && !ch.clearIdNumber ? `证件 ${ch.idNumberMasked}` : ''}
+                              （留空不改将自动保留原脱敏记录；输入新明文将覆盖；点击「清空」可删除）
+                            </div>
+                          )}
+                          <div className="flex flex-wrap items-center gap-2 text-[11px] text-[#526077]">
+                            <span>入住日期：</span>
+                            <input
+                              type="date"
+                              value={ch.checkTime}
+                              onChange={(e) => {
+                                setCohabitantsDirty(true);
+                                const next = [...cohabitants];
+                                next[idx] = { ...ch, checkTime: e.target.value };
+                                setCohabitants(next);
+                              }}
+                              className="h-[26px] rounded border border-[#dce4ec] bg-white px-1.5 font-mono"
+                            />
+                            <span>搬离日期：</span>
+                            <input
+                              type="date"
+                              value={ch.moveTime}
+                              onChange={(e) => {
+                                setCohabitantsDirty(true);
+                                const next = [...cohabitants];
+                                next[idx] = { ...ch, moveTime: e.target.value };
+                                setCohabitants(next);
+                              }}
+                              className="h-[26px] rounded border border-[#dce4ec] bg-white px-1.5 font-mono"
+                            />
+                            {dateOutOfRange && (
+                              <span className="text-[#9a5b10]">提示：同住人起止日期超出当前合同租期</span>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })
+                  )}
+                </div>
+
+                <div className="flex justify-end pt-1">
+                  <button
+                    type="button"
+                    onClick={() => setCohabitantModalOpen(false)}
+                    className="mw-btn-primary px-4 py-1.5 text-[12px]"
+                  >
+                    确认暂存
+                  </button>
+                </div>
+              </div>
+            </div>
+          ) : null
+        }
+      >
+        <div className="space-y-4 text-[12.5px]" onInputCapture={() => formUnsaved.markUnsaved()}>
+          {precheck && mode === 'create' && !billPreviewOpen && (
+            <RegisterFormBasicReadonly
+              title="基本信息（来自房间，只读）"
+              items={[
+                { label: '物业地址', value: `${precheck.communityName || ''} ${precheck.doorNumber || ''}`.trim() },
+                { label: '户型', value: precheck.huxing || '—' },
+                {
+                  label: '建筑面积',
+                  value: precheck.totalAreaSqm ? `${precheck.totalAreaSqm} ㎡` : '—',
+                },
+                { label: '录入时间', value: precheck.recordedAt || '—' },
+                { label: '店面', value: precheck.storeName || '—' },
+              ]}
+            />
+          )}
+          {crmPrefill?.reserveCustomerId && (
+            <span className="inline-flex rounded-full bg-[#edf8f2] px-2.5 py-0.5 text-[11px] font-medium text-[#216c54]">
+              已关联 CRM 储备客源转签约
+            </span>
+          )}
           {/* Frozen Room Intercept Banner / Dialog */}
           {isRoomFrozenBlocker && (
             <div className="flex flex-wrap items-center justify-between gap-3 rounded-[12px] border border-[#f3c9cb] bg-[#fff6f5] p-4">
               <div className="flex items-start gap-2.5">
                 <Lock className="mt-0.5 h-5 w-5 shrink-0 text-[#a43e42]" />
                 <div>
-                  <div className="text-[14px] font-semibold text-[#a43e42]">不能租客签约，该房间已经被冻结！</div>
+                  <div className="text-[14px] font-semibold text-[#a43e42]">不能租客签约,该房间已经被冻结!</div>
                   <div className="mt-0.5 text-[12px] text-[#526077]">
                     当前房间处于冻结锁房状态，需先解除冻结后方可进行签约试算与提交。
                   </div>
@@ -1542,7 +1809,7 @@ export function RegisterTenantModal({
                   className="mw-btn-primary inline-flex items-center gap-1 px-3.5 py-1.5 text-[12px]"
                 >
                   <Unlock className="h-3.5 w-3.5" />
-                  {unfreezing ? '解冻中...' : '去解冻'}
+                  {unfreezing ? '处理中...' : '去解决'}
                 </button>
               </div>
             </div>
@@ -1701,7 +1968,7 @@ export function RegisterTenantModal({
                     className="mw-btn-secondary inline-flex items-center gap-1 px-2.5 py-1 text-[11.5px] text-[#245ce5]"
                   >
                     <Users className="h-3.5 w-3.5" />
-                    同住人 ({cohabitants.length})
+                    网约人 / 同住人 ({cohabitants.length})
                   </button>
                 </div>
 
@@ -2640,264 +2907,11 @@ export function RegisterTenantModal({
               </section>
             </>
           )}
-        </div>
-
-        <footer className="flex flex-wrap items-center justify-between gap-2 border-t border-[#edf1f7] bg-white px-5 py-3">
-          <div className="text-[11.5px] text-[#647189]">
+          <p className="text-[11.5px] text-[#647189]">
             {isPerfect ? '完善模式：已锁定的原核心合同字段不可修改，可补齐空白资料' : '提交前将进行核验门禁、年龄与周期合法性校验'}
-          </div>
-          <div className="flex items-center gap-2">
-            <button type="button" disabled={loading} onClick={onClose} className="mw-btn-secondary px-4 py-1.5 text-[12.5px]">
-              取消
-            </button>
-            {billPreviewOpen ? (
-              <button
-                type="button"
-                disabled={loading}
-                onClick={() => void handleFinalSubmit()}
-                className="mw-btn-primary inline-flex items-center gap-1.5 px-4 py-1.5 text-[12.5px] font-medium"
-              >
-                <CheckCircle2 className="h-3.5 w-3.5" />
-                {loading ? '提交签约中...' : isEditOrPerfect ? '确认保存修改' : '确认签约并生成账单'}
-              </button>
-            ) : isEditOrPerfect &&
-              (isPriceRestricted ||
-                isDepositRestricted ||
-                isStartDateRestricted ||
-                isEndDateRestricted ||
-                isGiveDaysRestricted) ? (
-              <button
-                type="button"
-                disabled={loading}
-                onClick={() => void handleFinalSubmit()}
-                className="mw-btn-primary inline-flex items-center gap-1.5 px-4 py-1.5 text-[12.5px] font-medium disabled:opacity-50"
-              >
-                <CheckCircle2 className="h-3.5 w-3.5" />
-                {loading ? '保存中...' : '确认保存修改'}
-              </button>
-            ) : (
-              <button
-                type="button"
-                disabled={loading || Boolean(mode === 'create' && precheck && !precheck.canSign)}
-                onClick={() => void handleCheckAndPreview()}
-                className="mw-btn-primary inline-flex items-center gap-1.5 px-4 py-1.5 text-[12.5px] font-medium disabled:opacity-50"
-              >
-                <Sparkles className="h-3.5 w-3.5" />
-                {loading ? '校验试算中...' : '核对账单'}
-              </button>
-            )}
-          </div>
-        </footer>
-      </div>
-
-      {/* Cohabitants Sub-Modal */}
-      {cohabitantModalOpen && (
-        <div
-          className="fixed inset-0 z-[70] flex items-center justify-center bg-[#191b2e]/45 p-4"
-          onClick={() => setCohabitantModalOpen(false)}
-        >
-          <div
-            role="dialog"
-            aria-modal="true"
-            onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-2xl space-y-3 rounded-[18px] bg-white p-5 shadow-2xl text-[12px]"
-          >
-            <div className="flex items-center justify-between border-b border-[#edf1f7] pb-2.5">
-              <h4 className="text-[15px] font-semibold text-[#191b2e]">同住人信息登记 ({cohabitants.length} 人)</h4>
-              <button
-                type="button"
-                onClick={() => {
-                  setCohabitantsDirty(true);
-                  setCohabitants((p) => [
-                    ...p,
-                    {
-                      name: '',
-                      phone: '',
-                      idType: 'ID_CARD',
-                      idNumber: '',
-                      checkTime: isStartDateRestricted ? '' : leaseStarttime,
-                      moveTime: isEndDateRestricted ? '' : leaseEndtime,
-                    },
-                  ]);
-                }}
-                className="mw-btn-secondary inline-flex items-center gap-1 px-2.5 py-1 text-[11.5px] text-[#245ce5]"
-              >
-                <Plus className="h-3.5 w-3.5" />
-                新增同住人
-              </button>
-            </div>
-
-            <div className="max-h-72 space-y-2.5 overflow-y-auto">
-              {cohabitants.length === 0 ? (
-                <div className="rounded-[10px] border border-dashed border-[#dce4ec] py-8 text-center text-[#8b8fa3]">
-                  暂无同住人，点击右上角「新增同住人」添加
-                </div>
-              ) : (
-                cohabitants.map((ch, idx) => {
-                  const dateOutOfRange =
-                    (!isStartDateRestricted && ch.checkTime && leaseStarttime && ch.checkTime < leaseStarttime) ||
-                    (!isEndDateRestricted && ch.moveTime && leaseEndtime && ch.moveTime > leaseEndtime);
-                  const hasMaskedMeta = Boolean((ch.phoneMasked && !ch.clearPhone) || (ch.idNumberMasked && !ch.clearIdNumber));
-                  return (
-                    <div key={idx} className="space-y-2 rounded-[10px] border border-[#e2e8f0] bg-[#fafbfd] p-3">
-                      <div className="grid grid-cols-4 gap-2">
-                        <input
-                          placeholder="姓名"
-                          value={ch.name}
-                          onChange={(e) => {
-                            setCohabitantsDirty(true);
-                            const next = [...cohabitants];
-                            next[idx] = { ...ch, name: e.target.value };
-                            setCohabitants(next);
-                          }}
-                          className="h-[30px] rounded border border-[#dce4ec] bg-white px-2"
-                        />
-                        <div className="flex gap-1">
-                          <input
-                            placeholder={
-                              ch.clearPhone
-                                ? '已清空（可填新号）'
-                                : ch.phoneMasked
-                                  ? `原 ${ch.phoneMasked}（留空保留）`
-                                  : '手机号'
-                            }
-                            value={ch.phone}
-                            onChange={(e) => {
-                              setCohabitantsDirty(true);
-                              const next = [...cohabitants];
-                              next[idx] = { ...ch, phone: e.target.value, clearPhone: false };
-                              setCohabitants(next);
-                            }}
-                            className="h-[30px] w-full rounded border border-[#dce4ec] bg-white px-2 font-mono"
-                          />
-                          {ch.phoneMasked && !ch.phone.trim() && (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setCohabitantsDirty(true);
-                                const next = [...cohabitants];
-                                next[idx] = { ...ch, phone: '', clearPhone: !ch.clearPhone };
-                                setCohabitants(next);
-                              }}
-                              className="shrink-0 rounded border border-[#dce4ec] bg-white px-1.5 text-[10.5px] text-[#526077] hover:text-[#a43e42]"
-                              title={ch.clearPhone ? '撤销清空手机号' : '清空原脱敏手机号'}
-                            >
-                              {ch.clearPhone ? '撤销' : '清空'}
-                            </button>
-                          )}
-                        </div>
-                        <MwSelect
-                          size="xs"
-                          value={ch.idType}
-                          onChange={(e) => {
-                            setCohabitantsDirty(true);
-                            const next = [...cohabitants];
-                            next[idx] = { ...ch, idType: e.target.value };
-                            setCohabitants(next);
-                          }}
-                          className="w-full"
-                        >
-                          {Object.entries(CERT_TYPE_LABELS).map(([k, v]) => (
-                            <option key={k} value={k}>
-                              {v}
-                            </option>
-                          ))}
-                        </MwSelect>
-                        <div className="flex gap-1">
-                          <input
-                            placeholder={
-                              ch.clearIdNumber
-                                ? '已清空（可填新证）'
-                                : ch.idNumberMasked
-                                  ? `原 ${ch.idNumberMasked}（留空保留）`
-                                  : '证件号'
-                            }
-                            value={ch.idNumber}
-                            onChange={(e) => {
-                              setCohabitantsDirty(true);
-                              const next = [...cohabitants];
-                              next[idx] = { ...ch, idNumber: e.target.value, clearIdNumber: false };
-                              setCohabitants(next);
-                            }}
-                            className="h-[30px] w-full rounded border border-[#dce4ec] bg-white px-2 font-mono"
-                          />
-                          {ch.idNumberMasked && !ch.idNumber.trim() && (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setCohabitantsDirty(true);
-                                const next = [...cohabitants];
-                                next[idx] = { ...ch, idNumber: '', clearIdNumber: !ch.clearIdNumber };
-                                setCohabitants(next);
-                              }}
-                              className="shrink-0 rounded border border-[#dce4ec] bg-white px-1.5 text-[10.5px] text-[#526077] hover:text-[#a43e42]"
-                              title={ch.clearIdNumber ? '撤销清空证件号' : '清空原脱敏证件号'}
-                            >
-                              {ch.clearIdNumber ? '撤销' : '清空'}
-                            </button>
-                          )}
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setCohabitantsDirty(true);
-                              setCohabitants((p) => p.filter((_, i) => i !== idx));
-                            }}
-                            className="px-1 text-[#a43e42]"
-                          >
-                            <Trash2 className="h-3.5 w-3.5" />
-                          </button>
-                        </div>
-                      </div>
-                      {hasMaskedMeta && (
-                        <div className="text-[11px] text-[#647189]">
-                          既有同住人原脱敏信息：{ch.phoneMasked && !ch.clearPhone ? `电话 ${ch.phoneMasked}` : ''}
-                          {ch.phoneMasked && !ch.clearPhone && ch.idNumberMasked && !ch.clearIdNumber ? ' · ' : ''}
-                          {ch.idNumberMasked && !ch.clearIdNumber ? `证件 ${ch.idNumberMasked}` : ''}（留空不改将自动保留原脱敏记录；输入新明文将覆盖；点击「清空」可删除）
-                        </div>
-                      )}
-                      <div className="flex flex-wrap items-center gap-2 text-[11px] text-[#526077]">
-                        <span>入住日期：</span>
-                        <input
-                          type="date"
-                          value={ch.checkTime}
-                          onChange={(e) => {
-                            setCohabitantsDirty(true);
-                            const next = [...cohabitants];
-                            next[idx] = { ...ch, checkTime: e.target.value };
-                            setCohabitants(next);
-                          }}
-                          className="h-[26px] rounded border border-[#dce4ec] bg-white px-1.5 font-mono"
-                        />
-                        <span>搬离日期：</span>
-                        <input
-                          type="date"
-                          value={ch.moveTime}
-                          onChange={(e) => {
-                            setCohabitantsDirty(true);
-                            const next = [...cohabitants];
-                            next[idx] = { ...ch, moveTime: e.target.value };
-                            setCohabitants(next);
-                          }}
-                          className="h-[26px] rounded border border-[#dce4ec] bg-white px-1.5 font-mono"
-                        />
-                        {dateOutOfRange && (
-                          <span className="text-[#9a5b10]">提示：同住人起止日期超出当前合同租期</span>
-                        )}
-                      </div>
-                    </div>
-                  );
-                })
-              )}
-            </div>
-
-            <div className="flex justify-end pt-1">
-              <button type="button" onClick={() => setCohabitantModalOpen(false)} className="mw-btn-primary px-4 py-1.5 text-[12px]">
-                确认暂存
-              </button>
-            </div>
-          </div>
+          </p>
         </div>
-      )}
-    </div>
+      </QftFormDialog>
+    </>
   );
 }

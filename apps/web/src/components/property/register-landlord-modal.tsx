@@ -1,11 +1,10 @@
 'use client';
 
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useAuth } from '@/components/auth-provider';
 import { useWorkStores } from '@/lib/work-stores';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
-  Building2,
   CheckCircle2,
   FileText,
   Plus,
@@ -39,6 +38,8 @@ import {
   type OrgTreeNode,
 } from '@/components/property/property-labels';
 import { SearchableMemberSelect, type SearchableOption } from '@/components/property/searchable-member-select';
+import { QftFormDialog } from '@/components/qft/qft-form-dialog';
+import { RegisterProjectStepBar, useRegisterFormUnsaved, type RegisterProjectWizardStep } from '@/components/qft/register-form-qft';
 import { apiRequest } from '@/lib/api';
 import { normalizeMoneyInput } from '@/lib/format';
 
@@ -47,6 +48,8 @@ export interface RegisterLandlordModalProps {
   mode: 'create' | 'edit' | 'perfect';
   defaultBusinessType?: 'WHOLE' | 'JOINT' | 'CENTRALIZED';
   housingId?: string | null;
+  /** 集中式「保存并结束」后从项目信息继续登记（第 2/3 步） */
+  continueCentralizedProject?: boolean;
   onClose: () => void;
   onSuccess: (message: string) => void;
 }
@@ -168,6 +171,13 @@ interface LandlordDetailResp {
       irregularIncreaseList?: Array<{ startDate: string; endDate: string; amount: string }>;
     } | null;
   } | null;
+  incompleteCentralizedProject?: boolean;
+  centralizedRoomTypesDraft?: Array<{
+    roomTypeName?: string;
+    pricingAmount?: string;
+    insideAreaSqm?: string;
+    roomNumbers?: string[];
+  }>;
   _fieldPermissions?: Record<string, boolean>;
   _coreRestrictedFields?: Record<string, boolean>;
   version: number;
@@ -248,6 +258,7 @@ export function RegisterLandlordModal({
   mode,
   defaultBusinessType = 'WHOLE',
   housingId,
+  continueCentralizedProject = false,
   onClose,
   onSuccess,
 }: RegisterLandlordModalProps) {
@@ -262,7 +273,10 @@ export function RegisterLandlordModal({
 
   const [businessType, setBusinessType] = useState<'WHOLE' | 'JOINT' | 'CENTRALIZED'>(defaultBusinessType);
   const [trustType, setTrustType] = useState<'LEASED_FROM_LANDLORD' | 'SELF_OWNED'>('LEASED_FROM_LANDLORD');
-  const [wizardStep, setWizardStep] = useState<1 | 2 | 3>(1);
+  const [wizardStep, setWizardStep] = useState<RegisterProjectWizardStep>(1);
+  /** 继续登记：房东详情异步返回时勿把用户已前进到的第 3 步打回第 2 步 */
+  const continueCentralizedHydratedRef = useRef(false);
+  const formUnsaved = useRegisterFormUnsaved(open, mode === 'create');
   const [billPreviewOpen, setBillPreviewOpen] = useState(false);
   const [billPreview, setBillPreview] = useState<ExpendBillPreviewResp | null>(null);
 
@@ -477,7 +491,7 @@ export function RegisterLandlordModal({
 
   const { data: landlordDetail } = useQuery({
     queryKey: ['housing-landlord-detail', housingId],
-    enabled: open && isEditOrPerfect && Boolean(housingId),
+    enabled: open && (isEditOrPerfect || continueCentralizedProject) && Boolean(housingId),
     queryFn: async () => (await apiRequest<LandlordDetailResp>(`/api/v1/housings/${housingId}/landlord-detail`)).data,
   });
 
@@ -514,15 +528,18 @@ export function RegisterLandlordModal({
 
   // Initialize defaults when opening in create mode
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      continueCentralizedHydratedRef.current = false;
+      return;
+    }
     setErrorMsg(null);
     setBillPreviewOpen(false);
     setBillPreview(null);
     setOverlapConfirm(null);
     setRemakeBillPromptOpen(false);
-    setWizardStep(1);
+    setWizardStep(continueCentralizedProject ? 2 : 1);
 
-    if (mode === 'create') {
+    if (mode === 'create' && !continueCentralizedProject) {
       setBusinessType(defaultBusinessType);
       setTrustType('LEASED_FROM_LANDLORD');
       const initStore = defaultStoreId;
@@ -590,8 +607,11 @@ export function RegisterLandlordModal({
     }
     // Open/mode reset only. `communities`, `stores`, and `today` are read for the
     // initial snapshot; re-running when they change would wipe an in-progress form.
+    if (continueCentralizedProject) {
+      setBusinessType('CENTRALIZED');
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, mode, defaultBusinessType]);
+  }, [open, mode, defaultBusinessType, continueCentralizedProject]);
 
   // Apply store default settings when loaded in create mode
   useEffect(() => {
@@ -618,9 +638,9 @@ export function RegisterLandlordModal({
     }
   }, [open, mode, defaultStoreId, communities, storeId, communityId, businessType]);
 
-  // Populate edit/perfect form from landlordDetail
+  // Populate edit/perfect/继续登记 from landlordDetail
   useEffect(() => {
-    if (!open || !isEditOrPerfect || !landlordDetail) return;
+    if (!open || (!isEditOrPerfect && !continueCentralizedProject) || !landlordDetail) return;
     setBusinessType(landlordDetail.businessType);
     setTrustType(landlordDetail.trustType);
     setStoreId(landlordDetail.storeId);
@@ -860,10 +880,27 @@ export function RegisterLandlordModal({
       electricCardNo: initElec,
       gasCardNo: initGas,
     });
+    if (continueCentralizedProject && landlordDetail.incompleteCentralizedProject) {
+      if (!continueCentralizedHydratedRef.current) {
+        continueCentralizedHydratedRef.current = true;
+        setWizardStep(2);
+        const drafts = landlordDetail.centralizedRoomTypesDraft ?? [];
+        if (drafts.length > 0) {
+          setRoomTypes(
+            drafts.map((rt) => ({
+              roomTypeName: String(rt.roomTypeName ?? '标准单间'),
+              pricingAmount: String(rt.pricingAmount ?? '2800.00'),
+              insideAreaSqm: String(rt.insideAreaSqm ?? '26.00'),
+              roomNumbersText: Array.isArray(rt.roomNumbers) ? rt.roomNumbers.join(', ') : '',
+            })),
+          );
+        }
+      }
+    }
     // Hydrate once when the landlord record opens. `today` / `defaultEnd` are
     // fallbacks for that snapshot, not live inputs.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, isEditOrPerfect, landlordDetail]);
+  }, [open, isEditOrPerfect, continueCentralizedProject, landlordDetail]);
 
   // Escape key handler
   useEffect(() => {
@@ -978,7 +1015,39 @@ export function RegisterLandlordModal({
     }
   };
 
-  const buildPayload = (includePreviewStages = false) => {
+  const buildPayload = (opts?: { includeRoomTypes?: boolean }) => {
+    const includeRoomTypes = opts?.includeRoomTypes !== false;
+    const mappedCentralizedRoomTypes =
+      businessType === 'CENTRALIZED' && includeRoomTypes
+        ? roomTypes
+            .map((rt) => ({
+              roomTypeName: rt.roomTypeName.trim() || '标准间',
+              pricingAmount: normalizeMoneyInput(rt.pricingAmount || defaultPricingAmount, '2500.00'),
+              insideAreaSqm: rt.insideAreaSqm.trim() ? normalizeMoneyInput(rt.insideAreaSqm) : null,
+              roomNumbers: rt.roomNumbersText
+                .split(/[,，、\s\n]+/)
+                .map((s) => s.trim())
+                .filter(Boolean),
+            }))
+            .filter((rt) => rt.roomNumbers.length > 0)
+        : [];
+
+    if (continueCentralizedProject) {
+      const contPayload: Record<string, unknown> = { roomTypes: mappedCentralizedRoomTypes };
+      if (landlordPhone.trim() && !landlordPhone.includes('*')) {
+        contPayload.landlordPhone = landlordPhone.trim();
+      }
+      if (trustType === 'LEASED_FROM_LANDLORD') {
+        if (!isPriceRestricted && joePrice.trim() && !joePrice.includes('*')) {
+          contPayload.joePrice = normalizeMoneyInput(joePrice);
+        }
+        if (!isDepositRestricted && depositMoney.trim() && !depositMoney.includes('*')) {
+          contPayload.depositMoney = normalizeMoneyInput(depositMoney);
+        }
+      }
+      return contPayload;
+    }
+
     const cleanDoor = doorNumber.trim() || (businessType === 'CENTRALIZED' ? houseCode.trim() : '');
     const deliveryItems = [
       deliveryMeters.coldWater.trim() ? { itemKey: 'cold_water', itemLabel: '冷水表底数', readingValue: deliveryMeters.coldWater.trim() } : null,
@@ -1008,9 +1077,14 @@ export function RegisterLandlordModal({
       bathroomCount,
       huxing: huxingStr,
       decorationStateCode,
-      roomCount: businessType === 'CENTRALIZED' ? Math.max(1, parsedCentralizedRooms.length) : Math.max(1, roomCount),
+      roomCount:
+        businessType === 'CENTRALIZED'
+          ? includeRoomTypes && parsedCentralizedRooms.length > 0
+            ? parsedCentralizedRooms.length
+            : Math.max(1, roomCount)
+          : Math.max(1, roomCount),
       defaultPricingAmount: normalizeMoneyInput(defaultPricingAmount, '2500.00'),
-      ...(businessType === 'CENTRALIZED' && mode === 'create'
+      ...(businessType === 'CENTRALIZED' && mode === 'create' && includeRoomTypes
         ? {
             roomTypes: roomTypes
               .map((rt) => ({
@@ -1044,7 +1118,7 @@ export function RegisterLandlordModal({
       internalRemark: internalRemark.trim() || null,
     };
 
-    if (trustType === 'LEASED_FROM_LANDLORD') {
+    if (trustType === 'LEASED_FROM_LANDLORD' && !continueCentralizedProject) {
       payload.landlordName =
         landlordNature === 'ENTERPRISE'
           ? enterpriseInfo.companyName.trim() || landlordName.trim()
@@ -1138,9 +1212,6 @@ export function RegisterLandlordModal({
           costMoney: normalizeMoneyInput(f.costMoney),
           remark: f.remark || null,
         }));
-      if (includePreviewStages && billPreview?.stages) {
-        payload.expendBillList = billPreview.stages;
-      }
     }
 
     return payload;
@@ -1186,7 +1257,7 @@ export function RegisterLandlordModal({
         landlordDetail._coreRestrictedFields?.bankCardNo === true),
   );
   const isPriceRestricted = Boolean(
-    isEditOrPerfect &&
+    (isEditOrPerfect || continueCentralizedProject) &&
       landlordDetail &&
       (landlordDetail._fieldPermissions?.viewHouseJoePrice === false ||
         (landlordDetail.trustType === 'LEASED_FROM_LANDLORD' &&
@@ -1195,7 +1266,7 @@ export function RegisterLandlordModal({
           (landlordDetail.landlordContract?.rentPrice ?? null) === null)),
   );
   const isDepositRestricted = Boolean(
-    isEditOrPerfect &&
+    (isEditOrPerfect || continueCentralizedProject) &&
       landlordDetail &&
       (landlordDetail._fieldPermissions?.viewHouseDepositMoney === false ||
         (landlordDetail.trustType === 'LEASED_FROM_LANDLORD' &&
@@ -1444,21 +1515,23 @@ export function RegisterLandlordModal({
           payload.extendRepairAmount = normalizeMoneyInput(extendRepairAmount, '0.00');
         }
       }
-      if (needRemakeBill && billPreview?.stages) {
-        payload.expendBillList = billPreview.stages;
-      }
     }
 
     return payload;
   };
 
-  const validateForm = (): string | null => {
+  const validateForm = (opts?: { requireCentralizedRooms?: boolean }): string | null => {
     if (isEditOrPerfect && !landlordDetail) return '正在加载房东信息，请稍候';
     if (!storeId) return '请选择所属店面';
     if (!communityId) return '请选择所属小区 / 项目';
     if (!houseCode.trim()) return '请填写房源编号';
     if (businessType !== 'CENTRALIZED' && !doorNumber.trim()) return '整租 / 合租房源必须填写门牌号';
-    if (businessType === 'CENTRALIZED' && mode === 'create' && parsedCentralizedRooms.length === 0) {
+    if (
+      businessType === 'CENTRALIZED' &&
+      mode === 'create' &&
+      opts?.requireCentralizedRooms !== false &&
+      parsedCentralizedRooms.length === 0
+    ) {
       return '集中式项目至少需要配置 1 个房型及房间号';
     }
     if (trustType === 'LEASED_FROM_LANDLORD') {
@@ -1472,7 +1545,11 @@ export function RegisterLandlordModal({
       } else if (!isNameRestricted && !landlordName.trim()) {
         return '请填写房东姓名';
       }
-      if (mode === 'create' && !landlordPhone.trim()) {
+      if (
+        mode === 'create' &&
+        !landlordPhone.trim() &&
+        !(continueCentralizedProject && maskedHints.phone)
+      ) {
         return '租赁他人物业必须填写房东联系方式';
       }
       if (!hostingStartTime || !hostingEndTime) {
@@ -1514,6 +1591,77 @@ export function RegisterLandlordModal({
     return null;
   };
 
+  const saveCentralizedProjectOnly = async () => {
+    const err = validateForm({ requireCentralizedRooms: false });
+    if (err) {
+      setErrorMsg(err);
+      return;
+    }
+    if (!storeId || !communityId || !houseCode.trim()) {
+      setErrorMsg('请完善项目基础信息');
+      return;
+    }
+    setErrorMsg(null);
+    setLoading(true);
+    try {
+      const payload = buildPayload({ includeRoomTypes: false });
+      await apiRequest('/api/v1/housings/register-check', { method: 'POST', body: payload });
+      await apiRequest('/api/v1/housings/register-project', {
+        method: 'POST',
+        withIdempotency: true,
+        body: payload,
+      });
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['rooms'] }),
+        queryClient.invalidateQueries({ queryKey: ['room-stats'] }),
+        queryClient.invalidateQueries({ queryKey: ['housings'] }),
+      ]);
+      onSuccess(`已保存集中式项目「${houseCode}」，可稍后继续配置房型与分配房间`);
+      onClose();
+    } catch (e) {
+      setErrorMsg((e as Error).message || '保存项目失败');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const advanceCentralizedWizard = async () => {
+    if (wizardStep === 1) {
+      const err = validateForm({ requireCentralizedRooms: false });
+      if (err) {
+        setErrorMsg(err);
+        return;
+      }
+      if (!storeId || !communityId || !houseCode.trim()) {
+        setErrorMsg('请完善项目基础信息');
+        return;
+      }
+      setLoading(true);
+      setErrorMsg(null);
+      try {
+        await apiRequest('/api/v1/housings/register-check', {
+          method: 'POST',
+          body: buildPayload({ includeRoomTypes: false }),
+        });
+        formUnsaved.markUnsaved();
+        setWizardStep(2);
+      } catch (e) {
+        setErrorMsg((e as Error).message || '保存校验失败');
+      } finally {
+        setLoading(false);
+      }
+      return;
+    }
+    if (wizardStep === 2) {
+      if (parsedCentralizedRooms.length === 0) {
+        setErrorMsg('请至少配置一个房型及房间号');
+        return;
+      }
+      setErrorMsg(null);
+      setWizardStep(3);
+    }
+  };
+
   const runCheckAndPreview = async (skipOverlap = false) => {
     const err = validateForm();
     if (err) {
@@ -1531,9 +1679,14 @@ export function RegisterLandlordModal({
     setErrorMsg(null);
     setLoading(true);
     try {
-      const payload = buildPayload(false);
+      const payload = buildPayload();
 
-      if (mode === 'create' && !skipOverlap && trustType === 'LEASED_FROM_LANDLORD') {
+      if (
+        mode === 'create' &&
+        !continueCentralizedProject &&
+        !skipOverlap &&
+        trustType === 'LEASED_FROM_LANDLORD'
+      ) {
         const overlapParams = new URLSearchParams({
           communityId,
           doorNumber: doorNumber.trim() || houseCode.trim(),
@@ -1553,23 +1706,28 @@ export function RegisterLandlordModal({
         }
       }
 
-      if (mode === 'create') {
+      if (mode === 'create' && !continueCentralizedProject) {
         await apiRequest('/api/v1/housings/register-check', { method: 'POST', body: payload });
       }
 
       if (trustType === 'SELF_OWNED') {
         if (mode === 'create') {
-          await executeFinalSubmit(false);
+          await executeFinalSubmit();
         } else {
           await executeEditSubmit(false);
         }
         return;
       }
 
-      const previewRes = await apiRequest<ExpendBillPreviewResp>('/api/v1/housings/expend-bill-preview', {
-        method: 'POST',
-        body: payload,
-      });
+      const previewRes = await (continueCentralizedProject && housingId
+        ? apiRequest<ExpendBillPreviewResp>(
+            `/api/v1/housings/${housingId}/complete-centralized-registration/preview`,
+            { method: 'POST', body: payload },
+          )
+        : apiRequest<ExpendBillPreviewResp>('/api/v1/housings/expend-bill-preview', {
+            method: 'POST',
+            body: payload,
+          }));
       setBillPreview(previewRes.data);
       setBillPreviewOpen(true);
     } catch (e) {
@@ -1579,24 +1737,35 @@ export function RegisterLandlordModal({
     }
   };
 
-  const executeFinalSubmit = async (includePreviewStages = true) => {
+  const executeFinalSubmit = async () => {
     setErrorMsg(null);
     setLoading(true);
     try {
-      const payload = buildPayload(includePreviewStages);
-      await apiRequest('/api/v1/housings/register', {
-        method: 'POST',
-        withIdempotency: true,
-        body: payload,
-      });
+      const payload = buildPayload();
+      if (continueCentralizedProject && housingId) {
+        await apiRequest(`/api/v1/housings/${housingId}/complete-centralized-registration`, {
+          method: 'POST',
+          withIdempotency: true,
+          body: payload,
+        });
+      } else {
+        await apiRequest('/api/v1/housings/register', {
+          method: 'POST',
+          withIdempotency: true,
+          body: payload,
+        });
+      }
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ['rooms'] }),
         queryClient.invalidateQueries({ queryKey: ['room-stats'] }),
         queryClient.invalidateQueries({ queryKey: ['contracts'] }),
+        queryClient.invalidateQueries({ queryKey: ['housings'] }),
+        queryClient.invalidateQueries({ queryKey: ['housing-landlord-detail'] }),
       ]);
+      const roomCountMsg = businessType === 'CENTRALIZED' ? `及 ${parsedCentralizedRooms.length} 间房源` : '';
       onSuccess(
         businessType === 'CENTRALIZED'
-          ? `已成功登记集中式项目「${houseCode}」及 ${parsedCentralizedRooms.length} 间房源`
+          ? `已成功登记集中式项目「${houseCode}」${roomCountMsg}`
           : `已成功登记房东房源「${houseCode} · ${doorNumber}」`,
       );
       onClose();
@@ -1640,7 +1809,7 @@ export function RegisterLandlordModal({
 
   const handleConfirmFromPreview = () => {
     if (mode === 'create') {
-      void executeFinalSubmit(true);
+      void executeFinalSubmit();
       return;
     }
     if (checkBillingTermsChanged()) {
@@ -1650,95 +1819,305 @@ export function RegisterLandlordModal({
     }
   };
 
-  const isCentralizedWizard = businessType === 'CENTRALIZED' && mode === 'create';
+  const isCentralizedWizard =
+    businessType === 'CENTRALIZED' && ((mode === 'create' && !continueCentralizedProject) || continueCentralizedProject);
   const modalTitle =
     mode === 'perfect'
       ? '完善房东信息'
       : mode === 'edit'
         ? '修改房东信息'
         : businessType === 'CENTRALIZED'
-          ? '登记项目（集中式）'
+          ? '项目基本信息录入'
           : '登记房东';
 
-  return (
-    <div
-      className="fixed inset-0 z-[55] flex items-center justify-center bg-[#191b2e]/45 p-2 sm:p-4"
-      onClick={() => {
-        if (!loading) onClose();
-      }}
-    >
-      <div
-        role="dialog"
-        aria-modal="true"
-        aria-label={modalTitle}
-        onClick={(e) => e.stopPropagation()}
-        className="flex max-h-[92vh] w-[96vw] max-w-[1040px] flex-col overflow-hidden rounded-[18px] border border-[#dce4ec] bg-white shadow-2xl text-[12.5px]"
-      >
-        {/* Modal Header */}
-        <header className="flex flex-wrap items-center justify-between gap-3 border-b border-[#edf1f7] bg-white px-5 py-3.5">
-          <div className="flex items-center gap-2.5">
-            <Building2 className="h-4 w-4 text-[#245ce5]" />
-            <h3 className="text-[16px] font-bold text-[#191b2e]">{modalTitle}</h3>
-            {mode === 'create' && (
-              <div className="ml-2 inline-flex overflow-hidden rounded-[7px] border border-[#dce4ec] bg-[#f8fafc] text-[12px]">
-                {(['WHOLE', 'JOINT', 'CENTRALIZED'] as const).map((bt) => (
-                  <button
-                    key={bt}
-                    type="button"
-                    onClick={() => {
-                      setBusinessType(bt);
-                      setWizardStep(1);
-                      if (storeId) void fetchNextHouseCode(storeId, bt);
-                    }}
-                    className={`px-3 py-1 font-medium transition ${
-                      businessType === bt ? 'bg-[#245ce5] text-white' : 'text-[#526077] hover:bg-white'
-                    }`}
-                  >
-                    {bt === 'WHOLE' ? '整租' : bt === 'JOINT' ? '合租' : '集中'}
-                  </button>
-                ))}
-              </div>
-            )}
-          </div>
+  const renderFormFooter = (requestClose: () => void) => (
+    <div className="flex w-full flex-wrap items-center justify-between gap-2">
+      <div className="text-[11.5px] text-[#647189]">
+        {trustType === 'SELF_OWNED'
+          ? '当前为自持物业模式，不生成房东应付托管账单'
+          : '提交前将自动检查同址重叠合同并试算房东应付账单'}
+      </div>
+      <div className="flex items-center gap-2">
+        <button type="button" disabled={loading} onClick={requestClose} className="mw-btn-secondary px-4 py-1.5 text-[12.5px]">
+          取消
+        </button>
 
+        {billPreviewOpen ? (
+          <button
+            type="button"
+            disabled={loading}
+            onClick={handleConfirmFromPreview}
+            className="mw-btn-primary inline-flex items-center gap-1.5 px-4 py-1.5 text-[12.5px] font-medium"
+          >
+            <CheckCircle2 className="h-3.5 w-3.5" />
+            {loading ? '提交保存中...' : isEditOrPerfect ? '确认保存修改' : '确认登记并生成账单'}
+          </button>
+        ) : isCentralizedWizard && wizardStep < 3 ? (
           <div className="flex items-center gap-2">
-            {isCentralizedWizard && !billPreviewOpen && (
-              <div className="hidden items-center gap-1.5 text-[11.5px] sm:flex">
-                {[
-                  { step: 1 as const, label: '1. 项目基本信息' },
-                  { step: 2 as const, label: '2. 房型配置' },
-                  { step: 3 as const, label: '3. 分配房间' },
-                ].map((s, idx) => (
-                  <React.Fragment key={s.step}>
-                    {idx > 0 && <span className="text-[#8b8fa3]">→</span>}
-                    <button
-                      type="button"
-                      onClick={() => setWizardStep(s.step)}
-                      className={`rounded-full px-2.5 py-0.5 font-medium ${
-                        wizardStep === s.step
-                          ? 'bg-[#e4eeff] text-[#245ce5]'
-                          : 'bg-[#f3f6fa] text-[#647189]'
-                      }`}
-                    >
-                      {s.label}
-                    </button>
-                  </React.Fragment>
-                ))}
-              </div>
+            {wizardStep > 1 && (
+              <button
+                type="button"
+                onClick={() => setWizardStep((s) => (s === 3 ? 2 : 1))}
+                className="mw-btn-secondary px-3.5 py-1.5 text-[12.5px]"
+              >
+                上一步
+              </button>
+            )}
+            {wizardStep === 1 && (
+              <button
+                type="button"
+                disabled={loading}
+                onClick={() => void saveCentralizedProjectOnly()}
+                className="mw-btn-secondary px-4 py-1.5 text-[12.5px] font-medium"
+              >
+                {loading ? '保存中...' : '保存并结束'}
+              </button>
             )}
             <button
               type="button"
-              aria-label="关闭登记房东弹窗"
-              onClick={onClose}
-              className="rounded-lg p-1.5 text-[#647189] hover:bg-[#f2f5fb] hover:text-[#191b2e]"
+              disabled={loading}
+              onClick={() => void advanceCentralizedWizard()}
+              className="mw-btn-primary px-4 py-1.5 text-[12.5px] font-medium"
             >
-              <X className="h-4 w-4" />
+              {loading && wizardStep === 1
+                ? '校验保存中...'
+                : wizardStep === 1
+                  ? '保存并下一步'
+                  : '下一步：分配房间'}
             </button>
           </div>
-        </header>
+        ) : (
+          <div className="flex items-center gap-2">
+            {isCentralizedWizard && (
+              <button type="button" onClick={() => setWizardStep(2)} className="mw-btn-secondary px-3.5 py-1.5 text-[12.5px]">
+                上一步
+              </button>
+            )}
+            <button
+              type="button"
+              disabled={loading}
+              onClick={() => void runCheckAndPreview(false)}
+              className="mw-btn-primary inline-flex items-center gap-1.5 px-4 py-1.5 text-[12.5px] font-medium"
+            >
+              <Sparkles className="h-3.5 w-3.5" />
+              {loading
+                ? '校验保存中...'
+                : trustType === 'SELF_OWNED'
+                  ? '确认保存自持房源'
+                  : isEditOrPerfect && (isPriceRestricted || isDepositRestricted)
+                    ? '确认保存修改'
+                    : '核对账单后保存'}
+            </button>
+          </div>
+        )}
+      </div>
+    </div>
+  );
 
-        {/* Scrollable Body */}
-        <div className="flex-1 space-y-5 overflow-y-auto bg-[#f8fafd] p-5">
+  return (
+    <>
+      <QftFormDialog
+        open={open}
+        title={modalTitle}
+        dirty={formUnsaved.unsaved}
+        busy={loading}
+        closeConfirmTitle={isCentralizedWizard ? '房东信息还未保存，请确认是否关闭？' : undefined}
+        closeConfirmMessage={
+          isCentralizedWizard ? '关闭后，本次填写的项目基本信息将丢失。' : undefined
+        }
+        closeConfirmDiscardLabel={isCentralizedWizard ? '确认关闭' : undefined}
+        steps={
+          isCentralizedWizard && !billPreviewOpen ? (
+            <RegisterProjectStepBar current={wizardStep} onStep={(step) => setWizardStep(step)} />
+          ) : undefined
+        }
+        onClose={onClose}
+        actions={renderFormFooter}
+        overlays={
+          <>
+            {ownershipModalOpen && (
+              <div
+                className="absolute inset-0 z-40 flex items-center justify-center bg-[#191b2e]/45 p-4"
+                onClick={() => setOwnershipModalOpen(false)}
+              >
+                <div
+                  role="dialog"
+                  aria-modal="true"
+                  onClick={(e) => e.stopPropagation()}
+                  className="w-full max-w-xl space-y-4 rounded-[18px] bg-white p-5 shadow-2xl text-[12px]"
+                >
+                  <div className="flex items-center justify-between border-b border-[#edf1f7] pb-2.5">
+                    <h4 className="text-[15px] font-semibold text-[#191b2e]">添加 / 编辑产权人及权证信息</h4>
+                    <button
+                      type="button"
+                      onClick={() => setOwnershipModalOpen(false)}
+                      className="text-[#8b8fa3] hover:text-[#191b2e]"
+                    >
+                      <X className="h-4 w-4" />
+                    </button>
+                  </div>
+                  <div className="grid grid-cols-2 gap-3">
+                    <div>
+                      <label className="mb-1 block text-[#526077]">产权人姓名</label>
+                      <input
+                        value={ownershipInfo.ownerName}
+                        onChange={(e) => {
+                          setOwnershipDirty(true);
+                          setOwnershipInfo((p) => ({ ...p, ownerName: e.target.value }));
+                        }}
+                        className="h-[32px] w-full rounded-[6px] border border-[#dce4ec] px-2.5"
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-[#526077]">产权人手机号</label>
+                      <input
+                        value={ownershipInfo.ownerPhone}
+                        onChange={(e) => {
+                          setOwnershipDirty(true);
+                          setOwnershipInfo((p) => ({ ...p, ownerPhone: e.target.value }));
+                        }}
+                        className="h-[32px] w-full rounded-[6px] border border-[#dce4ec] px-2.5 font-mono"
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-[#526077]">权证类型</label>
+                      <MwSelect
+                        size="sm"
+                        value={ownershipInfo.certName}
+                        onChange={(e) => {
+                          setOwnershipDirty(true);
+                          setOwnershipInfo((p) => ({ ...p, certName: e.target.value }));
+                        }}
+                        className="w-full"
+                      >
+                        {PROPERTY_OWNERSHIP_TYPE_LABELS.map((o) => (
+                          <option key={o.value} value={o.value}>
+                            {o.label}
+                          </option>
+                        ))}
+                      </MwSelect>
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-[#526077]">产权证编号</label>
+                      <input
+                        value={ownershipInfo.certNo}
+                        onChange={(e) => {
+                          setOwnershipDirty(true);
+                          setOwnershipInfo((p) => ({ ...p, certNo: e.target.value }));
+                        }}
+                        className="h-[32px] w-full rounded-[6px] border border-[#dce4ec] px-2.5 font-mono"
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-[#526077]">产权人证件号</label>
+                      <input
+                        value={ownershipInfo.ownerIdCard}
+                        onChange={(e) => {
+                          setOwnershipDirty(true);
+                          setOwnershipInfo((p) => ({ ...p, ownerIdCard: e.target.value }));
+                        }}
+                        className="h-[32px] w-full rounded-[6px] border border-[#dce4ec] px-2.5 font-mono"
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-[#526077]">宗地 / 丘地权号</label>
+                      <input
+                        value={ownershipInfo.parcelRightNo}
+                        onChange={(e) => {
+                          setOwnershipDirty(true);
+                          setOwnershipInfo((p) => ({ ...p, parcelRightNo: e.target.value }));
+                        }}
+                        className="h-[32px] w-full rounded-[6px] border border-[#dce4ec] px-2.5 font-mono"
+                      />
+                    </div>
+                    <div className="col-span-2">
+                      <label className="mb-1 block text-[#526077]">房产证坐落地址</label>
+                      <input
+                        value={ownershipInfo.location}
+                        onChange={(e) => {
+                          setOwnershipDirty(true);
+                          setOwnershipInfo((p) => ({ ...p, location: e.target.value }));
+                        }}
+                        className="h-[32px] w-full rounded-[6px] border border-[#dce4ec] px-2.5"
+                      />
+                    </div>
+                  </div>
+                  <div className="flex justify-end gap-2 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => setOwnershipModalOpen(false)}
+                      className="mw-btn-primary px-4 py-1.5 text-[12px]"
+                    >
+                      确认暂存
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            <MwConfirmDialog
+              position="stacked"
+              open={Boolean(overlapConfirm?.open)}
+              title="检测到同址重叠托管房源"
+              description={
+                overlapConfirm
+                  ? `同小区门牌号存在 ${overlapConfirm.conflicts.length} 条日期重叠或已有房源记录（如 ${overlapConfirm.conflicts[0]?.houseCode} ${overlapConfirm.conflicts[0]?.doorNumber}）。是否仍继续核对账单并录入？`
+                  : ''
+              }
+              confirmText="继续核对账单"
+              cancelText="返回修改"
+              tone="primary"
+              onCancel={() => setOverlapConfirm(null)}
+              onConfirm={() => {
+                setOverlapConfirm(null);
+                void runCheckAndPreview(true);
+              }}
+            />
+
+            <MwConfirmDialog
+              position="stacked"
+              open={remakeBillPromptOpen}
+              title="是否重新生成未结账单"
+              description="您修改了房东托管起止日期、收房价格、付款周期、收付款日规则、免租期、递增或维修方案等条款。是否需要按新条款作废重算未结清的应付账单？"
+              confirmText="重算未结账单并保存"
+              cancelText="仅保存信息不改账单"
+              tone="primary"
+              loading={loading}
+              onCancel={() => {
+                setRemakeBillPromptOpen(false);
+                void executeEditSubmit(false);
+              }}
+              onConfirm={() => {
+                setRemakeBillPromptOpen(false);
+                void executeEditSubmit(true);
+              }}
+            />
+          </>
+        }
+      >
+        {mode === 'create' && (
+          <div className="inline-flex overflow-hidden rounded-[7px] border border-[#dce4ec] bg-[#f8fafc] text-[12px]">
+            {(['WHOLE', 'JOINT', 'CENTRALIZED'] as const).map((bt) => (
+              <button
+                key={bt}
+                type="button"
+                onClick={() => {
+                  formUnsaved.markUnsaved();
+                  setBusinessType(bt);
+                  setWizardStep(1);
+                  if (storeId) void fetchNextHouseCode(storeId, bt);
+                }}
+                className={`px-3 py-1 font-medium transition ${
+                  businessType === bt ? 'bg-[#245ce5] text-white' : 'text-[#526077] hover:bg-white'
+                }`}
+              >
+                {bt === 'WHOLE' ? '整租' : bt === 'JOINT' ? '合租' : '集中'}
+              </button>
+            ))}
+          </div>
+        )}
+
+        <div className="space-y-5 text-[12.5px]" onInputCapture={() => formUnsaved.markUnsaved()}>
           {errorMsg && (
             <div className="flex items-start gap-2 rounded-[10px] border border-[#f3c9cb] bg-[#fff6f5] px-3.5 py-2.5 text-[12px] text-[#a43e42]">
               <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0" />
@@ -1805,12 +2184,13 @@ export function RegisterLandlordModal({
               </div>
             </div>
           ) : isCentralizedWizard && wizardStep === 2 ? (
-            /* Step 2 for Centralized: Room Type Config */
             <div className="space-y-4 rounded-[14px] border border-[#dce4ec] bg-white p-4">
               <div className="flex items-center justify-between">
                 <div>
                   <h4 className="text-[14px] font-semibold text-[#191b2e]">第 2 步：集中式项目房型配置</h4>
-                  <p className="text-[11.5px] text-[#647189]">定义项目内的房型名称、对外挂牌价及对应的房间号列表（逗号或换行分隔）</p>
+                  <p className="text-[11.5px] text-[#647189]">
+                    定义项目内的房型名称、对外挂牌价及对应的房间号列表（逗号或换行分隔）
+                  </p>
                 </div>
                 <button
                   type="button"
@@ -1900,7 +2280,6 @@ export function RegisterLandlordModal({
               </div>
             </div>
           ) : isCentralizedWizard && wizardStep === 3 ? (
-            /* Step 3 for Centralized: Room Allocation Preview */
             <div className="space-y-4 rounded-[14px] border border-[#dce4ec] bg-white p-4">
               <div className="flex items-center justify-between">
                 <div>
@@ -2398,7 +2777,10 @@ export function RegisterLandlordModal({
                       </div>
                       <div>
                         <label className="mb-1 block text-[11.5px] text-[#526077]">
-                          {mode === 'create' && <span className="text-[#a43e42]">* </span>}房东联系电话
+                          {mode === 'create' && !(continueCentralizedProject && maskedHints.phone) && (
+                            <span className="text-[#a43e42]">* </span>
+                          )}
+                          房东联系电话
                         </label>
                         <input
                           placeholder={
@@ -3335,243 +3717,7 @@ export function RegisterLandlordModal({
             </>
           )}
         </div>
-
-        {/* Footer */}
-        <footer className="flex flex-wrap items-center justify-between gap-2 border-t border-[#edf1f7] bg-white px-5 py-3">
-          <div className="text-[11.5px] text-[#647189]">
-            {trustType === 'SELF_OWNED'
-              ? '当前为自持物业模式，不生成房东应付托管账单'
-              : '提交前将自动检查同址重叠合同并试算房东应付账单'}
-          </div>
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              disabled={loading}
-              onClick={onClose}
-              className="mw-btn-secondary px-4 py-1.5 text-[12.5px]"
-            >
-              取消
-            </button>
-
-            {billPreviewOpen ? (
-              <button
-                type="button"
-                disabled={loading}
-                onClick={handleConfirmFromPreview}
-                className="mw-btn-primary inline-flex items-center gap-1.5 px-4 py-1.5 text-[12.5px] font-medium"
-              >
-                <CheckCircle2 className="h-3.5 w-3.5" />
-                {loading ? '提交保存中...' : isEditOrPerfect ? '确认保存修改' : '确认登记并生成账单'}
-              </button>
-            ) : isCentralizedWizard && wizardStep < 3 ? (
-              <div className="flex items-center gap-2">
-                {wizardStep > 1 && (
-                  <button
-                    type="button"
-                    onClick={() => setWizardStep((s) => (s === 3 ? 2 : 1))}
-                    className="mw-btn-secondary px-3.5 py-1.5 text-[12.5px]"
-                  >
-                    上一步
-                  </button>
-                )}
-                <button
-                  type="button"
-                  onClick={() => {
-                    const err = validateForm();
-                    if (wizardStep === 1 && (!storeId || !communityId || !houseCode.trim())) {
-                      setErrorMsg(err || '请完善项目基础信息');
-                      return;
-                    }
-                    setErrorMsg(null);
-                    setWizardStep((s) => (s === 1 ? 2 : 3));
-                  }}
-                  className="mw-btn-primary px-4 py-1.5 text-[12.5px] font-medium"
-                >
-                  下一步：{wizardStep === 1 ? '房型配置' : '分配房间'}
-                </button>
-              </div>
-            ) : (
-              <div className="flex items-center gap-2">
-                {isCentralizedWizard && (
-                  <button
-                    type="button"
-                    onClick={() => setWizardStep(2)}
-                    className="mw-btn-secondary px-3.5 py-1.5 text-[12.5px]"
-                  >
-                    上一步
-                  </button>
-                )}
-                <button
-                  type="button"
-                  disabled={loading}
-                  onClick={() => void runCheckAndPreview(false)}
-                  className="mw-btn-primary inline-flex items-center gap-1.5 px-4 py-1.5 text-[12.5px] font-medium"
-                >
-                  <Sparkles className="h-3.5 w-3.5" />
-                  {loading
-                    ? '校验保存中...'
-                    : trustType === 'SELF_OWNED'
-                      ? '确认保存自持房源'
-                      : isEditOrPerfect && (isPriceRestricted || isDepositRestricted)
-                        ? '确认保存修改'
-                        : '核对账单后保存'}
-                </button>
-              </div>
-            )}
-          </div>
-        </footer>
-      </div>
-
-      {/* Ownership Sub-Modal */}
-      {ownershipModalOpen && (
-        <div
-          className="fixed inset-0 z-[70] flex items-center justify-center bg-[#191b2e]/45 p-4"
-          onClick={() => setOwnershipModalOpen(false)}
-        >
-          <div
-            role="dialog"
-            aria-modal="true"
-            onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-xl space-y-4 rounded-[18px] bg-white p-5 shadow-2xl text-[12px]"
-          >
-            <div className="flex items-center justify-between border-b border-[#edf1f7] pb-2.5">
-              <h4 className="text-[15px] font-semibold text-[#191b2e]">添加 / 编辑产权人及权证信息</h4>
-              <button type="button" onClick={() => setOwnershipModalOpen(false)} className="text-[#8b8fa3] hover:text-[#191b2e]">
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-            <div className="grid grid-cols-2 gap-3">
-              <div>
-                <label className="mb-1 block text-[#526077]">产权人姓名</label>
-                <input
-                  value={ownershipInfo.ownerName}
-                  onChange={(e) => {
-                    setOwnershipDirty(true);
-                    setOwnershipInfo((p) => ({ ...p, ownerName: e.target.value }));
-                  }}
-                  className="h-[32px] w-full rounded-[6px] border border-[#dce4ec] px-2.5"
-                />
-              </div>
-              <div>
-                <label className="mb-1 block text-[#526077]">产权人手机号</label>
-                <input
-                  value={ownershipInfo.ownerPhone}
-                  onChange={(e) => {
-                    setOwnershipDirty(true);
-                    setOwnershipInfo((p) => ({ ...p, ownerPhone: e.target.value }));
-                  }}
-                  className="h-[32px] w-full rounded-[6px] border border-[#dce4ec] px-2.5 font-mono"
-                />
-              </div>
-              <div>
-                <label className="mb-1 block text-[#526077]">权证类型</label>
-                <MwSelect
-                  size="sm"
-                  value={ownershipInfo.certName}
-                  onChange={(e) => {
-                    setOwnershipDirty(true);
-                    setOwnershipInfo((p) => ({ ...p, certName: e.target.value }));
-                  }}
-                  className="w-full"
-                >
-                  {PROPERTY_OWNERSHIP_TYPE_LABELS.map((o) => (
-                    <option key={o.value} value={o.value}>
-                      {o.label}
-                    </option>
-                  ))}
-                </MwSelect>
-              </div>
-              <div>
-                <label className="mb-1 block text-[#526077]">产权证编号</label>
-                <input
-                  value={ownershipInfo.certNo}
-                  onChange={(e) => {
-                    setOwnershipDirty(true);
-                    setOwnershipInfo((p) => ({ ...p, certNo: e.target.value }));
-                  }}
-                  className="h-[32px] w-full rounded-[6px] border border-[#dce4ec] px-2.5 font-mono"
-                />
-              </div>
-              <div>
-                <label className="mb-1 block text-[#526077]">产权人证件号</label>
-                <input
-                  value={ownershipInfo.ownerIdCard}
-                  onChange={(e) => {
-                    setOwnershipDirty(true);
-                    setOwnershipInfo((p) => ({ ...p, ownerIdCard: e.target.value }));
-                  }}
-                  className="h-[32px] w-full rounded-[6px] border border-[#dce4ec] px-2.5 font-mono"
-                />
-              </div>
-              <div>
-                <label className="mb-1 block text-[#526077]">宗地 / 丘地权号</label>
-                <input
-                  value={ownershipInfo.parcelRightNo}
-                  onChange={(e) => {
-                    setOwnershipDirty(true);
-                    setOwnershipInfo((p) => ({ ...p, parcelRightNo: e.target.value }));
-                  }}
-                  className="h-[32px] w-full rounded-[6px] border border-[#dce4ec] px-2.5 font-mono"
-                />
-              </div>
-              <div className="col-span-2">
-                <label className="mb-1 block text-[#526077]">房产证坐落地址</label>
-                <input
-                  value={ownershipInfo.location}
-                  onChange={(e) => {
-                    setOwnershipDirty(true);
-                    setOwnershipInfo((p) => ({ ...p, location: e.target.value }));
-                  }}
-                  className="h-[32px] w-full rounded-[6px] border border-[#dce4ec] px-2.5"
-                />
-              </div>
-            </div>
-            <div className="flex justify-end gap-2 pt-1">
-              <button type="button" onClick={() => setOwnershipModalOpen(false)} className="mw-btn-primary px-4 py-1.5 text-[12px]">
-                确认暂存
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Overlap Confirm Dialog */}
-      <MwConfirmDialog
-        open={Boolean(overlapConfirm?.open)}
-        title="检测到同址重叠托管房源"
-        description={
-          overlapConfirm
-            ? `同小区门牌号存在 ${overlapConfirm.conflicts.length} 条日期重叠或已有房源记录（如 ${overlapConfirm.conflicts[0]?.houseCode} ${overlapConfirm.conflicts[0]?.doorNumber}）。是否仍继续核对账单并录入？`
-            : ''
-        }
-        confirmText="继续核对账单"
-        cancelText="返回修改"
-        tone="primary"
-        onCancel={() => setOverlapConfirm(null)}
-        onConfirm={() => {
-          setOverlapConfirm(null);
-          void runCheckAndPreview(true);
-        }}
-      />
-
-      {/* Edit Mode: Remake Bill Confirm */}
-      <MwConfirmDialog
-        open={remakeBillPromptOpen}
-        title="是否重新生成未结账单"
-        description="您修改了房东托管起止日期、收房价格、付款周期、收付款日规则、免租期、递增或维修方案等条款。是否需要按新条款作废重算未结清的应付账单？"
-        confirmText="重算未结账单并保存"
-        cancelText="仅保存信息不改账单"
-        tone="primary"
-        loading={loading}
-        onCancel={() => {
-          setRemakeBillPromptOpen(false);
-          void executeEditSubmit(false);
-        }}
-        onConfirm={() => {
-          setRemakeBillPromptOpen(false);
-          void executeEditSubmit(true);
-        }}
-      />
-    </div>
+      </QftFormDialog>
+    </>
   );
 }
