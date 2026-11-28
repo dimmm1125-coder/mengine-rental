@@ -356,49 +356,22 @@ export class CdpBrowser {
 
   async click(selector: string, options?: { strict?: boolean }): Promise<void> {
     await this.waitForSelector(selector);
-    const point = await this.evaluate(
-      (sel: string, strict: boolean) => {
-        const el = document.querySelector(sel) as HTMLElement | null;
-        if (!el) throw new Error(`Element not found: ${sel}`);
-        el.scrollIntoView({ block: 'center', inline: 'center' });
-        const rect = el.getBoundingClientRect();
-        const x = rect.left + rect.width / 2;
-        const y = rect.top + rect.height / 2;
-        const top = document.elementFromPoint(x, y);
-        // Next.js dev indicator (`nextjs-portal`) sits over the collapsed sidebar toggle.
-        // A coordinate click lands on the portal; the control's own click still runs the handler.
-        if (top && top !== el && !el.contains(top)) {
-          if (strict) {
-            throw new Error(`Click target obscured: ${sel}`);
-          }
-          el.click();
-          return null;
-        }
-        return { x, y };
-      },
-      selector,
-      Boolean(options?.strict),
-    );
-    if (!point) return;
-
-    await this.send('Input.dispatchMouseEvent', {
-      type: 'mousePressed',
-      x: point.x,
-      y: point.y,
-      button: 'left',
-      buttons: 1,
-      clickCount: 1,
-      pointerType: 'mouse',
-    });
-    await this.send('Input.dispatchMouseEvent', {
-      type: 'mouseReleased',
-      x: point.x,
-      y: point.y,
-      button: 'left',
-      buttons: 0,
-      clickCount: 1,
-      pointerType: 'mouse',
-    });
+    // Hit-test and click in one page turn. A CDP mouse event sent after this
+    // call can miss when layout shifts between the two round-trips.
+    await this.evaluate((sel: string, strict: boolean) => {
+      const el = document.querySelector(sel) as HTMLElement | null;
+      if (!el) throw new Error(`Element not found: ${sel}`);
+      el.scrollIntoView({ block: 'center', inline: 'center' });
+      const rect = el.getBoundingClientRect();
+      const x = rect.left + rect.width / 2;
+      const y = rect.top + rect.height / 2;
+      const top = document.elementFromPoint(x, y);
+      // Next.js dev indicator (`nextjs-portal`) sits over the collapsed sidebar toggle.
+      if (top && top !== el && !el.contains(top) && !(top as Element).closest?.('nextjs-portal')) {
+        if (strict) throw new Error(`Click target obscured: ${sel}`);
+      }
+      el.click();
+    }, selector, Boolean(options?.strict));
   }
 
   async selectMwOption(ariaLabel: string, optionText: string): Promise<void> {
