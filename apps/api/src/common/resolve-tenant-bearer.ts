@@ -143,3 +143,120 @@ export async function resolveTenantFromBearer(
   }
   return tenantCtx;
 }
+
+export async function resolveTenantForMediaMember(
+  prisma: TenantPrismaService,
+  companyId: string,
+  memberId: string,
+  requestId: string,
+): Promise<TenantContext> {
+  const tenantCtx = await prisma.withTenant(companyId, async (tx) => {
+    const member = await tx.companyMember.findFirst({
+      where: {
+        id: memberId,
+        companyId,
+        isDisabled: false,
+        employmentStatus: { in: ['PROBATION', 'ACTIVE'] },
+      },
+      include: {
+        store: true,
+        position: {
+          include: {
+            permissions: { select: { authCode: true } },
+            visibleRangePolicy: true,
+          },
+        },
+      },
+    });
+    if (!member) return null;
+
+    const stores = await tx.storeFront.findMany({
+      where: { deletedAt: null },
+      select: {
+        id: true,
+        cityId: true,
+        storeName: true,
+        city: { select: { cityName: true } },
+        groups: { where: { deletedAt: null }, select: { id: true } },
+      },
+      orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }],
+    });
+
+    const vr = member.position.visibleRangePolicy;
+    const visibleRangePolicy: VisibleRangePolicyDto = vr
+      ? {
+          viewRefineDataMode: (vr.viewRefineDataMode as 1 | 2 | 3) || 1,
+          primaryScopeMode: (vr.primaryScopeMode as 'ALL' | 'SELF_RELATED') || 'ALL',
+          canSeeCityIds: Array.isArray(vr.canSeeCityIds) ? (vr.canSeeCityIds as string[]) : [],
+          canSeeStoreIds: Array.isArray(vr.canSeeStoreIds) ? (vr.canSeeStoreIds as string[]) : [],
+          canSeeStoreGroupIds: Array.isArray(vr.canSeeStoreGroupIds) ? (vr.canSeeStoreGroupIds as string[]) : [],
+          canSeeOtherDepositStatus: vr.canSeeOtherDepositStatus,
+          canSeeOtherTreatCheckOut: vr.canSeeOtherTreatCheckOut,
+          canSeeOtherTreatBarter: vr.canSeeOtherTreatBarter,
+          canSeeOtherTreatSublease: vr.canSeeOtherTreatSublease,
+          canSeeRoomIsFreeze: vr.canSeeRoomIsFreeze,
+          otherStoreCityIds: Array.isArray(vr.otherStoreCityIds) ? (vr.otherStoreCityIds as string[]) : [],
+          otherStoreIds: Array.isArray(vr.otherStoreIds) ? (vr.otherStoreIds as string[]) : [],
+          otherStoreGroupIds: Array.isArray(vr.otherStoreGroupIds) ? (vr.otherStoreGroupIds as string[]) : [],
+          otherStoreNotRented: vr.otherStoreNotRented,
+          otherStoreOneselfDepositStatus: vr.otherStoreOneselfDepositStatus,
+          otherStoreOneselfAlreadyRented: vr.otherStoreOneselfAlreadyRented,
+          otherStoreOneselfAlreadyRecv: vr.otherStoreOneselfAlreadyRecv,
+          otherStoreOtherTreatCheckOut: vr.otherStoreOtherTreatCheckOut,
+          otherStoreOtherTreatBarter: vr.otherStoreOtherTreatBarter,
+          otherStoreOtherTreatSublease: vr.otherStoreOtherTreatSublease,
+          otherStoreRoomIsFreeze: vr.otherStoreRoomIsFreeze,
+        }
+      : DEFAULT_VISIBLE_RANGE;
+
+    const { options: workContextOptions, primaryVisibleStoreIds } = buildWorkContextOptions(
+      {
+        storeId: member.storeId,
+        cityId: member.store.cityId,
+        dataRange: member.position.dataRange,
+        isSuperManager: member.position.isSuperManager,
+        visibleRangePolicy,
+      },
+      stores.map(({ city, ...store }) => ({ ...store, cityName: city.cityName })),
+      {
+        workScopeMode: 'STORE',
+        currentWorkCityId: member.store.cityId,
+        currentWorkStoreId: member.storeId,
+      },
+    );
+
+    return {
+      workContextOptions,
+      primaryVisibleStoreIds,
+      userId: member.userId,
+      memberId: member.id,
+      companyId,
+      sessionId: '',
+      storeId: member.storeId,
+      groupId: member.groupId,
+      cityId: member.store.cityId,
+      cityStoreIds: stores.filter((s) => s.cityId === member.store.cityId).map((s) => s.id),
+      positionId: member.positionId,
+      isSuperManager: member.position.isSuperManager,
+      dataRange: member.position.dataRange,
+      visibleRangePolicy,
+      fieldMaskingConfig:
+        typeof member.position.fieldMaskingConfig === 'object' && member.position.fieldMaskingConfig !== null
+          ? (member.position.fieldMaskingConfig as Record<string, boolean>)
+          : {},
+      authCodes: member.position.permissions.map((p) => p.authCode),
+      displayName: member.displayName,
+      phoneMasked: '',
+      requestId,
+    } satisfies TenantContext;
+  });
+
+  if (!tenantCtx) {
+    throw new DomainHttpException(
+      HttpStatus.UNAUTHORIZED,
+      ERROR_CODES.UNAUTHORIZED,
+      'Active company membership not found',
+    );
+  }
+  return tenantCtx;
+}

@@ -44,7 +44,13 @@ import { sendExcelReply } from '../../common/excel.util';
 import { DomainHttpException, paginated } from '../../common/http-envelope';
 import { resolveTenantFromBearer } from '../../common/resolve-tenant-bearer';
 import { TenantPrismaService } from '../../common/tenant-prisma.service';
-import { CurrentTenant, Public, RequirePermission, type TenantContext } from '../../common/tenant.context';
+import {
+  AllowMediaAccessQuery,
+  CurrentTenant,
+  Public,
+  RequirePermission,
+  type TenantContext,
+} from '../../common/tenant.context';
 import { ParseOptionalUuidPipe, ZodValidationPipe } from '../../common/zod-validation.pipe';
 import { assertHasAnyPermission } from './property-staff.service';
 import { PropertyService } from './property.service';
@@ -462,7 +468,7 @@ export class PropertyController {
   }
 
   @Post('housings/register')
-  @RequirePermission(AUTH_CODES.LEASE_HOUSING_WRITE)
+  @RequirePermission(AUTH_CODES.LEASE_HOUSING_WRITE, AUTH_CODES.FOCUS_ADD_HOUSING)
   registerHousingLandlord(
     @CurrentTenant() tenant: TenantContext,
     @Body(new ZodValidationPipe(FlexibleBodySchema)) body: Record<string, unknown>,
@@ -491,7 +497,7 @@ export class PropertyController {
   }
 
   @Post('housings/:housingId/complete-centralized-registration')
-  @RequirePermission(AUTH_CODES.LEASE_HOUSING_WRITE)
+  @RequirePermission(AUTH_CODES.LEASE_HOUSING_WRITE, AUTH_CODES.FOCUS_ADD_HOUSING)
   completeCentralizedProjectRegistration(
     @CurrentTenant() tenant: TenantContext,
     @Param('housingId', ParseUUIDPipe) housingId: string,
@@ -501,7 +507,7 @@ export class PropertyController {
   }
 
   @Post('housings')
-  @RequirePermission(AUTH_CODES.LEASE_HOUSING_WRITE)
+  @RequirePermission(AUTH_CODES.LEASE_HOUSING_WRITE, AUTH_CODES.FOCUS_ADD_HOUSING)
   createHousing(
     @CurrentTenant() tenant: TenantContext,
     @Body(new ZodValidationPipe(FlexibleBodySchema)) body: Record<string, unknown>,
@@ -899,7 +905,7 @@ export class PropertyController {
     await this.roomMediaService.deleteRoomMedia(tenant, roomId, mediaId);
   }
 
-  @Public()
+  @AllowMediaAccessQuery()
   @Get('media/files/:companyId/:fileToken')
   async serveMediaFile(
     @Req() req: { headers: { authorization?: string }; id?: string },

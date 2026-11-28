@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { HttpStatus } from '@nestjs/common';
 import {
   ContractRentStageInputSchema,
+  AUTH_CODES,
   ERROR_CODES,
   normalizeCoreField3BizMatrix,
   type CoreField3BizMatrix,
@@ -33,7 +34,12 @@ import { appendAuditLog, appendOutboxEvent } from '../../common/outbox.service';
 import type { TenantContext } from '../../common/tenant.context';
 import { assertWorkStoreWritable, defaultWorkStoreId, workStoreWhere } from '../../common/work-context';
 import type { TenantPrismaService } from '../../common/tenant-prisma.service';
-import { assertNoMaskedValue, assertOptionalUuid, assertRequiredUuid } from '../../common/zod-validation.pipe';
+import {
+  assertNoMaskedValue,
+  assertOptionalUuid,
+  assertRequiredUuid,
+  containsMaskMarkerDeep,
+} from '../../common/zod-validation.pipe';
 import { enqueueContractSignAudit, loadContractAuditGates } from '../contract/contract-audit.helper';
 import { assertMembersInCompany, type BizType } from './property-staff.service';
 
@@ -48,22 +54,6 @@ function maskIdCard(val: string): string {
 const LANDLORD_EXPEND_PREVIEW_AMOUNT_MASK = '***';
 
 type ContractRentStageInput = z.infer<typeof ContractRentStageInputSchema>;
-
-const IRREGULAR_PAY_AMOUNT_FIELD_KEYS = new Set([
-  'stageAmount',
-  'amount',
-  'grossRent',
-  'grossRentAmount',
-  'netPayableOrReceivable',
-  'depositAmount',
-  'costMoney',
-  'repairDeduction',
-  'freeRentDeduction',
-  'otherFeeAdd',
-  'otherFeeDeduct',
-  'earnestDeduction',
-  'couponDeduction',
-]);
 
 type LandlordExpendPreviewPayload = ReturnType<typeof previewLandlordPayableBills> & {
   annualFreeRentDays?: number[];
@@ -262,30 +252,19 @@ function isMaskedMoneyToken(val: unknown): boolean {
   return typeof val === 'string' && val.trim() === LANDLORD_EXPEND_PREVIEW_AMOUNT_MASK;
 }
 
-function containsMaskedMoneyDeep(val: unknown): boolean {
-  if (isMaskedMoneyToken(val)) return true;
-  if (Array.isArray(val)) return val.some((item) => containsMaskedMoneyDeep(item));
-  if (val && typeof val === 'object') {
-    for (const [key, item] of Object.entries(val as Record<string, unknown>)) {
-      if (IRREGULAR_PAY_AMOUNT_FIELD_KEYS.has(key) && isMaskedMoneyToken(item)) return true;
-      if (Array.isArray(item) || (item && typeof item === 'object')) {
-        if (containsMaskedMoneyDeep(item)) return true;
-      }
-    }
-  }
-  return false;
+function supplementValueRejectedByMask(_key: string, val: unknown): boolean {
+  return containsMaskMarkerDeep(val);
 }
 
-function supplementValueRejectedByMask(key: string, val: unknown): boolean {
-  if (key === 'withdraw' || key === 'coverWithdraw') {
-    return containsMaskedMoneyDeep(val);
+function assertFocusAddHousingPermission(tenant: TenantContext): void {
+  if (tenant.isSuperManager) return;
+  if (!tenant.authCodes.includes(AUTH_CODES.FOCUS_ADD_HOUSING)) {
+    throw new DomainHttpException(
+      HttpStatus.FORBIDDEN,
+      ERROR_CODES.FORBIDDEN,
+      '缺少集中式登记项目权限(focus_add_housing)',
+    );
   }
-  if (typeof val === 'string' && val.includes('*')) return true;
-  if (isMaskedMoneyToken(val)) return true;
-  if (Array.isArray(val) || (val && typeof val === 'object')) {
-    return containsMaskedMoneyDeep(val);
-  }
-  return false;
 }
 
 function assertCentralizedIrregularPaymentRejected(
@@ -318,9 +297,21 @@ function normalizeRawIrregularPayRow(row: Record<string, unknown>): Record<strin
   };
 }
 
+type IrregularStageHostingBounds = {
+  hostingStartTime?: string;
+  hostingEndTime?: string;
+};
+
+function addDaysToIsoDate(iso: string, days: number): string {
+  const d = parseIsoDate(iso);
+  d.setUTCDate(d.getUTCDate() + days);
+  return formatDateOnly(d)!;
+}
+
 function parseContractRentStageInputs(
   rawList: unknown[],
   fieldLabel: string,
+  hosting?: IrregularStageHostingBounds,
 ): ContractRentStageInput[] {
   const out: ContractRentStageInput[] = [];
   for (let i = 0; i < rawList.length; i += 1) {
@@ -345,11 +336,15 @@ function parseContractRentStageInputs(
     }
     out.push(parsed.data);
   }
-  validateIrregularStageContinuity(out, fieldLabel);
+  validateIrregularStageContinuity(out, fieldLabel, hosting);
   return out;
 }
 
-function validateIrregularStageContinuity(stages: ContractRentStageInput[], fieldLabel: string): void {
+function validateIrregularStageContinuity(
+  stages: ContractRentStageInput[],
+  fieldLabel: string,
+  hosting?: IrregularStageHostingBounds,
+): void {
   if (stages.length === 0) return;
   const sorted = [...stages].sort((a, b) => a.payCount - b.payCount);
   for (let i = 0; i < sorted.length; i += 1) {
@@ -370,14 +365,29 @@ function validateIrregularStageContinuity(stages: ContractRentStageInput[], fiel
     }
     if (i > 0) {
       const prev = sorted[i - 1];
-      if (cur.startDate <= prev.endDate) {
+      const expectedStart = addDaysToIsoDate(prev.endDate, 1);
+      if (cur.startDate !== expectedStart) {
         throw new DomainHttpException(
           HttpStatus.BAD_REQUEST,
           ERROR_CODES.VALIDATION_ERROR,
-          `${fieldLabel}[${i}] 起止日期与上一期重叠或未衔接`,
+          `${fieldLabel}[${i}] 起期须为上一期结束日次日(${expectedStart})`,
         );
       }
     }
+  }
+  if (hosting?.hostingStartTime && sorted[0].startDate !== hosting.hostingStartTime) {
+    throw new DomainHttpException(
+      HttpStatus.BAD_REQUEST,
+      ERROR_CODES.VALIDATION_ERROR,
+      `${fieldLabel} 首期开始日须与托管开始日(${hosting.hostingStartTime})一致`,
+    );
+  }
+  if (hosting?.hostingEndTime && sorted[sorted.length - 1].endDate !== hosting.hostingEndTime) {
+    throw new DomainHttpException(
+      HttpStatus.BAD_REQUEST,
+      ERROR_CODES.VALIDATION_ERROR,
+      `${fieldLabel} 末期结束日须与托管结束日(${hosting.hostingEndTime})一致`,
+    );
   }
 }
 
@@ -400,7 +410,7 @@ function resolveIrregularPayTermsFromInput(
       '不规则付款(paymentMethod=-1)须提供 irregularPayList 或 expendBillList 分期条款',
     );
   }
-  if (containsMaskedMoneyDeep(rawList)) {
+  if (containsMaskMarkerDeep(rawList)) {
     throw new DomainHttpException(
       HttpStatus.BAD_REQUEST,
       ERROR_CODES.VALIDATION_ERROR,
@@ -408,7 +418,17 @@ function resolveIrregularPayTermsFromInput(
     );
   }
   const label = irregular && irregular.length > 0 ? 'irregularPayList' : 'expendBillList';
-  return parseContractRentStageInputs(rawList, label);
+  const hostingStart =
+    typeof rawInput.hostingStartTime === 'string' && rawInput.hostingStartTime.trim()
+      ? rawInput.hostingStartTime.trim()
+      : undefined;
+  const hostingEnd =
+    typeof rawInput.hostingEndTime === 'string' && rawInput.hostingEndTime.trim()
+      ? rawInput.hostingEndTime.trim()
+      : undefined;
+  const hosting =
+    hostingStart && hostingEnd ? { hostingStartTime: hostingStart, hostingEndTime: hostingEnd } : undefined;
+  return parseContractRentStageInputs(rawList, label, hosting);
 }
 
 function normalizeStoredIrregularPayTerms(
@@ -422,8 +442,20 @@ function normalizeStoredIrregularPayTerms(
     const raw = stored[i];
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue;
     const row = raw as Record<string, unknown>;
-    if (row.stageAmount != null && row.startDate && row.endDate && row.dueDate) {
-      rows.push(row);
+    if (row.startDate && row.endDate && row.dueDate) {
+      const grossPreferred = row.grossRent ?? row.grossRentAmount;
+      const stageAmount =
+        grossPreferred != null && grossPreferred !== ''
+          ? grossPreferred
+          : row.stageAmount ?? row.amount;
+      rows.push({
+        payCount: row.payCount ?? i + 1,
+        startDate: row.startDate,
+        endDate: row.endDate,
+        dueDate: row.dueDate,
+        freeRentDays: row.freeRentDays ?? 0,
+        stageAmount,
+      });
       continue;
     }
     const gross = row.grossRent ?? row.grossRentAmount ?? row.stageAmount ?? row.amount;
@@ -2230,6 +2262,9 @@ export class PropertyRegistrationService {
   ) {
     const projectSaveOnly = options?.projectSaveOnly === true;
     const finalizeExistingHousingId = options?.finalizeExistingHousingId;
+    if (finalizeExistingHousingId) {
+      assertFocusAddHousingPermission(tenant);
+    }
 
     type NormalizedRoomSeed = {
       roomNumber: string;
@@ -2271,6 +2306,9 @@ export class PropertyRegistrationService {
 
     if (!finalizeExistingHousingId) {
       businessType = rawInput.businessType as BizType;
+      if (businessType === 'CENTRALIZED') {
+        assertFocusAddHousingPermission(tenant);
+      }
       rawHouseCode = typeof rawInput.houseCode === 'string' ? rawInput.houseCode.trim() : '';
       assertCentralizedIrregularPaymentRejected(rawInput, '保存并结束');
 
@@ -4313,7 +4351,7 @@ export class PropertyRegistrationService {
             ? resolveIrregularPayTermsFromInput(rawInput, { required: false, paymentMethod: -1 })
             : undefined;
         const irregularPayListForPreview =
-          nextPaymentMethod === -1
+          nextPaymentMethod === -1 && rawInput.needRemakeBill === true
             ? requestedIrregularTerms ??
               normalizeStoredIrregularPayTerms(prevIrregularPayList, nextDeposit) ??
               (() => {
@@ -4410,6 +4448,7 @@ export class PropertyRegistrationService {
               billPeriodEnd: true,
               receivableAmount: true,
               realAmount: true,
+              billStatus: true,
             },
           });
 
@@ -4433,11 +4472,21 @@ export class PropertyRegistrationService {
               const stageNet = toMoneyStr(matchedStage.netPayableOrReceivable);
               const billRecv = toMoneyStr(sb.receivableAmount);
               const billReal = toMoneyStr(sb.realAmount);
-              if (billRecv !== stageNet && billReal !== stageNet) {
+              if (billRecv !== stageNet) {
                 throw new DomainHttpException(
                   HttpStatus.BAD_REQUEST,
                   ERROR_CODES.VALIDATION_ERROR,
-                  `已结算账单 ${sb.billTerm ?? sb.id} 金额与重算预览不一致，无法复用已结账单`,
+                  `已结算账单 ${sb.billTerm ?? sb.id} 应收金额与重算预览不一致，无法复用已结账单`,
+                );
+              }
+              if (
+                (sb.billStatus === 'SETTLED' || sb.billStatus === 'PARTIAL') &&
+                billReal !== stageNet
+              ) {
+                throw new DomainHttpException(
+                  HttpStatus.BAD_REQUEST,
+                  ERROR_CODES.VALIDATION_ERROR,
+                  `已结算账单 ${sb.billTerm ?? sb.id} 实收金额与重算预览不一致，无法复用已结账单`,
                 );
               }
               settledBillIdByPayCount.set(matchedStage.payCount, sb.id);
@@ -4691,15 +4740,23 @@ export class PropertyRegistrationService {
       const canViewHelperName =
         perms.viewTenantsHelperName &&
         canAccessCoreField(tenant, coreCtx, h.businessType, 'TENANT', 'assistantName', selfMatch);
-      const canViewContract = canViewHouseDeposit && canViewPrice;
+
+      const lc = h.contractTreaties[0] ?? null;
+      const depositStagePayCount =
+        lc && lc.rentStages.length > 0
+          ? Math.min(...lc.rentStages.map((s) => s.payCount))
+          : 1;
       const maskCompositeMoney = (value: string, payCount: number) => {
-        if (payCount === 1) {
+        if (payCount === depositStagePayCount) {
           return canViewPrice && canViewHouseDeposit ? value : '***';
         }
         return canViewPrice ? value : '***';
       };
-
-      const lc = h.contractTreaties[0] ?? null;
+      const parseBillTermPayCount = (billTerm: string | null | undefined): number | null => {
+        if (!billTerm) return null;
+        const m = /^第(\d+)期/.exec(billTerm);
+        return m ? Number(m[1]) : null;
+      };
       const projectDraft = parseProjectRegistrationDraft(h.projectRegistrationDraft);
       const incompleteCentralizedProject = projectDraft?.incompleteProject === true;
       const draftHostingTerms = projectDraft?.hostingContractTerms ?? null;
@@ -4841,35 +4898,32 @@ export class PropertyRegistrationService {
               addType: lc.escalationType,
               escalationType: lc.escalationType,
               escalationConfig: lc.escalationConfig,
-              rentStages: canViewContract
-                ? lc.rentStages.map((s) => ({
-                    payCount: s.payCount,
-                    startDate: formatDateOnly(s.startDate),
-                    endDate: formatDateOnly(s.endDate),
-                    dueDate: formatDateOnly(s.dueDate),
-                    freeRentDays: s.freeRentDays,
-                    stageAmount: maskCompositeMoney(toMoneyStr(s.stageAmount), s.payCount),
-                    generatedBillId: s.generatedBillId,
-                  }))
-                : [],
-              bills: canViewContract
-                ? lc.financeBills.map((b) => {
-                    const isFirstPeriod =
-                      typeof b.billTerm === 'string' && /^第1期/.test(b.billTerm);
-                    const maskAmt = (v: string | number | { toString(): string }) =>
-                      maskCompositeMoney(toMoneyStr(v), isFirstPeriod ? 1 : 2);
-                    return {
-                      id: b.id,
-                      billCode: b.billCode,
-                      billTerm: b.billTerm,
-                      tradeDate: formatDateOnly(b.tradeDate),
-                      receivableAmount: maskAmt(b.receivableAmount),
-                      realAmount: maskAmt(b.realAmount),
-                      debtAmount: maskAmt(b.debtAmount),
-                      billStatus: b.billStatus,
-                    };
-                  })
-                : [],
+              rentStages: lc.rentStages.map((s) => ({
+                payCount: s.payCount,
+                startDate: formatDateOnly(s.startDate),
+                endDate: formatDateOnly(s.endDate),
+                dueDate: formatDateOnly(s.dueDate),
+                freeRentDays: s.freeRentDays,
+                stageAmount: maskCompositeMoney(toMoneyStr(s.stageAmount), s.payCount),
+                generatedBillId: s.generatedBillId,
+              })),
+              bills: lc.financeBills.map((b) => {
+                const fromTerm = parseBillTermPayCount(b.billTerm);
+                const isFirstPeriod = typeof b.billTerm === 'string' && /^第1期/.test(b.billTerm);
+                const billPayCount = fromTerm ?? (isFirstPeriod ? 1 : 2);
+                const maskAmt = (v: string | number | { toString(): string }) =>
+                  maskCompositeMoney(toMoneyStr(v), billPayCount);
+                return {
+                  id: b.id,
+                  billCode: b.billCode,
+                  billTerm: b.billTerm,
+                  tradeDate: formatDateOnly(b.tradeDate),
+                  receivableAmount: maskAmt(b.receivableAmount),
+                  realAmount: maskAmt(b.realAmount),
+                  debtAmount: maskAmt(b.debtAmount),
+                  billStatus: b.billStatus,
+                };
+              }),
             }
           : draftHostingTerms && h.trustType === 'LEASED_FROM_LANDLORD'
             ? {

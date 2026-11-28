@@ -4,9 +4,11 @@ import type { MemberScopeContext } from '@mengine/domain-rules';
 
 export const IS_PUBLIC_KEY = 'isPublic';
 export const REQUIRED_PERMISSIONS_KEY = 'requiredPermissions';
+export const ALLOW_MEDIA_ACCESS_QUERY_KEY = 'allowMediaAccessQuery';
 
 export const Public = () => SetMetadata(IS_PUBLIC_KEY, true);
 export const RequirePermission = (...codes: string[]) => SetMetadata(REQUIRED_PERMISSIONS_KEY, codes);
+export const AllowMediaAccessQuery = () => SetMetadata(ALLOW_MEDIA_ACCESS_QUERY_KEY, true);
 
 export interface TenantContext extends MemberScopeContext {
   userId: string;

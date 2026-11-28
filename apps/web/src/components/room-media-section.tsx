@@ -109,6 +109,16 @@ export function RoomMediaSection({
   const [deleteTarget, setDeleteTarget] = useState<RoomMediaItem | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
+  const mediaErrorRefreshRef = useRef(new Set<string>());
+
+  const handleMediaLoadError = useCallback(
+    (mediaId: string) => {
+      if (mediaErrorRefreshRef.current.has(mediaId)) return;
+      mediaErrorRefreshRef.current.add(mediaId);
+      void onChanged();
+    },
+    [onChanged],
+  );
 
   const fetchQrSession = useCallback(async () => {
     if (!canWrite) return;
@@ -484,6 +494,7 @@ export function RoomMediaSection({
                   src={photo.url}
                   alt={photo.fileName}
                   onClick={() => openLightbox(photos, idx)}
+                  onError={() => handleMediaLoadError(photo.id)}
                   className="h-full w-full cursor-pointer object-cover transition duration-200 group-hover:scale-[1.03]"
                 />
                 {photo.isCover && (
@@ -682,6 +693,7 @@ export function RoomMediaSection({
                     src={doc.url}
                     alt={doc.fileName}
                     onClick={() => openLightbox(docs, idx)}
+                    onError={() => handleMediaLoadError(doc.id)}
                     className="h-full w-full cursor-pointer object-cover transition group-hover:scale-[1.03]"
                   />
                   {canWrite && (
@@ -744,6 +756,7 @@ export function RoomMediaSection({
               <img
                 src={activeLightbox.url}
                 alt={activeLightbox.fileName}
+                onError={() => handleMediaLoadError(activeLightbox.id)}
                 className="max-h-[78vh] max-w-[80vw] rounded-[12px] bg-white object-contain shadow-2xl"
               />
               {lightboxList.length > 1 && (

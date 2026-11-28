@@ -11,6 +11,7 @@ import { assertRoomOperationalInScope } from '../../common/data-scope.helper';
 import { DomainHttpException } from '../../common/http-envelope';
 import { appendAuditLog } from '../../common/outbox.service';
 import type { TenantContext } from '../../common/tenant.context';
+import { resolveTenantForMediaMember } from '../../common/resolve-tenant-bearer';
 import { TenantPrismaService } from '../../common/tenant-prisma.service';
 import { workStoreWhere } from '../../common/work-context';
 
@@ -46,6 +47,7 @@ interface MediaAccessJwtPayload {
   companyId: string;
   fileToken: string;
   roomId: string;
+  memberId: string;
 }
 
 const MEDIA_ACCESS_TTL_SEC = 15 * 60;
@@ -135,12 +137,18 @@ export class RoomMediaService {
   private readonly workspaceRoot = findWorkspaceRoot();
   private readonly uploadsRoot = path.join(this.workspaceRoot, 'uploads');
 
-  private signMediaAccessToken(companyId: string, fileToken: string, roomId: string): string {
+  private signMediaAccessToken(
+    companyId: string,
+    fileToken: string,
+    roomId: string,
+    memberId: string,
+  ): string {
     const payload: MediaAccessJwtPayload = {
       purpose: 'room_media_access',
       companyId,
       fileToken,
       roomId,
+      memberId,
     };
     return jwt.sign(payload, getJwtSecret(), { expiresIn: MEDIA_ACCESS_TTL_SEC });
   }
@@ -162,12 +170,14 @@ export class RoomMediaService {
       uploaderName: string | null;
       createdAt: Date;
     },
-    opts?: { signAccess?: boolean },
+    opts?: { signAccess?: boolean; memberId?: string | null },
   ) {
     const basePath = `/api/v1/media/files/${m.companyId}/${m.fileToken}`;
     const accessQuery =
-      opts?.signAccess === true
-        ? `?mediaAccess=${encodeURIComponent(this.signMediaAccessToken(m.companyId, m.fileToken, m.roomId))}`
+      opts?.signAccess === true && opts.memberId
+        ? `?mediaAccess=${encodeURIComponent(
+            this.signMediaAccessToken(m.companyId, m.fileToken, m.roomId, opts.memberId),
+          )}`
         : '';
     return {
       id: m.id,
@@ -298,7 +308,10 @@ export class RoomMediaService {
         },
       });
 
-      return this.formatMediaRow(created, { signAccess: Boolean(enforceScopeTenant) });
+      return this.formatMediaRow(created, {
+        signAccess: Boolean(enforceScopeTenant),
+        memberId: enforceScopeTenant?.memberId,
+      });
     });
   }
 
@@ -352,7 +365,7 @@ export class RoomMediaService {
           ...(input.isCover !== undefined ? { isCover: input.isCover } : {}),
         },
       });
-      return this.formatMediaRow(updated, { signAccess: true });
+      return this.formatMediaRow(updated, { signAccess: true, memberId: tenant.memberId });
     });
   }
 
@@ -386,7 +399,7 @@ export class RoomMediaService {
         where: { roomId, mediaCategory: input.mediaCategory },
         orderBy: [{ sortOrder: 'asc' }, { createdAt: 'asc' }],
       });
-      return refreshed.map((m) => this.formatMediaRow(m, { signAccess: true }));
+      return refreshed.map((m) => this.formatMediaRow(m, { signAccess: true, memberId: tenant.memberId }));
     });
   }
 
@@ -510,7 +523,7 @@ export class RoomMediaService {
         houseCode: room.houseCode,
         photoCount: photos.length,
         maxPhotoCount: MAX_ROOM_PHOTOS,
-        items: photos.map((p) => this.formatMediaRow(p, { signAccess: true })),
+        items: photos.map((p) => this.formatMediaRow(p, { signAccess: true, memberId: payload.memberId })),
       };
     });
   }
@@ -576,7 +589,8 @@ export class RoomMediaService {
         payload.purpose !== 'room_media_access' ||
         payload.companyId !== companyId ||
         payload.fileToken !== fileToken ||
-        !payload.roomId
+        !payload.roomId ||
+        !payload.memberId
       ) {
         throw new Error('Invalid media access token');
       }
@@ -598,14 +612,14 @@ export class RoomMediaService {
     if (!UUID_RE.test(companyId) || !TOKEN_RE.test(fileToken)) {
       throw new DomainHttpException(HttpStatus.BAD_REQUEST, ERROR_CODES.VALIDATION_ERROR, 'Invalid media coordinates');
     }
-    this.verifyMediaAccessToken(companyId, fileToken, mediaAccess);
-    const asset = await this.prisma.withTenant(companyId, async (tx) =>
-      tx.roomMediaAsset.findFirst({ where: { companyId, fileToken } }),
+    const payload = this.verifyMediaAccessToken(companyId, fileToken, mediaAccess);
+    const tenant = await resolveTenantForMediaMember(
+      this.prisma,
+      companyId,
+      payload.memberId,
+      'req-media',
     );
-    if (!asset) {
-      throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, 'Media asset not found');
-    }
-    return this.loadMediaBytes(asset);
+    return this.readAuthorizedMediaFile(tenant, companyId, fileToken);
   }
 
   async readAuthorizedMediaFile(
