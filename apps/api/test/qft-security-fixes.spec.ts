@@ -1,11 +1,9 @@
 import 'reflect-metadata';
 import path from 'node:path';
-import { randomUUID } from 'node:crypto';
 import dotenv from 'dotenv';
 import { NestFactory } from '@nestjs/core';
 import { FastifyAdapter, type NestFastifyApplication } from '@nestjs/platform-fastify';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import type { PrismaClient } from '@mengine/database';
 import { DEMO_IDS } from '@mengine/database/scripts/seed-demo';
 import { AppModule } from '../src/app.module';
 import { TenantPrismaService } from '../src/common/tenant-prisma.service';
@@ -15,7 +13,6 @@ dotenv.config({ path: path.resolve(__dirname, '../../../.env') });
 describe('QFT Security Fixes regression suite', () => {
   let app: NestFastifyApplication;
   let tenantPrisma: TenantPrismaService;
-  let prisma: PrismaClient;
   let adminToken = '';
   let betaAdminToken = '';
   let agentToken = '';
@@ -54,8 +51,6 @@ describe('QFT Security Fixes regression suite', () => {
     await app.init();
     await app.getHttpAdapter().getInstance().ready();
     tenantPrisma = app.get(TenantPrismaService);
-    prisma = tenantPrisma.runtime;
-
     const adminLogin = await req('POST', '/api/v1/auth/login', {
       body: { account: 'admin@demo.local', password: 'DemoPass123!', companyId: DEMO_IDS.companyAlpha },
     });

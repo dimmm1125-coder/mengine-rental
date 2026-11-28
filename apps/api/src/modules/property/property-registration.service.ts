@@ -4856,7 +4856,7 @@ export class PropertyRegistrationService {
                 ? lc.financeBills.map((b) => {
                     const isFirstPeriod =
                       typeof b.billTerm === 'string' && /^第1期/.test(b.billTerm);
-                    const maskAmt = (v: unknown) =>
+                    const maskAmt = (v: string | number | { toString(): string }) =>
                       maskCompositeMoney(toMoneyStr(v), isFirstPeriod ? 1 : 2);
                     return {
                       id: b.id,
