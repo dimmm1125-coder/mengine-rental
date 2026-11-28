@@ -31,7 +31,7 @@ describe('巡房管理创建计划', () => {
     }
   });
 
-  it('按房源创建计划后任务出现在巡房任务，完成一条后药丸计数变化', async () => {
+  it('按房源创建计划后任务出现在巡房任务，发现隐患完成一条后药丸计数变化', async () => {
     const prisma = createMigratorPrismaClient();
     try {
       const created = await runInTenantTx(prisma, DEMO_IDS.companyAlpha, async (tx) => {
@@ -113,9 +113,23 @@ describe('巡房管理创建计划', () => {
         return true;
       })()`);
       await browser.waitForSelector('[data-testid="patrol-complete-confirm"]');
+      await browser.evaluate(`(() => {
+        const select = document.querySelector('[aria-label="巡检结果"]');
+        if (!(select instanceof HTMLSelectElement)) throw new Error('没有巡检结果下拉');
+        const setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')?.set;
+        setter?.call(select, 'ISSUE_FOUND');
+        select.dispatchEvent(new Event('change', { bubbles: true }));
+        return select.value;
+      })()`);
+      await browser.fill('textarea[aria-label="隐患汇总"]', '测试-勿用 门锁松动');
       await browser.click('[data-testid="patrol-complete-confirm"]');
       await waitForCount(browser, 'patrol-pill-pending', beforePending);
       await waitForCount(browser, 'patrol-pill-done', beforeDone + 1);
+      const resultText = await browser.evaluate(`(() => {
+        const row = Array.from(document.querySelectorAll('tr')).find((tr) => (tr.textContent || '').includes(${JSON.stringify(communityName)}));
+        return row?.textContent || '';
+      })()`);
+      if (!resultText.includes('异常')) throw new Error('巡检结果列没有显示异常：' + resultText);
     } finally {
       await browser.close();
     }

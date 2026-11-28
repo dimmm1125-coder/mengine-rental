@@ -1,5 +1,6 @@
 import 'reflect-metadata';
 import path from 'node:path';
+import { readFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import dotenv from 'dotenv';
 import { NestFactory } from '@nestjs/core';
@@ -10,6 +11,7 @@ import { hashPassword } from '@mengine/domain-rules';
 import { DEMO_IDS } from '@mengine/database/scripts/seed-demo';
 import { AppModule } from '../src/app.module';
 import { TenantPrismaService } from '../src/common/tenant-prisma.service';
+import { PATROL_PLAN_ROOM_LIMIT, splitPatrolPlanRooms } from '../src/modules/operations/qft-lease-extensions.service';
 
 dotenv.config({ path: path.resolve(__dirname, '../../../.env') });
 
@@ -200,7 +202,7 @@ describe('巡房计划对齐全房通', () => {
     displayName: string;
     primaryScopeMode?: 'ALL' | 'SELF_RELATED';
     butlerSelfBypass?: boolean;
-  }): Promise<{ token: string; memberId: string }> {
+  }): Promise<{ token: string; memberId: string; positionId: string }> {
     const pos = await req('POST', '/api/v1/rbac/positions', {
       token: adminToken,
       body: {
@@ -261,7 +263,7 @@ describe('巡房计划对齐全房通', () => {
       body: { account: `${input.roleCode.toLowerCase()}@demo.local`, password: SEED_PASSWORD, companyId: DEMO_IDS.companyAlpha },
     });
     expect(login.status, input.roleName).toBe(200);
-    return { token: login.json.data?.tokens?.accessToken as string, memberId };
+    return { token: login.json.data?.tokens?.accessToken as string, memberId, positionId };
   }
 
   async function switchScope(token: string, body: { mode: 'STORE'; storeId: string } | { mode: 'CITY'; cityId: string } | { mode: 'COMPANY' }) {
@@ -1300,5 +1302,111 @@ describe('巡房计划对齐全房通', () => {
     );
     expect(rows.find((row) => row.roomId === withButler.id)?.inspectorName).toBe('测试-勿用 房源管家');
     expect(rows.find((row) => row.roomId === withoutButler.id)?.inspectorName).toBe('未设置管家');
+  });
+
+  it('计划起止日期落库并随列表返回，界面按列头显示', async () => {
+    const created = await req('POST', '/api/v1/patrol/plans', {
+      token: adminToken,
+      body: housingBody([qRooms[0].id], {
+        ruleName: `测试-勿用 日期${stamp}`,
+        dateStart: '2026-12-01',
+        dateEnd: '2026-12-03',
+      }),
+    });
+    expect(created.status).toBe(201);
+    trackPlan(created);
+    const ruleId = created.json.data?.id as string;
+    const saved = await prisma.withTenant(DEMO_IDS.companyAlpha, async (tx) => tx.patrolRule.findFirst({ where: { id: ruleId } }));
+    expect(saved?.planStartDate?.toISOString().slice(0, 10)).toBe('2026-12-01');
+    expect(saved?.planEndDate?.toISOString().slice(0, 10)).toBe('2026-12-03');
+    const listed = await req('GET', '/api/v1/patrol/overview', { token: adminToken });
+    const row = (listed.json.data?.rules ?? []).find((item) => item.id === ruleId) as
+      | { ruleName?: string; planStartDate?: string | null; planEndDate?: string | null }
+      | undefined;
+    expect(row?.planStartDate).toBe('2026-12-01');
+    expect(row?.planEndDate).toBe('2026-12-03');
+    expect(row?.ruleName).toBe(`测试-勿用 日期${stamp}`);
+  });
+
+  it('过滤周末后区间没有工作日时不建空计划，接口返回中文错误', async () => {
+    const before = await prisma.withTenant(DEMO_IDS.companyAlpha, async (tx) => tx.patrolRule.count());
+    const created = await req('POST', '/api/v1/patrol/plans', {
+      token: adminToken,
+      body: housingBody([qRooms[0].id], {
+        ruleName: `测试-勿用 全周末${stamp}`,
+        skipHolidays: true,
+        dateStart: '2026-12-05',
+        dateEnd: '2026-12-06',
+      }),
+    });
+    expect(created.status).toBe(400);
+    expect(created.json.error?.message).toBe('勾选「过滤节假日」后，所选日期区间没有可巡房的工作日，请调整计划巡房日期');
+    const after = await prisma.withTenant(DEMO_IDS.companyAlpha, async (tx) => tx.patrolRule.count());
+    expect(after).toBe(before);
+  });
+
+  it('所选房源全是冻结房源且不含冻结时不建空计划', async () => {
+    const before = await prisma.withTenant(DEMO_IDS.companyAlpha, async (tx) => tx.patrolRule.count());
+    const created = await req('POST', '/api/v1/patrol/plans', {
+      token: adminToken,
+      body: housingBody([qFrozen!.id], {
+        ruleName: `测试-勿用 只冻结${stamp}`,
+        includeFrozen: false,
+        dateStart: '2026-12-02',
+        dateEnd: '2026-12-02',
+      }),
+    });
+    expect(created.status).toBe(400);
+    expect(created.json.error?.message).toBe('所选范围内没有可巡房的房源，请调整房源范围或改为包含冻结房源');
+    const after = await prisma.withTenant(DEMO_IDS.companyAlpha, async (tx) => tx.patrolRule.count());
+    expect(after).toBe(before);
+  });
+
+  it('升级前只有房源查看权限的职位补发巡房查看权限后能打开巡房页', async () => {
+    const legacy = await createStaff({
+      roleCode: `P18LG2${stamp}`,
+      roleName: `测试-勿用 升级旧职位${stamp}`,
+      dataRange: 'STORE',
+      authCodes: ['lease:housing:view'],
+      moneyVisible: false,
+      storeId: DEMO_IDS.storePudong,
+      departmentId: DEMO_IDS.deptAlphaPudong,
+      displayName: '测试-勿用 升级旧职位',
+    });
+    const beforeOverview = await req('GET', '/api/v1/patrol/overview', { token: legacy.token });
+    expect(beforeOverview.status).toBe(403);
+    const beforeExport = await reqFile('/api/v1/patrol/tasks/export', legacy.token);
+    expect(beforeExport.status).toBe(403);
+
+    const migrationSql = readFileSync(
+      path.resolve(__dirname, '../../../packages/database/prisma/migrations/20261129070000_patrol_plan_date_range/migration.sql'),
+      'utf8',
+    );
+    const backfill = migrationSql.slice(migrationSql.indexOf('INSERT INTO "position_permissions"'));
+    expect(backfill.indexOf('lease:patrol:view') >= 0).toBe(true);
+    await prisma.withTenant(DEMO_IDS.companyAlpha, async (tx) => {
+      await tx.$executeRawUnsafe(backfill);
+    });
+
+    const granted = await prisma.withTenant(DEMO_IDS.companyAlpha, async (tx) =>
+      tx.positionPermission.findMany({ where: { positionId: legacy.positionId }, select: { authCode: true } }),
+    );
+    expect(granted.map((item) => item.authCode).sort()).toEqual(['lease:housing:view', 'lease:patrol:view']);
+    const afterOverview = await req('GET', '/api/v1/patrol/overview', { token: legacy.token });
+    expect(afterOverview.status).toBe(200);
+    const afterExport = await reqFile('/api/v1/patrol/tasks/export', legacy.token);
+    expect(afterExport.status).toBe(200);
+  });
+
+  it('候选房源超过 500 套时给出截断标记，不超过时原样返回', () => {
+    const rooms = Array.from({ length: PATROL_PLAN_ROOM_LIMIT + 1 }, (_, index) => `room-${index}`);
+    const overLimit = splitPatrolPlanRooms(rooms);
+    expect(overLimit.rooms).toHaveLength(500);
+    expect(overLimit.truncated).toBe(true);
+    expect(overLimit.rooms[0]).toBe('room-0');
+    expect(overLimit.rooms[499]).toBe('room-499');
+    const exact = splitPatrolPlanRooms(rooms.slice(0, PATROL_PLAN_ROOM_LIMIT));
+    expect(exact.rooms).toHaveLength(500);
+    expect(exact.truncated).toBe(false);
   });
 });

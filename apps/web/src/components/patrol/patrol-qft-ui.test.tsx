@@ -131,6 +131,11 @@ describe('巡房管理页对齐全房通', () => {
       const found = Array.from(host.querySelectorAll('button')).some((button) => button.textContent?.trim() === label);
       expect(found, label).toBe(true);
     }
+    // 全房通工具栏只有这五个入口。旧页的手动新建任务、删除任务、新建旧规则不放进工具栏，接口保留。
+    const toolbarLabels = Array.from(host.querySelectorAll('[data-testid^="patrol-tool-"], [data-testid="patrol-create-plan"]')).map(
+      (element) => element.textContent?.trim(),
+    );
+    expect(toolbarLabels).toEqual(['默认视图', '批量', '创建计划', '巡房事项', '导出']);
     expect(includesText(host, '更多筛选')).toBe(true);
     expect(includesText(host, '重置')).toBe(true);
     expect(includesText(host, '巡房结果选项待采集')).toBe(true);
@@ -179,7 +184,7 @@ describe('巡房管理页对齐全房通', () => {
     expect(includesText(host.querySelector('[data-testid="patrol-create-plan-dialog"]'), '集中 2 套、合租 1 套、整租 3 套')).toBe(true);
   });
 
-  it('巡房事项弹窗标明待采集，计划页沿用旧列并标明待采集', async () => {
+  it('巡房事项弹窗标明待采集，计划页列头与内容一致并标明筛选待采集', async () => {
     await act(async () => {
       root.render(<Harness tab="tasks" />);
     });
@@ -197,8 +202,91 @@ describe('巡房管理页对齐全房通', () => {
     await settle();
     const headers = Array.from(host.querySelectorAll('th')).map((cell) => cell.textContent?.trim());
     expect(headers).toEqual([...PATROL_PLAN_COLUMNS]);
+    expect(headers[0]).toBe('计划名称');
+    expect(headers[1]).toBe('计划巡房日期');
     expect(includesText(host.querySelector('[data-testid="patrol-plan-pending"]'), '待采集')).toBe(true);
     expect(includesText(host, '暂无巡房计划')).toBe(true);
+  });
+
+  it('计划页按列头显示计划名与真实起止日期，旧规则退回周期文案', async () => {
+    apiRequest.mockImplementation(async (path: string) => {
+      if (String(path).includes('butlerCountId=')) {
+        return { data: { ...emptyOverview(), butlerRoomCounts: { CENTRALIZED: 2, JOINT: 1, WHOLE: 3, total: 6 } } };
+      }
+      return {
+        data: {
+          ...emptyOverview(),
+          rules: [
+            {
+              id: 'rule-new',
+              ruleName: '按房源巡房 2026-12-01至2026-12-03',
+              businessType: 'CENTRALIZED',
+              storeId: 'store-1',
+              storeName: '示例门店A',
+              cycleType: 'MONTHLY',
+              ruleMode: 'CUSTOM',
+              checklistItems: [{ itemName: '日常巡房', required: true }],
+              assigneeName: '张三',
+              isActive: true,
+              planMode: 'BY_HOUSING',
+              planStartDate: '2026-12-01',
+              planEndDate: '2026-12-03',
+            },
+            {
+              id: 'rule-legacy',
+              ruleName: '测试-勿用 旧规则',
+              businessType: 'ALL',
+              storeId: null,
+              storeName: null,
+              cycleType: 'MONTHLY',
+              ruleMode: 'CUSTOM',
+              checklistItems: [],
+              assigneeName: '张三',
+              isActive: true,
+              planMode: null,
+              planStartDate: null,
+              planEndDate: null,
+            },
+          ],
+        },
+      };
+    });
+    await act(async () => {
+      root.render(<Harness tab="plans" />);
+    });
+    await settle();
+    const rows = Array.from(host.querySelectorAll('tbody tr'));
+    expect(rows).toHaveLength(2);
+    const newCells = Array.from(rows[0].querySelectorAll('td')).map((cell) => cell.textContent?.trim());
+    expect(newCells[0]).toBe('按房源巡房 2026-12-01至2026-12-03');
+    expect(newCells[1]).toBe('2026-12-01 至 2026-12-03');
+    expect(newCells[2]).toBe('月度计划');
+    expect(newCells[3]).toBe('按房源创建 · 自定义选择房源 · 集中');
+    const legacyCells = Array.from(rows[1].querySelectorAll('td')).map((cell) => cell.textContent?.trim());
+    expect(legacyCells[0]).toBe('测试-勿用 旧规则');
+    expect(legacyCells[1]).toBe('-');
+    expect(legacyCells[2]).toBe('月度计划');
+    expect(legacyCells[3]).toBe('自定义选择房源 · 全部业态');
+  });
+
+  it('候选房源超过上限时提示缩小范围，不静默截断', async () => {
+    apiRequest.mockImplementation(async (path: string) => {
+      if (String(path).includes('butlerCountId=')) {
+        return { data: { ...emptyOverview(), butlerRoomCounts: { CENTRALIZED: 2, JOINT: 1, WHOLE: 3, total: 6 } } };
+      }
+      return { data: { ...emptyOverview(), planRoomsTruncated: true } };
+    });
+    await act(async () => {
+      root.render(<Harness tab="tasks" />);
+    });
+    await settle();
+    const open = Array.from(host.querySelectorAll('button')).find((button) => button.textContent?.trim() === '创建计划');
+    await act(async () => {
+      open?.click();
+    });
+    const notice = host.querySelector('[data-testid="patrol-plan-rooms-truncated"]');
+    expect(includesText(notice, '超过 500 套')).toBe(true);
+    expect(includesText(notice, '按管家创建计划')).toBe(true);
   });
 
   it('创建计划的请求不带测试-勿用前缀', async () => {
@@ -211,6 +299,8 @@ describe('巡房管理页对齐全房通', () => {
       open?.click();
     });
     const dialog = host.querySelector('[data-testid="patrol-create-plan-dialog"]');
+    const planName = dialog?.querySelector('[data-testid="patrol-plan-name"]') as HTMLInputElement | null;
+    expect(planName?.value).toBe('');
     const room = dialog?.querySelector('[data-testid="patrol-room-option"]') as HTMLInputElement | null;
     const start = dialog?.querySelector('[data-testid="patrol-date-start"]') as HTMLInputElement | null;
     const end = dialog?.querySelector('[data-testid="patrol-date-end"]') as HTMLInputElement | null;
@@ -231,6 +321,38 @@ describe('巡房管理页对齐全房通', () => {
     expect(planCall?.[1]?.method).toBe('POST');
     expect(body?.ruleName).toBe(undefined);
     expect(JSON.stringify(body).indexOf('测试-勿用')).toBe(-1);
+  });
+
+  it('计划名称留空用服务端默认名，填了就按填的提交', async () => {
+    await act(async () => {
+      root.render(<Harness tab="tasks" />);
+    });
+    await settle();
+    const open = Array.from(host.querySelectorAll('button')).find((button) => button.textContent?.trim() === '创建计划');
+    await act(async () => {
+      open?.click();
+    });
+    const dialog = host.querySelector('[data-testid="patrol-create-plan-dialog"]');
+    const planName = dialog?.querySelector('[data-testid="patrol-plan-name"]') as HTMLInputElement | null;
+    const room = dialog?.querySelector('[data-testid="patrol-room-option"]') as HTMLInputElement | null;
+    const start = dialog?.querySelector('[data-testid="patrol-date-start"]') as HTMLInputElement | null;
+    const end = dialog?.querySelector('[data-testid="patrol-date-end"]') as HTMLInputElement | null;
+    const inspector = dialog?.querySelector('[data-testid="patrol-inspector"]') as HTMLSelectElement | null;
+    await act(async () => {
+      room?.click();
+      if (planName) setControlValue(planName, '月度安全巡房');
+      if (start) setControlValue(start, '2026-12-01');
+      if (end) setControlValue(end, '2026-12-03');
+      if (inspector) setControlValue(inspector, 'member-1');
+    });
+    const confirm = dialog?.querySelector('[data-testid="patrol-plan-confirm"]') as HTMLButtonElement | null;
+    await act(async () => {
+      confirm?.click();
+    });
+    await settle();
+    const planCall = apiRequest.mock.calls.find((call) => String(call[0]).includes('/api/v1/patrol/plans'));
+    const body = planCall?.[1]?.body as { ruleName?: string } | undefined;
+    expect(body?.ruleName).toBe('月度安全巡房');
   });
 
   it('选发现隐患时完成请求带 ISSUE_FOUND 和隐患汇总', async () => {
