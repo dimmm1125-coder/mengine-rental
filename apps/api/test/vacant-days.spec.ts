@@ -162,10 +162,12 @@ describe('QFT PR26 空置期读取时推导与 SQL 筛选（Postgres 集成）',
   const boundaryStore = randomUUID();
   const boundaryCode = `测试-勿用-边界-${stamp}`;
   const terminationCode = `测试-勿用-终止-${stamp}`;
+  const newHousePrefix = `QFT46-${stamp}`;
   const terminationIds: string[] = [];
   let boundaryToken = '';
   let pudongHousingId = '';
   let xuhuiHousingId = '';
+  let newHousingId = '';
 
   const roomIds: Record<string, string> = {};
   const createdHousingIds: string[] = [];
@@ -406,7 +408,7 @@ describe('QFT PR26 空置期读取时推导与 SQL 筛选（Postgres 集成）',
         storeId: string;
         houseCode: string;
         roomNumber: string;
-        status: 'ACTIVE' | 'SETTLED_CLOSED' | 'TERMINATED';
+        status: 'ACTIVE' | 'SETTLED_CLOSED' | 'TERMINATED' | 'CHECKING_OUT';
         leaseEndDaysAgo?: number;
         startDaysAgo: number;
         endDaysAgo: number;
@@ -444,6 +446,45 @@ describe('QFT PR26 空置期读取时推导与 SQL 筛选（Postgres 集成）',
             depositMoney: '1800.00',
             paymentMethodCode: 'monthly',
             salesmanMemberId: DEMO_IDS.memberAlphaAdmin,
+            creatorMemberId: DEMO_IDS.memberAlphaAdmin,
+          },
+        });
+        return cid;
+      };
+
+      const mkLandlordContract = async (spec: {
+        housingId: string;
+        storeId: string;
+        houseCode: string;
+        contractStart: Date;
+        contractEnd: Date;
+      }) => {
+        const cid = randomUUID();
+        createdContractIds.push(cid);
+        await tx.contractTreaty.create({
+          data: {
+            id: cid,
+            companyId: DEMO_IDS.companyAlpha,
+            contractNo: `HT-PR46-${stamp}-${cid.slice(0, 6)}`,
+            rentType: 'LANDLORD_PAYABLE',
+            businessType: 'CENTRALIZED',
+            contractType: 'ENTRUST_MANAGED',
+            signStatus: 'SIGNED',
+            contractStatus: 'ACTIVE',
+            storeId: spec.storeId,
+            housingId: spec.housingId,
+            roomId: null,
+            propertyAddressSnapshot: `测试-勿用 房东托管 ${spec.houseCode}`,
+            houseCodeSnapshot: spec.houseCode,
+            counterpartyNameSnapshot: '测试-勿用 房东',
+            counterpartyPhoneEncrypted: encPhone,
+            counterpartyPhoneHash: hashPhone,
+            counterpartyPhoneMasked: '138****0000',
+            contractStart: spec.contractStart,
+            contractEnd: spec.contractEnd,
+            rentPrice: '3000.00',
+            depositMoney: '3000.00',
+            paymentMethodCode: 'monthly',
             creatorMemberId: DEMO_IDS.memberAlphaAdmin,
           },
         });
@@ -716,6 +757,100 @@ describe('QFT PR26 空置期读取时推导与 SQL 筛选（Postgres 集成）',
         endDaysAgo: 10,
         checkoutAt: daysAgoUtcDate(10),
       });
+
+      // 3) 新房起点核对房源：有房东托管合同（最早开始日 = 125 天前），房间从未有已完成退房的租客。
+      //    G-R09：新房空置天数 = 当前日期 - 房东开始日；退房审批中不算前租客。
+      newHousingId = randomUUID();
+      createdHousingIds.push(newHousingId);
+      await tx.housing.create({
+        data: {
+          id: newHousingId,
+          companyId: DEMO_IDS.companyAlpha,
+          storeId: DEMO_IDS.storePudong,
+          communityId: DEMO_IDS.communityAlpha1,
+          businessType: 'CENTRALIZED',
+          houseCode: newHousePrefix,
+          doorNumber: `测试-勿用-新房楼-${stamp}`,
+          huxing: '1室1厅1卫',
+          salesmanMemberId: DEMO_IDS.memberAlphaAdmin,
+          butlerMemberId: DEMO_IDS.memberAlphaAdmin,
+          creatorMemberId: DEMO_IDS.memberAlphaAdmin,
+        },
+      });
+      await mkLandlordContract({
+        housingId: newHousingId,
+        storeId: DEMO_IDS.storePudong,
+        houseCode: newHousePrefix,
+        contractStart: daysAgoUtcDate(125),
+        contractEnd: daysAgoUtcDate(-1000),
+      });
+      // createdAt 设为今天，证明有房东合同时绝不回退房间登记日。
+      await mkRoom({
+        key: 'newNoTenant',
+        housingId: newHousingId,
+        storeId: DEMO_IDS.storePudong,
+        houseCode: newHousePrefix,
+        roomNumber: '测试-勿用-新房125天',
+        leaseState: 'VACANT',
+        staleVacantDays: 7,
+        createdAt: daysAgoShanghaiNoonUtc(0),
+      });
+      // 退房审批中（CHECKING_OUT、无 checkoutAt）不算前租客，仍取房东开始日。
+      const newPendingCheckout = await mkRoom({
+        key: 'newPendingCheckout',
+        housingId: newHousingId,
+        storeId: DEMO_IDS.storePudong,
+        houseCode: newHousePrefix,
+        roomNumber: '测试-勿用-退房审批中',
+        leaseState: 'VACANT',
+        staleVacantDays: 0,
+      });
+      await mkContract({
+        roomId: newPendingCheckout,
+        housingId: newHousingId,
+        storeId: DEMO_IDS.storePudong,
+        houseCode: newHousePrefix,
+        roomNumber: '测试-勿用-退房审批中',
+        status: 'CHECKING_OUT',
+        startDaysAgo: 30,
+        endDaysAgo: -300,
+        checkoutAt: null,
+      });
+      // 已完成退房的租客优先于房东开始日：7 天、8 天两条筛选边界。
+      for (const days of [7, 8] as const) {
+        const roomNumber = `测试-勿用-新房退房${days}天`;
+        const roomId = await mkRoom({
+          key: days === 7 ? 'newCheckout7' : 'newCheckout8',
+          housingId: newHousingId,
+          storeId: DEMO_IDS.storePudong,
+          houseCode: newHousePrefix,
+          roomNumber,
+          leaseState: 'VACANT',
+          staleVacantDays: 0,
+        });
+        await mkContract({
+          roomId,
+          housingId: newHousingId,
+          storeId: DEMO_IDS.storePudong,
+          houseCode: newHousePrefix,
+          roomNumber,
+          status: 'SETTLED_CLOSED',
+          startDaysAgo: 200,
+          endDaysAgo: days,
+          checkoutAt: daysAgoShanghaiNoonUtc(days),
+        });
+      }
+      for (const state of ['RESERVED', 'EXPIRED'] as const) {
+        await mkRoom({
+          key: `new${state}`,
+          housingId: newHousingId,
+          storeId: DEMO_IDS.storePudong,
+          houseCode: newHousePrefix,
+          roomNumber: `测试-勿用-新房${state}`,
+          leaseState: state,
+          staleVacantDays: 99,
+        });
+      }
 
       await tx.storeFront.create({ data: {
         id: boundaryStore, companyId: DEMO_IDS.companyAlpha, cityId: DEMO_IDS.cityShanghai,
@@ -1035,6 +1170,60 @@ describe('QFT PR26 空置期读取时推导与 SQL 筛选（Postgres 集成）',
       const res = await req('GET', `/api/v1/rooms?vacantDaysRange=${range}`, { token: boundaryToken });
       expect((res.json.data as Array<{ id: string }>).map(r => r.id).sort()).toEqual([...ids].sort());
     }
+  });
+
+  it('G-R09 新房起点：无前租客取房东托管开始日 125 天，退房审批中不算前租客，已完成退房优先', async () => {
+    const query = `businessType=CENTRALIZED&keyword=${newHousePrefix}`;
+
+    const listRes = await req('GET', `/api/v1/rooms?${query}&page=1&pageSize=100`, { token: adminToken });
+    expect(listRes.status).toBe(200);
+    const byId = new Map(
+      (listRes.json.data as Array<{ id: string; vacantDays: number | null }>).map((r) => [r.id, r]),
+    );
+    // 新房无前租客 → 今天 − 房东开始日（125 天前）= 125，且不看 room.createdAt（今天）。
+    expect(byId.get(roomIds.newNoTenant)?.vacantDays).toBe(125);
+    // 退房审批中（CHECKING_OUT、无 checkoutAt）不算「签成退房的前租客」→ 仍按房东开始日 125。
+    expect(byId.get(roomIds.newPendingCheckout)?.vacantDays).toBe(125);
+    // 已完成退房的租客合同优先于房东开始日，并锁定 7 / 8 天筛选边界。
+    expect(byId.get(roomIds.newCheckout7)?.vacantDays).toBe(7);
+    expect(byId.get(roomIds.newCheckout8)?.vacantDays).toBe(8);
+    // 已定 / 已到期：无全房通样本，保持「-」占位（API 返回 null）。
+    expect(byId.get(roomIds.newRESERVED)?.vacantDays).toBeNull();
+    expect(byId.get(roomIds.newEXPIRED)?.vacantDays).toBeNull();
+
+    // 列表展示与导出同口径：退房日 7 天 → 7，8 天 → 8；占位字面量「-」。
+    const file = await req('GET', `/api/v1/rooms/export?${query}`, { token: adminToken, raw: true });
+    expect(file.status).toBe(200);
+    const exportByRoomNo = new Map(
+      parseXlsxRows(file.body as Buffer).map((row) => [String(row['房间号']), row['空置天数']]),
+    );
+    expect(exportByRoomNo.get('测试-勿用-新房125天')).toBe(125);
+    expect(exportByRoomNo.get('测试-勿用-退房审批中')).toBe(125);
+    expect(exportByRoomNo.get('测试-勿用-新房退房7天')).toBe(7);
+    expect(exportByRoomNo.get('测试-勿用-新房退房8天')).toBe(8);
+    expect(exportByRoomNo.get('测试-勿用-新房RESERVED')).toBe('-');
+    expect(exportByRoomNo.get('测试-勿用-新房EXPIRED')).toBe('-');
+
+    // 空置时间筛选与展示同口径：0-7 命中 7 天、不命中 8 天与 125 天。
+    const expectations: Array<[string, string[]]> = [
+      ['0_7', [roomIds.newCheckout7]],
+      ['8_15', [roomIds.newCheckout8]],
+      ['50_plus', [roomIds.newNoTenant, roomIds.newPendingCheckout]],
+    ];
+    for (const [range, expectedIds] of expectations) {
+      const filtered = await req('GET', `/api/v1/rooms?${query}&vacantDaysRange=${range}&page=1&pageSize=100`, {
+        token: adminToken,
+      });
+      expect(filtered.status, range).toBe(200);
+      expect((filtered.json.data as Array<{ id: string }>).map((r) => r.id).sort(), range).toEqual(
+        [...expectedIds].sort(),
+      );
+    }
+
+    // 统计分桶与列表筛选共用 SQL 同口径：0-7:1、8-15:1、16-30:0、30+:2。
+    const statsRes = await req('GET', `/api/v1/rooms/statistics?${query}`, { token: adminToken });
+    expect(statsRes.status).toBe(200);
+    expect(statsRes.json.data.vacancyBuckets).toEqual({ d0_7: 1, d8_15: 1, d16_30: 0, d30plus: 2 });
   });
 
   it('提前终止和到期后终止：列表和导出为占位，六档与自定义均排除', async () => {

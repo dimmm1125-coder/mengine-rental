@@ -39,14 +39,28 @@ type VacantDaysTxClient = Pick<Prisma.TransactionClient, 'contractTreaty' | 'roo
 /**
  * 推导「空置起点」时计入的历史已结束租客合同条件（单点定义，读取推导与 SQL 筛选共用）。
  *
- * 排除 `isRenewed = true` 的旧续约合同：续约本身未产生空置，
- * 真正的退房 / 换房 / 转租 / 解约记在后续结束的那份合同上。
+ * - 只认真正签成退房的租客合同：`SETTLED_CLOSED` / `TERMINATED`。
+ *   `CHECKING_OUT`（退房审批中）、已撤销退房回到 `ACTIVE` 的合同都不在此列，
+ *   对应 G-R09「前租客不包含没有签成退房的租客」，不得把其退房审批日期当空置起点。
+ * - 排除 `isRenewed = true` 的旧续约合同：续约本身未产生空置，
+ *   真正的退房 / 换房 / 转租 / 解约记在后续结束的那份合同上。
  */
 export const ENDED_TENANT_CONTRACT_WHERE: Prisma.ContractTreatyWhereInput = {
   rentType: 'TENANT_RECEIVABLE',
   deletedAt: null,
   isRenewed: false,
   contractStatus: { in: ['SETTLED_CLOSED', 'TERMINATED'] },
+};
+
+/**
+ * 新房起算用的房东托管合同条件（G-R09「新房没有前租客，默认空置天数=当前日期-房东开始日」）。
+ *
+ * 房东合同是房源级（`roomId = null`），同一房源可能有多份；读取推导取最早的
+ * `contractStart` 作为「房东开始日」。合同续签 / 换签时是否改取当前合同开始日待采集。
+ */
+export const LANDLORD_HOSTING_CONTRACT_WHERE: Prisma.ContractTreatyWhereInput = {
+  rentType: 'LANDLORD_PAYABLE',
+  deletedAt: null,
 };
 
 export interface VacantDaysFilterParams {
@@ -74,11 +88,17 @@ function effectiveEndedContractDayIndex(c: {
 }
 
 /**
- * 批量查询一批房间各自的「最近一次退房 / 合同结束日」（`Asia/Shanghai` 日历日 `YYYY-MM-DD`）。
+ * 批量查询一批房间各自的「空置起点」（`Asia/Shanghai` 日历日 `YYYY-MM-DD`）。
  *
  * 只查当前 `leaseState === 'VACANT'` 的房间；若入参没有空置房，0 次 SQL 查询。
- * 优先级：`checkoutAt`（退房 / 换房 / 转租实际日期）→ `leaseEnd` → `contractEnd`，
- * 同一房间取最大日期；若有未记录退房时间的终止合同，则回空先后无法证实。
+ * 起点优先级：
+ * 1. 有已完成退房的租客合同时，取 `checkoutAt`（退房 / 换房 / 转租实际日期）→ `leaseEnd`
+ *    → `contractEnd`，同一房间取最大日期；若有未记录退房时间的终止合同，则回空先后无法证实，
+ *    结果为 `null`（整间房显示「-」）。
+ * 2. 从未有已完成退房（含只有退房审批中的合同）时，取该房源最早的房东托管合同开始日
+ *    （G-R09「新房没有前租客，默认空置天数=当前日期-房东开始日」）。
+ * 3. 连房东合同也没有时，不放入映射，由 `deriveRoomVacantDays` 回退 `room.createdAt`
+ *    （待采集，见 Issue #42）。
  */
 export async function loadRoomVacantSinceMap(
   tx: VacantDaysTxClient,
@@ -120,6 +140,39 @@ export async function loadRoomVacantSinceMap(
   for (const [roomId, dayIdx] of maxDayIdxMap.entries()) {
     if (!result.has(roomId)) result.set(roomId, shanghaiDayIndexToDateStr(dayIdx));
   }
+
+  // 新房起点：仅对没有任何已完成退房租客合同（也没有未知终止记录）的房间，
+  // 回退该房源最早的房东托管合同开始日。
+  const missingRoomIds = vacantRoomIds.filter((id) => !result.has(id));
+  if (missingRoomIds.length === 0) return result;
+  const roomsWithHousing = await tx.room.findMany({
+    where: { id: { in: missingRoomIds } },
+    select: { id: true, housingId: true },
+  });
+  const housingIds = [...new Set(roomsWithHousing.map((r) => r.housingId))];
+  const landlordStartByHousing = new Map<string, number>();
+  if (housingIds.length > 0) {
+    const landlordContracts = await tx.contractTreaty.findMany({
+      where: { ...LANDLORD_HOSTING_CONTRACT_WHERE, housingId: { in: housingIds } },
+      select: { housingId: true, contractStart: true },
+    });
+    for (const c of landlordContracts) {
+      if (!c.housingId) continue;
+      const dayIdx = toShanghaiDayIndex(c.contractStart);
+      if (dayIdx === null) continue;
+      const prev = landlordStartByHousing.get(c.housingId);
+      if (prev === undefined || dayIdx < prev) {
+        landlordStartByHousing.set(c.housingId, dayIdx);
+      }
+    }
+  }
+
+  for (const room of roomsWithHousing) {
+    if (result.has(room.id)) continue;
+    const dayIdx = landlordStartByHousing.get(room.housingId);
+    if (dayIdx !== undefined) result.set(room.id, shanghaiDayIndexToDateStr(dayIdx));
+  }
+
   return result;
 }
 
@@ -127,9 +180,11 @@ export async function loadRoomVacantSinceMap(
  * 推导单个房间的实时空置天数。
  *
  * 空置起点推导顺序（不加数据库迁移）：
- * 1. 有已结束租客合同时采用批量查询结果，包括未记录回空时间的 null。
- * 2. 房间登记时间 `room.createdAt`（待与全房通核对，Excel 导入只能确认建房时间）
- * 3. 仍缺失时传 `null`，由 `computeVacantDays` 返回 `null`（前端显示 `-`）
+ * 1. 有已完成退房的租客合同时采用批量查询结果，包括未记录回空时间的 null。
+ * 2. 从未有已完成退房时，`loadRoomVacantSinceMap` 已填入该房源最早的房东托管合同开始日
+ *    （G-R09「新房没有前租客，默认空置天数=当前日期-房东开始日」）。
+ * 3. 连房东合同也没有时回退房间登记时间 `room.createdAt`（待采集，Issue #42）。
+ * 4. 仍缺失时传 `null`，由 `computeVacantDays` 返回 `null`（前端显示 `-`）。
  */
 export function deriveRoomVacantDays(
   room: RoomForVacantDaysDerivation,
@@ -149,10 +204,11 @@ export function deriveRoomVacantDays(
  * 将「空置时间」筛选条件编译为 Prisma `RoomWhereInput`，完全下推到 PostgreSQL 执行
  * （不把全部房间拉进内存），并与 `deriveRoomVacantDays` / `computeVacantDays` 保持严格同口径。
  *
- * 数学等价性（对每间 `VACANT` 房的已结束合同集合 S）：
- * - 有历史已结束合同时：`MAX(S) <= U` ⇔ `NOT EXISTS x∈S (x > U)`；
+ * 数学等价性（对每间 `VACANT` 房）：
+ * - 有历史已完成退房租客合同时：`MAX(S) <= U` ⇔ `NOT EXISTS x∈S (x > U)`；
  *   `MAX(S) >= L` ⇔ `EXISTS x∈S (x >= L)`。
- * - 无历史已结束合同时：回退 `rooms.created_at` 在对应上海日历日 UTC 区间内。
+ * - 无历史已完成退房租客合同时：优先取房源最早的房东合同 `contractStart`；
+ *   连房东合同也没有时回退 `rooms.created_at` 在对应上海日历日 UTC 区间内。
  */
 export function buildVacantDaysPrismaWhere(
   filters: VacantDaysFilterParams,
@@ -203,10 +259,47 @@ export function buildVacantDaysPrismaWhere(
     ...(bounds.minVacantSinceInclusiveUtc !== null ? { gte: bounds.minVacantSinceInclusiveUtc } : {}),
   };
 
+  // 新房起点 = 房源最早的房东托管合同开始日（G-R09）。与读取推导同口径：
+  // - 起点 <= U ⇔ 存在一份合同开始日 <= U（最早那份必然也 <= U）
+  // - 起点 >= L ⇔ 存在房东合同，且没有任何一份合同开始日 < L
+  const landlordBranch: Prisma.RoomWhereInput[] = [
+    { housing: { contractTreaties: { some: LANDLORD_HOSTING_CONTRACT_WHERE } } },
+  ];
+  if (bounds.maxVacantSinceUtcDate !== null) {
+    landlordBranch.push({
+      housing: {
+        contractTreaties: {
+          some: { ...LANDLORD_HOSTING_CONTRACT_WHERE, contractStart: { lte: bounds.maxVacantSinceUtcDate } },
+        },
+      },
+    });
+  }
+  if (bounds.minVacantSinceUtcDate !== null) {
+    landlordBranch.push({
+      housing: {
+        contractTreaties: {
+          none: { ...LANDLORD_HOSTING_CONTRACT_WHERE, contractStart: { lt: bounds.minVacantSinceUtcDate } },
+        },
+      },
+    });
+  }
+
+  // 无已完成退房租客合同时的起点：先取房源最早的房东托管合同开始日（G-R09），
+  // 连房东合同也没有时，才回退房间登记时间（待采集，Issue #42）。
   const withoutContractBranch: Prisma.RoomWhereInput = {
     AND: [
       { contractTreaties: { none: ENDED_TENANT_CONTRACT_WHERE } },
-      { createdAt: createdAtFilter },
+      {
+        OR: [
+          { AND: landlordBranch },
+          {
+            AND: [
+              { housing: { contractTreaties: { none: LANDLORD_HOSTING_CONTRACT_WHERE } } },
+              { createdAt: createdAtFilter },
+            ],
+          },
+        ],
+      },
     ],
   };
 

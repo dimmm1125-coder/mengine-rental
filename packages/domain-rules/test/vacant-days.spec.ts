@@ -19,7 +19,7 @@ import {
 const FIXED_TODAY = new Date('2026-11-28T04:00:00.000Z');
 
 describe('空置期（vacantDays）纯函数推导与天数对账', () => {
-  it('内部约定常量集中定义：退房当天为 0、冻结期不暂停、卡片上限 99', () => {
+  it('起算口径常量已按 S-7 实测确认：退房当天为 0、冻结期不暂停（待采集）、卡片上限 99', () => {
     expect(VACANT_DAYS_START_OFFSET).toBe(0);
     expect(VACANT_DAYS_PAUSE_DURING_FROZEN).toBe(false);
     expect(VACANT_DAYS_CARD_CAP).toBe(99);
@@ -45,6 +45,35 @@ describe('空置期（vacantDays）纯函数推导与天数对账', () => {
     expect(days).toBe(0);
     expect(formatVacantDaysTable(days)).toBe('0');
     expect(formatVacantDaysCard(days)).toBe('0');
+  });
+
+  it('S-7 实测：退房日 2026-11-27，now=2026-11-28 → 1；now=2026-11-27 → 0', () => {
+    // 全房通集中「未租」列表同一房间：退房次日计 1 天，退房当日为 0。
+    expect(
+      computeVacantDays({
+        leaseState: 'VACANT',
+        vacantSince: '2026-11-27',
+        now: new Date('2026-11-28T12:00:00.000+08:00'),
+      }),
+    ).toBe(1);
+    expect(
+      computeVacantDays({
+        leaseState: 'VACANT',
+        vacantSince: '2026-11-27',
+        now: new Date('2026-11-27T12:00:00.000+08:00'),
+      }),
+    ).toBe(0);
+  });
+
+  it('G-R09 新房：房东开始日 2026-07-26、无前租客 → 2026-11-28 为 125 天', () => {
+    // 起点由调用方解析为房东托管合同开始日，这里只锁定「今天 − 房东开始日」的天数口径。
+    expect(
+      computeVacantDays({
+        leaseState: 'VACANT',
+        vacantSince: '2026-07-26',
+        now: FIXED_TODAY,
+      }),
+    ).toBe(125);
   });
 
   it('天数对账3：空置 120 天（2026-07-31 退房）→ 表格 120，卡片 99+', () => {

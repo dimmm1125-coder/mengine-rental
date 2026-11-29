@@ -1739,8 +1739,9 @@ export class PropertyService {
         });
       }
 
+      const vacantSinceMap = await loadRoomVacantSinceMap(tx, [room]);
       return projectRoomWithFieldMasking(
-        { ...room, vacantDays: deriveRoomVacantDays(room, new Map()) },
+        { ...room, vacantDays: deriveRoomVacantDays(room, vacantSinceMap) },
         tenant,
       );
     });

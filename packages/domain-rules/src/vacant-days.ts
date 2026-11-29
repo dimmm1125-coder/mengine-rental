@@ -23,18 +23,22 @@ const shanghaiCalendarFormatter = new Intl.DateTimeFormat('en', {
 /**
  * 空置期起算口径偏移（单位：天）。
  *
- * 【待与全房通核对】（gaps.md G-M12 / FD-07）：
- * - 内部约定 `0`：空置期 = 今天（上海日历日） − 空置起点（上海日历日），退房当天为 0。
- * - 若全房通实测退房当天显示 1，只需将本常量改为 `1` 并同步更新测试期望，所有读取与筛选自动联动。
+ * 【已按 S-7 实测确认】（全房通真实账号，2026-11-28 只读采集）：
+ * - 同一房间退房日 2026-11-27、今天 2026-11-28，集中「未租」列表该房空置期 = 1；
+ *   今天 = 退房日 → 0。即：空置期 = 今天（上海日历日） − 退房日（上海日历日）。
+ * - G-R09「空置期」ⓘ 原文：「空置天数=当前日期-前租客退房日；1.新房没有前租客，默认空置天数=
+ *   当前日期-房东开始日(若开启装修完才算空置，则空置天数=当前日期-装修完成日期)；
+ *   2.前租客不包含没有签成退房的租客。」
+ * - 因此 `vacantSince` 必须落在退房日当天，偏移保持 `0`；不得把起点挪到退房日 +1 再补偏移。
  */
 export const VACANT_DAYS_START_OFFSET = 0;
 
 /**
  * 冻结 / 配置期间是否暂停累计空置期。
  *
- * 【待与全房通核对】（gaps.md G-M12）：
- * - 内部约定 `false`：不暂停，冻结期仍计入空置天数。
- * - 若全房通实测冻结期间暂停计数，将本常量改为 `true`，`computeVacantDays` 会自动扣除与空置期重叠的冻结天数。
+ * 【待采集】（gaps.md G-M12，尚无全房通样本）：
+ * - 当前约定 `false`：不暂停，冻结期仍计入空置天数。
+ * - 若后续实测冻结期间暂停计数，将本常量改为 `true`，`computeVacantDays` 会自动扣除与空置期重叠的冻结天数。
  */
 export const VACANT_DAYS_PAUSE_DURING_FROZEN = false;
 
@@ -46,10 +50,15 @@ export const VACANT_DAYS_CARD_CAP = 99;
 
 export type VacantLeaseState = 'VACANT' | 'RESERVED' | 'LEASED' | 'EXPIRED';
 
-/** 待与全房通核对：已定和已到期缺少天数样本，暂显示占位。 */
+/**
+ * 已定 / 已到期的天数显示策略。
+ *
+ * 【待采集】全房通实测「已定」0 间，没有任何已定 / 已到期房间的空置期样本；
+ * 两者继续返回 `null`（表格、卡片、导出统一显示「-」占位），不猜测计数或 0。
+ */
 export const VACANT_DAYS_DISPLAY_POLICY = { counting: 'VACANT', zero: 'LEASED' } as const;
 
-/** 待与全房通核对：空置时间只筛明确空置房，独立于「未租」筛选。 */
+/** 【待采集】空置时间只筛明确空置房，独立于「未租」筛选；已定 / 已到期是否应计入待采集。 */
 export const VACANT_DAYS_FILTER_STATE = 'VACANT';
 
 export interface VacantFrozenRange {
