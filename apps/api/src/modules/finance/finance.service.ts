@@ -65,6 +65,7 @@ export type FinanceBillListFilters = {
 export type FinanceFlowListFilters = {
   finalAuditStatus?: string;
   ledgerStatus?: string;
+  cashierStatus?: string;
   storeId?: string;
   tradeDirection?: string;
   paymentMethodCode?: string;
@@ -325,6 +326,9 @@ export class FinanceService {
           ? [{ finalAuditStatus: filters.finalAuditStatus as Prisma.EnumFlowAuditStageStatusFilter }]
           : []),
         ...(filters.ledgerStatus ? [{ ledgerStatus: filters.ledgerStatus as Prisma.EnumLedgerStatusFilter }] : []),
+        ...(filters.cashierStatus
+          ? [{ cashierStatus: filters.cashierStatus as Prisma.EnumFlowAuditStageStatusFilter }]
+          : []),
         workStoreWhere(tenant, filters.storeId),
         ...(filters.tradeDirection ? [{ tradeDirection: filters.tradeDirection as Prisma.EnumTradeDirectionFilter }] : []),
         ...(filters.paymentMethodCode ? [{ paymentMethodCode: filters.paymentMethodCode }] : []),

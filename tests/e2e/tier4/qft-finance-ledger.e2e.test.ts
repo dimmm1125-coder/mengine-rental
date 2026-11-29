@@ -6,7 +6,7 @@ import { WEB_BASE_URL } from '../lib/env.js';
 
 describe('QFT 流水账四 tab 壳', () => {
   it(
-    '财务页展示账单、未出帐财务、流水账、冲红流水 tab',
+    '财务页展示账单、未出纳财务、流水账、冲红流水 tab',
     async () => {
     const { client } = await clientFor('adminAlpha');
     assertApiSuccess(await client.get('/api/v1/auth/me'), 200);
@@ -21,7 +21,7 @@ describe('QFT 流水账四 tab 壳', () => {
         Array.from(document.querySelectorAll('button')).map((b) => b.textContent?.trim()).filter(Boolean),
       );
       expect(tabLabels).toEqual(
-        expect.arrayContaining(['账单', '未出帐财务', '流水账', '冲红流水']),
+        expect.arrayContaining(['账单', '未出纳财务', '流水账', '冲红流水']),
       );
     } finally {
       await browser.close();

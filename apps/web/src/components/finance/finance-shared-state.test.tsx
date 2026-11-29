@@ -14,6 +14,7 @@ import { REDACTED_MONEY } from '@mengine/domain-rules/redacted-money';
 import FinancePage from '@/app/finance/page';
 
 const nav = vi.hoisted(() => ({ tab: 'arrears' }));
+const deniedPermissions = vi.hoisted(() => new Set<string>());
 const apiRequest = vi.hoisted(() => vi.fn());
 
 vi.mock('@/lib/api', () => ({
@@ -71,7 +72,7 @@ vi.mock('@/components/auth-provider', () => ({
       availableCompanies: [],
     },
     loading: false,
-    hasPermission: () => true,
+    hasPermission: (code: string) => !deniedPermissions.has(code),
   }),
 }));
 
@@ -290,6 +291,7 @@ describe('财务页拆标签后的共享状态', () => {
 
   beforeEach(() => {
     nav.tab = 'arrears';
+    deniedPermissions.clear();
     apiRequest.mockReset();
     apiRequest.mockImplementation(async (path: string) => {
       const url = String(path);
@@ -400,6 +402,25 @@ describe('财务页拆标签后的共享状态', () => {
     await settle();
   }
 
+  function flowFooterButtons(): HTMLButtonElement[] {
+    const panels = Array.from(host.querySelectorAll<HTMLElement>('div')).filter(
+      (el) => el.className.includes('shrink-0') && el.className.includes('border-t'),
+    );
+    const panel = panels[panels.length - 1];
+    if (!panel) throw new Error('找不到流水底栏');
+    const left = panel.firstElementChild;
+    if (!left) throw new Error('找不到流水底栏左侧按钮区');
+    return Array.from(left.querySelectorAll<HTMLButtonElement>('button'));
+  }
+
+  function flowHeaders(): string[] {
+    const table = host.querySelector('table.mw-qft-table');
+    if (!table) throw new Error('找不到流水表格');
+    return Array.from(table.querySelectorAll('thead th'))
+      .slice(1)
+      .map((th) => (th.textContent ?? '').trim());
+  }
+
   it('账单和流水仍共用分页：切标签回到第 1 页，页大小和关键字保持，空态文案不变', async () => {
     await mount();
     const arrearsCalls = [...new Set(paths().filter((path) => path.includes('/api/v1/finance/arrears-records')))];
@@ -446,13 +467,13 @@ describe('财务页拆标签后的共享状态', () => {
     await settle();
     expect(paginationLabels()).toEqual(['第 1 页/共 35 条']);
     expect(billHouseCodes()).toEqual(expectedHouseCodes.slice(0, 30));
-    expect(latestListPath('bills')).toBe('/api/v1/finance/bills?page=1&pageSize=30');
+    expect(latestListPath('bills')).toBe('/api/v1/finance/bills?quickFilter=UNSETTLED&page=1&pageSize=30');
 
     await clickLabel(host, '下一页');
     await settle();
     expect(paginationLabels()).toEqual(['第 2 页/共 35 条']);
     expect(billHouseCodes()).toEqual(['H-31', 'H-32', 'H-33', 'H-34', 'H-35']);
-    expect(latestListPath('bills')).toBe('/api/v1/finance/bills?page=2&pageSize=30');
+    expect(latestListPath('bills')).toBe('/api/v1/finance/bills?quickFilter=UNSETTLED&page=2&pageSize=30');
 
     await clickText(host, '流水账');
     await settle();
@@ -495,7 +516,7 @@ describe('财务页拆标签后的共享状态', () => {
     await settle();
     expect(paginationLabels()).toEqual(['第 1 页/共 35 条']);
     expect(billHouseCodes()).toEqual(expectedHouseCodes);
-    expect(latestListPath('bills')).toBe('/api/v1/finance/bills?page=1&pageSize=50');
+    expect(latestListPath('bills')).toBe('/api/v1/finance/bills?quickFilter=UNSETTLED&page=1&pageSize=50');
 
     await clickText(host, '流水账');
     await settle();
@@ -591,7 +612,7 @@ describe('财务页拆标签后的共享状态', () => {
     await settle();
     expect(
       paths().filter((path) => path.startsWith('/api/v1/finance/bills?')).at(-1),
-    ).toBe('/api/v1/finance/bills?page=2&pageSize=30');
+    ).toBe('/api/v1/finance/bills?quickFilter=UNSETTLED&page=2&pageSize=30');
 
     const billStart = host.querySelector<HTMLInputElement>('input[type="date"]')!;
     await act(async () => {
@@ -600,7 +621,7 @@ describe('财务页拆标签后的共享状态', () => {
     await settle();
     expect(
       paths().filter((path) => path.startsWith('/api/v1/finance/bills?')).at(-1),
-    ).toBe('/api/v1/finance/bills?startDate=2026-11-01&page=1&pageSize=30');
+    ).toBe('/api/v1/finance/bills?startDate=2026-11-01&quickFilter=UNSETTLED&page=1&pageSize=30');
 
     await clickText(host, '流水账');
     await settle();
@@ -686,7 +707,7 @@ describe('财务页拆标签后的共享状态', () => {
     nav.tab = 'bills';
     const defaultRequest = apiRequest.getMockImplementation()!;
     apiRequest.mockImplementation(async (path: string) => {
-      if (path === '/api/v1/finance/bills?page=1&pageSize=30') {
+      if (path === '/api/v1/finance/bills?quickFilter=UNSETTLED&page=1&pageSize=30') {
         return {
           data: [{ ...billItems()[0]!, billStatus: 'CANCELLED', debtAmount: '10.00' }],
           meta: { pagination: { page: 1, pageSize: 30, total: 1 } },
@@ -718,7 +739,7 @@ describe('财务页拆标签后的共享状态', () => {
       lateFeeAmount: REDACTED_MONEY,
     };
     apiRequest.mockImplementation(async (path: string) => {
-      if (path === '/api/v1/finance/bills?page=1&pageSize=30') {
+      if (path === '/api/v1/finance/bills?quickFilter=UNSETTLED&page=1&pageSize=30') {
         return { data: [bill], meta: { pagination: { page: 1, pageSize: 30, total: 1 } } };
       }
       if (path === '/api/v1/finance/bills/BILL-EDIT-1') {
@@ -773,7 +794,7 @@ describe('财务页拆标签后的共享状态', () => {
       lateFeeAmount: '0.00',
     };
     apiRequest.mockImplementation(async (path: string) => {
-      if (path === '/api/v1/finance/bills?page=1&pageSize=30') {
+      if (path === '/api/v1/finance/bills?quickFilter=UNSETTLED&page=1&pageSize=30') {
         return { data: [bill], meta: { pagination: { page: 1, pageSize: 30, total: 1 } } };
       }
       if (path === '/api/v1/finance/bills/BILL-EDIT-2') {
@@ -1119,7 +1140,7 @@ describe('财务页拆标签后的共享状态', () => {
     const defaultRequest = apiRequest.getMockImplementation()!;
     const bill = paymentMethodBill();
     apiRequest.mockImplementation(async (path: string) => {
-      if (path === '/api/v1/finance/bills?page=1&pageSize=30') {
+      if (path === '/api/v1/finance/bills?quickFilter=UNSETTLED&page=1&pageSize=30') {
         return {
           data: [bill],
           meta: { requestId: 'test', timestamp: '', pagination: { page: 1, pageSize: 30, total: 1 } },
@@ -1190,7 +1211,7 @@ describe('财务页拆标签后的共享状态', () => {
     const defaultRequest = apiRequest.getMockImplementation()!;
     const bill = paymentMethodBill();
     apiRequest.mockImplementation(async (path: string) => {
-      if (path === '/api/v1/finance/bills?page=1&pageSize=30') {
+      if (path === '/api/v1/finance/bills?quickFilter=UNSETTLED&page=1&pageSize=30') {
         return {
           data: [bill],
           meta: { requestId: 'test', timestamp: '', pagination: { page: 1, pageSize: 30, total: 1 } },
@@ -1238,6 +1259,309 @@ describe('财务页拆标签后的共享状态', () => {
     ]);
     expect(host.textContent).not.toContain('待摊');
   });
+
+  it('流水账四个 tab 文案与顺序精确为账单、未出纳财务、流水账、冲红流水', async () => {
+    nav.tab = 'bills';
+    await mount();
+    const strip = buttonByText(host, '账单').parentElement;
+    if (!strip) throw new Error('找不到流水账 tab 条');
+    expect(Array.from(strip.querySelectorAll('button')).map((el) => el.textContent?.trim())).toEqual([
+      '账单',
+      '未出纳财务',
+      '流水账',
+      '冲红流水',
+    ]);
+    expect(host.textContent).not.toContain('未出帐财务');
+  });
+
+  it('未出纳财务请求 cashierStatus=PENDING 且不带 ledgerStatus，流水账与冲红流水取数不变', async () => {
+    nav.tab = 'unposted';
+    await mount();
+    const latestFlowListPath = () =>
+      paths()
+        .filter((path) => path.startsWith('/api/v1/finance/flows?'))
+        .at(-1);
+    const unpostedPath = latestFlowListPath();
+    expect(unpostedPath).toBe(
+      '/api/v1/finance/flows?cashierStatus=PENDING&natureCode=NORMAL&page=1&pageSize=30',
+    );
+    expect(unpostedPath).not.toContain('ledgerStatus');
+
+    await goto('flows');
+    expect(latestFlowListPath()).toBe('/api/v1/finance/flows?page=1&pageSize=30');
+
+    await goto('reversals');
+    expect(latestFlowListPath()).toBe('/api/v1/finance/flows?natureCode=REVERSAL&page=1&pageSize=30');
+  });
+
+  it('未出纳财务 tab 表头列精确，含出纳与收支账号，登记日期不再是登记时间', async () => {
+    nav.tab = 'unposted';
+    await mount();
+    expect(flowHeaders()).toEqual([
+      '房源编号',
+      '店面',
+      '物业地址',
+      '收付款人',
+      '流水来源',
+      '入账日期',
+      '应收支时间',
+      '登记日期',
+      '交易方式',
+      '收支账号',
+      '实收付金额',
+      '备注',
+      '审核',
+      '复核',
+      '出纳',
+      '操作',
+    ]);
+    expect(flowHeaders()).not.toContain('登记时间');
+  });
+
+  it('未出纳财务的收支账号列显示流水钱包名，无钱包时显示短横线', async () => {
+    nav.tab = 'unposted';
+    const defaultRequest = apiRequest.getMockImplementation()!;
+    const rows = flowItems()
+      .slice(0, 2)
+      .map((flow, index) => ({ ...flow, walletName: index === 0 ? '测试-勿用 收支账号A' : null }));
+    apiRequest.mockImplementation(async (path: string) => {
+      if (String(path).startsWith('/api/v1/finance/flows?')) {
+        return { data: rows, meta: { pagination: { page: 1, pageSize: 30, total: 2 } } };
+      }
+      return defaultRequest(path);
+    });
+    await mount();
+    const tableRows = host.querySelectorAll('tbody tr');
+    expect(tableRows[0]?.querySelectorAll('td')[10]?.textContent).toBe('测试-勿用 收支账号A');
+    expect(tableRows[1]?.querySelectorAll('td')[10]?.textContent).toBe('-');
+  });
+
+  it('流水账 tab 表头精确，只有出纳列没有审核复核列', async () => {
+    nav.tab = 'flows';
+    await mount();
+    expect(flowHeaders()).toEqual([
+      '房源编号',
+      '店面',
+      '物业地址',
+      '收付款人',
+      '流水来源',
+      '入账日期',
+      '应收支时间',
+      '登记日期',
+      '交易方式',
+      '收支账号',
+      '实收付金额',
+      '备注',
+      '出纳',
+      '操作',
+    ]);
+    expect(flowHeaders()).not.toContain('审核');
+    expect(flowHeaders()).not.toContain('复核');
+  });
+
+  it('冲红流水 tab 表头精确，没有出纳审核复核列', async () => {
+    nav.tab = 'reversals';
+    await mount();
+    expect(flowHeaders()).toEqual([
+      '房源编号',
+      '店面',
+      '物业地址',
+      '收付款人',
+      '流水来源',
+      '入账日期',
+      '应收支时间',
+      '登记日期',
+      '交易方式',
+      '收支账号',
+      '实收付金额',
+      '备注',
+      '操作',
+    ]);
+    expect(flowHeaders()).not.toContain('出纳');
+    expect(flowHeaders()).not.toContain('审核');
+    expect(flowHeaders()).not.toContain('复核');
+  });
+
+  it('未出纳财务底栏按钮精确为批量审核、复核、出纳、代付和更多下三项', async () => {
+    nav.tab = 'unposted';
+    await mount();
+    expect(flowFooterButtons().map((el) => el.textContent?.trim())).toEqual([
+      '批量审核',
+      '批量复核',
+      '批量出纳',
+      '批量代付',
+      '更多',
+    ]);
+    await clickText(host, '更多');
+    expect(flowFooterButtons().map((el) => el.textContent?.trim())).toEqual([
+      '批量审核',
+      '批量复核',
+      '批量出纳',
+      '批量代付',
+      '更多',
+      '批量打印票据',
+      '批量删除',
+      '批量冲红删除',
+    ]);
+  });
+
+  it('流水账底栏只有批量打印票据、批量删除、批量冲红删除', async () => {
+    nav.tab = 'flows';
+    await mount();
+    expect(flowFooterButtons().map((el) => el.textContent?.trim())).toEqual([
+      '批量打印票据',
+      '批量删除',
+      '批量冲红删除',
+    ]);
+    expect(flowFooterButtons().every((el) => el.disabled)).toBe(true);
+    expect(flowFooterButtons().every((el) => el.title === '待采集')).toBe(true);
+    expect(Array.from(host.querySelectorAll('button')).some((el) => el.textContent?.trim() === '批量审核')).toBe(false);
+  });
+
+  it('冲红流水底栏只有批量打印票据', async () => {
+    nav.tab = 'reversals';
+    await mount();
+    expect(flowFooterButtons().map((el) => el.textContent?.trim())).toEqual(['批量打印票据']);
+    expect(flowFooterButtons()[0]?.disabled).toBe(true);
+    expect(flowFooterButtons()[0]?.title).toBe('待采集');
+  });
+
+  it('待采集按钮禁用且带 title，点击不发出请求', async () => {
+    nav.tab = 'unposted';
+    await mount();
+    await clickText(host, '更多');
+    const disabled = flowFooterButtons().filter((el) => el.title === '待采集');
+    expect(disabled.map((el) => el.textContent?.trim())).toEqual([
+      '批量代付',
+      '批量打印票据',
+      '批量删除',
+      '批量冲红删除',
+    ]);
+    expect(disabled.every((el) => el.disabled)).toBe(true);
+    const before = apiRequest.mock.calls.length;
+    await act(async () => {
+      disabled.forEach((el) => el.click());
+    });
+    expect(apiRequest.mock.calls.length).toBe(before);
+
+    await goto('flows');
+    const closeButton = buttonByText(host, '关账');
+    expect(closeButton.disabled).toBe(true);
+    expect(closeButton.title).toBe('待采集');
+    const flowsBefore = apiRequest.mock.calls.length;
+    await act(async () => {
+      closeButton.click();
+    });
+    expect(apiRequest.mock.calls.length).toBe(flowsBefore);
+  });
+
+  it('批量审核在未出纳财务 tab 可用并提交审核阶段，在流水账 tab 不存在', async () => {
+    nav.tab = 'unposted';
+    const defaultRequest = apiRequest.getMockImplementation()!;
+    apiRequest.mockImplementation(async (path: string) => {
+      if (path === '/api/v1/finance/flows/batch-audit-transition') {
+        return { data: { advancedCount: 1, errors: [] } };
+      }
+      return defaultRequest(path);
+    });
+    await mount();
+    const selectAll = host.querySelector<HTMLInputElement>('input[aria-label="全选当前页流水"]');
+    if (!selectAll) throw new Error('未找到全选当前页流水');
+    await act(async () => {
+      selectAll.click();
+    });
+    await settle();
+    const auditButton = Array.from(host.querySelectorAll('button')).find((el) =>
+      el.textContent?.trim().startsWith('批量审核'),
+    );
+    if (!auditButton) throw new Error('未找到批量审核按钮');
+    expect(auditButton.disabled).toBe(false);
+    await act(async () => {
+      auditButton.click();
+    });
+    await settle();
+    const batchCall = apiRequest.mock.calls.find(
+      (call) => String(call[0]) === '/api/v1/finance/flows/batch-audit-transition',
+    );
+    if (!batchCall) throw new Error('未提交批量审核请求');
+    expect(batchCall[1]).toEqual(
+      expect.objectContaining({
+        method: 'POST',
+        body: expect.objectContaining({ targetStage: 'AUDIT', decision: 'APPROVED' }),
+      }),
+    );
+    expect(host.textContent).toContain('已完成批量审核（成功 1 笔）');
+
+    await goto('flows');
+    expect(Array.from(host.querySelectorAll('button')).some((el) => el.textContent?.trim() === '批量审核')).toBe(
+      false,
+    );
+    expect(Array.from(host.querySelectorAll('button')).some((el) => el.textContent?.trim() === '批量复核')).toBe(
+      false,
+    );
+    expect(Array.from(host.querySelectorAll('button')).some((el) => el.textContent?.trim() === '批量出纳')).toBe(
+      false,
+    );
+  });
+
+  it('无审核权限时未出纳财务看不到批量审核和批量复核，但看得到批量出纳', async () => {
+    deniedPermissions.add('finance:flow:audit');
+    nav.tab = 'unposted';
+    await mount();
+    const labels = Array.from(host.querySelectorAll('button')).map((el) => el.textContent?.trim());
+    expect(labels).not.toContain('批量审核');
+    expect(labels).not.toContain('批量复核');
+    expect(labels).toContain('批量出纳');
+  });
+
+  it('无出纳终审权限时未出纳财务看不到批量出纳，但看得到批量审核和批量复核', async () => {
+    deniedPermissions.add('finance:flow:cashier_final');
+    nav.tab = 'unposted';
+    await mount();
+    const labels = Array.from(host.querySelectorAll('button')).map((el) => el.textContent?.trim());
+    expect(labels).not.toContain('批量出纳');
+    expect(labels).toContain('批量审核');
+    expect(labels).toContain('批量复核');
+  });
+
+  it('未出纳财务审核列显示未审核、未复核、未收入/未支出，筛选不再出现终审', async () => {
+    nav.tab = 'unposted';
+    const defaultRequest = apiRequest.getMockImplementation()!;
+    const pending = flowItems()
+      .slice(0, 2)
+      .map((flow, index) => ({
+        ...flow,
+        tradeDirection: (index === 0 ? 'RECEIVABLE' : 'PAYABLE') as 'RECEIVABLE' | 'PAYABLE',
+        auditStatus: 'PENDING',
+        reviewStatus: 'PENDING',
+        cashierStatus: 'PENDING',
+      }));
+    apiRequest.mockImplementation(async (path: string) => {
+      if (String(path).startsWith('/api/v1/finance/flows?')) {
+        return { data: pending, meta: { pagination: { page: 1, pageSize: 30, total: 2 } } };
+      }
+      return defaultRequest(path);
+    });
+    await mount();
+    const rows = host.querySelectorAll('tbody tr');
+    expect(rows).toHaveLength(2);
+    expect(rows[0]?.textContent).toContain('未审核');
+    expect(rows[0]?.textContent).toContain('未复核');
+    expect(rows[0]?.textContent).toContain('未收入');
+    expect(rows[1]?.textContent).toContain('未支出');
+    expect(host.textContent).not.toContain('待终审');
+    expect(host.textContent).not.toContain('已终审');
+  });
+
+  it('账单 tab 默认高亮待平账并带上对应筛选请求', async () => {
+    nav.tab = 'bills';
+    await mount();
+    const pendingPill = buttonByText(host, '待平账');
+    expect(pendingPill.className).toContain('border-[#245ce5]');
+    expect(pendingPill.className).toContain('font-medium');
+    expect(buttonByText(host, '全部').className).not.toContain('font-medium');
+    expect(paths()).toContain('/api/v1/finance/bills?quickFilter=UNSETTLED&page=1&pageSize=30');
+  });
 });
 
 describe('财务入口与工作范围刷新保持原样', () => {
@@ -1259,5 +1583,14 @@ describe('财务入口与工作范围刷新保持原样', () => {
   it('顶栏切换工作范围后仍整页刷新，而不是只改查询键', () => {
     const source = readFileSync(resolve(here, '../store-city-switcher.tsx'), 'utf8');
     expect(source).toContain('window.location.reload()');
+  });
+
+  it('财务页与工作区标签不再出现旧文案未出帐财务', () => {
+    const page = readFileSync(resolve(here, '../../app/finance/page.tsx'), 'utf8');
+    const tabs = readFileSync(resolve(here, '../workspace-tabs-provider.tsx'), 'utf8');
+    expect(page).not.toContain('未出帐财务');
+    expect(tabs).not.toContain('未出帐财务');
+    expect(page).toContain('未出纳财务');
+    expect(tabs).toContain('未出纳财务');
   });
 });
