@@ -205,7 +205,6 @@ type BillQuickFilter =
   | 'PAYABLE'
   | 'PENDING_RECV'
   | 'PENDING_PAY'
-  | 'AMORTIZE'
   | 'OVERDUE'
   | 'PAID_RECV'
   | 'PAID_PAY'
@@ -387,7 +386,6 @@ function FinanceContent() {
     if (keyword.trim()) qs.set('keyword', keyword.trim());
     if (quickFilter === 'RECEIVABLE') qs.set('tradeDirection', 'RECEIVABLE');
     else if (quickFilter === 'PAYABLE') qs.set('tradeDirection', 'PAYABLE');
-    else if (quickFilter === 'AMORTIZE') qs.set('billStatus', 'PARTIAL');
     else if (quickFilter !== 'ALL') qs.set('quickFilter', quickFilter);
     return qs.toString();
   }, [storeFilter, businessTypeFilter, sourceTypeFilter, salesmanFilter, startDate, endDate, keyword, quickFilter]);
@@ -1461,7 +1459,6 @@ function FinanceContent() {
                     { key: 'PAYABLE', label: '应付' },
                     { key: 'PENDING_RECV', label: '待收' },
                     { key: 'PENDING_PAY', label: '待付' },
-                    { key: 'AMORTIZE', label: '待摊' },
                     { key: 'OVERDUE', label: '逾期' },
                     { key: 'PAID_RECV', label: '已收' },
                     { key: 'PAID_PAY', label: '已付' },

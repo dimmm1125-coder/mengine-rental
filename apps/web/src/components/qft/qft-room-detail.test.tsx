@@ -157,6 +157,35 @@ vi.mock('@tanstack/react-query', () => ({
 }));
 
 describe('全房通房间详情弹窗', () => {
+  it('第一排 tab 精确为 13 个且不含「原退记录」，第二排 8 个顺序不变', () => {
+    expect(QFT_ROOM_DETAIL_ROW1.map((t) => t.label)).toEqual([
+      '房间信息',
+      '租客账单',
+      '其他收支计划',
+      '财务记录',
+      '欠费记录',
+      '退房/换房记录',
+      '转租记录',
+      '续约记录',
+      '跟进记录',
+      '物品增减',
+      '装修记录',
+      '定金记录',
+      '备忘提醒',
+    ]);
+    expect(QFT_ROOM_DETAIL_ROW1.map((t) => t.label)).not.toContain('原退记录');
+    expect(QFT_ROOM_DETAIL_ROW2.map((t) => t.label)).toEqual([
+      '维修记录',
+      '保洁记录',
+      '代金券',
+      '修改记录',
+      '电子合同',
+      '带看记录',
+      '水电记录',
+      '功能设置',
+    ]);
+  });
+
   it('渲染两排 tab 标签与租客账单列名', () => {
     const html = renderToStaticMarkup(
       <QftRoomDetailModal roomId="00000000-0000-4000-8000-000000000001" onClose={vi.fn()} />,
