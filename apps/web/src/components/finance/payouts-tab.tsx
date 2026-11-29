@@ -38,7 +38,7 @@ interface PayoutSummary {
   totalFinalNetAmount: string;
 }
 
-type PayoutSubTab = 'BILL_BATCH' | 'FILE_BATCH' | 'ENTRUST';
+type PayoutSubTab = 'BILL_BATCH' | 'FILE_BATCH';
 
 export interface PayoutStoreOption {
   id: string;
@@ -202,7 +202,6 @@ export function PayoutsTabSubTabs() {
         [
           { id: 'BILL_BATCH' as const, label: '账单批量代付' },
           { id: 'FILE_BATCH' as const, label: '文件批量代付' },
-          { id: 'ENTRUST' as const, label: '轻托管代付' },
         ]
       ).map((t) => (
         <button
@@ -283,7 +282,7 @@ export function PayoutsTabPanel() {
     <div className="flex flex-1 flex-col">
       <div className="flex flex-wrap items-center gap-2.5 border-b border-[#e5eaf2] bg-[#fafbfd] px-4 py-2 text-[12px]">
         <span className="rounded bg-[#eef4ff] px-2 py-0.5 text-[11px] font-medium text-[#245ce5]">
-          {subTab === 'BILL_BATCH' ? '账单批量代付' : subTab === 'FILE_BATCH' ? '导入文件批次' : '委托付款授权'}
+          {subTab === 'BILL_BATCH' ? '账单批量代付' : '导入文件批次'}
         </span>
         <div className="flex items-center gap-1">
           <span className="text-[#647189]">店面：</span>
