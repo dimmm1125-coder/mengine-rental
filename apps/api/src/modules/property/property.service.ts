@@ -3979,6 +3979,7 @@ export class PropertyService {
         rentType: c.rentType,
         contractType: c.contractType,
         contractNature: canSeeContractNature(c) ? c.contractNature : '***',
+        tenantNature: c.counterpartyNature ?? 'PERSONAL',
         signStatus: c.signStatus,
         contractStatus: c.contractStatus,
         counterpartyName: canSeeContractPartyName(c)
@@ -5785,7 +5786,7 @@ export class PropertyService {
           butlerName,
         },
         tenant: {
-          gender: '个人',
+          tenantNature: activeTenant?.tenantNature ?? '-',
           tenantName: activeTenant
             ? activeTenant.counterpartyName || r.activeTenantNameMasked || '—'
             : '—',

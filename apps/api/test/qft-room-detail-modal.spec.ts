@@ -132,6 +132,7 @@ describe('QFT 房间详情弹窗 API', () => {
     });
     expect(resVacant.status).toBe(200);
     expect(resVacant.json.data.roomInfo.tenant.tenantName).toBe('—');
+    expect(resVacant.json.data.roomInfo.tenant.tenantNature).toBe('-');
     expect(resVacant.json.data.roomInfo.lease).toBeNull();
 
     const resLeasedNoActive = await req('GET', `/api/v1/qft-replica/rooms/${DEMO_IDS.roomAlphaXuhuiLeased}/detail-modal`, {
@@ -147,10 +148,12 @@ describe('QFT 房间详情弹窗 API', () => {
     });
     expect(res.status).toBe(200);
     expect(res.json.data.roomInfo.tenant.tenantName).not.toBe('—');
+    expect(res.json.data.roomInfo.tenant.tenantNature).toBe('PERSONAL');
+    expect(res.json.data.roomInfo.tenant).not.toHaveProperty('gender');
     expect(res.json.data.roomInfo.billReminder.nextRentCollectionDate).toBe('2026-11-01');
   });
 
-  it('无查看租金权限时逾期费与其他金额一并脱敏', async () => {
+  it('无查看租金权限时逾期费与其他金额一并脱敏，且他店/他公司读不到', async () => {
     const stamp = Date.now();
     const leaseRestrictSlice = {
       landlordFields: {
@@ -275,6 +278,27 @@ describe('QFT 房间详情弹窗 API', () => {
     expect(overdue.rentReceivable).toBe('***');
     expect(overdue.otherReceivable).toBe('***');
     expect(res.json.data.billToolbarSummary).toBeNull();
+
+    // R8 他店：受限账号只看浦东，读取徐汇房间应 404
+    const otherStoreRes = await req('GET', `/api/v1/qft-replica/rooms/${DEMO_IDS.roomAlphaXuhuiLeased}/detail-modal`, {
+      token: leaseToken,
+    });
+    expect(otherStoreRes.status).toBe(404);
+
+    // R9 他公司：Beta 管理员读取 Alpha 房间应 404
+    const betaLogin = await req('POST', '/api/v1/auth/login', {
+      body: { account: 'admin@demo.local', password: 'DemoPass123!', companyId: DEMO_IDS.companyBeta },
+    });
+    expect(betaLogin.status).toBe(200);
+    const betaToken = betaLogin.json.data.tokens.accessToken as string;
+    await req('PUT', '/api/v1/auth/work-context', {
+      token: betaToken,
+      body: { mode: 'COMPANY' },
+    });
+    const otherCompanyRes = await req('GET', `/api/v1/qft-replica/rooms/${DEMO_IDS.roomAlphaJointA}/detail-modal`, {
+      token: betaToken,
+    });
+    expect(otherCompanyRes.status).toBe(404);
   });
 
   it('汇总不包含已作废账单', async () => {

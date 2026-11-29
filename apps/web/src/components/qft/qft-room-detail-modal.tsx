@@ -3,11 +3,14 @@
 import React, { useCallback, useMemo, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Plus } from 'lucide-react';
+import { AUTH_CODES } from '@mengine/contracts';
+import { useAuth } from '@/components/auth-provider';
 import { IotRoomMeterLink } from '@/components/iot/iot-room-meter-link';
 import { QftDetailModal } from '@/components/qft-detail-modal';
 import { apiRequest } from '@/lib/api';
-import { CONTRACT_MEDIUM_LABELS } from '@/components/property/property-labels';
+import { CONTRACT_MEDIUM_LABELS, COUNTERPARTY_NATURE_LABELS } from '@/components/property/property-labels';
 import { BILL_STATUS_BADGES, CONTRACT_STATUS_BADGES, ROOM_FOLLOW_TYPE_LABELS, ROOM_LEASE_BADGES } from '@/lib/labels';
+import { QFT_TENANT_INTENT_OPTIONS, resolveQftTenantIntent } from './qft-room-detail-intent';
 import {
   QFT_ROOM_DETAIL_IMPLEMENTED,
   QFT_ROOM_DETAIL_ROW1,
@@ -32,6 +35,59 @@ function InfoGrid({ pairs }: { pairs: Array<{ label: string; value: string }> })
           <span className="break-words font-medium text-[#191b2e]">{p.value || '—'}</span>
         </div>
       ))}
+    </div>
+  );
+}
+
+/**
+ * 租客意向单行展示。现有 operational-flags 接口只支持净/配/冻，
+ * 不支持四个待办标记与 treatRenewal，因此即使有房态变更权限也仅展示、不写入。
+ */
+function TenantIntentRow({
+  intent,
+  canEdit,
+}: {
+  intent: QftRoomDetailModalData['tenantIntent'];
+  canEdit: boolean;
+}) {
+  const selected = resolveQftTenantIntent(intent);
+  return (
+    <div
+      className="mt-3 flex flex-wrap items-center gap-2 text-[12px]"
+      role="radiogroup"
+      aria-label="租客意向"
+      data-intent-editable={canEdit ? 'true' : 'false'}
+      data-intent-readonly="true"
+    >
+      <span className="text-[#8b8fa3]">租客意向：</span>
+      {QFT_TENANT_INTENT_OPTIONS.map((option) => {
+        const isSelected = selected === option.key;
+        const className = isSelected
+          ? 'rounded-full border border-[#c8d9ff] bg-[#e8f0ff] px-2 py-0.5 font-semibold text-[#245ce5]'
+          : 'rounded-full border border-[#eceff3] bg-[#f7f8fa] px-2 py-0.5 text-[#aab0be]';
+        const sharedProps = {
+          role: 'radio' as const,
+          'aria-checked': isSelected,
+          'data-intent-option': option.label,
+          'data-selected': isSelected ? 'true' : 'false',
+          className,
+        };
+        return canEdit ? (
+          <button
+            key={option.key}
+            type="button"
+            disabled
+            title="待接入"
+            {...sharedProps}
+          >
+            {option.label}
+          </button>
+        ) : (
+          <span key={option.key} {...sharedProps}>
+            {option.label}
+          </span>
+        );
+      })}
     </div>
   );
 }
@@ -96,6 +152,8 @@ interface QftRoomDetailModalProps {
 
 export function QftRoomDetailModal({ roomId, initialTab = 'info', onClose }: QftRoomDetailModalProps) {
   const queryClient = useQueryClient();
+  const { hasPermission } = useAuth();
+  const canEditTenantIntent = hasPermission(AUTH_CODES.LEASE_ROOM_STATE_CHANGE);
   const [activeTab, setActiveTab] = useState<QftRoomDetailTabKey>(initialTab);
   const [followDraft, setFollowDraft] = useState({ followType: 'GENERAL', content: '' });
   const [memoDraft, setMemoDraft] = useState({ title: '', content: '' });
@@ -236,7 +294,14 @@ export function QftRoomDetailModal({ roomId, initialTab = 'info', onClose }: Qft
             </div>
             <InfoGrid
               pairs={[
-                { label: '租客性别', value: data.roomInfo.tenant.gender },
+                {
+                  label: '租客性质',
+                  value: data.roomInfo.tenant.tenantNature
+                    ? (COUNTERPARTY_NATURE_LABELS[
+                        data.roomInfo.tenant.tenantNature as keyof typeof COUNTERPARTY_NATURE_LABELS
+                      ] ?? data.roomInfo.tenant.tenantNature)
+                    : '-',
+                },
                 { label: '租客姓名', value: data.roomInfo.tenant.tenantName },
                 { label: '联系电话', value: data.roomInfo.tenant.phone },
                 { label: '其他电话', value: data.roomInfo.tenant.otherPhone },
@@ -246,6 +311,7 @@ export function QftRoomDetailModal({ roomId, initialTab = 'info', onClose }: Qft
                 { label: '录入时间', value: data.roomInfo.tenant.createdAt },
               ]}
             />
+            <TenantIntentRow intent={data.tenantIntent} canEdit={canEditTenantIntent} />
           </section>
           <section className="rounded-[14px] border border-[#e5ebf3] bg-white p-4">
             <h3 className="mb-3 text-[13.5px] font-semibold text-[#191b2e]">账单提醒</h3>
@@ -282,13 +348,13 @@ export function QftRoomDetailModal({ roomId, initialTab = 'info', onClose }: Qft
       {data && activeTab === 'tenant_bills' && (
         <div className="space-y-3">
           <div className="flex flex-wrap gap-2">
-            <button type="button" className="mw-btn-secondary px-3 py-1.5 text-[12px]" disabled>
+            <button type="button" className="mw-btn-secondary px-3 py-1.5 text-[12px]" disabled data-bill-toolbar-top-action>
               全部展开
             </button>
-            <button type="button" className="mw-btn-secondary px-3 py-1.5 text-[12px]" disabled>
+            <button type="button" className="mw-btn-secondary px-3 py-1.5 text-[12px]" disabled data-bill-toolbar-top-action>
               重新生成
             </button>
-            <button type="button" className="mw-btn-primary px-3 py-1.5 text-[12px]" disabled>
+            <button type="button" className="mw-btn-primary px-3 py-1.5 text-[12px]" disabled data-bill-toolbar-top-action>
               添加账单
             </button>
           </div>
@@ -360,14 +426,14 @@ export function QftRoomDetailModal({ roomId, initialTab = 'info', onClose }: Qft
           </div>
           <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#edf1f7] pt-3 text-[12px]">
             <div className="flex flex-wrap gap-2">
-              <button type="button" className="mw-btn-secondary px-3 py-1.5" disabled>
+              <button type="button" className="mw-btn-secondary px-3 py-1.5" disabled title="待接入" data-bill-toolbar-action>
                 批量收款
               </button>
-              <button type="button" className="mw-btn-secondary px-3 py-1.5" disabled>
-                批量催缴
+              <button type="button" className="mw-btn-secondary px-3 py-1.5" disabled title="待接入" data-bill-toolbar-action>
+                批量作废
               </button>
-              <button type="button" className="mw-btn-secondary px-3 py-1.5" disabled>
-                打印账单
+              <button type="button" className="mw-btn-secondary px-3 py-1.5" disabled title="待接入" data-bill-toolbar-action>
+                打印清单
               </button>
             </div>
             {data.billToolbarSummary ? (
