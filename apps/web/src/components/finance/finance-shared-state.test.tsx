@@ -1220,6 +1220,24 @@ describe('财务页拆标签后的共享状态', () => {
     expect(optionValues(options)).toEqual(['wechat_pay', 'alipay', 'bank_transfer', 'cash']);
     expect(optionLabels(options)).toEqual(['微信线上支付', '支付宝', '银行对公/对私转账', '现金收讫']);
   });
+
+  it('账单状态药丸文字与顺序精确为 9 个，不含自拟的「待摊」', async () => {
+    nav.tab = 'bills';
+    await mount();
+    const pillGroup = buttonByText(host, '全部').parentElement;
+    expect(Array.from(pillGroup?.querySelectorAll('button') ?? []).map((el) => el.textContent?.trim())).toEqual([
+      '全部',
+      '应收',
+      '应付',
+      '待收',
+      '待付',
+      '逾期',
+      '已收',
+      '已付',
+      '待平账',
+    ]);
+    expect(host.textContent).not.toContain('待摊');
+  });
 });
 
 describe('财务入口与工作范围刷新保持原样', () => {

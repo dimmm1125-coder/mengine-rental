@@ -216,8 +216,7 @@ export class FinanceService {
         : filters.quickFilter === 'PAYABLE'
           ? 'PAYABLE'
           : undefined);
-    const billStatus =
-      filters.billStatus || (filters.quickFilter === 'AMORTIZE' ? 'PARTIAL' : undefined);
+    const billStatus = filters.billStatus;
 
     return {
       AND: [

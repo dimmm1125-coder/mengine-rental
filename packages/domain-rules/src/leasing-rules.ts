@@ -1702,3 +1702,354 @@ export function previewTenantReceivableBills(input: TenantBillPreviewInput): Ten
     totalReceivable: toMoneyStr(totalReceivable),
   };
 }
+
+/** 全房通口径的押金账单：独立一张，账期覆盖整个合同。 */
+export interface QftDepositBill {
+  name: '缴纳押金';
+  startDate: string;
+  endDate: string;
+  dueDate: string;
+  amount: string;
+}
+
+/** 全房通租客应收预览结果：押金从第 1 期拆出为独立押金单。 */
+export interface TenantBillPreviewQftResult {
+  depositBill: QftDepositBill | null;
+  /** depositAmount 只含其他押金；合同押金不在分期明细里。 */
+  stages: BillStageDetail[];
+  totalRent: string;
+  totalDeposit: string;
+  totalOtherDeposits: string;
+  totalOtherFees: string;
+  appliedEarnestDeduction: string;
+  appliedCouponAmount: string;
+  totalGiveDaysDeduction: string;
+  totalReceivable: string;
+}
+
+export interface QftBillingPeriod {
+  startDate: string;
+  endDate: string;
+  days: number;
+  monthsEquivalent: Decimal;
+}
+
+/**
+ * 全房通账期切分：期数与每期计费月数沿用「原起租日锚定」的结果（与 splitPeriods 一致），
+ * 只有起止日按链式推进：
+ * - 第 k+1 期起日 = 第 k 期止日 + 1 天；
+ * - 每期止日 = addMonthsClamped(本期起日, 步长月数) - 1 天；
+ * - 末期止日 = 合同止日。
+ * 起日为 29/30 号、遇 2 月被夹时的后续账期同样按链式推导（推断，待核）。
+ * 起日不在月末（如 1 号）时，链式与锚定结果相同。
+ */
+export function splitBillingPeriodsQft(
+  startIso: string,
+  endIso: string,
+  paymentMethod: number,
+): QftBillingPeriod[] {
+  // 先取锚定结果，保证期数与 monthsEquivalent 与旧口径逐项一致。
+  const anchored = splitPeriods(startIso, endIso, paymentMethod);
+  if (anchored.length === 0) return [];
+
+  // 全额支付只有一期；49/50（半月付/日付）本来就是连续步进，链式与锚定相同。
+  if (paymentMethod === 0 || paymentMethod === 49 || paymentMethod === 50) {
+    return anchored.map((period) => ({ ...period }));
+  }
+
+  const start = parseIsoDateStrict(startIso);
+  const end = parseIsoDateStrict(endIso);
+  if (!start || !end) throw new Error('Invalid contract period');
+
+  const stepMonths = paymentMethod > 0 ? paymentMethod : 1;
+  const periods: QftBillingPeriod[] = [];
+  let cursor = start.date;
+
+  for (let idx = 0; idx < anchored.length; idx += 1) {
+    const isLast = idx === anchored.length - 1;
+    let periodEnd: Date;
+    if (isLast) {
+      periodEnd = end.date;
+    } else {
+      const candidateEnd = new Date(addMonthsClampedUtc(cursor, stepMonths).getTime() - 86_400_000);
+      periodEnd = candidateEnd < end.date ? candidateEnd : end.date;
+    }
+    if (periodEnd < cursor) throw new Error('Invalid billing period');
+
+    periods.push({
+      startDate: formatUtcDate(cursor),
+      endDate: formatUtcDate(periodEnd),
+      days: Math.round((periodEnd.getTime() - cursor.getTime()) / 86_400_000) + 1,
+      monthsEquivalent: anchored[idx].monthsEquivalent,
+    });
+    cursor = new Date(periodEnd.getTime() + 86_400_000);
+  }
+
+  return periods;
+}
+
+/**
+ * 全房通应收/应付日：
+ * - ADVANCE：第 1 期直接取账期起日（不提前）；第 2 期起 = 账期起日 - 提前天数。
+ * - POSTPONE / FIXED：第 1 期规则「待采集」，先沿用现有 computeDueDate 算法。
+ */
+export function computeStageDueDateQft(
+  stageIndex: number,
+  stageStartIso: string,
+  beforePostpone: AdvanceTimingType,
+  advanceDay: number,
+  fixedDay?: number | null,
+): string {
+  if (stageIndex === 1 && beforePostpone === 'ADVANCE') {
+    return stageStartIso;
+  }
+  return computeDueDate(stageStartIso, beforePostpone, advanceDay, fixedDay);
+}
+
+/**
+ * 全房通租客应收账单预览。
+ * 与旧 previewTenantReceivableBills 的差异：
+ * 1. 合同押金单列一张「缴纳押金」账单，账期 = 合同起止，应收日 = 合同起日；押金为 0 不生成（租客侧 0 押金为推断，待核）；
+ * 2. 第 1 期应收日 = 账期起日，第 2 期起才提前；
+ * 3. 月末起租按链式切分账期，但期数与计费金额仍按原起租日锚定；
+ * 4. 定金、代金券、赠送天数仍只作用于第 1 期房租；其他押金（otherDeposits）暂保持并入第 1 期（放置规则待采集）。
+ */
+export function previewTenantReceivableBillsQft(input: TenantBillPreviewInput): TenantBillPreviewQftResult {
+  const startParsed = parseIsoDateStrict(input.leaseStarttime);
+  const endParsed = parseIsoDateStrict(input.leaseEndtime);
+  if (!startParsed || !endParsed || endParsed.date < startParsed.date) {
+    throw new Error('leaseEndtime must be >= leaseStarttime');
+  }
+
+  const totalDaysSpan = Math.round((endParsed.date.getTime() - startParsed.date.getTime()) / 86_400_000) + 1;
+  const limitYear = input.limitYear ?? Math.floor(totalDaysSpan / 365);
+  const limitMonth = input.limitMonth ?? Math.floor((totalDaysSpan % 365) / 30);
+  const limitDay = input.limitDay ?? ((totalDaysSpan % 365) % 30);
+
+  for (const fee of input.otherFees ?? []) {
+    const check = validatePaymentMethodAgainstLeaseTerm({
+      costMethod: fee.costMethod,
+      costMoney: fee.costMoney,
+      limitYear,
+      limitMonth,
+      limitDay,
+    });
+    if (!check.valid) {
+      throw new Error(check.message);
+    }
+  }
+
+  const priceUnit = input.priceUnit ?? 'PER_MONTH';
+  const rawPrice = toDecimal(input.leasePrice);
+  const effectiveMonthlyBase = resolveEffectiveMonthlyBase(rawPrice, priceUnit, input.insideAreaSqm);
+  const addType = input.addType ?? 0;
+
+  const calendarYears = computeCalendarYearsSpan(input.leaseStarttime, input.leaseEndtime);
+  const derivedYears = Math.max(1, limitYear, calendarYears);
+
+  const escalationRows = recalculateEscalationSchedule({
+    baseRent: effectiveMonthlyBase,
+    contractStart: input.leaseStarttime,
+    contractYear: derivedYears,
+    addType,
+    escalationValues: input.escalationValues,
+    irregularRows: input.irregularIncreaseList,
+  });
+
+  const beforePostpone = input.beforePostpone ?? 'ADVANCE';
+  const advanceDay = input.advanceDay ?? 5;
+  const depositDecimal = toDecimal(input.depositMoney);
+  const otherDepositSum = (input.otherDeposits ?? [])
+    .filter((r) => r.costMethod !== 0)
+    .reduce((acc, r) => acc.plus(toDecimal(r.costMoney)), new Decimal(0));
+
+  const maxEarnest = toDecimal(input.earnestDeduction ?? '0.00');
+  const maxCoupon = toDecimal(input.couponAmount ?? '0.00');
+
+  // 押金单列一张；押金为 0 时不生成（房东侧实测推断到租客侧，待核）。
+  const depositBill: QftDepositBill | null = depositDecimal.gt(0)
+    ? {
+        name: '缴纳押金',
+        startDate: input.leaseStarttime,
+        endDate: input.leaseEndtime,
+        dueDate: input.leaseStarttime,
+        amount: toMoneyStr(depositDecimal),
+      }
+    : null;
+
+  const stages: BillStageDetail[] = [];
+
+  if (input.paymentMethod === -1 && input.irregularPayList && input.irregularPayList.length > 0) {
+    const stageRanges = input.irregularPayList.map((row) => ({
+      startDate: row.startDate,
+      endDate: row.endDate,
+      yearIndex: computeCalendarYearsSpan(input.leaseStarttime, row.startDate),
+    }));
+    const otherFeesPerStage = allocateFeesToStages(
+      stageRanges,
+      input.otherFees,
+      input.leaseStarttime,
+      input.leaseEndtime,
+    );
+
+    let totalRent = new Decimal(0);
+    let totalOtherDeposits = new Decimal(0);
+    let totalOtherFees = new Decimal(0);
+    let appliedEarnest = new Decimal(0);
+    let appliedCoupon = new Decimal(0);
+    let totalStageNet = new Decimal(0);
+
+    input.irregularPayList.forEach((row, idx) => {
+      const isFirst = idx === 0;
+      const gross = toDecimal(row.stageAmount);
+      const earnest = isFirst ? Decimal.min(gross, maxEarnest) : new Decimal(0);
+      const afterEarnest = gross.minus(earnest);
+      const coupon = isFirst ? Decimal.min(afterEarnest, maxCoupon) : new Decimal(0);
+      const oDep = isFirst ? otherDepositSum : new Decimal(0);
+      const oFee = otherFeesPerStage[idx];
+      // 押金单列，分期净额不再包含合同押金；其他押金仍并入第 1 期（待采集）。
+      const net = gross.minus(earnest).minus(coupon).plus(oDep).plus(oFee);
+
+      totalRent = totalRent.plus(gross);
+      totalOtherDeposits = totalOtherDeposits.plus(oDep);
+      totalOtherFees = totalOtherFees.plus(oFee);
+      appliedEarnest = appliedEarnest.plus(earnest);
+      appliedCoupon = appliedCoupon.plus(coupon);
+      totalStageNet = totalStageNet.plus(net);
+
+      stages.push({
+        payCount: row.payCount,
+        yearIndex: stageRanges[idx].yearIndex,
+        startDate: row.startDate,
+        endDate: row.endDate,
+        // 不规则缴费照用户给的应收日，只把押金单列。
+        dueDate: row.dueDate,
+        grossRent: toMoneyStr(gross),
+        freeRentDays: row.freeRentDays ?? 0,
+        freeRentDeduction: '0.00',
+        repairDeduction: '0.00',
+        depositAmount: toMoneyStr(oDep),
+        otherFeeAdd: toMoneyStr(oFee),
+        otherFeeDeduct: '0.00',
+        earnestDeduction: toMoneyStr(earnest),
+        couponDeduction: toMoneyStr(coupon),
+        netPayableOrReceivable: toMoneyStr(net),
+      });
+    });
+
+    return {
+      depositBill,
+      stages,
+      totalRent: toMoneyStr(totalRent),
+      totalDeposit: toMoneyStr(depositDecimal),
+      totalOtherDeposits: toMoneyStr(totalOtherDeposits),
+      totalOtherFees: toMoneyStr(totalOtherFees),
+      appliedEarnestDeduction: toMoneyStr(appliedEarnest),
+      appliedCouponAmount: toMoneyStr(appliedCoupon),
+      totalGiveDaysDeduction: '0.00',
+      totalReceivable: toMoneyStr(totalStageNet.plus(depositDecimal)),
+    };
+  }
+
+  const periods = splitBillingPeriodsQft(input.leaseStarttime, input.leaseEndtime, input.paymentMethod);
+  const periodRents = periods.map((period) =>
+    computePeriodRent({
+      periodStartIso: period.startDate,
+      periodEndIso: period.endDate,
+      periodDays: period.days,
+      periodMonthsEquivalent: period.monthsEquivalent,
+      escalationRows,
+      fallbackMonthlyBase: effectiveMonthlyBase,
+      priceUnit,
+      rawPrice,
+      addType,
+    }),
+  );
+  const stageRanges = periods.map((period, idx) => ({
+    startDate: period.startDate,
+    endDate: period.endDate,
+    yearIndex: periodRents[idx].yearIndex,
+  }));
+  const otherFeesPerStage = allocateFeesToStages(
+    stageRanges,
+    input.otherFees,
+    input.leaseStarttime,
+    input.leaseEndtime,
+  );
+
+  let remainingGiveDays = Math.max(0, Math.floor(input.giveDays ?? 0));
+
+  let totalRent = new Decimal(0);
+  let totalOtherDeposits = new Decimal(0);
+  let totalOtherFees = new Decimal(0);
+  let appliedEarnest = new Decimal(0);
+  let appliedCoupon = new Decimal(0);
+  let totalGiveDaysDeduction = new Decimal(0);
+  let totalStageNet = new Decimal(0);
+
+  periods.forEach((period, idx) => {
+    const isFirst = idx === 0;
+    const { yearIndex, grossRent: gross } = periodRents[idx];
+
+    let freeDays = 0;
+    if (remainingGiveDays > 0) {
+      freeDays = Math.min(remainingGiveDays, period.days);
+      remainingGiveDays -= freeDays;
+    }
+
+    const giveDed =
+      freeDays > 0
+        ? gross.mul(freeDays).div(Math.max(1, period.days)).toDecimalPlaces(2, Decimal.ROUND_HALF_UP)
+        : new Decimal(0);
+
+    const rentAfterGive = Decimal.max(0, gross.minus(giveDed));
+    const earnest = isFirst ? Decimal.min(rentAfterGive, maxEarnest) : new Decimal(0);
+    const rentAfterEarnest = rentAfterGive.minus(earnest);
+    const coupon = isFirst ? Decimal.min(rentAfterEarnest, maxCoupon) : new Decimal(0);
+
+    const oDep = isFirst ? otherDepositSum : new Decimal(0);
+    const oFee = otherFeesPerStage[idx];
+
+    // 押金单列，分期净额不再包含合同押金；其他押金仍并入第 1 期（待采集）。
+    const net = rentAfterEarnest.minus(coupon).plus(oDep).plus(oFee);
+
+    totalRent = totalRent.plus(gross);
+    totalOtherDeposits = totalOtherDeposits.plus(oDep);
+    totalOtherFees = totalOtherFees.plus(oFee);
+    appliedEarnest = appliedEarnest.plus(earnest);
+    appliedCoupon = appliedCoupon.plus(coupon);
+    totalGiveDaysDeduction = totalGiveDaysDeduction.plus(giveDed);
+    totalStageNet = totalStageNet.plus(net);
+
+    stages.push({
+      payCount: idx + 1,
+      yearIndex,
+      startDate: period.startDate,
+      endDate: period.endDate,
+      dueDate: computeStageDueDateQft(idx + 1, period.startDate, beforePostpone, advanceDay, input.fixedDay),
+      grossRent: toMoneyStr(gross),
+      freeRentDays: freeDays,
+      freeRentDeduction: toMoneyStr(giveDed),
+      repairDeduction: '0.00',
+      depositAmount: toMoneyStr(oDep),
+      otherFeeAdd: toMoneyStr(oFee),
+      otherFeeDeduct: '0.00',
+      earnestDeduction: toMoneyStr(earnest),
+      couponDeduction: toMoneyStr(coupon),
+      netPayableOrReceivable: toMoneyStr(net),
+    });
+  });
+
+  return {
+    depositBill,
+    stages,
+    totalRent: toMoneyStr(totalRent),
+    totalDeposit: toMoneyStr(depositDecimal),
+    totalOtherDeposits: toMoneyStr(totalOtherDeposits),
+    totalOtherFees: toMoneyStr(totalOtherFees),
+    appliedEarnestDeduction: toMoneyStr(appliedEarnest),
+    appliedCouponAmount: toMoneyStr(appliedCoupon),
+    totalGiveDaysDeduction: toMoneyStr(totalGiveDaysDeduction),
+    totalReceivable: toMoneyStr(totalStageNet.plus(depositDecimal)),
+  };
+}
