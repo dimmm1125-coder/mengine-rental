@@ -119,8 +119,7 @@ describe('全房通房间信息骨架', () => {
   it('展示租客性质为个人，不出现租客性别', () => {
     renderModal();
     const text = container.textContent ?? '';
-    expect(text).toContain('租客性质：');
-    expect(text).toContain('个人');
+    expect(text).toContain('租客性质：个人');
     expect(text).not.toContain('租客性别');
   });
 
