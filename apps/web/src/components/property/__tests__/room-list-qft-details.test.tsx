@@ -10,10 +10,7 @@ import {
   QFT_CENTRALIZED_COLUMNS,
   type QftRentColumnDef,
 } from '@/components/qft/qft-rent-columns';
-import {
-  QFT_FROZEN_REASON_UNCONFIGURED,
-  QftFrozenRegisterDialog,
-} from '@/components/qft/qft-frozen-register-dialog';
+import { QftFrozenRegisterDialog } from '@/components/qft/qft-frozen-register-dialog';
 import { RegisterTenantModal } from '../register-tenant-modal';
 
 vi.mock('@tanstack/react-query', () => ({
@@ -141,7 +138,10 @@ describe('集中列表细节（第4批 4.5）', () => {
     if (!dialog) throw new Error('未渲染冻结提示组件');
     // 逐字比对原图，不用组件导出的常量当期望值，否则文案改错测试仍会绿。
     expect(dialog.querySelector('h2')?.textContent).toBe('不能租客签约，该房间已经被冻结！');
-    expect(dialog.textContent).toContain(`冻结原因 ${QFT_FROZEN_REASON_UNCONFIGURED}`);
+    // 原图「冻结原因【未配置】」中间没有空格，精确比对整行。
+    expect(dialog.querySelector('[data-testid="qft-frozen-reason"]')?.textContent).toBe(
+      '冻结原因【未配置】',
+    );
     const buttons = Array.from(dialog.querySelectorAll('button')).map((btn) => btn.textContent?.trim());
     expect(buttons).toEqual(['取消', '去解冻']);
     expect(dialog.textContent).not.toContain('预检流程');
@@ -165,7 +165,9 @@ describe('集中列表细节（第4批 4.5）', () => {
     if (!shared) throw new Error('登记弹窗未渲染共用冻结提示组件');
     expect(shared.getAttribute('data-variant')).toBe('inline');
     expect(shared.querySelector('h2')?.textContent).toBe('不能租客签约，该房间已经被冻结！');
-    expect(shared.textContent).toContain('冻结原因 【未配置】');
+    expect(shared.querySelector('[data-testid="qft-frozen-reason"]')?.textContent).toBe(
+      '冻结原因【未配置】',
+    );
     const buttons = Array.from(shared.querySelectorAll('button')).map((btn) => btn.textContent?.trim());
     expect(buttons).toEqual(['取消', '去解冻']);
   });

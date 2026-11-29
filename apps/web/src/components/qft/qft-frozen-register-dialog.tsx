@@ -43,8 +43,8 @@ export function QftFrozenRegisterDialog({
       <h2 id="qft-frozen-register-title" className="text-[15px] font-semibold text-[#a43e42]">
         {QFT_FROZEN_REGISTER_TITLE}
       </h2>
-      <p className="mt-3 text-[13px] text-[#526077]">
-        冻结原因 <span className="font-medium text-[#191b2e]">{reasonText}</span>
+      <p data-testid="qft-frozen-reason" className="mt-3 text-[13px] text-[#526077]">
+        冻结原因<span className="font-medium text-[#191b2e]">{reasonText}</span>
       </p>
       <div className="mt-5 flex justify-end gap-2">
         <button type="button" onClick={onCancel} className="mw-btn-secondary h-8 px-4 text-[12px]">
