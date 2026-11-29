@@ -16,7 +16,6 @@ import {
   Download,
   Edit3,
   EyeOff,
-  HelpCircle,
   LayoutGrid,
   List,
   Lock,
@@ -710,6 +709,10 @@ export function PropertyContent() {
     maxArea: extFilters.maxArea,
     roomTypeName: extFilters.roomTypeName,
     houseTag: extFilters.houseTag,
+    areaName: extFilters.areaName,
+    minRentPrice: extFilters.minRentPrice,
+    maxRentPrice: extFilters.maxRentPrice,
+    verifyStatus: extFilters.verifyStatus,
     vacantDaysRange: extFilters.vacantDaysRange,
     minVacantDays: extFilters.minVacantDays,
     maxVacantDays: extFilters.maxVacantDays,
@@ -760,6 +763,10 @@ export function PropertyContent() {
       extFilters.maxArea ||
       extFilters.roomTypeName ||
       extFilters.houseTag ||
+      extFilters.areaName ||
+      extFilters.minRentPrice ||
+      extFilters.maxRentPrice ||
+      extFilters.verifyStatus ||
       extFilters.vacantDaysRange ||
       extFilters.minVacantDays ||
       extFilters.maxVacantDays ||
@@ -1091,6 +1098,42 @@ export function PropertyContent() {
       await refreshRooms();
     } catch (err) {
       setActionError((err as Error).message);
+    }
+  };
+
+  /**
+   * 冻结提示里的「去解冻」：复用现有运营标记接口（`operational-flags`），
+   * 不新增后端接口；权限校验与列表其它房态操作一致（LEASE_ROOM_STATE_CHANGE）。
+   * 解冻成功后直接进入登记租客弹窗，避免用户再点一次「登记」。
+   */
+  const resolveFrozenRegister = async () => {
+    const room = frozenRegisterRoom;
+    if (!room) return;
+    if (!hasPermission(AUTH_CODES.LEASE_ROOM_STATE_CHANGE)) {
+      setActionError('无权限解除房间冻结，请联系管理员');
+      setFrozenRegisterRoom(null);
+      return;
+    }
+    setActionError(null);
+    setFrozenResolveLoading(true);
+    try {
+      await apiRequest(`/api/v1/rooms/${room.id}/operational-flags`, {
+        method: 'POST',
+        body: { isFrozen: false, version: room.version },
+      });
+      await refreshRooms();
+      setStatusNotice('已解除房间冻结，可继续登记租客');
+      setFrozenRegisterRoom(null);
+      setTenantModalState({
+        open: true,
+        mode: 'create',
+        roomId: room.id,
+        crmPrefill: crmPrefillState,
+      });
+    } catch (err) {
+      setActionError((err as Error).message);
+    } finally {
+      setFrozenResolveLoading(false);
     }
   };
 
@@ -3128,22 +3171,10 @@ export function PropertyContent() {
                             ? 'area'
                             : col.key === 'leaseTerm'
                               ? 'leaseTerm'
-                              : col.key === 'vacantDays'
-                                ? 'vacantDays'
-                                : null;
+                              : null;
                       return (
                         <th key={col.key} className={hp.className} style={hp.style}>
-                          {col.key === 'vacantDays' ? (
-                            <button
-                              type="button"
-                              onClick={() => toggleTableSort('vacantDays')}
-                              title="当前房源连续空置天数（点击按空置时长排序）"
-                              className="inline-flex items-center gap-1 font-semibold hover:text-[#245ce5]"
-                            >
-                              <span>{col.label}</span>
-                              <HelpCircle className="h-3.5 w-3.5 text-[#8b8fa3]" />
-                            </button>
-                          ) : sortKey ? (
+                          {sortKey ? (
                             <button
                               type="button"
                               onClick={() => toggleTableSort(sortKey)}
@@ -5323,24 +5354,7 @@ export function PropertyContent() {
           freezeReason={null}
           resolving={frozenResolveLoading}
           onCancel={() => setFrozenRegisterRoom(null)}
-          onResolve={() => {
-            const room = frozenRegisterRoom;
-            if (!room) return;
-            if (!hasPermission(AUTH_CODES.LEASE_ROOM_STATE_CHANGE)) {
-              setActionError('无权限解除房间冻结，请联系管理员');
-              setFrozenRegisterRoom(null);
-              return;
-            }
-            setFrozenResolveLoading(true);
-            setFrozenRegisterRoom(null);
-            setTenantModalState({
-              open: true,
-              mode: 'create',
-              roomId: room.id,
-              crmPrefill: crmPrefillState,
-            });
-            setFrozenResolveLoading(false);
-          }}
+          onResolve={() => void resolveFrozenRegister()}
         />
 
         {qrOpen && (

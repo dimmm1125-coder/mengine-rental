@@ -30,6 +30,13 @@ export interface ExtendedRoomFilters {
   maxArea: string;
   roomTypeName: string;
   houseTag: string;
+  /** 区域（G-CE06 / CE-34）。 */
+  areaName: string;
+  /** 租价区间（在租合同月租，G-CE06 / CE-41），与「定价」minPrice / maxPrice 不同。 */
+  minRentPrice: string;
+  maxRentPrice: string;
+  /** 核验状态（G-CE06 / CE-58）。 */
+  verifyStatus: string;
   vacantDaysRange: string;
   minVacantDays: string;
   maxVacantDays: string;
@@ -70,6 +77,10 @@ export const INITIAL_EXTENDED_FILTERS: ExtendedRoomFilters = {
   maxArea: '',
   roomTypeName: '',
   houseTag: '',
+  areaName: '',
+  minRentPrice: '',
+  maxRentPrice: '',
+  verifyStatus: '',
   vacantDaysRange: '',
   minVacantDays: '',
   maxVacantDays: '',
@@ -99,6 +110,14 @@ const operationOptions: Record<string, string> = {
 
 const decorationOptions: Record<string, string> = { FINE: '精装', SIMPLE: '简装', ROUGH: '毛坯', NEW: '新装待配置' };
 
+/** 核验状态选项与全房通实测一致（G-CE06 / CE-58），只映射后端已有枚举。 */
+const verifyStatusOptions: Record<string, string> = {
+  UNVERIFIED: '未核验',
+  VERIFYING: '核验中',
+  VERIFIED: '核验成功',
+  FAILED: '核验失败',
+};
+
 const flagFields = {
   hasPrivateBath: '独卫',
   hasBalcony: '阳台',
@@ -117,6 +136,9 @@ const textFields = {
   keyword: '物业地址 / 关键词',
   roomTypeName: '房型',
   houseTag: '特色标签',
+  areaName: '区域',
+  minRentPrice: '最低租价',
+  maxRentPrice: '最高租价',
   minPrice: '最低定价',
   maxPrice: '最高定价',
   minFloorPrice: '最低收房底价',
@@ -141,6 +163,7 @@ export function getFrozenRoomConditions(
     { key: 'storeId', label: '店面', display: (value) => stores.find((store) => store.id === value.storeId)?.storeName ?? '' },
     { key: 'subState', label: '运营状态', display: (value) => operationOptions[value.subState] ?? '' },
     { key: 'decorationState', label: '装修状态', display: (value) => decorationOptions[value.decorationState] ?? '' },
+    { key: 'verifyStatus', label: '核验状态', display: (value) => verifyStatusOptions[value.verifyStatus] ?? '' },
     {
       key: 'vacantDaysRange',
       label: '空置时间',
@@ -263,9 +286,57 @@ export function MoreFiltersDrawer({
                 className="h-[32px] w-full rounded-[6px] border border-[#dce4ec] px-2.5"
               />
             </label>
+            <label className="space-y-1">
+              <span className="text-[#526077]">区域</span>
+              <input
+                type="text"
+                aria-label="区域"
+                placeholder="如 浦东新区"
+                value={draft.areaName}
+                onChange={(e) => setField('areaName', e.target.value)}
+                className="h-[32px] w-full rounded-[6px] border border-[#dce4ec] px-2.5"
+              />
+            </label>
           </div>
 
           <div className="grid grid-cols-2 gap-3 border-t border-[#edf1f7] pt-3">
+            <div className="space-y-1">
+              <span className="text-[#526077]">租价 (元/月)</span>
+              <div className="flex items-center gap-1.5">
+                <input
+                  type="number"
+                  aria-label="最低租价"
+                  placeholder="最低"
+                  value={draft.minRentPrice}
+                  onChange={(e) => setField('minRentPrice', e.target.value)}
+                  className="h-[32px] w-full rounded-[6px] border border-[#dce4ec] px-2 font-mono"
+                />
+                <span className="text-[#8b8fa3]">~</span>
+                <input
+                  type="number"
+                  aria-label="最高租价"
+                  placeholder="最高"
+                  value={draft.maxRentPrice}
+                  onChange={(e) => setField('maxRentPrice', e.target.value)}
+                  className="h-[32px] w-full rounded-[6px] border border-[#dce4ec] px-2 font-mono"
+                />
+              </div>
+            </div>
+            <label className="space-y-1">
+              <span className="text-[#526077]">核验状态</span>
+              <MwSelect
+                size="sm"
+                aria-label="核验状态"
+                value={draft.verifyStatus}
+                onChange={(e) => setField('verifyStatus', e.target.value)}
+                className="w-full"
+              >
+                <option value="">全部核验状态</option>
+                {Object.entries(verifyStatusOptions).map(([value, label]) => (
+                  <option key={value} value={value}>{label}</option>
+                ))}
+              </MwSelect>
+            </label>
             <div className="space-y-1">
               <span className="text-[#526077]">定金/出房定价 (元)</span>
               <div className="flex items-center gap-1.5">
