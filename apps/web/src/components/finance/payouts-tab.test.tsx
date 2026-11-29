@@ -138,7 +138,9 @@ function Harness({
         onNotice={setNotice}
         onError={(message) => setError(message ?? '')}
       >
-        <PayoutsTabSubTabs />
+        <div data-probe="payout-subtabs">
+          <PayoutsTabSubTabs />
+        </div>
         <PayoutsTabToolbar />
         <PayoutsTabPanel />
         <output data-probe="notice">{notice}</output>
@@ -187,9 +189,13 @@ describe('代付管理标签（改前快照）', () => {
 
   it('有代付权限时子标签、筛选、空态、表头、按钮和零汇总与改前逐字相同', async () => {
     await mount(<Harness />);
+    const subTabGroup = host.querySelector('[data-probe="payout-subtabs"]');
+    expect(Array.from(subTabGroup?.querySelectorAll('button') ?? []).map((el) => el.textContent?.trim())).toEqual([
+      '账单批量代付',
+      '文件批量代付',
+    ]);
     expect(buttonByText(host, '账单批量代付').className).toContain('font-semibold');
     expect(buttonByText(host, '文件批量代付').className).not.toContain('font-semibold');
-    expect(buttonByText(host, '轻托管代付').className).not.toContain('font-semibold');
     expect(host.textContent).not.toContain('导入文件批次');
     expect(host.textContent).not.toContain('委托付款授权');
     expect(host.textContent).toContain('店面：');
@@ -324,13 +330,11 @@ describe('代付管理标签（改前快照）', () => {
     expect(buttonByText(host, '文件批量代付').className).toContain('font-semibold');
     expect(host.textContent).toContain('导入文件批次');
 
-    await clickText(host, '轻托管代付');
-    expect(host.textContent).toContain('委托付款授权');
     await mount(<Harness active={false} />);
     expect(host.querySelector('thead')).toBeNull();
     await mount(<Harness active />);
-    expect(buttonByText(host, '轻托管代付').className).toContain('font-semibold');
-    expect(host.textContent).toContain('委托付款授权');
+    expect(buttonByText(host, '文件批量代付').className).toContain('font-semibold');
+    expect(host.textContent).toContain('导入文件批次');
   });
 
   it('金额列和底栏按接口字符串原样拼接，星号不显示成 0', async () => {
