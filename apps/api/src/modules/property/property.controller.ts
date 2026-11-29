@@ -666,6 +666,10 @@ export class PropertyController {
     @Query('staffMemberId', new ParseOptionalUuidPipe('staffMemberId')) staffMemberId?: string,
     @Query('decorationState') decorationState?: string,
     @Query('roomTypeName') roomTypeName?: string,
+    @Query('areaName') areaName?: string,
+    @Query('minRentPrice') minRentPrice?: string,
+    @Query('maxRentPrice') maxRentPrice?: string,
+    @Query('verifyStatus') verifyStatus?: string,
   ) {
     const buffer = await this.propertyService.exportRoomsXlsx(tenant, {
       businessType,
@@ -698,6 +702,10 @@ export class PropertyController {
       staffMemberId,
       decorationState,
       roomTypeName,
+      areaName,
+      minRentPrice,
+      maxRentPrice,
+      verifyStatus,
     });
     sendExcelReply(reply, `房源房间台账_${new Date().toISOString().slice(0, 10)}.xlsx`, buffer);
   }
@@ -753,6 +761,10 @@ export class PropertyController {
     @Query('staffMemberId', new ParseOptionalUuidPipe('staffMemberId')) staffMemberId?: string,
     @Query('decorationState') decorationState?: string,
     @Query('roomTypeName') roomTypeName?: string,
+    @Query('areaName') areaName?: string,
+    @Query('minRentPrice') minRentPrice?: string,
+    @Query('maxRentPrice') maxRentPrice?: string,
+    @Query('verifyStatus') verifyStatus?: string,
     @Query('page') pageStr?: string,
     @Query('pageSize') pageSizeStr?: string,
   ) {
@@ -798,6 +810,10 @@ export class PropertyController {
         staffMemberId,
         decorationState,
         roomTypeName,
+        areaName,
+        minRentPrice,
+        maxRentPrice,
+        verifyStatus,
       }),
       page,
       pageSize,
@@ -860,6 +876,10 @@ export class PropertyController {
     @Query('staffMemberId', new ParseOptionalUuidPipe('staffMemberId')) staffMemberId?: string,
     @Query('decorationState') decorationState?: string,
     @Query('roomTypeName') roomTypeName?: string,
+    @Query('areaName') areaName?: string,
+    @Query('minRentPrice') minRentPrice?: string,
+    @Query('maxRentPrice') maxRentPrice?: string,
+    @Query('verifyStatus') verifyStatus?: string,
   ) {
     return this.propertyService.getRoomStatistics(
       tenant,
@@ -901,6 +921,10 @@ export class PropertyController {
         staffMemberId,
         decorationState,
         roomTypeName,
+        areaName,
+        minRentPrice,
+        maxRentPrice,
+        verifyStatus,
       }),
     );
   }

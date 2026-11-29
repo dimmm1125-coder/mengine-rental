@@ -122,6 +122,39 @@ export interface RoomListFilters {
   staffMemberId?: string;
   decorationState?: string;
   roomTypeName?: string;
+  /** 区域（小区 `area_name`，G-CE06 / CE-34）。 */
+  areaName?: string;
+  /**
+   * 租价（在租租客合同的月租 `rent_price`，G-CE06 / CE-41）。
+   * 与「定价区间」`minPrice` / `maxPrice`（`room.pricing_amount`）是两个字段。
+   */
+  minRentPrice?: string;
+  maxRentPrice?: string;
+  /** 核验状态（`property_verify_records.verify_status`，G-CE06 / CE-58）。 */
+  verifyStatus?: string;
+}
+
+/**
+ * 「更多筛选 · 核验状态」的四个选项（G-CE06 实测）。
+ * 只接受后端真实存在的核验状态枚举；Housing.filingStatusCode 的旧数字码只用于
+ * 与列表展示口径对齐，不新增枚举。
+ */
+const ROOM_VERIFY_STATUS_FILTER_VALUES = new Set(['UNVERIFIED', 'VERIFYING', 'VERIFIED', 'FAILED']);
+
+/** 旧备案状态码折算成核验状态枚举（仅用于筛选口径，不写回数据库）。 */
+function normalizeFilingStatusCodeForFilter(code: string | null | undefined): string {
+  switch (code) {
+    case '0':
+      return 'UNVERIFIED';
+    case '1':
+      return 'VERIFYING';
+    case '2':
+      return 'VERIFIED';
+    case '3':
+      return 'FAILED';
+    default:
+      return code?.trim() || 'UNVERIFIED';
+  }
 }
 
 /** 底栏聚合只依赖工作范围 + 业态 + 店面时的筛选（`QFT_ROOM_STATS_FOLLOW_FILTERS=false` 时使用）。 */
@@ -926,6 +959,54 @@ export class PropertyService {
     if (filters.roomTypeName?.trim()) {
       andFilters.push({ roomTypeName: { contains: filters.roomTypeName.trim(), mode: 'insensitive' } });
     }
+    if (filters.areaName?.trim()) {
+      // 区域来自小区 `property_communities.area_name`（CE-34），精确匹配。
+      andFilters.push({
+        housing: { community: { areaName: { equals: filters.areaName.trim(), mode: 'insensitive' } } },
+      });
+    }
+
+    const minRentPriceNum = filters.minRentPrice?.trim() ? Number(filters.minRentPrice.trim()) : NaN;
+    const maxRentPriceNum = filters.maxRentPrice?.trim() ? Number(filters.maxRentPrice.trim()) : NaN;
+    if (Number.isFinite(minRentPriceNum) || Number.isFinite(maxRentPriceNum)) {
+      // 租价 = 在租租客合同的月租（`contract_treaties.rent_price`），不是「定价」
+      // （`room.pricing_amount`）。两者在 G-CE06 里是两个独立筛选项。
+      //
+      // 金额权限：无 `viewLeasePrice` 的角色不能按租价筛选。若只忽略条件，用户仍能
+      // 通过「筛选命中 / 不命中」反推房间价格；所以这里直接 403，和列表金额遮蔽同口径。
+      if (!evaluateFieldPermissions(tenant).viewLeasePrice) {
+        throw new DomainHttpException(
+          HttpStatus.FORBIDDEN,
+          ERROR_CODES.FORBIDDEN,
+          '无租金查看权限，不能按租价筛选',
+        );
+      }
+      const rentContractQuery = (client: TenantTxClient) =>
+        client.contractTreaty.findMany({
+          where: {
+            companyId: tenant.companyId,
+            rentType: 'TENANT_RECEIVABLE',
+            deletedAt: null,
+            rentPrice: {
+              ...(Number.isFinite(minRentPriceNum) ? { gte: String(minRentPriceNum) } : {}),
+              ...(Number.isFinite(maxRentPriceNum) ? { lte: String(maxRentPriceNum) } : {}),
+            },
+          },
+          select: { id: true },
+        });
+      const rentContracts = tx
+        ? await rentContractQuery(tx)
+        : await this.prisma.withTenant(tenant.companyId, rentContractQuery);
+      andFilters.push({ activeContractId: { in: rentContracts.map((c) => c.id) } });
+    }
+
+    const verifyStatus = filters.verifyStatus?.trim();
+    if (verifyStatus && ROOM_VERIFY_STATUS_FILTER_VALUES.has(verifyStatus)) {
+      andFilters.push(
+        await this.buildVerifyStatusRoomWhere(tenant, verifyStatus, { AND: andFilters }, tx),
+      );
+    }
+
     const tenantSearchWhere = await this.buildTenantSnapshotSearchWhere(tenant, filters, tx);
     if (tenantSearchWhere) andFilters.push(tenantSearchWhere);
     if (filters.onlyDirty === 'true') andFilters.push({ isDirty: true });
@@ -945,6 +1026,50 @@ export class PropertyService {
       });
     }
     return { AND: andFilters };
+  }
+
+  /**
+   * 核验状态筛选（CE-58）。
+   *
+   * 列表展示的核验状态 = 该房间最新一条 `property_verify_records.verify_status`，
+   * 没有记录时回退到 `housings.filing_status_code`，再没有就是 UNVERIFIED。
+   * 数据库里没有 room 级冗余列，也没有 Room→PropertyVerifyRecord 关系，所以先按
+   * 其它条件取出候选房间，再取每条房间的最新核验记录折算后回填 `id in (...)`。
+   * 这样列表与底栏聚合（共用同一个 where）看到的是同一批房间。
+   */
+  private async buildVerifyStatusRoomWhere(
+    tenant: TenantContext,
+    verifyStatus: string,
+    baseWhere: Prisma.RoomWhereInput,
+    tx?: TenantTxClient,
+  ): Promise<Prisma.RoomWhereInput> {
+    const query = async (client: TenantTxClient) => {
+      const candidates = await client.room.findMany({
+        where: baseWhere,
+        select: { id: true, housing: { select: { filingStatusCode: true } } },
+      });
+      if (candidates.length === 0) return [];
+      const latestByRoom = new Map<string, string>();
+      const records = await client.propertyVerifyRecord.findMany({
+        where: { roomId: { in: candidates.map((r) => r.id) } },
+        select: { roomId: true, verifyStatus: true },
+        orderBy: { createdAt: 'desc' },
+      });
+      for (const record of records) {
+        if (record.roomId && !latestByRoom.has(record.roomId)) {
+          latestByRoom.set(record.roomId, record.verifyStatus);
+        }
+      }
+      return candidates
+        .filter((room) => {
+          const derived =
+            latestByRoom.get(room.id) ?? normalizeFilingStatusCodeForFilter(room.housing.filingStatusCode);
+          return derived === verifyStatus;
+        })
+        .map((room) => room.id);
+    };
+    const roomIds = tx ? await query(tx) : await this.prisma.withTenant(tenant.companyId, query);
+    return { id: { in: roomIds } };
   }
 
   /**
@@ -1037,6 +1162,24 @@ export class PropertyService {
   ) {
     return this.prisma.withTenant(tenant.companyId, async (tx) => {
       const where = await this.buildRoomQueryWhere(tenant, filters, tx);
+      /**
+       * 集中列表默认排序（G-R12）：店面 → 物业地址 → 门牌号。
+       * 只在 `businessType=CENTRALIZED` 且请求未指定排序时生效（当前列表没有
+       * 服务端排序参数，表头排序仍是当前页前端排序，因此这里就是默认排序）。
+       * 整租 / 合租默认排序「待采集」，保持原来的 houseCode → roomNumber。
+       * 末尾补 houseCode / roomNumber / id 保证同值时分页稳定、不漏不重。
+       */
+      const orderBy: Prisma.RoomOrderByWithRelationInput[] =
+        filters.businessType === 'CENTRALIZED'
+          ? [
+              { store: { storeName: 'asc' } },
+              { housing: { community: { communityName: 'asc' } } },
+              { housing: { doorNumber: 'asc' } },
+              { houseCode: 'asc' },
+              { roomNumber: 'asc' },
+              { id: 'asc' },
+            ]
+          : [{ houseCode: 'asc' }, { roomNumber: 'asc' }, { id: 'asc' }];
       const [rooms, total, coreCtx] = await Promise.all([
         tx.room.findMany({
           where,
@@ -1067,7 +1210,7 @@ export class PropertyService {
             roomButler: { select: { displayName: true } },
             smartDevices: { select: { deviceType: true } },
           },
-          orderBy: [{ houseCode: 'asc' }, { roomNumber: 'asc' }],
+          orderBy,
           skip: (page - 1) * pageSize,
           take: pageSize,
         }),
