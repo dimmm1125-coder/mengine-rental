@@ -6,6 +6,8 @@ export interface QftRentColumnDef {
   visible: boolean;
 }
 
+export type QftRentBusinessType = 'WHOLE' | 'JOINT' | 'CENTRALIZED';
+
 /** 整租列表列（规格 §1） */
 export const QFT_WHOLE_COLUMNS: QftRentColumnDef[] = [
   { key: 'storeName', label: '店面', visible: true },
@@ -38,6 +40,7 @@ export const QFT_WHOLE_COLUMNS: QftRentColumnDef[] = [
   { key: 'smartDevices', label: '智能设备', visible: false },
   { key: 'lowPriceAmount', label: '底价', visible: false },
   { key: 'pricingAmount', label: '定价', visible: false },
+  { key: 'listingPromotion', label: '房源推广', visible: false },
   { key: 'wegArrearsDays', label: '水电欠费', visible: false },
   { key: 'auditStatus', label: '审核', visible: false },
   { key: 'verifyStatus', label: '核验状态', visible: false },
@@ -68,6 +71,8 @@ export const QFT_JOINT_COLUMNS: QftRentColumnDef[] = [
   { key: 'propertyAddress', label: '物业地址', visible: false },
   { key: 'hasAirConditioner', label: '空调', visible: false },
   { key: 'activeTenantPhoneMasked', label: '联系电话', visible: false },
+  { key: 'gender', label: '性别', visible: false },
+  { key: 'age', label: '年龄', visible: false },
   { key: 'activeLeasePrice', label: '出房价格', visible: false },
   { key: 'activeContractDeposit', label: '押金', visible: false },
   { key: 'activeContractStart', label: '开始时间', visible: false },
@@ -79,6 +84,7 @@ export const QFT_JOINT_COLUMNS: QftRentColumnDef[] = [
   { key: 'smartDevices', label: '智能设备', visible: false },
   { key: 'lowPriceAmount', label: '底价', visible: false },
   { key: 'pricingAmount', label: '定价', visible: false },
+  { key: 'listingPromotion', label: '房源推广', visible: false },
   { key: 'ownerFloorPrice', label: '收房底价', visible: false },
   { key: 'wegArrearsDays', label: '水电欠费', visible: false },
   { key: 'auditStatus', label: '审核', visible: false },
@@ -128,7 +134,7 @@ export const QFT_CENTRALIZED_COLUMNS: QftRentColumnDef[] = [
   { key: 'activeLeasePrice', label: '出房价格', visible: false },
   { key: 'activeContractDeposit', label: '押金', visible: false },
   { key: 'activeContractStart', label: '开始时间', visible: false },
-  { key: 'activeContractEnd', label: '结束时间', visible: false },
+  { key: 'activeContractEnd', label: '到期时间', visible: false },
   { key: 'activeGiveDays', label: '赠送天数', visible: false },
   { key: 'totalRentDays', label: '累计租期', visible: false },
   { key: 'activePaymentMethod', label: '缴费方式', visible: false },
@@ -136,6 +142,10 @@ export const QFT_CENTRALIZED_COLUMNS: QftRentColumnDef[] = [
   { key: 'smartDevices', label: '智能设备', visible: false },
   { key: 'lowPriceAmount', label: '底价', visible: false },
   { key: 'pricingAmount', label: '定价', visible: false },
+  { key: 'listingPromotion', label: '房源推广', visible: false },
+  { key: 'orientation', label: '朝向', visible: false },
+  { key: 'decorationState', label: '装修状态', visible: false },
+  { key: 'broadband', label: '宽带', visible: false },
   { key: 'ownerFloorPrice', label: '收房底价', visible: false },
   { key: 'wegArrearsDays', label: '水电欠费', visible: false },
   { key: 'auditStatus', label: '审核', visible: false },
@@ -143,7 +153,152 @@ export const QFT_CENTRALIZED_COLUMNS: QftRentColumnDef[] = [
   { key: 'flags', label: '房态标记', visible: false },
 ];
 
-export function resolveQftRentColumns(businessType: 'WHOLE' | 'JOINT' | 'CENTRALIZED'): QftRentColumnDef[] {
+/**
+ * 列设置弹层的可选列顺序（batch-A 原文逐项）。
+ *
+ * 与默认可见列分开：默认列序仍按列表实测（整租店面在前、合租房间号在前），
+ * 列设置弹层则按采集到的「最多冻结5个」弹层原文顺序展示全部可选列。
+ */
+export const QFT_WHOLE_COLUMN_OPTION_KEYS = [
+  'houseCode',
+  'storeName',
+  'areaName',
+  'propertyAddress',
+  'doorNumber',
+  'huxing',
+  'totalAreaSqm',
+  'ownerFloorPrice',
+  'activeTenantNameMasked',
+  'activeTenantPhoneMasked',
+  'houseTags',
+  'activeLeasePrice',
+  'activeContractDeposit',
+  'activeContractStart',
+  'activeContractEnd',
+  'leaseTerm',
+  'activeGiveDays',
+  'totalRentDays',
+  'activePaymentMethod',
+  'activeContractNature',
+  'smartDevices',
+  'salesmanName',
+  'lowPriceAmount',
+  'pricingAmount',
+  'earnestAmount',
+  'listingPromotion',
+  'vacantDays',
+  'auditStatus',
+  'verifyStatus',
+] as const;
+
+export const QFT_JOINT_COLUMN_OPTION_KEYS = [
+  'houseCode',
+  'areaName',
+  'storeName',
+  'propertyAddress',
+  'doorNumber',
+  'roomNumber',
+  'hasPrivateBath',
+  'hasBalcony',
+  'hasAirConditioner',
+  'roomTypeName',
+  'insideAreaSqm',
+  'activeTenantNameMasked',
+  'activeTenantPhoneMasked',
+  'houseTags',
+  'gender',
+  'age',
+  'activeLeasePrice',
+  'activeContractDeposit',
+  'activeContractStart',
+  'activeContractEnd',
+  'activeGiveDays',
+  'leaseTerm',
+  'totalRentDays',
+  'activePaymentMethod',
+  'activeContractNature',
+  'salesmanName',
+  'smartDevices',
+  'lowPriceAmount',
+  'pricingAmount',
+  'earnestAmount',
+  'listingPromotion',
+  'vacantDays',
+  'auditStatus',
+  'verifyStatus',
+] as const;
+
+export const QFT_CENTRALIZED_COLUMN_OPTION_KEYS = [
+  'storeName',
+  'areaName',
+  'propertyAddress',
+  'doorNumber',
+  'totalAreaSqm',
+  'huxing',
+  'activeTenantNameMasked',
+  'houseTags',
+  'activeLeasePrice',
+  'activeContractDeposit',
+  'activeContractStart',
+  'activeContractEnd',
+  'activeGiveDays',
+  'leaseTerm',
+  'totalRentDays',
+  'activePaymentMethod',
+  'activeContractNature',
+  'salesmanName',
+  'smartDevices',
+  'lowPriceAmount',
+  'pricingAmount',
+  'earnestAmount',
+  'listingPromotion',
+  'orientation',
+  'vacantDays',
+  'decorationState',
+  'broadband',
+  'auditStatus',
+  'verifyStatus',
+] as const;
+
+export function resolveQftRentColumnOptionKeys(businessType: QftRentBusinessType): readonly string[] {
+  if (businessType === 'WHOLE') return QFT_WHOLE_COLUMN_OPTION_KEYS;
+  if (businessType === 'CENTRALIZED') return QFT_CENTRALIZED_COLUMN_OPTION_KEYS;
+  return QFT_JOINT_COLUMN_OPTION_KEYS;
+}
+
+/**
+ * 列设置弹层的列名。
+ *
+ * 集中列表头采集为「业务人员」，列设置弹层采集为「业务员」；
+ * 两处原文不同，默认列序保持表头口径，列设置只覆盖显示名。
+ */
+export function resolveQftColumnSettingsLabel(key: string, businessType: QftRentBusinessType): string {
+  if (businessType === 'CENTRALIZED' && key === 'salesmanName') return '业务员';
+  return resolveQftRentColumns(businessType).find((column) => column.key === key)?.label ?? key;
+}
+
+/**
+ * 按 batch-A 列设置顺序排序；不在已采顺序里的旧存档列保持追加在末尾，不丢用户配置。
+ */
+export function sortQftRentColumnsForSettings(
+  columns: QftRentColumnDef[],
+  businessType: QftRentBusinessType,
+): QftRentColumnDef[] {
+  const order = resolveQftRentColumnOptionKeys(businessType);
+  const rank = new Map(order.map((key, index) => [key, index]));
+  return [...columns]
+    .sort((left, right) => {
+      const l = rank.get(left.key);
+      const r = rank.get(right.key);
+      if (l == null && r == null) return 0;
+      if (l == null) return 1;
+      if (r == null) return -1;
+      return l - r;
+    })
+    .map((column) => ({ ...column, label: resolveQftColumnSettingsLabel(column.key, businessType) }));
+}
+
+export function resolveQftRentColumns(businessType: QftRentBusinessType): QftRentColumnDef[] {
   if (businessType === 'WHOLE') return QFT_WHOLE_COLUMNS;
   if (businessType === 'CENTRALIZED') return QFT_CENTRALIZED_COLUMNS;
   return QFT_JOINT_COLUMNS;

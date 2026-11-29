@@ -119,7 +119,7 @@ describe('Tier 4: Headless Chrome Web UI Smoke & mengine-rental Style Audit (S7 
       await new Promise((r) => setTimeout(r, 250));
       await browser.click('button[title="经典模式"]');
       await new Promise((r) => setTimeout(r, 250));
-      await browser.click('button[title="简约模式（列表）"]');
+      await browser.click('button[title="简约模式"]');
       await browser.waitForSelector('.mw-qft-table', 6000);
 
       // Open <MwSelect aria-label="店面筛选"> -> assert role="listbox" opens & select 全部店面

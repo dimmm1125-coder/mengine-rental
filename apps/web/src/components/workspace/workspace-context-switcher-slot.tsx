@@ -1,7 +1,7 @@
 'use client';
 
-import { MapPin } from 'lucide-react';
-import { MwSelect } from '@/components/mw-select';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { Building2, Check, ChevronDown, MapPin, Store } from 'lucide-react';
 
 interface WorkspaceContextSelection {
   cityId: string | null;
@@ -22,47 +22,207 @@ export interface WorkspaceContextSwitcherSlotProps {
   onSwitch: (next: WorkspaceContextSelection) => void | Promise<void>;
 }
 
+/**
+ * 勾选结果到工作上下文的映射。
+ *
+ * 现有工作上下文接口一次只能落在「公司 / 城市 / 单个门店」三种范围，
+ * 不支持一次提交多个门店。这里按可表达的最宽范围落：
+ * - 全部门店且允许公司范围 → COMPANY；
+ * - 只有一个门店 → STORE；
+ * - 所选门店同属一个城市 → CITY；
+ * - 跨城多选 → 取第一个所选门店（界面仍保留多选，提交粒度受接口限制）。
+ */
+export function resolveWorkspaceContextSwitch(
+  selectedStoreIds: ReadonlyArray<string>,
+  stores: ReadonlyArray<{ id: string; cityId: string }>,
+  canSelectCompany: boolean,
+): WorkspaceContextSelection | null {
+  if (selectedStoreIds.length === 0) return null;
+  const selected = new Set(selectedStoreIds);
+  const selectedStores = stores.filter((store) => selected.has(store.id));
+  if (selectedStores.length === 0) return null;
+  if (canSelectCompany && selectedStores.length === stores.length) {
+    return { scopeMode: 'COMPANY', cityId: null, storeId: null };
+  }
+  if (selectedStores.length === 1) {
+    const only = selectedStores[0];
+    return { scopeMode: 'STORE', cityId: only.cityId, storeId: only.id };
+  }
+  const cityIds = new Set(selectedStores.map((store) => store.cityId));
+  if (cityIds.size === 1) {
+    return { scopeMode: 'CITY', cityId: selectedStores[0].cityId, storeId: null };
+  }
+  const first = selectedStores[0];
+  return { scopeMode: 'STORE', cityId: first.cityId, storeId: first.id };
+}
+
 export function WorkspaceContextSwitcherSlot({
-  current, cities, stores, canSelectCity, canSelectCompany, disabled, error, onSwitch,
+  current,
+  cities,
+  stores,
+  canSelectCity,
+  canSelectCompany,
+  disabled,
+  error,
+  onSwitch,
 }: WorkspaceContextSwitcherSlotProps) {
-  const cityStores = stores.filter((store) => store.cityId === current.cityId);
+  const [open, setOpen] = useState(false);
+  const [selectedStoreIds, setSelectedStoreIds] = useState<string[]>(() => stores.map((store) => store.id));
+  const containerRef = useRef<HTMLDivElement | null>(null);
+
+  const allStoreIds = useMemo(() => stores.map((store) => store.id), [stores]);
+  const selectedSet = useMemo(() => new Set(selectedStoreIds), [selectedStoreIds]);
+  const allChecked = allStoreIds.length > 0 && allStoreIds.every((id) => selectedSet.has(id));
+  const currentCityName = cities.find((city) => city.id === current.cityId)?.cityName ?? '';
+  const currentStoreName = stores.find((store) => store.id === current.storeId)?.storeName ?? '';
+  const triggerLabel =
+    current.scopeMode === 'STORE' && currentStoreName
+      ? currentStoreName
+      : current.scopeMode === 'CITY' && current.cityId
+        ? '该城市全部门店'
+        : '全公司';
+  const triggerHint =
+    current.scopeMode === 'STORE'
+      ? currentCityName
+      : current.scopeMode === 'CITY'
+        ? currentCityName
+        : '全部城市与门店';
+
+  useEffect(() => {
+    if (!open) return;
+    const onDocClick = (event: MouseEvent) => {
+      if (!containerRef.current?.contains(event.target as Node)) setOpen(false);
+    };
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setOpen(false);
+    };
+    window.addEventListener('click', onDocClick);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('click', onDocClick);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [open]);
+
+  const toggleAll = () => {
+    setSelectedStoreIds(allChecked ? [] : allStoreIds);
+  };
+
+  const toggleCity = (cityId: string) => {
+    const cityStoreIds = stores.filter((store) => store.cityId === cityId).map((store) => store.id);
+    const cityAllChecked = cityStoreIds.length > 0 && cityStoreIds.every((id) => selectedSet.has(id));
+    setSelectedStoreIds((prev) => {
+      const next = new Set(prev);
+      for (const id of cityStoreIds) {
+        if (cityAllChecked) next.delete(id);
+        else next.add(id);
+      }
+      return Array.from(next);
+    });
+  };
+
+  const toggleStore = (storeId: string) => {
+    setSelectedStoreIds((prev) =>
+      prev.includes(storeId) ? prev.filter((id) => id !== storeId) : [...prev, storeId],
+    );
+  };
+
+  const confirm = () => {
+    if (disabled || selectedStoreIds.length === 0) return;
+    const next = resolveWorkspaceContextSwitch(selectedStoreIds, stores, canSelectCompany);
+    if (!next) return;
+    setOpen(false);
+    void onSwitch(next);
+  };
 
   return (
-    <div className="relative flex shrink-0 items-center gap-1">
-      <MwSelect
-        aria-label="工作城市"
-        size="xs"
-        className="w-[104px]"
-        leadingIcon={<MapPin className="h-3.5 w-3.5 text-[var(--mw-primary)]" />}
-        value={current.cityId ?? 'COMPANY'}
+    <div ref={containerRef} className="relative flex shrink-0 items-center">
+      <button
+        type="button"
+        aria-label="工作城市与门店"
+        aria-haspopup="dialog"
+        aria-expanded={open}
         disabled={disabled}
-        onChange={({ target: { value } }) => {
-          if (value === 'COMPANY') return void onSwitch({ scopeMode: 'COMPANY', cityId: null, storeId: null });
-          if (value === current.cityId) return;
-          if (canSelectCity) return void onSwitch({ scopeMode: 'CITY', cityId: value, storeId: null });
-          const first = stores.find((store) => store.cityId === value);
-          if (first) void onSwitch({ scopeMode: 'STORE', cityId: value, storeId: first.id });
+        onClick={(event) => {
+          event.stopPropagation();
+          setOpen((value) => !value);
         }}
+        className="flex h-[30px] max-w-[190px] items-center gap-1 rounded-[8px] border border-[#dce4ec]/80 bg-white/85 px-2 text-[12px] text-[#4f5368] transition hover:bg-white disabled:opacity-60"
       >
-        {canSelectCompany && <option value="COMPANY">全公司</option>}
-        {cities.map(({ id, cityName }) => <option key={id} value={id}>{cityName}</option>)}
-      </MwSelect>
-      {current.cityId && (
-        <MwSelect
-          aria-label="工作门店"
-          size="xs"
-          className="w-[126px]"
-          value={current.storeId ?? 'CITY'}
-          disabled={disabled}
-          onChange={({ target: { value } }) => {
-            if (value === 'CITY') return void onSwitch({ scopeMode: 'CITY', cityId: current.cityId, storeId: null });
-            if (value !== current.storeId) void onSwitch({ scopeMode: 'STORE', cityId: current.cityId, storeId: value });
-          }}
+        <MapPin className="h-3.5 w-3.5 shrink-0 text-[#245ce5]" />
+        <span className="min-w-0 truncate font-medium text-[#191b2e]">{triggerLabel}</span>
+        <span className="hidden min-w-0 truncate text-[11px] text-[#8b8fa3] xl:inline">{triggerHint}</span>
+        <ChevronDown className="h-3 w-3 shrink-0 text-[#647189]" />
+      </button>
+
+      {open && (
+        <div
+          role="dialog"
+          aria-label="城市与门店选择"
+          data-testid="qft-city-tree"
+          onClick={(event) => event.stopPropagation()}
+          className="mw-popover absolute right-0 top-9 z-50 w-[280px] p-2 text-[12px]"
         >
-          {canSelectCity && <option value="CITY">该城市全部门店</option>}
-          {cityStores.map((store) => <option key={store.id} value={store.id}>{store.storeName}</option>)}
-        </MwSelect>
+          <div className="px-2 py-1 text-[11px] font-medium text-[#8b8fa3]">选择城市与门店</div>
+          <div className="max-h-[320px] overflow-y-auto">
+            {canSelectCompany && (
+              <label className="flex cursor-pointer items-center gap-2 rounded-lg px-2 py-1.5 hover:bg-[#f3f6fa]">
+                <input type="checkbox" aria-label="全部" checked={allChecked} onChange={toggleAll} />
+                <span className="font-medium text-[#191b2e]">全部</span>
+              </label>
+            )}
+            {cities.map((city) => {
+              const cityStores = stores.filter((store) => store.cityId === city.id);
+              const cityChecked = cityStores.length > 0 && cityStores.every((store) => selectedSet.has(store.id));
+              return (
+                <div key={city.id} className="mt-1">
+                  <label className="flex cursor-pointer items-center gap-2 rounded-lg px-2 py-1.5 hover:bg-[#f3f6fa]">
+                    <input
+                      type="checkbox"
+                      aria-label={city.cityName}
+                      checked={cityChecked}
+                      disabled={disabled || (!canSelectCity && cityStores.length > 1)}
+                      onChange={() => toggleCity(city.id)}
+                    />
+                    <Building2 className="h-3.5 w-3.5 text-[#245ce5]" />
+                    <span className="font-medium text-[#191b2e]">{city.cityName}</span>
+                  </label>
+                  <div className="ml-5 border-l border-[#edf1f7] pl-2">
+                    {cityStores.map((store) => (
+                      <label
+                        key={store.id}
+                        className="flex cursor-pointer items-center gap-2 rounded-lg px-2 py-1 text-[#4f5368] hover:bg-[#f3f6fa]"
+                      >
+                        <input
+                          type="checkbox"
+                          aria-label={store.storeName}
+                          checked={selectedSet.has(store.id)}
+                          disabled={disabled}
+                          onChange={() => toggleStore(store.id)}
+                        />
+                        <Store className="h-3.5 w-3.5 text-[#8b8fa3]" />
+                        <span className="truncate">{store.storeName}</span>
+                      </label>
+                    ))}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+          <div className="mt-2 flex items-center justify-end border-t border-[#edf1f7] px-2 pt-2">
+            <button
+              type="button"
+              disabled={disabled || selectedStoreIds.length === 0}
+              onClick={confirm}
+              className="mw-btn-primary inline-flex items-center gap-1 px-4 py-1.5 text-[12px] font-medium disabled:opacity-60"
+            >
+              <Check className="h-3.5 w-3.5" />
+              确定
+            </button>
+          </div>
+        </div>
       )}
+
       {error && <span role="alert" className="mw-popover absolute right-0 top-full min-w-40 p-2 text-xs text-red-700">{error}</span>}
     </div>
   );

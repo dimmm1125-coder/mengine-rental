@@ -12,6 +12,7 @@ import {
   type OverdueFeeConfig,
 } from '@mengine/domain-rules/overdue-fee';
 import { MwSelect } from '@/components/mw-select';
+import { QFT_PREFERENCE_TOPICS } from '@/components/qft/qft-rent-shell-config';
 import { apiRequest } from '@/lib/api';
 
 export interface PreferenceTopicConfig {
@@ -41,7 +42,6 @@ export interface PreferenceTopicConfig {
   wegAutoReadDaily: boolean;
   requiredContractIdCard: boolean;
   deliveryRequiredOnCheckout: boolean;
-  entrustDefaultFeeRatePct: number;
   coreMaskPhone: boolean;
   defaultFrozenCols: number;
   defaultRowDensity: 'COMPACT' | 'DEFAULT' | 'RELAXED';
@@ -74,29 +74,12 @@ const DEFAULT_PREF_CONFIG: PreferenceTopicConfig = {
   wegAutoReadDaily: true,
   requiredContractIdCard: true,
   deliveryRequiredOnCheckout: true,
-  entrustDefaultFeeRatePct: 10,
   coreMaskPhone: true,
   defaultFrozenCols: 2,
   defaultRowDensity: 'DEFAULT',
 };
 
-const QFT_15_TOPICS: Array<{ key: string; title: string }> = [
-  { key: 'code_rule', title: '编号设置' },
-  { key: 'default_rule', title: '默认设置' },
-  { key: 'bill_rule', title: '账单设置' },
-  { key: 'price_deposit', title: '定价/定金模式' },
-  { key: 'lease_term', title: '租赁期限设置' },
-  { key: 'checkout_rule', title: '退房设置' },
-  { key: 'smart_iot', title: '智能设备' },
-  { key: 'realname_verify', title: '身份实名认证' },
-  { key: 'sms_rule', title: '短信设置' },
-  { key: 'weg_rule', title: '水电管理设置' },
-  { key: 'required_fields', title: '必填项设置' },
-  { key: 'delivery_rule', title: '交割单设置' },
-  { key: 'entrust_rule', title: '轻托设置' },
-  { key: 'core_fields', title: '核心字段设置' },
-  { key: 'audit_logs', title: '操作记录' },
-];
+const QFT_14_TOPICS: Array<{ key: string; title: string }> = [...QFT_PREFERENCE_TOPICS];
 
 const OVERDUE_FEE_EXPLAIN =
   '如果选择了否，那么原有逾期费用按原有规则不变，新产生的逾期费用按新规则计算。如果选择了是，并且改动了原有规则的话，系统会按新规则重新计算逾期费用且减免费用会全部清零（例：原有逾期费用为5000元，修改后的逾期费用为3000元，原有减免费用1000元会被清零）请您谨慎操作！';
@@ -199,7 +182,7 @@ export function PreferenceSettingsModal({
   onApplied?: (cfg: PreferenceTopicConfig) => void;
 }) {
   const queryClient = useQueryClient();
-  const [activeTopic, setActiveTopic] = useState(QFT_15_TOPICS[0].key);
+  const [activeTopic, setActiveTopic] = useState(QFT_14_TOPICS[0].key);
   const [form, setForm] = useState<PreferenceTopicConfig>(DEFAULT_PREF_CONFIG);
   const [savedForm, setSavedForm] = useState<PreferenceTopicConfig>(DEFAULT_PREF_CONFIG);
   const [saving, setSaving] = useState(false);
@@ -309,7 +292,7 @@ export function PreferenceSettingsModal({
         <div className="flex items-center justify-between border-b border-[#e2e8f0] px-5 py-3.5">
           <div className="flex items-center gap-2">
             <SlidersHorizontal className="h-4 w-4 text-[#245ce5]" />
-            <h3 className="text-[15px] font-semibold text-[#191b2e]">偏好设置（15 项业态核心配置）</h3>
+            <h3 className="text-[15px] font-semibold text-[#191b2e]">偏好设置（14 项业态核心配置）</h3>
           </div>
           <button
             type="button"
@@ -322,9 +305,9 @@ export function PreferenceSettingsModal({
         </div>
 
         <div className="flex min-h-0 flex-1">
-          {/* Left 15-Topic Menu */}
+          {/* Left 14-Topic Menu */}
           <div className="w-48 shrink-0 overflow-y-auto border-r border-[#e2e8f0] bg-[#f8fafc] py-2">
-            {QFT_15_TOPICS.map((t) => {
+            {QFT_14_TOPICS.map((t) => {
               const active = activeTopic === t.key;
               return (
                 <button
@@ -891,23 +874,6 @@ export function PreferenceSettingsModal({
                     onChange={(e) => setForm({ ...form, deliveryRequiredOnCheckout: e.target.checked })}
                   />
                   <span>办理退房/换房前须先核对物品交割清单与水电底数</span>
-                </label>
-              </div>
-            )}
-
-            {activeTopic === 'entrust_rule' && (
-              <div className="space-y-4">
-                <h4 className="font-semibold text-[#191b2e]">轻托设置</h4>
-                <label className="block space-y-1">
-                  <span className="text-[#526077]">轻托管代收代付默认平台管理费率 (%)</span>
-                  <input
-                    type="number"
-                    min={0}
-                    max={50}
-                    value={form.entrustDefaultFeeRatePct}
-                    onChange={(e) => setForm({ ...form, entrustDefaultFeeRatePct: Number(e.target.value || 10) })}
-                    className="h-[34px] w-40 rounded-[6px] border border-[#dce4ec] px-2.5 font-mono"
-                  />
                 </label>
               </div>
             )}
