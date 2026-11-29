@@ -1325,7 +1325,7 @@ export class FinanceService {
         where: { AND: [scopeWhere, { id: billId }] },
         include: {
           housing: { select: { businessType: true } },
-          items: { orderBy: { createdAt: 'asc' }, include: { feeSubject: { select: { subjectCode: true } } } },
+          items: { orderBy: { createdAt: 'asc' }, include: { feeSubject: { select: { subjectCode: true, subjectName: true } } } },
           contract: { select: contractAuditSelect },
         },
       });
@@ -1333,6 +1333,15 @@ export class FinanceService {
         throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, 'Finance bill not found');
       }
       assertContractAllowsFinance(bill.contract, bill.items.map((item) => item.feeSubject.subjectCode));
+      const actor = await loadFinanceRedactionActor(tx, tenant);
+      const amountVisible = resolveFinanceBillAmountVisible(actor, tenant, bill);
+      if (!amountVisible && input.receivableAmount !== undefined) {
+        throw new DomainHttpException(
+          HttpStatus.FORBIDDEN,
+          ERROR_CODES.FORBIDDEN,
+          '无权修改该账单金额',
+        );
+      }
       if (bill.version !== input.version) {
         throw new DomainHttpException(HttpStatus.CONFLICT, ERROR_CODES.VERSION_CONFLICT, 'Bill version mismatch');
       }
@@ -1424,11 +1433,7 @@ export class FinanceService {
         });
       }
 
-      const actor = await loadFinanceRedactionActor(tx, tenant);
-      return redactBillAmounts(
-        this.serializeBill(updated),
-        resolveFinanceBillAmountVisible(actor, tenant, updated),
-      );
+      return redactBillAmounts(this.serializeBill(updated), amountVisible);
     });
   }
 

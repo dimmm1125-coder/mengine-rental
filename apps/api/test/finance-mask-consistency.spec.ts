@@ -45,6 +45,7 @@ describe('Issue #47 账单汇总与明细遮蔽口径统一', () => {
   let managerToken = '';
   let betaAdminToken = '';
   let noFinanceToken = '';
+  let editNoAmountToken = '';
   let bypassToken = '';
   let payBillId = '';
   let bypassOwnBillId = '';
@@ -194,6 +195,19 @@ describe('Issue #47 账单汇总与明细遮蔽口径统一', () => {
       authCodes: ['lease:housing:view'],
       memberStoreId: DEMO_IDS.storePudong,
       fieldMaskingConfig: {},
+      corePermissions: { WHOLE: {}, JOINT: {}, CENTRALIZED: {} },
+    });
+
+    editNoAmountToken = await createFinanceTestUser({
+      tag: 'BUTLER-EDIT',
+      authCodes: ['finance:bill:view', 'finance:bill:create'],
+      memberStoreId: DEMO_IDS.storePudong,
+      fieldMaskingConfig: {
+        viewLeasePrice: false,
+        viewTenantsDepositMoney: false,
+        viewHouseJoePrice: false,
+        viewHouseDepositMoney: false,
+      },
       corePermissions: { WHOLE: {}, JOINT: {}, CENTRALIZED: {} },
     });
 
@@ -499,6 +513,61 @@ describe('Issue #47 账单汇总与明细遮蔽口径统一', () => {
     const recvExportItem = itemRows.find((row) => row['账单编号'] === RECV_BILL_CODE)!;
     expect(recvExportItem['应收付金额']).toBe('1200.00');
     expect(recvExportItem['实收金额']).toBe('0.00');
+  });
+
+  it('f 无支出侧金额权限者带金额改账单 403，只改备注 200 且金额不被回写', async () => {
+    const before = await req('GET', `/api/v1/finance/bills/${payBillId}`, { token: adminToken });
+    expect(before.status).toBe(200);
+    const version = before.json.data.version as number;
+
+    const denied = await req('PATCH', `/api/v1/finance/bills/${payBillId}`, {
+      token: editNoAmountToken,
+      body: {
+        receivableAmount: '9999.00',
+        tradeDate: TRADE_DATE,
+        remark: '测试-勿用 越权改金额',
+        isBadDebt: false,
+        isFrozen: false,
+        version,
+      },
+    });
+    expect(denied.status).toBe(403);
+    expect(denied.json.error.message).toBe('无权修改该账单金额');
+
+    const afterDenied = await req('GET', `/api/v1/finance/bills/${payBillId}`, { token: adminToken });
+    expect(afterDenied.status).toBe(200);
+    expect(afterDenied.json.data.receivableAmount).toBe('5200.00');
+    expect(afterDenied.json.data.version).toBe(version);
+
+    const ok = await req('PATCH', `/api/v1/finance/bills/${payBillId}`, {
+      token: editNoAmountToken,
+      body: {
+        tradeDate: TRADE_DATE,
+        remark: '测试-勿用 只改备注',
+        isBadDebt: false,
+        isFrozen: false,
+        version,
+      },
+    });
+    expect(ok.status).toBe(200);
+    expect(ok.json.data.receivableAmount).toBe(REDACTED_MONEY);
+    expect(ok.json.data.realAmount).toBe(REDACTED_MONEY);
+    expect(ok.json.data.debtAmount).toBe(REDACTED_MONEY);
+    expect(ok.json.data.lateFeeAmount).toBe(REDACTED_MONEY);
+
+    const stored = await prisma.withTenant(DEMO_IDS.companyAlpha, (tx) =>
+      tx.financeBill.findUnique({
+        where: { id: payBillId },
+        select: { receivableAmount: true, version: true },
+      }),
+    );
+    expect(stored?.receivableAmount.toFixed(2)).toBe('5200.00');
+    expect(stored?.version).toBe(version + 1);
+
+    const afterOk = await req('GET', `/api/v1/finance/bills/${payBillId}`, { token: adminToken });
+    expect(afterOk.status).toBe(200);
+    expect(afterOk.json.data.receivableAmount).toBe('5200.00');
+    expect(afterOk.json.data.version).toBe(version + 1);
   });
 
   it('b 超管在汇总视图、明细视图、导出都看到手写真值', async () => {

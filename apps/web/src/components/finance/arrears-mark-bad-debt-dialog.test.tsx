@@ -55,6 +55,8 @@ describe('ArrearsMarkBadDebtDialog', () => {
         body: expect.objectContaining({ isBadDebt: true, version: 2, badDebtRemark: null }),
       }),
     );
+    const patchBody = apiRequest.mock.calls[0]?.[1]?.body as Record<string, unknown> | undefined;
+    expect(patchBody).not.toHaveProperty('receivableAmount');
     const labels = Array.from(host.querySelectorAll('button')).map((b) => b.textContent?.trim());
     expect(labels.some((t) => t === '撤销坏账')).toBe(false);
   });

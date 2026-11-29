@@ -35,7 +35,7 @@ import { QftFormDialog } from '@/components/qft/qft-form-dialog';
 import { QftPagination } from '@/components/qft-pagination';
 import { QFT_FINANCE_PAGE_SIZE_OPTIONS } from '@/lib/finance-paging';
 import { apiDownloadFile, apiRequest } from '@/lib/api';
-import { normalizeMoneyInput } from '@/lib/format';
+import { isMoneyRedacted, normalizeMoneyInput } from '@/lib/format';
 import {
   BILL_STATUS_BADGES,
   BUSINESS_TYPE_LABELS,
@@ -647,10 +647,11 @@ function FinanceContent() {
     setModalError(null);
     setStatusNotice(null);
     try {
+      const amountRedacted = isMoneyRedacted(editBillTarget.receivableAmount);
       await apiRequest(`/api/v1/finance/bills/${editBillTarget.id}`, {
         method: 'PATCH',
         body: {
-          receivableAmount: normalizeMoneyInput(editBillForm.receivableAmount),
+          ...(amountRedacted ? {} : { receivableAmount: normalizeMoneyInput(editBillForm.receivableAmount) }),
           tradeDate: editBillForm.tradeDate,
           remark: editBillForm.remark || undefined,
           isBadDebt: editBillForm.isBadDebt,
@@ -659,7 +660,9 @@ function FinanceContent() {
         },
       });
       setEditBillTarget(null);
-      setStatusNotice('已更新账单金额/日期并同步向顶部高敏待办发出变更记录');
+      setStatusNotice(
+        amountRedacted ? '已更新账单日期/备注并同步向顶部高敏待办发出变更记录' : '已更新账单金额/日期并同步向顶部高敏待办发出变更记录',
+      );
       await refreshFinance();
     } catch (err) {
       setModalError((err as Error).message);
@@ -1082,6 +1085,7 @@ function FinanceContent() {
   }, [invoices, page, pageSize]);
 
   const visibleBillColumns = billColumns.filter((c) => c.visible);
+  const editBillAmountHidden = editBillTarget ? isMoneyRedacted(editBillTarget.receivableAmount) : false;
   const isFlowModule = tab === 'bills' || tab === 'unposted' || tab === 'flows' || tab === 'reversals';
 
   return (
@@ -3436,7 +3440,19 @@ function FinanceContent() {
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="text-[12px] text-[#526077]">调整后应收/付金额 (元)</label>
-                  <input required value={editBillForm.receivableAmount} onChange={(e) => setEditBillForm({ ...editBillForm, receivableAmount: e.target.value })} className="mt-1 h-[38px] w-full rounded-[8px] border border-[#dce4ec] px-2.5 font-mono text-[13px]" />
+                  <input
+                    required
+                    readOnly={editBillAmountHidden}
+                    aria-readonly={editBillAmountHidden}
+                    value={editBillForm.receivableAmount}
+                    onChange={(e) => setEditBillForm({ ...editBillForm, receivableAmount: e.target.value })}
+                    className={`mt-1 h-[38px] w-full rounded-[8px] border border-[#dce4ec] px-2.5 font-mono text-[13px] ${
+                      editBillAmountHidden ? 'bg-[#f8fafc] text-[#647189]' : ''
+                    }`}
+                  />
+                  {editBillAmountHidden && (
+                    <p className="mt-1 text-[11px] text-[#8b8fa3]">当前无金额权限，应收付金额仅展示，不会随保存提交。</p>
+                  )}
                 </div>
                 <div>
                   <label className="text-[12px] text-[#526077]">应收付日</label>
