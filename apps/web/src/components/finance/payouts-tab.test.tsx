@@ -330,6 +330,14 @@ describe('代付管理标签（改前快照）', () => {
     expect(buttonByText(host, '文件批量代付').className).toContain('font-semibold');
     expect(host.textContent).toContain('导入文件批次');
 
+    const subTabGroup = host.querySelector('[data-probe="payout-subtabs"]');
+    expect(Array.from(subTabGroup?.querySelectorAll('button') ?? []).map((el) => el.textContent?.trim())).toEqual([
+      '账单批量代付',
+      '文件批量代付',
+    ]);
+    expect(host.textContent).not.toContain('轻托管代付');
+    expect(host.textContent).not.toContain('委托付款授权');
+
     await mount(<Harness active={false} />);
     expect(host.querySelector('thead')).toBeNull();
     await mount(<Harness active />);
