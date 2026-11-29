@@ -251,8 +251,8 @@ describe('储备客源列：列头与顺序', () => {
       '登记时间',
       '其他操作',
     ]);
-    expect(RESERVE_CUSTOMER_BUY_COLUMN_LABELS).not.toContain('求租类型');
-    expect(RESERVE_CUSTOMER_BUY_COLUMN_LABELS).not.toContain('数据来源');
+    expect(RESERVE_CUSTOMER_BUY_COLUMN_LABELS.includes('求租类型')).toBe(false);
+    expect(RESERVE_CUSTOMER_BUY_COLUMN_LABELS.includes('数据来源')).toBe(false);
   });
 
   it('不含被作废的「客户类型」「看房程度」两列', () => {
@@ -350,7 +350,7 @@ describe('储备客源 tab 静态渲染', () => {
   it('录入按钮随 tab 切换文案：求租为「录入求租」、求购为「录入求购」，均不再禁用', () => {
     const source = readFileSync(path.join(__dirname, 'reserve-customer-tab.tsx'), 'utf8');
     expect(source).toContain("buyTab ? '录入求购' : '录入求租'");
-    expect(source).not.toContain('RESERVE_CUSTOMER_BUY_CREATE_PENDING');
+    expect(source.includes('RESERVE_CUSTOMER_BUY_CREATE_PENDING')).toBe(false);
     mockState.customers = [];
     expect(renderTab()).toContain('录入求租');
     expect(renderTab()).not.toMatch(/<button[^>]*disabled=""[^>]*>[\s\S]{0,200}录入求租/);
@@ -738,7 +738,7 @@ describe('录入求租弹窗', () => {
       const whole = buttons().find((b) => b.textContent?.trim() === '整租')!;
       act(() => whole.click());
       expect(rentScope.querySelector<HTMLButtonElement>('button[aria-pressed="true"]')?.textContent?.trim()).toBe('整租');
-      expect(buttons().map((b) => b.textContent?.trim())).toContain('集中（旧口径）');
+      expect(buttons().map((b) => b.textContent?.trim())).toEqual(['整租', '合租', '不限', '集中（旧口径）']);
     } finally {
       act(() => root.unmount());
       container.remove();
@@ -757,8 +757,8 @@ describe('录入求租弹窗', () => {
 
   it('录入求租 / 求购弹窗都没有「数据来源」下拉，避免暗示已采到枚举', () => {
     for (const html of [renderForm('create'), renderBuyForm()]) {
-      expect(html).not.toContain('aria-label="数据来源"');
-      expect(html).not.toContain('>数据来源<');
+      expect(html.includes('aria-label="数据来源"')).toBe(false);
+      expect(html.includes('>数据来源<')).toBe(false);
     }
   });
 });
@@ -809,8 +809,8 @@ describe('录入求购弹窗', () => {
     }
     expect(html).toContain('>保存</button>');
     expect(html).toContain('>关闭</button>');
-    expect(html).not.toContain('aria-label="求租类型"');
-    expect(html).not.toContain('aria-label="联系方式类型"');
+    expect(html.includes('aria-label="求租类型"')).toBe(false);
+    expect(html.includes('aria-label="联系方式类型"')).toBe(false);
   });
 
   it('求购装修需求表单以同页筛选四项为准，并保留原文重复的户型筛选项', () => {
@@ -898,7 +898,7 @@ describe('储备客源筛选与更多筛选选项', () => {
     const html = renderTab();
     expect(html).toContain(RESERVE_CUSTOMER_DATA_SOURCE_PENDING);
     expect(html).toContain('title="' + RESERVE_CUSTOMER_DATA_SOURCE_PENDING + '"');
-    expect(RESERVE_CUSTOMER_DATA_SOURCE_PENDING).toContain('取值待采集');
+    expect(RESERVE_CUSTOMER_DATA_SOURCE_PENDING).toBe('数据来源仅列表列名，筛选与录入表单均无该下拉，取值待采集');
   });
 });
 
@@ -916,13 +916,13 @@ describe('求购 tab 交互', () => {
       )!;
       act(() => buyTab.click());
       expect(container.textContent).toContain('录入求购');
-      expect(container.textContent).not.toContain('录入求租');
+      expect(container.textContent?.includes('录入求租')).toBe(false);
       expect(headerTexts(container.innerHTML)).toEqual(RESERVE_CUSTOMER_BUY_COLUMN_LABELS);
       expect(container.textContent).toContain('高层');
       expect(container.textContent).toContain('按揭');
       expect(container.textContent).toContain('未购');
       expect(container.textContent).toContain('100.00-150.00');
-      expect(container.textContent).not.toContain('数据来源');
+      expect(container.textContent?.includes('数据来源')).toBe(false);
     } finally {
       act(() => root.unmount());
       container.remove();
@@ -943,10 +943,10 @@ describe('求购 tab 交互', () => {
         b.textContent?.includes('更多'),
       )!;
       act(() => more.click());
-      expect(container.textContent).toContain(RESERVE_CUSTOMER_RENT_LAYOUT_FILTER_PENDING);
       const layoutFilter = container.querySelector<HTMLButtonElement>(
         '[role="combobox"][aria-label="需求户型筛选"]',
       )!;
+      expect(layoutFilter.textContent?.trim()).toBe(RESERVE_CUSTOMER_RENT_LAYOUT_FILTER_PENDING);
       expect(layoutFilter.disabled).toBe(true);
     } finally {
       act(() => root.unmount());
