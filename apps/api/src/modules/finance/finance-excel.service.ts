@@ -1,7 +1,7 @@
 import { HttpStatus, Injectable } from '@nestjs/common';
 import { ERROR_CODES } from '@mengine/contracts';
 import { Prisma } from '@mengine/database';
-import { toDecimal, toMoneyStr } from '@mengine/domain-rules';
+import { toDecimal, toMoneyStr, REDACTED_MONEY } from '@mengine/domain-rules';
 import {
   buildFinanceBillScopeWhere,
   buildFinanceFlowScopeWhere,
@@ -15,6 +15,10 @@ import { workStoreWhere } from '../../common/work-context';
 import { TenantPrismaService } from '../../common/tenant-prisma.service';
 import { FinanceService } from './finance.service';
 import { signedAllocationForBillItem } from './finance-allocation-display';
+import {
+  loadFinanceRedactionActor,
+  resolveFinanceBillAmountVisible,
+} from './finance-bill-redaction';
 
 export const QFT_BILLS_SUMMARY_HEADERS = [
   '账单编号',
@@ -192,6 +196,7 @@ function fmtDateTime(d: Date | null | undefined): string {
 
 function formatBillStatusQft(billStatus: string, tradeDirection: string, debtStr: string): string {
   if (billStatus === 'CANCELLED') return '已作废';
+  if (debtStr === REDACTED_MONEY) return `待平账：${REDACTED_MONEY}`;
   const debt = Number(debtStr || 0);
   if (debt <= 0 || billStatus === 'SETTLED') return '已平账';
   const sign = tradeDirection === 'RECEIVABLE' ? '+' : '-';
@@ -290,22 +295,27 @@ export class FinanceExcelService {
         take: 3000,
       });
 
+      const actor = await loadFinanceRedactionActor(tx, tenant);
+
       if (viewMode === 'items') {
         const rows: Array<Array<string | number>> = [];
         for (const b of bills) {
+          const amountVisible = resolveFinanceBillAmountVisible(actor, tenant, b);
           const isRecv = b.tradeDirection === 'RECEIVABLE';
           const houseCode = b.houseCodeSnapshot || b.room?.houseCode || b.housing?.houseCode || '';
           const areaName = b.housing?.community?.areaName || b.store.city?.cityName || '';
           const bizLabel = BIZ_LABELS[b.housing?.businessType || b.contract?.businessType || ''] || '其他';
           const address = b.propertyAddressSnapshot || (b.housing ? `${b.housing.community.communityName} ${b.housing.doorNumber}` : '手工记账');
           const phone = b.contract?.counterpartyPhoneMasked || '';
-          const statusText = formatBillStatusQft(b.billStatus, b.tradeDirection, toMoneyStr(b.debtAmount));
+          const statusText = formatBillStatusQft(
+            b.billStatus,
+            b.tradeDirection,
+            amountVisible ? toMoneyStr(b.debtAmount) : REDACTED_MONEY,
+          );
           const salesmanName = b.salesman?.displayName || '';
           const butlerName = b.butler?.displayName || '';
 
           for (const it of b.items) {
-            const itRecv = Number(it.amount);
-            const itReal = Number(it.realAmount);
             rows.push([
               b.billCode,
               it.billItemCode,
@@ -323,19 +333,19 @@ export class FinanceExcelService {
               isRecv ? '收' : '付',
               it.feeSubject?.subjectName || it.level2Code,
               b.isOverdue ? '是' : '否',
-              Number(it.lateMoney),
-              itRecv,
-              isRecv ? itReal : '',
-              !isRecv ? itReal : '',
+              amountVisible ? toMoneyStr(it.lateMoney) : REDACTED_MONEY,
+              amountVisible ? toMoneyStr(it.amount) : REDACTED_MONEY,
+              isRecv ? (amountVisible ? toMoneyStr(it.realAmount) : REDACTED_MONEY) : '',
+              !isRecv ? (amountVisible ? toMoneyStr(it.realAmount) : REDACTED_MONEY) : '',
               statusText,
-              Number(it.couponMoney),
-              Number(it.earnestMoney),
-              Number(it.arrearsCarryMoney),
-              Number(it.discountMoney),
-              Number(it.rentFreeMoney),
-              Number(it.unfinanceMoney),
-              Number(it.reductionLateMoney),
-              0,
+              amountVisible ? toMoneyStr(it.couponMoney) : REDACTED_MONEY,
+              amountVisible ? toMoneyStr(it.earnestMoney) : REDACTED_MONEY,
+              amountVisible ? toMoneyStr(it.arrearsCarryMoney) : REDACTED_MONEY,
+              amountVisible ? toMoneyStr(it.discountMoney) : REDACTED_MONEY,
+              amountVisible ? toMoneyStr(it.rentFreeMoney) : REDACTED_MONEY,
+              amountVisible ? toMoneyStr(it.unfinanceMoney) : REDACTED_MONEY,
+              amountVisible ? toMoneyStr(it.reductionLateMoney) : REDACTED_MONEY,
+              amountVisible ? toMoneyStr(0) : REDACTED_MONEY,
               salesmanName,
               butlerName,
               it.remark || '',
@@ -349,13 +359,18 @@ export class FinanceExcelService {
       }
 
       const rows: Array<Array<string | number>> = bills.map((b) => {
+        const amountVisible = resolveFinanceBillAmountVisible(actor, tenant, b);
         const isRecv = b.tradeDirection === 'RECEIVABLE';
         const houseCode = b.houseCodeSnapshot || b.room?.houseCode || b.housing?.houseCode || '';
         const areaName = b.housing?.community?.areaName || b.store.city?.cityName || '';
         const bizLabel = BIZ_LABELS[b.housing?.businessType || b.contract?.businessType || ''] || '其他';
         const address = b.propertyAddressSnapshot || (b.housing ? `${b.housing.community.communityName} ${b.housing.doorNumber}` : '手工记账');
         const phone = b.contract?.counterpartyPhoneMasked || '';
-        const statusText = formatBillStatusQft(b.billStatus, b.tradeDirection, toMoneyStr(b.debtAmount));
+        const statusText = formatBillStatusQft(
+          b.billStatus,
+          b.tradeDirection,
+          amountVisible ? toMoneyStr(b.debtAmount) : REDACTED_MONEY,
+        );
         const sourceText = formatBillSourceQft(b.sourceType, b.counterpartyType, b.contract?.rentType);
 
         let coupon = 0;
@@ -376,7 +391,6 @@ export class FinanceExcelService {
           reductionLate += Number(it.reductionLateMoney);
           if (it.remark) remarkParts.push(it.remark);
         }
-        const realNum = Number(b.realAmount);
         return [
           b.billCode,
           houseCode,
@@ -392,19 +406,19 @@ export class FinanceExcelService {
           fmtDate(b.billPeriodEnd),
           isRecv ? '收' : '付',
           sourceText,
-          Number(b.lateFeeAmount),
-          Number(b.receivableAmount),
-          isRecv ? realNum : '',
-          !isRecv ? realNum : '',
+          amountVisible ? toMoneyStr(b.lateFeeAmount) : REDACTED_MONEY,
+          amountVisible ? toMoneyStr(b.receivableAmount) : REDACTED_MONEY,
+          isRecv ? (amountVisible ? toMoneyStr(b.realAmount) : REDACTED_MONEY) : '',
+          !isRecv ? (amountVisible ? toMoneyStr(b.realAmount) : REDACTED_MONEY) : '',
           statusText,
-          Number(coupon.toFixed(2)),
-          Number(earnest.toFixed(2)),
-          Number(arrearsCarry.toFixed(2)),
-          Number(discount.toFixed(2)),
-          Number(rentFree.toFixed(2)),
-          Number(unfinance.toFixed(2)),
-          Number(reductionLate.toFixed(2)),
-          0,
+          amountVisible ? toMoneyStr(coupon) : REDACTED_MONEY,
+          amountVisible ? toMoneyStr(earnest) : REDACTED_MONEY,
+          amountVisible ? toMoneyStr(arrearsCarry) : REDACTED_MONEY,
+          amountVisible ? toMoneyStr(discount) : REDACTED_MONEY,
+          amountVisible ? toMoneyStr(rentFree) : REDACTED_MONEY,
+          amountVisible ? toMoneyStr(unfinance) : REDACTED_MONEY,
+          amountVisible ? toMoneyStr(reductionLate) : REDACTED_MONEY,
+          amountVisible ? toMoneyStr(0) : REDACTED_MONEY,
           b.salesman?.displayName || '',
           b.butler?.displayName || '',
           Array.from(new Set(remarkParts)).join('；'),

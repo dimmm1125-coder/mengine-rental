@@ -1423,14 +1423,20 @@ function FinanceContent() {
                     <input
                       type="date"
                       value={startDate}
-                      onChange={(e) => setStartDate(e.target.value)}
+                      onChange={(e) => {
+                        setStartDate(e.target.value);
+                        setPage(1);
+                      }}
                       className="h-[30px] rounded-[6px] border border-[#dce4ec] bg-white px-2 text-[12px]"
                     />
                     <span className="text-[#8b8fa3]">至</span>
                     <input
                       type="date"
                       value={endDate}
-                      onChange={(e) => setEndDate(e.target.value)}
+                      onChange={(e) => {
+                        setEndDate(e.target.value);
+                        setPage(1);
+                      }}
                       className="h-[30px] rounded-[6px] border border-[#dce4ec] bg-white px-2 text-[12px]"
                     />
                   </div>
@@ -1627,14 +1633,20 @@ function FinanceContent() {
                   <input
                     type="date"
                     value={startDate}
-                    onChange={(e) => setStartDate(e.target.value)}
+                    onChange={(e) => {
+                      setStartDate(e.target.value);
+                      setPage(1);
+                    }}
                     className="h-[30px] rounded-[6px] border border-[#dce4ec] bg-white px-2 text-[12px]"
                   />
                   <span className="text-[#8b8fa3]">至</span>
                   <input
                     type="date"
                     value={endDate}
-                    onChange={(e) => setEndDate(e.target.value)}
+                    onChange={(e) => {
+                      setEndDate(e.target.value);
+                      setPage(1);
+                    }}
                     className="h-[30px] rounded-[6px] border border-[#dce4ec] bg-white px-2 text-[12px]"
                   />
                   <button

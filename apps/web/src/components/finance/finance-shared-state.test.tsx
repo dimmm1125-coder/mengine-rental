@@ -583,6 +583,42 @@ describe('财务页拆标签后的共享状态', () => {
     expect(host.textContent).toContain('总笔数：40');
   });
 
+  it('日期筛选变化时账单与流水都重置到第 1 页', async () => {
+    nav.tab = 'bills';
+    await mount();
+    await clickLabel(host, '下一页');
+    await settle();
+    expect(
+      paths().filter((path) => path.startsWith('/api/v1/finance/bills?')).at(-1),
+    ).toBe('/api/v1/finance/bills?page=2&pageSize=30');
+
+    const billStart = host.querySelector<HTMLInputElement>('input[type="date"]')!;
+    await act(async () => {
+      setInputValue(billStart, '2026-11-01');
+    });
+    await settle();
+    expect(
+      paths().filter((path) => path.startsWith('/api/v1/finance/bills?')).at(-1),
+    ).toBe('/api/v1/finance/bills?startDate=2026-11-01&page=1&pageSize=30');
+
+    await clickText(host, '流水账');
+    await settle();
+    await clickLabel(host, '下一页');
+    await settle();
+    expect(
+      paths().filter((path) => path.startsWith('/api/v1/finance/flows?')).at(-1),
+    ).toBe('/api/v1/finance/flows?startDate=2026-11-01&page=2&pageSize=30');
+
+    const flowDates = host.querySelectorAll<HTMLInputElement>('input[type="date"]');
+    await act(async () => {
+      setInputValue(flowDates[1]!, '2026-11-02');
+    });
+    await settle();
+    expect(
+      paths().filter((path) => path.startsWith('/api/v1/finance/flows?')).at(-1),
+    ).toBe('/api/v1/finance/flows?startDate=2026-11-01&endDate=2026-11-02&page=1&pageSize=30');
+  });
+
   it('流水合计遮蔽时不出现 NaN', async () => {
     apiRequest.mockImplementation(async (path: string) => {
       const url = String(path);

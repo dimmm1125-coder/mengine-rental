@@ -22,6 +22,7 @@ import { paginated } from '../../common/http-envelope';
 import { CurrentTenant, RequirePermission, type TenantContext } from '../../common/tenant.context';
 import { ParseOptionalUuidPipe, ZodValidationPipe } from '../../common/zod-validation.pipe';
 import { FinanceExcelService } from './finance-excel.service';
+import { parseFinanceDateRange, parseFinancePagination } from './finance-query-params';
 import { FinanceService } from './finance.service';
 
 @Controller('api/v1/finance')
@@ -48,11 +49,14 @@ export class FinanceController {
     @Query('page') pageStr?: string,
     @Query('pageSize') pageSizeStr?: string,
   ) {
-    const page = Math.max(1, Number(pageStr || 1));
-    const pageSize = Math.min(100, Math.max(1, Number(pageSizeStr || 30)));
+    const { page, pageSize } = parseFinancePagination(pageStr, pageSizeStr);
+    const range = parseFinanceDateRange(startDate, endDate);
     const { items, total } = await this.financeService.listBills(
       tenant,
-      { tradeDirection, billStatus, quickFilter, keyword, storeId, sourceType, businessType, salesmanMemberId, startDate, endDate },
+      {
+        tradeDirection, billStatus, quickFilter, keyword, storeId, sourceType, businessType, salesmanMemberId,
+        startDate: range.startDate, endDate: range.endDate,
+      },
       page,
       pageSize,
     );
@@ -120,6 +124,7 @@ export class FinanceController {
     @Query('startDate') startDate?: string,
     @Query('endDate') endDate?: string,
   ) {
+    const range = parseFinanceDateRange(startDate, endDate);
     return this.financeService.getBillsBalanceSummary(tenant, {
       tradeDirection,
       billStatus,
@@ -129,8 +134,8 @@ export class FinanceController {
       sourceType,
       businessType,
       salesmanMemberId,
-      startDate,
-      endDate,
+      startDate: range.startDate,
+      endDate: range.endDate,
     });
   }
 
@@ -203,11 +208,14 @@ export class FinanceController {
     @Query('page') pageStr?: string,
     @Query('pageSize') pageSizeStr?: string,
   ) {
-    const page = Math.max(1, Number(pageStr || 1));
-    const pageSize = Math.min(100, Math.max(1, Number(pageSizeStr || 30)));
+    const { page, pageSize } = parseFinancePagination(pageStr, pageSizeStr);
+    const range = parseFinanceDateRange(startDate, endDate);
     const { items, total } = await this.financeService.listFlows(
       tenant,
-      { finalAuditStatus, ledgerStatus, storeId, tradeDirection, paymentMethodCode, natureCode, keyword, startDate, endDate },
+      {
+        finalAuditStatus, ledgerStatus, storeId, tradeDirection, paymentMethodCode, natureCode, keyword,
+        startDate: range.startDate, endDate: range.endDate,
+      },
       page,
       pageSize,
     );
@@ -228,6 +236,7 @@ export class FinanceController {
     @Query('startDate') startDate?: string,
     @Query('endDate') endDate?: string,
   ) {
+    const range = parseFinanceDateRange(startDate, endDate);
     return this.financeService.getFlowListSummary(tenant, {
       finalAuditStatus,
       ledgerStatus,
@@ -236,8 +245,8 @@ export class FinanceController {
       paymentMethodCode,
       natureCode,
       keyword,
-      startDate,
-      endDate,
+      startDate: range.startDate,
+      endDate: range.endDate,
     });
   }
 
@@ -469,11 +478,11 @@ export class FinanceController {
     @Query('page') pageStr?: string,
     @Query('pageSize') pageSizeStr?: string,
   ) {
-    const page = Math.max(1, Number(pageStr || 1));
-    const pageSize = Math.min(100, Math.max(1, Number(pageSizeStr || 20)));
+    const { page, pageSize } = parseFinancePagination(pageStr, pageSizeStr, 20);
+    const range = parseFinanceDateRange(startDate, endDate);
     const { items, total } = await this.financeService.listBillItems(
       tenant,
-      { tradeDirection, billStatus, startDate, endDate },
+      { tradeDirection, billStatus, startDate: range.startDate, endDate: range.endDate },
       page,
       pageSize,
     );
