@@ -2,17 +2,16 @@
 
 import React, { useEffect, useMemo, useState } from 'react';
 import { QftFormDialog } from '@/components/qft/qft-form-dialog';
+import { QftFrozenRegisterDialog } from '@/components/qft/qft-frozen-register-dialog';
 import { RegisterFormBasicReadonly, useRegisterFormUnsaved } from '@/components/qft/register-form-qft';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   AlertTriangle,
   CheckCircle2,
-  Lock,
   Plus,
   ShieldAlert,
   Sparkles,
   Trash2,
-  Unlock,
   Users,
 } from 'lucide-react';
 import { MwSelect } from '@/components/mw-select';
@@ -1786,33 +1785,16 @@ export function RegisterTenantModal({
               已关联 CRM 储备客源转签约
             </span>
           )}
-          {/* Frozen Room Intercept Banner / Dialog */}
+          {/* 冻结房拦截：与列表「登记」入口共用同一个组件（CE-05 / G-CE03） */}
           {isRoomFrozenBlocker && (
-            <div className="flex flex-wrap items-center justify-between gap-3 rounded-[12px] border border-[#f3c9cb] bg-[#fff6f5] p-4">
-              <div className="flex items-start gap-2.5">
-                <Lock className="mt-0.5 h-5 w-5 shrink-0 text-[#a43e42]" />
-                <div>
-                  <div className="text-[14px] font-semibold text-[#a43e42]">不能租客签约,该房间已经被冻结!</div>
-                  <div className="mt-0.5 text-[12px] text-[#526077]">
-                    当前房间处于冻结锁房状态，需先解除冻结后方可进行签约试算与提交。
-                  </div>
-                </div>
-              </div>
-              <div className="flex items-center gap-2">
-                <button type="button" onClick={onClose} className="mw-btn-secondary px-3 py-1.5 text-[12px]">
-                  取消
-                </button>
-                <button
-                  type="button"
-                  disabled={unfreezing}
-                  onClick={() => void handleUnfreezeRoom()}
-                  className="mw-btn-primary inline-flex items-center gap-1 px-3.5 py-1.5 text-[12px]"
-                >
-                  <Unlock className="h-3.5 w-3.5" />
-                  {unfreezing ? '处理中...' : '去解决'}
-                </button>
-              </div>
-            </div>
+            <QftFrozenRegisterDialog
+              open
+              variant="inline"
+              freezeReason={null}
+              resolving={unfreezing}
+              onCancel={onClose}
+              onResolve={() => void handleUnfreezeRoom()}
+            />
           )}
 
           {otherBlockers.length > 0 && (

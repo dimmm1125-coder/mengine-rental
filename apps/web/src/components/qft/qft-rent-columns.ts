@@ -86,30 +86,62 @@ export const QFT_JOINT_COLUMNS: QftRentColumnDef[] = [
   { key: 'flags', label: '房态标记', visible: false },
 ];
 
-/** 集中列表默认可见列（规格 §3.1，按 column key） */
-const CENTRALIZED_DEFAULT_VISIBLE_KEYS = new Set([
-  'storeName',
-  'propertyAddress',
-  'doorNumber',
-  'huxing',
-  'activeTenantNameMasked',
-  'houseTags',
-  'leaseTerm',
-  'earnestAmount',
-  'vacantDays',
-  'salesmanName',
-]);
-
+/**
+ * 集中列表列（规格 §3.1，CE-03）。
+ *
+ * 必须显式写出顺序：全房通原图默认列序是
+ * 店面 → 物业地址 → 门牌号 → 户型 → 租客姓名 → 特色标签 → 租赁期限 → 定金 → 空置期 → 业务人员 → 操作。
+ * 「操作」列由表格单独渲染，不在这里；这里的前 10 项与默认可见列一一对应。
+ * 以前用合租列过滤得到，实际顺序是「店面、门牌号、租客姓名……」且物业地址 / 户型沉到后面。
+ *
+ * 后半段保留全部可选列（含旧版本存档里可能出现的 key），仅默认不可见；
+ * `mergeSavedColumnConfig` 仍按 key 合并用户已保存的可见性，不会重置或报错。
+ */
 export const QFT_CENTRALIZED_COLUMNS: QftRentColumnDef[] = [
-  ...QFT_JOINT_COLUMNS,
-  { key: 'huxing', label: '户型', visible: false },
+  // —— 默认可见（顺序即全房通默认列序）——
+  { key: 'storeName', label: '店面', visible: true },
+  { key: 'propertyAddress', label: '物业地址', visible: true },
+  { key: 'doorNumber', label: '门牌号', visible: true },
+  { key: 'huxing', label: '户型', visible: true },
+  { key: 'activeTenantNameMasked', label: '租客姓名', visible: true },
+  { key: 'houseTags', label: '特色标签', visible: true },
+  { key: 'leaseTerm', label: '租赁期限', visible: true },
+  { key: 'earnestAmount', label: '定金', visible: true },
+  { key: 'vacantDays', label: '空置期', visible: true },
+  { key: 'salesmanName', label: '业务人员', visible: true },
+  // —— 可选列（默认隐藏）——
+  { key: 'entrustMode', label: '委托模式', visible: false },
+  { key: 'roomNumber', label: '房间号', visible: false },
+  { key: 'roomTypeName', label: '房型', visible: false },
+  { key: 'hasPrivateBath', label: '卫生间', visible: false },
+  { key: 'hasBalcony', label: '阳台', visible: false },
+  { key: 'hasAirConditioner', label: '空调', visible: false },
+  { key: 'insideAreaSqm', label: '套内面积', visible: false },
   { key: 'totalAreaSqm', label: '建筑面积', visible: false },
-]
-  .filter((col, idx, arr) => arr.findIndex((c) => c.key === col.key) === idx)
-  .map((col) => ({
-    ...col,
-    visible: CENTRALIZED_DEFAULT_VISIBLE_KEYS.has(col.key),
-  }));
+  { key: 'publicImages', label: '公区图片', visible: false },
+  { key: 'helperName', label: '协助人员', visible: false },
+  { key: 'roomButlerName', label: '出房管家', visible: false },
+  { key: 'butlerName', label: '房源管家', visible: false },
+  { key: 'houseCode', label: '房源编号', visible: false },
+  { key: 'areaName', label: '区域', visible: false },
+  { key: 'activeTenantPhoneMasked', label: '联系电话', visible: false },
+  { key: 'activeLeasePrice', label: '出房价格', visible: false },
+  { key: 'activeContractDeposit', label: '押金', visible: false },
+  { key: 'activeContractStart', label: '开始时间', visible: false },
+  { key: 'activeContractEnd', label: '结束时间', visible: false },
+  { key: 'activeGiveDays', label: '赠送天数', visible: false },
+  { key: 'totalRentDays', label: '累计租期', visible: false },
+  { key: 'activePaymentMethod', label: '缴费方式', visible: false },
+  { key: 'activeContractNature', label: '合同性质', visible: false },
+  { key: 'smartDevices', label: '智能设备', visible: false },
+  { key: 'lowPriceAmount', label: '底价', visible: false },
+  { key: 'pricingAmount', label: '定价', visible: false },
+  { key: 'ownerFloorPrice', label: '收房底价', visible: false },
+  { key: 'wegArrearsDays', label: '水电欠费', visible: false },
+  { key: 'auditStatus', label: '审核', visible: false },
+  { key: 'verifyStatus', label: '核验状态', visible: false },
+  { key: 'flags', label: '房态标记', visible: false },
+];
 
 export function resolveQftRentColumns(businessType: 'WHOLE' | 'JOINT' | 'CENTRALIZED'): QftRentColumnDef[] {
   if (businessType === 'WHOLE') return QFT_WHOLE_COLUMNS;

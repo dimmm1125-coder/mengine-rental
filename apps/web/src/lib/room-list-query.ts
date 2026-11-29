@@ -78,6 +78,13 @@ export interface RoomListFilterInput {
   maxArea: string;
   roomTypeName: string;
   houseTag: string;
+  /** 区域（小区区域名，G-CE06）。 */
+  areaName?: string;
+  /** 租价区间（在租合同月租），与「定价」minPrice / maxPrice 不同。 */
+  minRentPrice?: string;
+  maxRentPrice?: string;
+  /** 核验状态：UNVERIFIED / VERIFYING / VERIFIED / FAILED。 */
+  verifyStatus?: string;
   minVacantDays: string;
   maxVacantDays?: string;
   vacantDaysRange?: string;
@@ -133,6 +140,10 @@ export function buildRoomListFilterParams(input: RoomListFilterInput): URLSearch
     ['maxArea', 'maxArea'],
     ['roomTypeName', 'roomTypeName'],
     ['houseTag', 'houseTag'],
+    ['areaName', 'areaName'],
+    ['minRentPrice', 'minRentPrice'],
+    ['maxRentPrice', 'maxRentPrice'],
+    ['verifyStatus', 'verifyStatus'],
   ];
   for (const [field, param] of textPairs) {
     const value = String(input[field] ?? '').trim();
