@@ -55,7 +55,7 @@ describe('顶栏城市树（9.6 D14）', () => {
         />,
       );
     });
-    const trigger = host.querySelector<HTMLButtonElement>('[aria-label="工作城市与门店"]');
+    const trigger = host.querySelector<HTMLButtonElement>('[aria-label="城市树多选"]');
     if (!trigger) throw new Error('找不到城市树入口');
     await act(async () => trigger.click());
   }
@@ -92,7 +92,7 @@ describe('顶栏城市树（9.6 D14）', () => {
     expect(onSwitch).toHaveBeenLastCalledWith({ scopeMode: 'CITY', cityId: 'city-a', storeId: null });
 
     await act(async () => {
-      const trigger = host.querySelector<HTMLButtonElement>('[aria-label="工作城市与门店"]');
+      const trigger = host.querySelector<HTMLButtonElement>('[aria-label="城市树多选"]');
       trigger?.click();
     });
     await act(async () => checkbox('全部').click());

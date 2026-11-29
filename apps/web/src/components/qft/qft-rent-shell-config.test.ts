@@ -67,7 +67,7 @@ describe('9.6 整租/合租/集中外壳已采配置', () => {
     expect(QFT_QR_REGISTER_COPY.tip).toBe('温馨提示：可请租客微信扫码自助填写信息');
     expect(QFT_QR_REGISTER_COPY.detailLink).toBe('点击查看详细功能说明');
     expect(QFT_QR_REGISTER_COPY.saveButton).toBe('保存图片');
-    expect(JSON.stringify(QFT_QR_REGISTER_COPY)).not.toContain('2026-11-30');
+    expect(JSON.stringify(QFT_QR_REGISTER_COPY)).not.toMatch(/2026-11-30/);
   });
 
   it('房态图例角标、说明逐项对齐；支与收说明同为未来应收房租天数', () => {
@@ -111,7 +111,7 @@ describe('9.6 整租/合租/集中外壳已采配置', () => {
       '核心字段设置',
       '操作记录',
     ]);
-    expect(QFT_PREFERENCE_TOPICS.map((topic) => topic.title)).not.toContain('轻托设置');
+    expect(QFT_PREFERENCE_TOPICS.map((topic) => topic.title as string).includes('轻托设置')).toBe(false);
   });
 
   it('合租底栏按「共N套|合计N间;未租N间,已租N间」原文形态，金额只读且不加 ¥', () => {
@@ -154,16 +154,18 @@ describe('9.6 整租/合租/集中外壳已采配置', () => {
       fileURLToPath(new URL('../../app/property/property-rent-list-inner.tsx', import.meta.url)),
       'utf8',
     );
-    expect(source).toContain('QFT_VIEW_MENU_ITEMS.map');
-    expect(source).toContain('QFT_BATCH_MENU_ITEMS.map');
-    expect(source).not.toContain('默认全部视图');
-    expect(source).not.toContain('批量录入房源');
-    expect(source).not.toContain('简约模式（列表）');
-    expect(source).not.toContain('微店招租码');
+    expect(source.match(/QFT_VIEW_MENU_ITEMS\.map/g)).toHaveLength(1);
+    expect(source.match(/QFT_BATCH_MENU_ITEMS\.map/g)).toHaveLength(1);
+    expect(source).not.toMatch(/默认全部视图/);
+    expect(source).not.toMatch(/批量录入房源/);
+    expect(source).not.toMatch(/简约模式（列表）/);
+    expect(source).not.toMatch(/微店招租码/);
     const batchStart = source.indexOf('data-testid="qft-batch-menu"');
     const batchEnd = source.indexOf('</div>', batchStart);
-    expect(batchStart).toBeGreaterThan(0);
-    expect(source.slice(batchStart, batchEnd)).toContain('待采集：${item}表单与提交接口尚未采集');
-    expect(source.slice(batchStart, batchEnd)).not.toContain('apiRequest');
+    expect(batchStart >= 0).toBe(true);
+    expect(
+      source.slice(batchStart, batchEnd).match(/待采集：\$\{item\}表单与提交接口尚未采集/g),
+    ).toHaveLength(1);
+    expect(source.slice(batchStart, batchEnd)).not.toMatch(/apiRequest/);
   });
 });

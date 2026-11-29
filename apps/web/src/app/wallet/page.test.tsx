@@ -31,8 +31,7 @@ describe('钱包账户页（9.6 D14）', () => {
   it('左菜单按已采结构铺齐，资金按钮未接入只提示待接入', async () => {
     await act(async () => root.render(<WalletPageContent />));
 
-    const text = host.textContent ?? '';
-    for (const label of [
+    const labels = [
       '钱包账户',
       '收支明细',
       '财务汇总',
@@ -45,18 +44,26 @@ describe('钱包账户页（9.6 D14）', () => {
       '支付渠道认证',
       '结算管理',
       '代付验证管理',
-    ]) {
-      expect(text).toContain(label);
+    ];
+    const menuLabels = Array.from(
+      host.querySelectorAll<HTMLButtonElement>('aside[aria-label="钱包菜单"] button'),
+      (button) => button.textContent?.trim(),
+    );
+    expect(menuLabels).toHaveLength(labels.length);
+    for (const [index, label] of labels.entries()) {
+      expect(menuLabels[index]).toBe(label);
     }
-    expect(text).toContain('钱包概览');
-    expect(text).toContain('资金银行存管接收中');
-    expect(text).not.toContain('贵州万寓');
+    expect(host.querySelector('h1')?.textContent).toBe('钱包概览');
+    expect(host.querySelector('header p')?.textContent).toBe('资金银行存管接收中');
+    expect(menuLabels.includes('贵州万寓')).toBe(false);
 
     const withdraw = Array.from(host.querySelectorAll('button')).find(
       (button) => button.textContent?.trim() === '转账(代付)',
     );
     if (!withdraw) throw new Error('找不到转账(代付)按钮');
     await act(async () => withdraw.click());
-    expect(host.textContent).toContain('待接入：转账(代付)尚未接入资金通道，本次不发请求');
+    expect(host.querySelector('[role="status"]')?.textContent).toBe(
+      '待接入：转账(代付)尚未接入资金通道，本次不发请求',
+    );
   });
 });

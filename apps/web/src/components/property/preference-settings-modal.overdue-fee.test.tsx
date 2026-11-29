@@ -214,8 +214,8 @@ describe('偏好设置 - 逾期费设置（D24）', () => {
       .map((button) => button.textContent?.trim())
       .filter((text): text is string => Boolean(text) && expected.includes(text));
     expect(sidebarButtons).toEqual(expected);
-    expect(host.textContent).not.toContain('轻托设置');
-    expect(host.textContent).not.toContain('轻托管代收代付默认平台管理费率');
+    expect(host.textContent?.includes('轻托设置')).toBe(false);
+    expect(host.textContent?.includes('轻托管代收代付默认平台管理费率')).toBe(false);
   });
 
   it('勾选费用类型后可保存，逾期费配置按原文落库', async () => {
