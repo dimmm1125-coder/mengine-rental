@@ -20,6 +20,7 @@ vi.mock('@/lib/api', () => ({ apiRequest }));
 vi.mock('@/components/auth-provider', () => ({
   useAuth: () => ({
     profile: { companyId: '测试-勿用-公司', isSuperManager: false, authCodes: auth.codes },
+    hasPermission: (code: string) => auth.codes.includes(code),
   }),
 }));
 vi.mock('@/components/app-shell', () => ({ AppShell: ({ children }: { children: React.ReactNode }) => children }));

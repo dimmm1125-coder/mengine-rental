@@ -4,6 +4,10 @@ import { describe, expect, it, vi } from 'vitest';
 import { QFT_ROOM_DETAIL_ROW1, QFT_ROOM_DETAIL_ROW2 } from './qft-room-detail-tabs';
 import { QftRoomDetailModal } from './qft-room-detail-modal';
 
+vi.mock('@/components/auth-provider', () => ({
+  useAuth: () => ({ hasPermission: () => true }),
+}));
+
 vi.mock('@tanstack/react-query', () => ({
   useQuery: () => ({
     data: {
@@ -29,7 +33,7 @@ vi.mock('@tanstack/react-query', () => ({
           butlerName: '示例管家',
         },
         tenant: {
-          gender: '个人',
+          tenantNature: 'PERSONAL',
           tenantName: '张三',
           idCard: '—',
           phone: '138****0000',
@@ -163,8 +167,8 @@ describe('全房通房间详情弹窗', () => {
       '租客账单',
       '其他收支计划',
       '财务记录',
-      '欠费记录',
-      '退房/换房记录',
+      '欠款记录',
+      '退/换房记录',
       '转租记录',
       '续约记录',
       '跟进记录',
