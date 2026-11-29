@@ -240,7 +240,7 @@ function FinanceContent() {
     setPage(1);
   }, [urlTab]);
 
-  const [quickFilter, setQuickFilter] = useState<BillQuickFilter>('ALL');
+  const [quickFilter, setQuickFilter] = useState<BillQuickFilter>('UNSETTLED');
   const [keyword, setKeyword] = useState('');
   const [storeFilter, setStoreFilter] = useState('');
   const [businessTypeFilter, setBusinessTypeFilter] = useState('');
@@ -257,6 +257,14 @@ function FinanceContent() {
   const [billColumns, setBillColumns] = useState(DEFAULT_BILL_COLUMNS);
   const [billColModalOpen, setBillColModalOpen] = useState(false);
   const [selectedFlowIds, setSelectedFlowIds] = useState<string[]>([]);
+  const [flowMoreMenu, setFlowMoreMenu] = useState<{ x: number; y: number } | null>(null);
+
+  useEffect(() => {
+    if (!flowMoreMenu) return;
+    const close = () => setFlowMoreMenu(null);
+    window.addEventListener('click', close);
+    return () => window.removeEventListener('click', close);
+  }, [flowMoreMenu]);
 
   const [walletSubTab, setWalletSubTab] = useState<'invoices' | 'wallets'>('invoices');
   const payoutResetRef = useRef<() => void>(() => undefined);
@@ -423,7 +431,7 @@ function FinanceContent() {
     const qs = new URLSearchParams();
     if (tab === 'reversals') qs.set('natureCode', 'REVERSAL');
     if (tab === 'unposted') {
-      qs.set('ledgerStatus', 'UNPOSTED');
+      qs.set('cashierStatus', 'PENDING');
       qs.set('natureCode', 'NORMAL');
     }
     if (storeFilter) qs.set('storeId', storeFilter);
@@ -561,7 +569,7 @@ function FinanceContent() {
     setSalesmanFilter('');
     setStartDate('');
     setEndDate('');
-    setQuickFilter('ALL');
+    setQuickFilter('UNSETTLED');
     setFlowDirectionFilter('');
     setFlowMethodFilter('');
     setFlowAuditFilter('');
@@ -609,6 +617,7 @@ function FinanceContent() {
 
   const switchTab = (next: FinanceTab) => {
     setTab(next);
+    setFlowMoreMenu(null);
     setPage(1);
     router.replace(`/finance?tab=${next}`);
   };
@@ -1173,7 +1182,7 @@ function FinanceContent() {
               {isFlowModule &&
                 [
                   { id: 'bills' as const, label: '账单' },
-                  { id: 'unposted' as const, label: '未出帐财务' },
+                  { id: 'unposted' as const, label: '未出纳财务' },
                   { id: 'flows' as const, label: '流水账' },
                   { id: 'reversals' as const, label: '冲红流水' },
                 ].map((t) => (
@@ -1519,11 +1528,6 @@ function FinanceContent() {
           {/* Filter Strip for FLOWS / REVERSALS */}
           {(tab === 'flows' || tab === 'unposted' || tab === 'reversals') && (
             <div className="space-y-2 border-b border-[#e5eaf2] bg-[#fafbfd] px-4 py-2 text-[12px]">
-              {tab === 'unposted' && (
-                <p className="rounded-[8px] border border-[#f3d9a8] bg-[#fef7ec] px-3 py-2 text-[11.5px] text-[#9a5b10]">
-                  未出帐财务：当前仅展示 ledgerStatus=UNPOSTED 占位列表；列与批量操作待补采，不作臆造。
-                </p>
-              )}
               <div className="flex flex-wrap items-center gap-2.5">
                 <div className="flex items-center gap-1.5">
                   <span className="text-[#647189]">查看方式：</span>
@@ -1609,23 +1613,25 @@ function FinanceContent() {
                   </MwSelect>
                 </div>
 
-                <div className="flex items-center gap-1">
-                  <span className="text-[#647189]">审核状态：</span>
-                  <MwSelect
-                    aria-label="审核状态"
-                    size="xs"
-                    value={flowAuditFilter}
-                    onChange={(e) => {
-                      setFlowAuditFilter(e.target.value);
-                      setPage(1);
-                    }}
-                    className="min-w-[96px]"
-                  >
-                    <option value="">请选择</option>
-                    <option value="PENDING">待终审</option>
-                    <option value="APPROVED">已终审</option>
-                  </MwSelect>
-                </div>
+                {tab !== 'unposted' && (
+                  <div className="flex items-center gap-1">
+                    <span className="text-[#647189]">审核状态：</span>
+                    <MwSelect
+                      aria-label="审核状态"
+                      size="xs"
+                      value={flowAuditFilter}
+                      onChange={(e) => {
+                        setFlowAuditFilter(e.target.value);
+                        setPage(1);
+                      }}
+                      className="min-w-[96px]"
+                    >
+                      <option value="">请选择</option>
+                      <option value="PENDING">待终审</option>
+                      <option value="APPROVED">已终审</option>
+                    </MwSelect>
+                  </div>
+                )}
               </div>
 
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1669,6 +1675,16 @@ function FinanceContent() {
                 </div>
 
                 <div className="flex flex-wrap items-center gap-1.5">
+                  {tab === 'flows' && (
+                    <button
+                      type="button"
+                      disabled
+                      title="待采集"
+                      className="mw-btn-secondary inline-flex h-[28px] cursor-not-allowed items-center gap-1 px-2.5 text-[11.5px] opacity-45"
+                    >
+                      关账
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => {
@@ -2086,25 +2102,26 @@ function FinanceContent() {
                       <th>流水来源</th>
                       <th>入账日期</th>
                       <th>应收支时间</th>
-                      <th>登记时间</th>
+                      <th>登记日期</th>
                       <th>交易方式</th>
+                      <th>收支账号</th>
                       <th>实收付金额</th>
                       <th>备注</th>
-                      {tab !== 'reversals' && (
+                      {tab === 'unposted' && (
                         <>
                           <th>审核</th>
                           <th>复核</th>
-                          {tab !== 'unposted' && <th>出纳</th>}
+                          <th>出纳</th>
                         </>
                       )}
-                      {tab === 'reversals' && <th>出纳</th>}
+                      {tab === 'flows' && <th>出纳</th>}
                       <th className="mw-qft-sticky-right">操作</th>
                     </tr>
                   </thead>
                   <tbody>
                     {pagedFlows.length === 0 ? (
                       <tr>
-                        <td colSpan={16} className="px-4 py-12 text-center text-[12.5px] text-[#8b8fa3]">
+                        <td colSpan={tab === 'unposted' ? 17 : tab === 'flows' ? 15 : 14} className="px-4 py-12 text-center text-[12.5px] text-[#8b8fa3]">
                           暂无匹配的{tab === 'reversals' ? '冲红' : ''}实收付流水记录
                         </td>
                       </tr>
@@ -2154,6 +2171,7 @@ function FinanceContent() {
                             <td className="whitespace-nowrap px-3 py-2 text-[#4f5368]">
                               {PAYMENT_METHOD_LABELS[f.paymentMethodCode] || f.paymentMethodCode}
                             </td>
+                            <td className="whitespace-nowrap px-3 py-2 text-[#4f5368]">{f.walletName || '-'}</td>
                             <td
                               className={`whitespace-nowrap px-3 py-2 font-mono font-semibold tabular-nums ${
                                 f.tradeDirection === 'PAYABLE' || Number(f.tradeAmount) < 0 ? 'text-[#a43e42]' : 'text-[#216c54]'
@@ -2164,16 +2182,14 @@ function FinanceContent() {
                             <td className="max-w-[140px] truncate px-3 py-2 text-[#647189]" title={f.remark || ''}>
                               {f.remark || '—'}
                             </td>
-                            {tab !== 'reversals' && (
+                            {tab === 'unposted' && (
                               <>
                                 <td className="whitespace-nowrap px-3 py-2 text-[12px] text-[#526077]">{auditLabel}</td>
                                 <td className="whitespace-nowrap px-3 py-2 text-[12px] text-[#526077]">{reviewLabel}</td>
-                                {tab !== 'unposted' && (
-                                  <td className="whitespace-nowrap px-3 py-2 text-[12px] text-[#526077]">{cashierLabel}</td>
-                                )}
+                                <td className="whitespace-nowrap px-3 py-2 text-[12px] text-[#526077]">{cashierLabel}</td>
                               </>
                             )}
-                            {tab === 'reversals' && (
+                            {tab === 'flows' && (
                               <td className="whitespace-nowrap px-3 py-2 text-[12px] text-[#526077]">{cashierLabel}</td>
                             )}
                             <td className="mw-qft-sticky-right">
@@ -2292,32 +2308,116 @@ function FinanceContent() {
                   setPage(1);
                 }}
                 leftSummary={
-                  tab === 'flows' ? (
-                    <div className="flex items-center gap-2">
+                  tab === 'unposted' ? (
+                    <div className="flex flex-wrap items-center gap-2">
+                      {hasPermission(AUTH_CODES.FINANCE_FLOW_AUDIT) && (
+                        <>
+                          <button
+                            type="button"
+                            disabled={selectedFlowIds.length === 0}
+                            onClick={() => void handleBatchAdvanceFlows('AUDIT')}
+                            className="mw-btn-secondary inline-flex items-center gap-1 px-2.5 py-1 text-[11.5px] disabled:opacity-45"
+                          >
+                            批量审核{selectedFlowIds.length > 0 ? ` (${selectedFlowIds.length})` : ''}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={selectedFlowIds.length === 0}
+                            onClick={() => void handleBatchAdvanceFlows('REVIEW')}
+                            className="mw-btn-secondary inline-flex items-center gap-1 px-2.5 py-1 text-[11.5px] disabled:opacity-45"
+                          >
+                            批量复核{selectedFlowIds.length > 0 ? ` (${selectedFlowIds.length})` : ''}
+                          </button>
+                        </>
+                      )}
+                      {hasPermission(AUTH_CODES.FINANCE_FLOW_CASHIER_FINAL) && (
+                        <button
+                          type="button"
+                          disabled={selectedFlowIds.length === 0}
+                          onClick={() => void handleBatchAdvanceFlows('CASHIER')}
+                          className="mw-btn-secondary inline-flex items-center gap-1 px-2.5 py-1 text-[11.5px] disabled:opacity-45"
+                        >
+                          批量出纳{selectedFlowIds.length > 0 ? ` (${selectedFlowIds.length})` : ''}
+                        </button>
+                      )}
+                      {hasPermission(AUTH_CODES.FINANCE_PAYOUT_MANAGE) && (
+                        <button
+                          type="button"
+                          disabled
+                          title="待采集"
+                          className="mw-btn-secondary inline-flex cursor-not-allowed items-center gap-1 px-2.5 py-1 text-[11.5px] opacity-45"
+                        >
+                          批量代付
+                        </button>
+                      )}
+                      <div className="relative">
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            if (flowMoreMenu) {
+                              setFlowMoreMenu(null);
+                              return;
+                            }
+                            const rect = e.currentTarget.getBoundingClientRect();
+                            setFlowMoreMenu({ x: rect.left, y: rect.top });
+                          }}
+                          aria-expanded={Boolean(flowMoreMenu)}
+                          className="mw-btn-secondary inline-flex items-center gap-1 px-2.5 py-1 text-[11.5px]"
+                        >
+                          更多
+                          <ChevronDown className="h-3 w-3" />
+                        </button>
+                        {flowMoreMenu && (
+                          <div
+                            className="fixed z-40 w-[132px] overflow-hidden rounded-[8px] border border-[#dce4ec] bg-white py-1 shadow-lg"
+                            style={{ left: flowMoreMenu.x, top: flowMoreMenu.y, transform: 'translateY(calc(-100% - 6px))' }}
+                          >
+                            {['批量打印票据', '批量删除', '批量冲红删除'].map((label) => (
+                              <button
+                                key={label}
+                                type="button"
+                                disabled
+                                title="待采集"
+                                className="block w-full cursor-not-allowed px-3 py-1.5 text-left text-[12px] text-[#8b8fa3] opacity-60"
+                              >
+                                {label}
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  ) : tab === 'flows' || tab === 'reversals' ? (
+                    <div className="flex flex-wrap items-center gap-2">
                       <button
                         type="button"
-                        disabled={selectedFlowIds.length === 0}
-                        onClick={() => void handleBatchAdvanceFlows('AUDIT')}
-                        className="mw-btn-secondary inline-flex items-center gap-1 px-2.5 py-1 text-[11.5px] disabled:opacity-45"
+                        disabled
+                        title="待采集"
+                        className="mw-btn-secondary inline-flex cursor-not-allowed items-center gap-1 px-2.5 py-1 text-[11.5px] opacity-45"
                       >
-                        批量审核{selectedFlowIds.length > 0 ? ` (${selectedFlowIds.length})` : ''}
+                        批量打印票据
                       </button>
-                      <button
-                        type="button"
-                        disabled={selectedFlowIds.length === 0}
-                        onClick={() => void handleBatchAdvanceFlows('REVIEW')}
-                        className="mw-btn-secondary inline-flex items-center gap-1 px-2.5 py-1 text-[11.5px] disabled:opacity-45"
-                      >
-                        批量复核{selectedFlowIds.length > 0 ? ` (${selectedFlowIds.length})` : ''}
-                      </button>
-                      <button
-                        type="button"
-                        disabled={selectedFlowIds.length === 0}
-                        onClick={() => void handleBatchAdvanceFlows('CASHIER')}
-                        className="mw-btn-secondary inline-flex items-center gap-1 px-2.5 py-1 text-[11.5px] disabled:opacity-45"
-                      >
-                        批量出纳{selectedFlowIds.length > 0 ? ` (${selectedFlowIds.length})` : ''}
-                      </button>
+                      {tab === 'flows' && (
+                        <>
+                          <button
+                            type="button"
+                            disabled
+                            title="待采集"
+                            className="mw-btn-secondary inline-flex cursor-not-allowed items-center gap-1 px-2.5 py-1 text-[11.5px] opacity-45"
+                          >
+                            批量删除
+                          </button>
+                          <button
+                            type="button"
+                            disabled
+                            title="待采集"
+                            className="mw-btn-secondary inline-flex cursor-not-allowed items-center gap-1 px-2.5 py-1 text-[11.5px] opacity-45"
+                          >
+                            批量冲红删除
+                          </button>
+                        </>
+                      )}
                     </div>
                   ) : null
                 }

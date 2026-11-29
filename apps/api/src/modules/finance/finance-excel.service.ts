@@ -434,7 +434,13 @@ export class FinanceExcelService {
 
   async exportFlowsExcel(
     tenant: TenantContext,
-    query: { viewMode?: string; finalAuditStatus?: string; storeId?: string; tradeDirection?: string },
+    query: {
+      viewMode?: string;
+      finalAuditStatus?: string;
+      cashierStatus?: string;
+      storeId?: string;
+      tradeDirection?: string;
+    },
   ): Promise<{ filename: string; buffer: Buffer }> {
     const viewMode = query.viewMode === 'items' ? 'items' : 'summary';
     const stamp = new Date().toISOString().slice(0, 19).replace(/[-:T]/g, '').slice(0, 14);
@@ -446,6 +452,9 @@ export class FinanceExcelService {
             buildFinanceFlowScopeWhere(tenant),
             ...(query.finalAuditStatus
               ? [{ finalAuditStatus: query.finalAuditStatus as Prisma.EnumFlowAuditStageStatusFilter }]
+              : []),
+            ...(query.cashierStatus
+              ? [{ cashierStatus: query.cashierStatus as Prisma.EnumFlowAuditStageStatusFilter }]
               : []),
             workStoreWhere(tenant, query.storeId),
             ...(query.tradeDirection

@@ -4,6 +4,9 @@ import { DomainHttpException } from '../../common/http-envelope';
 
 const ISO_DATE = /^(\d{4})-(\d{2})-(\d{2})$/;
 const POSITIVE_INTEGER = /^\d+$/;
+const FINANCE_FLOW_CASHIER_STATUSES = ['PENDING', 'APPROVED'] as const;
+
+export type FinanceFlowCashierStatus = (typeof FINANCE_FLOW_CASHIER_STATUSES)[number];
 
 function badRequest(message: string): never {
   throw new DomainHttpException(HttpStatus.BAD_REQUEST, ERROR_CODES.VALIDATION_ERROR, message);
@@ -29,6 +32,18 @@ export function parseFinanceDateRange(startDate?: string, endDate?: string) {
     startDate: parseFinanceDateParam('startDate', startDate),
     endDate: parseFinanceDateParam('endDate', endDate),
   };
+}
+
+/**
+ * 流水「出纳状态」筛选。只接受 PENDING / APPROVED，其他值（含大小写不一致）一律 400。
+ * 空串与缺省等价，视为未筛选。
+ */
+export function parseFinanceFlowCashierStatus(raw?: string): FinanceFlowCashierStatus | undefined {
+  if (raw === undefined || raw === '') return undefined;
+  if (!(FINANCE_FLOW_CASHIER_STATUSES as readonly string[]).includes(raw)) {
+    badRequest('cashierStatus 必须为 PENDING 或 APPROVED');
+  }
+  return raw as FinanceFlowCashierStatus;
 }
 
 function parsePositiveIntegerParam(name: 'page' | 'pageSize', raw: string): number {

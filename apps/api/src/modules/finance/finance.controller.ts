@@ -22,7 +22,7 @@ import { paginated } from '../../common/http-envelope';
 import { CurrentTenant, RequirePermission, type TenantContext } from '../../common/tenant.context';
 import { ParseOptionalUuidPipe, ZodValidationPipe } from '../../common/zod-validation.pipe';
 import { FinanceExcelService } from './finance-excel.service';
-import { parseFinanceDateRange, parseFinancePagination } from './finance-query-params';
+import { parseFinanceDateRange, parseFinanceFlowCashierStatus, parseFinancePagination } from './finance-query-params';
 import { FinanceService } from './finance.service';
 
 @Controller('api/v1/finance')
@@ -198,6 +198,7 @@ export class FinanceController {
     @CurrentTenant() tenant: TenantContext,
     @Query('finalAuditStatus') finalAuditStatus?: string,
     @Query('ledgerStatus') ledgerStatus?: string,
+    @Query('cashierStatus') cashierStatus?: string,
     @Query('storeId', new ParseOptionalUuidPipe('storeId')) storeId?: string,
     @Query('tradeDirection') tradeDirection?: string,
     @Query('paymentMethodCode') paymentMethodCode?: string,
@@ -213,7 +214,8 @@ export class FinanceController {
     const { items, total } = await this.financeService.listFlows(
       tenant,
       {
-        finalAuditStatus, ledgerStatus, storeId, tradeDirection, paymentMethodCode, natureCode, keyword,
+        finalAuditStatus, ledgerStatus, cashierStatus: parseFinanceFlowCashierStatus(cashierStatus),
+        storeId, tradeDirection, paymentMethodCode, natureCode, keyword,
         startDate: range.startDate, endDate: range.endDate,
       },
       page,
@@ -228,6 +230,7 @@ export class FinanceController {
     @CurrentTenant() tenant: TenantContext,
     @Query('finalAuditStatus') finalAuditStatus?: string,
     @Query('ledgerStatus') ledgerStatus?: string,
+    @Query('cashierStatus') cashierStatus?: string,
     @Query('storeId', new ParseOptionalUuidPipe('storeId')) storeId?: string,
     @Query('tradeDirection') tradeDirection?: string,
     @Query('paymentMethodCode') paymentMethodCode?: string,
@@ -240,6 +243,7 @@ export class FinanceController {
     return this.financeService.getFlowListSummary(tenant, {
       finalAuditStatus,
       ledgerStatus,
+      cashierStatus: parseFinanceFlowCashierStatus(cashierStatus),
       storeId,
       tradeDirection,
       paymentMethodCode,
@@ -257,12 +261,14 @@ export class FinanceController {
     @Res() reply: FastifyReply,
     @Query('viewMode') viewMode?: string,
     @Query('finalAuditStatus') finalAuditStatus?: string,
+    @Query('cashierStatus') cashierStatus?: string,
     @Query('storeId', new ParseOptionalUuidPipe('storeId')) storeId?: string,
     @Query('tradeDirection') tradeDirection?: string,
   ) {
     const file = await this.financeExcelService.exportFlowsExcel(tenant, {
       viewMode,
       finalAuditStatus,
+      cashierStatus: parseFinanceFlowCashierStatus(cashierStatus),
       storeId,
       tradeDirection,
     });
