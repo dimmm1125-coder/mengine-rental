@@ -21,24 +21,27 @@ describe('储备客源补列迁移（第3批 PR17）', () => {
     await runtimePrisma.$disconnect();
   });
 
-  it('demand_kind 非空默认 RENT，其余三列可空且无默认值', async () => {
+  it('demand_kind 非空默认 RENT，其余补列可空且无默认值', async () => {
     const columns = await runtimePrisma.$queryRaw<
       Array<{ column_name: string; is_nullable: string; column_default: string | null; data_type: string }>
     >`
       SELECT column_name, is_nullable, column_default, data_type
       FROM information_schema.columns
       WHERE table_schema = 'public' AND table_name = 'reserve_customers'
-        AND column_name IN ('demand_kind', 'contact_type', 'data_source', 'created_by_member_id')
+        AND column_name IN (
+          'demand_kind', 'contact_type', 'data_source', 'created_by_member_id',
+          'buy_house_type', 'payment_method', 'decoration_demand', 'remark'
+        )
       ORDER BY column_name;
     `;
-    expect(columns).toHaveLength(4);
+    expect(columns).toHaveLength(8);
     const byName = new Map(columns.map((c) => [c.column_name, c]));
 
     const demandKind = byName.get('demand_kind')!;
     expect(demandKind.is_nullable).toBe('NO');
     expect(demandKind.column_default).toContain('RENT');
 
-    for (const name of ['contact_type', 'data_source', 'created_by_member_id']) {
+    for (const name of ['contact_type', 'data_source', 'created_by_member_id', 'buy_house_type', 'payment_method', 'decoration_demand', 'remark']) {
       const column = byName.get(name)!;
       expect(column.is_nullable, `${name} 必须可空`).toBe('YES');
       expect(column.column_default, `${name} 不应带默认值`).toBeNull();

@@ -7,8 +7,11 @@ import { createRoot } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
 import {
+  RESERVE_CUSTOMER_BUY_LAYOUT_ROOM_OPTIONS,
+  RESERVE_CUSTOMER_DECORATION_DEMAND_OPTIONS,
   RESERVE_CUSTOMER_EXPORT_HEADERS,
   RESERVE_CUSTOMER_LAYOUT_ROOM_OPTIONS,
+  RESERVE_CUSTOMER_PAYMENT_METHOD_OPTIONS,
   RESERVE_CUSTOMER_PURPOSE_OPTIONS,
   RESERVE_CUSTOMER_SALUTATION_OPTIONS,
   RESERVE_CUSTOMER_SOURCE_ALL_LABEL,
@@ -32,8 +35,22 @@ vi.mock('@/lib/work-stores', () => ({
 }));
 
 import {
+  RESERVE_CUSTOMER_BUY_AREA_FILTER_OPTIONS,
+  RESERVE_CUSTOMER_BUY_COLUMN_LABELS,
+  RESERVE_CUSTOMER_BUY_DECORATION_FILTER_OPTIONS,
+  RESERVE_CUSTOMER_BUY_LAYOUT_FILTER_OPTIONS,
+  RESERVE_CUSTOMER_BUY_PRICE_FILTER_OPTIONS,
+  RESERVE_CUSTOMER_BUY_STATE_FILTER_OPTIONS,
+  RESERVE_CUSTOMER_CONTACT_FILTER_OPTIONS,
   RESERVE_CUSTOMER_CONTACT_TYPE_OPTIONS,
+  RESERVE_CUSTOMER_DATA_SOURCE_PENDING,
+  RESERVE_CUSTOMER_FOLLOW_UP_CYCLE_OPTIONS,
+  RESERVE_CUSTOMER_RENT_DECORATION_FILTER_OPTIONS,
+  RESERVE_CUSTOMER_RENT_LAYOUT_FILTER_PENDING,
+  RESERVE_CUSTOMER_RENT_PRICE_FILTER_OPTIONS,
   RESERVE_CUSTOMER_RENT_SCOPE_OPTIONS,
+  RESERVE_CUSTOMER_RENT_STATE_OPTIONS,
+  RESERVE_CUSTOMER_SALUTATION_LABELS,
   RESERVE_CUSTOMER_URGENCY_OPTIONS,
   RESERVE_CUSTOMER_COLUMN_LABELS,
   RESERVE_CUSTOMER_COLUMNS,
@@ -45,14 +62,18 @@ import {
 } from './reserve-customer-columns';
 import { ReserveCustomerFormModal } from './reserve-customer-form-modal';
 import {
+  RESERVE_CUSTOMER_BUY_REQUIRED_FIELDS,
   RESERVE_CUSTOMER_EXPORT_ENDPOINT,
   RESERVE_CUSTOMER_REQUIRED_FIELDS,
   RESERVE_CUSTOMER_SOURCE_FORM_DEFAULT,
+  buildReserveCustomerBuyCreateBody,
   buildReserveCustomerQftCreateBody,
   buildReserveCustomerQftEditBody,
   buildReserveCustomerQftListQuery,
+  createEmptyReserveCustomerBuyQftForm,
   createEmptyReserveCustomerQftForm,
   reserveCustomerRowToQftEditForm,
+  validateReserveCustomerBuyCreateForm,
   validateReserveCustomerQftCreateForm,
   type ReserveCustomerQftFormValues,
 } from './reserve-customer-requests';
@@ -112,6 +133,10 @@ function renderForm(
   );
 }
 
+function renderBuyForm(form = createEmptyReserveCustomerBuyQftForm({ storeId: STORE_ID, salesmanMemberId: MEMBER_ID })) {
+  return renderForm('create', form);
+}
+
 const SAMPLE_ROW: ReserveCustomerRow = {
   id: '33333333-0000-4000-8000-000000000001',
   storeId: STORE_ID,
@@ -146,6 +171,27 @@ const SAMPLE_ROW: ReserveCustomerRow = {
   createdAt: '2026-11-28T08:00:00.000Z',
 };
 
+const BUY_ROW: ReserveCustomerRow = {
+  ...SAMPLE_ROW,
+  id: '33333333-0000-4000-8000-000000000002',
+  demandKind: 'BUY',
+  clientSurname: '测试-勿用 李',
+  seekRentAddress: '测试-勿用 求购商圈',
+  layoutRooms: '2室1厅',
+  layoutLabel: '2室1厅',
+  buyHouseType: '高层',
+  buyHouseTypeLabel: '高层',
+  paymentMethod: '按揭',
+  purposeCode: '投资',
+  purposeLabel: '投资',
+  sourceChannelCode: '闲鱼',
+  minArea: '60.00',
+  maxArea: '100.00',
+  minMoney: '100.00',
+  maxMoney: '150.00',
+  clientState: 'NOT_BOUGHT',
+};
+
 const LEGACY_ROW: ReserveCustomerRow = {
   ...SAMPLE_ROW,
   id: '33333333-0000-4000-8000-000000000099',
@@ -169,7 +215,7 @@ describe('储备客源列：列头与顺序', () => {
       '求租位置',
       '求租类型',
       '需求户型',
-      '面积区间（m²）',
+      '面积区间（㎡）',
       '价格区间（元）',
       '客户来源',
       '用途',
@@ -183,6 +229,30 @@ describe('储备客源列：列头与顺序', () => {
       '其他操作',
     ]);
     expect(RESERVE_CUSTOMER_COLUMNS).toHaveLength(17);
+  });
+
+  it('求购 17 列按 batch-E 原文顺序：含求购房型 / 付款方式，无求租类型 / 数据来源', () => {
+    expect(RESERVE_CUSTOMER_BUY_COLUMN_LABELS).toEqual([
+      '店面',
+      '客户姓氏',
+      '求购位置',
+      '需求户型',
+      '求购房型',
+      '面积区间（㎡）',
+      '价格区间（万元）',
+      '客户来源',
+      '用途',
+      '业务员',
+      '着急程度',
+      '付款方式',
+      '跟进',
+      '客户状态',
+      '录入人员',
+      '登记时间',
+      '其他操作',
+    ]);
+    expect(RESERVE_CUSTOMER_BUY_COLUMN_LABELS).not.toContain('求租类型');
+    expect(RESERVE_CUSTOMER_BUY_COLUMN_LABELS).not.toContain('数据来源');
   });
 
   it('不含被作废的「客户类型」「看房程度」两列', () => {
@@ -277,11 +347,12 @@ describe('储备客源 tab 静态渲染', () => {
     expect(html).toContain('手动录入');
   });
 
-  it('求购 tab 的录入按钮禁用并标待采集；求租 tab 可点', () => {
+  it('录入按钮随 tab 切换文案：求租为「录入求租」、求购为「录入求购」，均不再禁用', () => {
     const source = readFileSync(path.join(__dirname, 'reserve-customer-tab.tsx'), 'utf8');
-    expect(source).toContain("disabled={scopeTab === 'BUY'}");
-    expect(source).toContain('RESERVE_CUSTOMER_BUY_CREATE_PENDING');
+    expect(source).toContain("buyTab ? '录入求购' : '录入求租'");
+    expect(source).not.toContain('RESERVE_CUSTOMER_BUY_CREATE_PENDING');
     mockState.customers = [];
+    expect(renderTab()).toContain('录入求租');
     expect(renderTab()).not.toMatch(/<button[^>]*disabled=""[^>]*>[\s\S]{0,200}录入求租/);
   });
 });
@@ -348,8 +419,83 @@ describe('储备客源请求', () => {
       maxMoney: '2000.00',
       seekRentAddress: '张江',
       urgencyLevel: 'MEDIUM',
+      decorationDemand: null,
+      remark: null,
       publicOrPrivate: 1,
     });
+  });
+
+  it('录入求购请求体：demandKind BUY、房型 / 户型 / 付款方式 / 万元金额原样进 PATCH', () => {
+    const form = {
+      ...createEmptyReserveCustomerBuyQftForm({ storeId: STORE_ID, salesmanMemberId: MEMBER_ID }),
+      clientSurname: ' 李 ',
+      phone: ' 13900000002 ',
+      seekRentAddress: ' 求购商圈 ',
+      layoutRooms: '2室1厅',
+      buyHouseType: '高层',
+      purposeCode: '投资',
+      paymentMethod: '按揭',
+      decorationDemand: '精装房',
+      remark: '限制300字以内说明',
+      minArea: '60',
+      maxArea: '100',
+      minMoney: '100',
+      maxMoney: '150',
+      sourceChannelCode: '闲鱼',
+    };
+    expect(buildReserveCustomerBuyCreateBody(form)).toEqual({
+      demandKind: 'BUY',
+      storeId: STORE_ID,
+      groupId: null,
+      salesmanMemberId: MEMBER_ID,
+      sourceChannelCode: '闲鱼',
+      clientSurname: '李',
+      salutation: '先生',
+      contactType: 'PHONE',
+      phone: '13900000002',
+      minArea: '60',
+      maxArea: '100',
+      layoutRooms: '2室1厅',
+      buyHouseType: '高层',
+      purposeCode: '投资',
+      paymentMethod: '按揭',
+      decorationDemand: '精装房',
+      remark: '限制300字以内说明',
+      minMoney: '100.00',
+      maxMoney: '150.00',
+      seekRentAddress: '求购商圈',
+      urgencyLevel: 'MEDIUM',
+      publicOrPrivate: 1,
+    });
+  });
+
+  it('求购必填：客户来源 / 求购房型 / 需求户型 / 价格等缺失逐项提示', () => {
+    expect(RESERVE_CUSTOMER_BUY_REQUIRED_FIELDS.map((f) => f.label)).toEqual([
+      '店面',
+      '业务员',
+      '客户姓氏',
+      '联系电话',
+      '客户来源',
+      '求购房型',
+      '需求户型',
+      '求购位置',
+      '价格',
+    ]);
+    const empty = createEmptyReserveCustomerBuyQftForm({ storeId: STORE_ID, salesmanMemberId: MEMBER_ID });
+    expect(validateReserveCustomerBuyCreateForm(empty)).toBe('请填写客户姓氏');
+    const filled = {
+      ...empty,
+      clientSurname: '李',
+      phone: '13900000002',
+      sourceChannelCode: '闲鱼',
+      buyHouseType: '高层',
+      layoutRooms: '2室1厅',
+      seekRentAddress: '求购商圈',
+      minMoney: '100',
+      maxMoney: '150',
+    };
+    expect(validateReserveCustomerBuyCreateForm(filled)).toBeNull();
+    expect(validateReserveCustomerBuyCreateForm({ ...filled, buyHouseType: '' })).toBe('请填写求购房型');
   });
 
   it('必填校验覆盖星号字段，缺哪项提示哪项', () => {
@@ -472,7 +618,10 @@ describe('录入求租弹窗', () => {
       '租赁用途',
       '价格',
       '着急程度',
+      '装修需求',
       '求租位置',
+      '备注信息',
+      '限制300字以内',
     ]) {
       expect(html).toContain(label);
     }
@@ -497,6 +646,9 @@ describe('录入求租弹窗', () => {
     ]) {
       expect(html).toContain(`aria-label="${ariaLabel}"`);
     }
+    for (const ariaLabel of ['求租类型', '着急程度', '装修需求']) {
+      expect(html).toContain(`role="group" aria-label="${ariaLabel}"`);
+    }
     expect(html).toContain('>保存</button>');
     expect(html).toContain('>关闭</button>');
     expect(html).toContain('录入求租');
@@ -517,11 +669,40 @@ describe('录入求租弹窗', () => {
       '小程序',
     ]);
     expect([...RESERVE_CUSTOMER_SALUTATION_OPTIONS]).toEqual(['先生', '小姐', '大哥', '女士', '叔叔', '阿姨', '爷爷', '奶奶']);
+    expect(RESERVE_CUSTOMER_SALUTATION_LABELS['先生']).toBe('先生【年轻男性】');
+    expect(RESERVE_CUSTOMER_SALUTATION_LABELS['奶奶']).toBe('奶奶【70岁以上】');
     expect([...RESERVE_CUSTOMER_LAYOUT_ROOM_OPTIONS]).toEqual(['1室', '2室', '3室', '4室', '5室', '6室', '7室以上']);
     expect([...RESERVE_CUSTOMER_PURPOSE_OPTIONS]).toEqual(['自住', '办公', '宿舍', '库房', '开麻将馆', '开饭店']);
-    expect(RESERVE_CUSTOMER_CONTACT_TYPE_OPTIONS.map((o) => o.label)).toEqual(['电话', '微信', 'QQ']);
+    expect(RESERVE_CUSTOMER_CONTACT_TYPE_OPTIONS.map((o) => o.label)).toEqual(['电话号码', '微信号', 'QQ号']);
     expect(RESERVE_CUSTOMER_RENT_SCOPE_OPTIONS.map((o) => o.label)).toEqual(['整租', '合租', '不限']);
     expect(RESERVE_CUSTOMER_URGENCY_OPTIONS.map((o) => o.label)).toEqual(['着急', '一般', '不着急']);
+    expect([...RESERVE_CUSTOMER_BUY_LAYOUT_ROOM_OPTIONS]).toEqual([
+      '1室0厅',
+      '1室1厅',
+      '2室1厅',
+      '2室2厅',
+      '3室2厅',
+      '4室2厅',
+      '5室以上',
+    ]);
+    expect([...RESERVE_CUSTOMER_DECORATION_DEMAND_OPTIONS]).toEqual(['毛坯房', '简装房', '改装房', '精装房']);
+    expect([...RESERVE_CUSTOMER_PAYMENT_METHOD_OPTIONS]).toEqual(['皆可', '全款', '按揭']);
+    expect(RESERVE_CUSTOMER_RENT_STATE_OPTIONS.map((o) => o.label)).toEqual([
+      '未租',
+      '已租',
+      '暂不租',
+      '电话未接听',
+      '转到合租',
+      '转到整租',
+      '已定',
+      '转到集中',
+    ]);
+    expect(RESERVE_CUSTOMER_BUY_STATE_FILTER_OPTIONS.map((o) => o.label)).toEqual([
+      '未购',
+      '已购',
+      '暂不购',
+      '电话未接听',
+    ]);
   });
 
   it('集中旧口径 baseline 编辑时保留「集中（旧口径）」求租选项', () => {
@@ -549,18 +730,15 @@ describe('录入求租弹窗', () => {
       const editButton = [...container.querySelectorAll('button')].find((button) => button.textContent?.trim() === '编辑资料');
       act(() => editButton!.click());
 
-      const rentScope = container.querySelector<HTMLButtonElement>('[role="combobox"][aria-label="求租类型"]')!;
-      expect(rentScope.textContent?.trim()).toBe('集中（旧口径）');
-      act(() => rentScope.click());
-      const listboxId = rentScope.getAttribute('aria-controls')!;
-      const whole = [...document.getElementById(listboxId)!.querySelectorAll<HTMLButtonElement>('[role="option"]')]
-        .find((option) => option.textContent?.trim() === '整租');
-      act(() => whole!.click());
-      expect(rentScope.textContent?.trim()).toBe('整租');
+      const rentScope = container.querySelector<HTMLElement>('[role="group"][aria-label="求租类型"]')!;
+      const buttons = () => [...rentScope.querySelectorAll<HTMLButtonElement>('button')];
+      expect(buttons().map((b) => b.textContent?.trim())).toEqual(['整租', '合租', '不限', '集中（旧口径）']);
+      expect(buttons().find((b) => b.textContent?.trim() === '集中（旧口径）')?.getAttribute('aria-pressed')).toBe('true');
 
-      act(() => rentScope.click());
-      const options = [...document.getElementById(listboxId)!.querySelectorAll('[role="option"]')];
-      expect(options.map((option) => option.textContent?.trim())).toContain('集中（旧口径）');
+      const whole = buttons().find((b) => b.textContent?.trim() === '整租')!;
+      act(() => whole.click());
+      expect(rentScope.querySelector<HTMLButtonElement>('button[aria-pressed="true"]')?.textContent?.trim()).toBe('整租');
+      expect(buttons().map((b) => b.textContent?.trim())).toContain('集中（旧口径）');
     } finally {
       act(() => root.unmount());
       container.remove();
@@ -575,5 +753,206 @@ describe('录入求租弹窗', () => {
     expect(html).not.toContain('录入求租店面');
     expect(html).not.toContain('aria-label="业务员"');
     expect(html).toContain('留空表示不修改');
+  });
+
+  it('录入求租 / 求购弹窗都没有「数据来源」下拉，避免暗示已采到枚举', () => {
+    for (const html of [renderForm('create'), renderBuyForm()]) {
+      expect(html).not.toContain('aria-label="数据来源"');
+      expect(html).not.toContain('>数据来源<');
+    }
+  });
+});
+
+describe('录入求购弹窗', () => {
+  it('标题、已采字段、录入人与底部保存 / 关闭齐全', () => {
+    const html = renderBuyForm();
+    expect(html).toContain('录入求购');
+    for (const label of [
+      '店面',
+      '客户姓氏',
+      '联系电话',
+      '客户来源',
+      '求购房型',
+      '需求户型',
+      '求购位置',
+      '装修需求',
+      '需求面积',
+      '价格（万元）',
+      '购买用途',
+      '付款方式',
+      '着急程度',
+      '业务员',
+      '录入人',
+      '备注信息',
+      '限制300字以内',
+    ]) {
+      expect(html).toContain(label);
+    }
+    for (const ariaLabel of [
+      '录入求购店面',
+      '录入求购分组',
+      '客户姓氏',
+      '称呼',
+      '联系电话',
+      '客户来源',
+      '求购房型',
+      '需求户型',
+      '求购位置',
+      '装修需求',
+      '购买用途',
+      '付款方式',
+      '业务员',
+      '录入人',
+      '备注信息',
+    ]) {
+      expect(html).toContain(`aria-label="${ariaLabel}"`);
+    }
+    expect(html).toContain('>保存</button>');
+    expect(html).toContain('>关闭</button>');
+    expect(html).not.toContain('aria-label="求租类型"');
+    expect(html).not.toContain('aria-label="联系方式类型"');
+  });
+
+  it('求购装修需求表单以同页筛选四项为准，并保留原文重复的户型筛选项', () => {
+    const html = renderBuyForm();
+    expect(html).toContain('aria-label="装修需求"');
+    expect([...RESERVE_CUSTOMER_DECORATION_DEMAND_OPTIONS]).toEqual(['毛坯房', '简装房', '改装房', '精装房']);
+    expect([...RESERVE_CUSTOMER_BUY_LAYOUT_FILTER_OPTIONS]).toEqual([
+      '全部',
+      '1室0厅',
+      '1室1厅',
+      '1室1厅',
+      '2室2厅',
+      '3室2厅',
+      '4室2厅',
+      '5室以上',
+    ]);
+    expect(RESERVE_CUSTOMER_BUY_LAYOUT_FILTER_OPTIONS.filter((o) => o === '1室1厅')).toHaveLength(2);
+  });
+});
+
+describe('储备客源筛选与更多筛选选项', () => {
+  it('求租 / 求购基础与更多筛选项按 batch-E 原文铺齐', () => {
+    expect(RESERVE_CUSTOMER_RENT_STATE_OPTIONS.map((o) => o.label)).toEqual([
+      '未租',
+      '已租',
+      '暂不租',
+      '电话未接听',
+      '转到合租',
+      '转到整租',
+      '已定',
+      '转到集中',
+    ]);
+    expect(RESERVE_CUSTOMER_BUY_STATE_FILTER_OPTIONS.map((o) => o.label)).toEqual([
+      '未购',
+      '已购',
+      '暂不购',
+      '电话未接听',
+    ]);
+    expect([...RESERVE_CUSTOMER_RENT_DECORATION_FILTER_OPTIONS]).toEqual(['精装', '简装', '毛坯']);
+    expect([...RESERVE_CUSTOMER_BUY_DECORATION_FILTER_OPTIONS]).toEqual(['毛坯房', '简装房', '改装房', '精装房']);
+    expect([...RESERVE_CUSTOMER_RENT_PRICE_FILTER_OPTIONS]).toEqual([
+      '1000以下',
+      '1000-2000',
+      '2000-5000',
+      '5000-10000',
+      '10000-20000',
+      '20000以上',
+    ]);
+    expect([...RESERVE_CUSTOMER_BUY_PRICE_FILTER_OPTIONS]).toEqual([
+      '50以下',
+      '50-100',
+      '100-150',
+      '150-200',
+      '200-300',
+      '300以上',
+    ]);
+    expect([...RESERVE_CUSTOMER_BUY_AREA_FILTER_OPTIONS]).toEqual([
+      '全部',
+      '50以下',
+      '50-100',
+      '100-120',
+      '120-200',
+      '200-300',
+      '300以上',
+    ]);
+    expect([...RESERVE_CUSTOMER_FOLLOW_UP_CYCLE_OPTIONS]).toEqual([
+      '未跟进',
+      '0-7天',
+      '8-15天',
+      '16-20天',
+      '21-30天',
+      '31-50天',
+      '50天以上',
+    ]);
+    expect(RESERVE_CUSTOMER_CONTACT_FILTER_OPTIONS.map((o) => o.label)).toEqual([
+      '联系方式',
+      '电话号码',
+      '微信号',
+      'QQ号',
+    ]);
+  });
+
+  it('数据来源只是列名，不编造枚举；待采集说明可被读屏与悬停看到', () => {
+    mockState.customers = [SAMPLE_ROW];
+    const html = renderTab();
+    expect(html).toContain(RESERVE_CUSTOMER_DATA_SOURCE_PENDING);
+    expect(html).toContain('title="' + RESERVE_CUSTOMER_DATA_SOURCE_PENDING + '"');
+    expect(RESERVE_CUSTOMER_DATA_SOURCE_PENDING).toContain('取值待采集');
+  });
+});
+
+describe('求购 tab 交互', () => {
+  it('切到求购后列头为求购列序，按钮变「录入求购」，客户状态用求购选项', () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    const previousCustomers = mockState.customers;
+    mockState.customers = [BUY_ROW];
+    const container = document.body.appendChild(document.createElement('div'));
+    const root = createRoot(container);
+    try {
+      act(() => root.render(customerTab()));
+      const buyTab = [...container.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find(
+        (b) => b.textContent?.trim() === '求购',
+      )!;
+      act(() => buyTab.click());
+      expect(container.textContent).toContain('录入求购');
+      expect(container.textContent).not.toContain('录入求租');
+      expect(headerTexts(container.innerHTML)).toEqual(RESERVE_CUSTOMER_BUY_COLUMN_LABELS);
+      expect(container.textContent).toContain('高层');
+      expect(container.textContent).toContain('按揭');
+      expect(container.textContent).toContain('未购');
+      expect(container.textContent).toContain('100.00-150.00');
+      expect(container.textContent).not.toContain('数据来源');
+    } finally {
+      act(() => root.unmount());
+      container.remove();
+      mockState.customers = previousCustomers;
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('展开更多筛选：求租需求户型是待采集禁用控件，不发未采请求', () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    const previousCustomers = mockState.customers;
+    mockState.customers = [];
+    const container = document.body.appendChild(document.createElement('div'));
+    const root = createRoot(container);
+    try {
+      act(() => root.render(customerTab()));
+      const more = [...container.querySelectorAll<HTMLButtonElement>('button')].find((b) =>
+        b.textContent?.includes('更多'),
+      )!;
+      act(() => more.click());
+      expect(container.textContent).toContain(RESERVE_CUSTOMER_RENT_LAYOUT_FILTER_PENDING);
+      const layoutFilter = container.querySelector<HTMLButtonElement>(
+        '[role="combobox"][aria-label="需求户型筛选"]',
+      )!;
+      expect(layoutFilter.disabled).toBe(true);
+    } finally {
+      act(() => root.unmount());
+      container.remove();
+      mockState.customers = previousCustomers;
+      vi.unstubAllGlobals();
+    }
   });
 });

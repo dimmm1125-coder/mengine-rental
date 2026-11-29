@@ -1269,6 +1269,14 @@ model ReserveCustomer {
   contactType         String?      @map("contact_type") @db.VarChar(16)
   /** 数据来源展示值；缺省由接口折成「手动录入」 */
   dataSource          String?      @map("data_source") @db.VarChar(64)
+  /** 求购房型（公寓 / 高层 / 洋房 / 别墅 / 商铺 / 写字楼） */
+  buyHouseType        String?      @map("buy_house_type") @db.VarChar(32)
+  /** 求购付款方式（皆可 / 全款 / 按揭） */
+  paymentMethod       String?      @map("payment_method") @db.VarChar(32)
+  /** 装修需求（求租：精装/简装/毛坯；求购：毛坯房/简装房/改装房/精装房） */
+  decorationDemand    String?      @map("decoration_demand") @db.VarChar(32)
+  /** 备注信息，限 300 字 */
+  remark              String?      @db.VarChar(300)
   createdByMemberId   String?      @map("created_by_member_id") @db.Uuid
   clientSurname       String       @map("client_surname") @db.VarChar(64)
   salutation          String?      @db.VarChar(24)

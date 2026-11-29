@@ -2,8 +2,11 @@ import { randomUUID } from 'node:crypto';
 import { HttpStatus, Injectable } from '@nestjs/common';
 import {
   ERROR_CODES,
+  RESERVE_CUSTOMER_BUY_EXPORT_HEADERS,
   RESERVE_CUSTOMER_DEFAULT_DATA_SOURCE,
   RESERVE_CUSTOMER_EXPORT_HEADERS,
+  RESERVE_CUSTOMER_STATE_LABELS,
+  asReserveCustomerBuyLayoutRooms,
   asReserveCustomerLayoutRooms,
   formatReserveCustomerLayoutLabel,
   formatReserveCustomerPurposeLabel,
@@ -888,6 +891,16 @@ export class CrmService {
     BOOKED: '已预约',
     SIGNED: '已签约',
     LOST: '已流失',
+    NOT_RENTED: RESERVE_CUSTOMER_STATE_LABELS.NOT_RENTED,
+    RENTED: RESERVE_CUSTOMER_STATE_LABELS.RENTED,
+    NOT_RENTING: RESERVE_CUSTOMER_STATE_LABELS.NOT_RENTING,
+    CALL_UNANSWERED: RESERVE_CUSTOMER_STATE_LABELS.CALL_UNANSWERED,
+    MOVED_JOINT: RESERVE_CUSTOMER_STATE_LABELS.MOVED_JOINT,
+    MOVED_WHOLE: RESERVE_CUSTOMER_STATE_LABELS.MOVED_WHOLE,
+    MOVED_CENTRALIZED: RESERVE_CUSTOMER_STATE_LABELS.MOVED_CENTRALIZED,
+    NOT_BOUGHT: RESERVE_CUSTOMER_STATE_LABELS.NOT_BOUGHT,
+    BOUGHT: RESERVE_CUSTOMER_STATE_LABELS.BOUGHT,
+    NOT_BUYING: RESERVE_CUSTOMER_STATE_LABELS.NOT_BUYING,
   };
 
   private static rentScopeOf(businessType: string | null): 'WHOLE' | 'JOINT' | 'ANY' | 'CENTRALIZED' {
@@ -943,7 +956,10 @@ export class CrmService {
     memberName: Map<string, string>,
   ) {
     const logs = Array.isArray(c.followUpLogs) ? c.followUpLogs : [];
-    const layoutRooms = asReserveCustomerLayoutRooms(c.demandTypeCode);
+    const layoutRooms =
+      c.demandKind === 'BUY'
+        ? asReserveCustomerBuyLayoutRooms(c.demandTypeCode)
+        : asReserveCustomerLayoutRooms(c.demandTypeCode);
     return {
       id: c.id,
       storeId: c.storeId,
@@ -963,7 +979,15 @@ export class CrmService {
       rentTypeLabel: formatReserveCustomerRentTypeLabel(c.businessType),
       demandTypeCode: c.demandTypeCode,
       layoutRooms,
-      layoutLabel: formatReserveCustomerLayoutLabel(c.demandTypeCode, layoutRooms),
+      layoutLabel:
+        c.demandKind === 'BUY'
+          ? layoutRooms ?? ''
+          : formatReserveCustomerLayoutLabel(c.demandTypeCode, layoutRooms),
+      buyHouseType: c.buyHouseType ?? null,
+      buyHouseTypeLabel: c.buyHouseType ?? null,
+      paymentMethod: c.paymentMethod ?? null,
+      decorationDemand: c.decorationDemand ?? null,
+      remark: c.remark ?? null,
       purposeCode: c.purposeCode,
       purposeLabel: formatReserveCustomerPurposeLabel(c.purposeCode),
       sourceChannelCode: c.sourceChannelCode,
@@ -1028,8 +1052,33 @@ export class CrmService {
         rows.flatMap((c) => [c.createdByMemberId, c.salesmanMemberId]),
       );
 
+      const buyExport = filters.demandKind === 'BUY';
       const matrix: Array<Array<string | number>> = rows.map((c) => {
         const row = this.serializeReserveCustomerRow(c, memberName);
+        const urgencyLabel = row.urgencyLevel
+          ? CrmService.RESERVE_CUSTOMER_URGENCY_LABEL[row.urgencyLevel] ?? row.urgencyLevel
+          : '';
+        const stateLabel = CrmService.RESERVE_CUSTOMER_STATE_LABEL[row.clientState] ?? row.clientState;
+        if (buyExport) {
+          return [
+            row.storeName,
+            row.clientSurname,
+            row.seekRentAddress ?? '',
+            row.layoutLabel,
+            row.buyHouseTypeLabel ?? '',
+            CrmService.formatRange(c.minArea, c.maxArea),
+            CrmService.formatRange(c.minMoney, c.maxMoney),
+            row.sourceChannelLabel,
+            row.purposeLabel,
+            row.salesmanName ?? '',
+            urgencyLabel,
+            row.paymentMethod ?? '',
+            row.followUpCount,
+            stateLabel,
+            row.createdByName ?? '',
+            row.createdAt.slice(0, 10),
+          ];
+        }
         return [
           row.storeName,
           row.clientSurname,
@@ -1041,15 +1090,18 @@ export class CrmService {
           row.sourceChannelLabel,
           row.purposeLabel,
           row.salesmanName ?? '',
-          row.urgencyLevel ? CrmService.RESERVE_CUSTOMER_URGENCY_LABEL[row.urgencyLevel] ?? row.urgencyLevel : '',
+          urgencyLabel,
           row.followUpCount,
-          CrmService.RESERVE_CUSTOMER_STATE_LABEL[row.clientState] ?? row.clientState,
+          stateLabel,
           row.dataSource,
           row.createdByName ?? '',
           row.createdAt.slice(0, 10),
         ];
       });
-      return buildQftExcelBuffer([...RESERVE_CUSTOMER_EXPORT_HEADERS], matrix);
+      return buildQftExcelBuffer(
+        [...(buyExport ? RESERVE_CUSTOMER_BUY_EXPORT_HEADERS : RESERVE_CUSTOMER_EXPORT_HEADERS)],
+        matrix,
+      );
     });
   }
 
@@ -1124,17 +1176,24 @@ export class CrmService {
 
   async createReserveCustomer(tenant: TenantContext, input: CreateReserveCustomerRequest) {
     this.assertNoReserveCustomerMaskedWriteBack(input);
-    const qft = 'rentScope' in input ? input : null;
-    const legacy = 'rentScope' in input ? null : input;
-    if (qft && qft.demandKind !== 'RENT') {
-      throw new DomainHttpException(
-        HttpStatus.BAD_REQUEST,
-        ERROR_CODES.VALIDATION_ERROR,
-        '求购录入表单待采集，暂不接受求购',
-      );
-    }
-    const businessType = qft ? (qft.rentScope === 'ANY' ? null : qft.rentScope) : legacy?.businessType ?? null;
-    const demandTypeCode = qft ? qft.layoutRooms : legacy?.demandTypeCode ?? null;
+    const qftRent = 'rentScope' in input ? input : null;
+    const qftBuy = 'demandKind' in input && input.demandKind === 'BUY' ? input : null;
+    const legacy = qftRent || qftBuy ? null : input;
+    const qft = qftRent ?? qftBuy;
+    const businessType = qftRent
+      ? qftRent.rentScope === 'ANY'
+        ? null
+        : qftRent.rentScope
+      : legacy && 'businessType' in legacy
+        ? legacy.businessType ?? null
+        : null;
+    const demandTypeCode = qftRent
+      ? qftRent.layoutRooms
+      : qftBuy
+        ? qftBuy.layoutRooms
+        : legacy && 'demandTypeCode' in legacy
+          ? legacy.demandTypeCode ?? null
+          : null;
     this.assertReserveCustomerCreateStorage(input);
 
     return this.prisma.withTenant(tenant.companyId, async (tx) => {
@@ -1211,9 +1270,15 @@ export class CrmService {
           companyId: tenant.companyId,
           storeId,
           groupId: input.groupId ?? (storeId === tenant.storeId ? tenant.groupId : null),
-          demandKind: 'RENT',
+          demandKind: qftBuy ? 'BUY' : 'RENT',
           contactType: qft?.contactType ?? null,
-          dataSource: (qft?.dataSource ?? '').trim() || RESERVE_CUSTOMER_DEFAULT_DATA_SOURCE,
+          dataSource:
+            (qftRent && 'dataSource' in qftRent ? qftRent.dataSource ?? '' : '').trim() ||
+            RESERVE_CUSTOMER_DEFAULT_DATA_SOURCE,
+          buyHouseType: qftBuy?.buyHouseType ?? null,
+          paymentMethod: qftBuy?.paymentMethod ?? null,
+          decorationDemand: qft?.decorationDemand ?? null,
+          remark: qft?.remark ?? null,
           createdByMemberId: tenant.memberId,
           clientSurname: input.clientSurname,
           salutation: input.salutation ?? null,
@@ -1346,6 +1411,10 @@ export class CrmService {
           ...(input.dataSource !== undefined ? { dataSource: input.dataSource } : {}),
           ...(demandTypeCodePatch !== undefined ? { demandTypeCode: demandTypeCodePatch } : {}),
           ...(input.purposeCode !== undefined ? { purposeCode: input.purposeCode } : {}),
+          ...(input.buyHouseType !== undefined ? { buyHouseType: input.buyHouseType } : {}),
+          ...(input.paymentMethod !== undefined ? { paymentMethod: input.paymentMethod } : {}),
+          ...(input.decorationDemand !== undefined ? { decorationDemand: input.decorationDemand } : {}),
+          ...(input.remark !== undefined ? { remark: input.remark } : {}),
           ...(input.sourceChannelCode !== undefined ? { sourceChannelCode: input.sourceChannelCode } : {}),
           ...(input.minArea !== undefined ? { minArea: input.minArea } : {}),
           ...(input.maxArea !== undefined ? { maxArea: input.maxArea } : {}),

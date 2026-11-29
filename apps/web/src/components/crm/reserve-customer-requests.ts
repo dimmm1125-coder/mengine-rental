@@ -25,6 +25,8 @@ export interface ReserveCustomerQftListQueryInput {
   purposeCode: string;
   clientState: string;
   clientSurname: string;
+  /** 更多筛选「联系方式」里的号码；接口仅对超管按完整号码精确命中。 */
+  phone?: string;
 }
 
 /**
@@ -40,6 +42,7 @@ export function buildReserveCustomerQftListQuery(input: ReserveCustomerQftListQu
   if (input.purposeCode) p.set('purposeCode', input.purposeCode);
   if (input.clientState) p.set('clientState', input.clientState);
   if (input.clientSurname.trim()) p.set('clientSurname', input.clientSurname.trim());
+  if (input.phone?.trim()) p.set('phone', input.phone.trim());
   return p.toString();
 }
 
@@ -49,6 +52,7 @@ export function createEmptyReserveCustomerQftForm(
   defaults: { storeId?: string; salesmanMemberId?: string } = {},
 ): ReserveCustomerQftFormValues {
   return {
+    demandKind: 'RENT',
     storeId: defaults.storeId ?? '',
     groupId: '',
     salesmanMemberId: defaults.salesmanMemberId ?? '',
@@ -61,7 +65,11 @@ export function createEmptyReserveCustomerQftForm(
     maxArea: '',
     rentScope: 'WHOLE',
     layoutRooms: '',
+    buyHouseType: '',
     purposeCode: '自住',
+    paymentMethod: '',
+    decorationDemand: '',
+    remark: '',
     minMoney: '',
     maxMoney: '',
     seekRentAddress: '',
@@ -69,8 +77,24 @@ export function createEmptyReserveCustomerQftForm(
   };
 }
 
+/** 录入求购：购买用途与装修需求均非必填，默认留空。 */
+export function createEmptyReserveCustomerBuyQftForm(
+  defaults: { storeId?: string; salesmanMemberId?: string } = {},
+): ReserveCustomerQftFormValues {
+  return {
+    ...createEmptyReserveCustomerQftForm(defaults),
+    demandKind: 'BUY',
+    rentScope: 'ANY',
+    sourceChannelCode: '',
+    purposeCode: '',
+    buyHouseType: '',
+    paymentMethod: '',
+  };
+}
+
 export function rowToEditFormInput(row: ReserveCustomerRow) {
   return {
+    demandKind: row.demandKind,
     storeId: row.storeId,
     groupId: row.groupId,
     salesmanMemberId: row.salesmanMemberId,
@@ -82,7 +106,11 @@ export function rowToEditFormInput(row: ReserveCustomerRow) {
     rentScope: row.rentScope,
     demandTypeCode: row.demandTypeCode,
     layoutRooms: row.layoutRooms,
+    buyHouseType: row.buyHouseType,
     purposeCode: row.purposeCode,
+    paymentMethod: row.paymentMethod,
+    decorationDemand: row.decorationDemand,
+    remark: row.remark,
     minArea: row.minArea,
     maxArea: row.maxArea,
     minMoney: row.minMoney,
@@ -122,6 +150,27 @@ export function validateReserveCustomerQftCreateForm(form: ReserveCustomerQftFor
   return missing ? `请填写${missing.label}` : null;
 }
 
+/** 录入求购星号字段（batch-E 9.2 原文）。 */
+export const RESERVE_CUSTOMER_BUY_REQUIRED_FIELDS: Array<{
+  label: string;
+  isFilled: (form: ReserveCustomerQftFormValues) => boolean;
+}> = [
+  { label: '店面', isFilled: (f) => Boolean(f.storeId) },
+  { label: '业务员', isFilled: (f) => Boolean(f.salesmanMemberId) },
+  { label: '客户姓氏', isFilled: (f) => Boolean(f.clientSurname.trim()) },
+  { label: '联系电话', isFilled: (f) => Boolean(f.phone.trim()) },
+  { label: '客户来源', isFilled: (f) => Boolean(f.sourceChannelCode && f.sourceChannelCode !== RESERVE_CUSTOMER_SOURCE_FORM_DEFAULT) },
+  { label: '求购房型', isFilled: (f) => Boolean(f.buyHouseType) },
+  { label: '需求户型', isFilled: (f) => Boolean(f.layoutRooms) },
+  { label: '求购位置', isFilled: (f) => Boolean(f.seekRentAddress.trim()) },
+  { label: '价格', isFilled: (f) => Boolean(f.minMoney.trim() && f.maxMoney.trim()) },
+];
+
+export function validateReserveCustomerBuyCreateForm(form: ReserveCustomerQftFormValues): string | null {
+  const missing = RESERVE_CUSTOMER_BUY_REQUIRED_FIELDS.find((f) => !f.isFilled(form));
+  return missing ? `请填写${missing.label}` : null;
+}
+
 function areaOrNull(value: string): string | null {
   const v = value.trim();
   return v ? v : null;
@@ -148,6 +197,36 @@ export function buildReserveCustomerQftCreateBody(form: ReserveCustomerQftFormVa
     rentScope: form.rentScope === 'CENTRALIZED' ? 'ANY' : form.rentScope,
     layoutRooms: form.layoutRooms,
     purposeCode: form.purposeCode || '自住',
+    minMoney: normalizeMoneyInput(form.minMoney),
+    maxMoney: normalizeMoneyInput(form.maxMoney),
+    seekRentAddress: form.seekRentAddress.trim(),
+    urgencyLevel: form.urgencyLevel,
+    decorationDemand: areaOrNull(form.decorationDemand),
+    remark: areaOrNull(form.remark),
+    publicOrPrivate: 1,
+  };
+}
+
+/** 录入求购请求体：价格区间按「万元」原样存储，不做单位换算。 */
+export function buildReserveCustomerBuyCreateBody(form: ReserveCustomerQftFormValues): Record<string, unknown> {
+  return {
+    demandKind: 'BUY',
+    storeId: form.storeId || undefined,
+    groupId: form.groupId || null,
+    salesmanMemberId: form.salesmanMemberId || undefined,
+    sourceChannelCode: sourceForSubmit(form),
+    clientSurname: form.clientSurname.trim(),
+    salutation: form.salutation.trim() || null,
+    contactType: form.contactType,
+    phone: form.phone.trim(),
+    minArea: areaOrNull(form.minArea),
+    maxArea: areaOrNull(form.maxArea),
+    layoutRooms: form.layoutRooms,
+    buyHouseType: form.buyHouseType,
+    purposeCode: form.purposeCode || null,
+    paymentMethod: areaOrNull(form.paymentMethod),
+    decorationDemand: areaOrNull(form.decorationDemand),
+    remark: areaOrNull(form.remark),
     minMoney: normalizeMoneyInput(form.minMoney),
     maxMoney: normalizeMoneyInput(form.maxMoney),
     seekRentAddress: form.seekRentAddress.trim(),

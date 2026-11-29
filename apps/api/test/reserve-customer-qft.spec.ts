@@ -8,6 +8,7 @@ import { FastifyAdapter, type NestFastifyApplication } from '@nestjs/platform-fa
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { DEMO_IDS } from '@mengine/database/scripts/seed-demo';
 import {
+  RESERVE_CUSTOMER_BUY_EXPORT_HEADERS,
   RESERVE_CUSTOMER_EXPORT_HEADERS,
   RESERVE_CUSTOMER_PENDING_COLLECT_LABEL,
   RESERVE_CUSTOMER_SOURCE_ALL_LABEL,
@@ -215,6 +216,32 @@ describe('储备客源对齐全房通（第3批 PR17）', () => {
     };
   }
 
+  function buyBody(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+    return {
+      storeId: DEMO_IDS.storePudong,
+      demandKind: 'BUY',
+      clientSurname: `测试-勿用 求购客户${tag}${randomUUID().slice(0, 4)}`,
+      salutation: '小姐',
+      contactType: 'PHONE',
+      phone: newPhone(),
+      sourceChannelCode: '闲鱼',
+      seekRentAddress: `测试-勿用 求购位置 ${tag}`,
+      layoutRooms: '2室1厅',
+      buyHouseType: '高层',
+      purposeCode: '投资',
+      paymentMethod: '按揭',
+      decorationDemand: '精装房',
+      remark: `测试-勿用 求购备注 ${tag}`,
+      minArea: '60',
+      maxArea: '100',
+      minMoney: '100.00',
+      maxMoney: '150.00',
+      urgencyLevel: 'HIGH',
+      publicOrPrivate: 1,
+      ...overrides,
+    };
+  }
+
   async function createCustomer(
     token: string,
     overrides: Record<string, unknown> = {},
@@ -238,6 +265,11 @@ describe('储备客源对齐全房通（第3批 PR17）', () => {
     businessType: string | null;
     demandTypeCode?: string | null;
     layoutRooms: string | null;
+    buyHouseType?: string | null;
+    buyHouseTypeLabel?: string | null;
+    paymentMethod?: string | null;
+    decorationDemand?: string | null;
+    remark?: string | null;
     purposeCode: string | null;
     sourceChannelCode?: string | null;
     seekRentAddress?: string | null;
@@ -988,17 +1020,32 @@ describe('储备客源对齐全房通（第3批 PR17）', () => {
     expect((await req('GET', '/api/v1/crm/reserve-customers?phone=1&phone=2', { token: adminToken })).status).toBe(400);
   });
 
-  it('清单8 求租 / 求购按 tab 过滤；录入 BUY 返回 400；旧请求体仍可录入', async () => {
-    const buyAttempt = await req('POST', '/api/v1/crm/reserve-customers', {
-      token: adminToken,
-      body: qftBody({ demandKind: 'BUY' }),
-    });
-    expect(buyAttempt.status).toBe(400);
+  it('清单8 求租 / 求购按 tab 过滤；录入 BUY 落库；旧请求体仍可录入', async () => {
+    const buySent = buyBody({ clientSurname: `测试-勿用 求购录入${tag}` });
+    const buyCreated = await req('POST', '/api/v1/crm/reserve-customers', { token: adminToken, body: buySent });
+    expect(buyCreated.status, JSON.stringify(buyCreated.json)).toBe(201);
+    createdCustomerIds.push(buyCreated.json.data.id);
+    const buyRow = (await listCustomers(adminToken, `clientSurname=${encodeURIComponent(`求购录入${tag}`)}`)).find(
+      (r) => r.id === buyCreated.json.data.id,
+    )!;
+    expect(buyRow.demandKind).toBe('BUY');
+    expect(buyRow.layoutRooms).toBe('2室1厅');
+    expect(buyRow.buyHouseType).toBe('高层');
+    expect(buyRow.paymentMethod).toBe('按揭');
+    expect(buyRow.decorationDemand).toBe('精装房');
+    expect(buyRow.remark).toBe(`测试-勿用 求购备注 ${tag}`);
+    expect(buyRow.purposeCode).toBe('投资');
+    expect(buyRow.minMoney).toBe('100.00');
+    expect(buyRow.maxMoney).toBe('150.00');
+    const rawBuy = await rawRow(buyCreated.json.data.id);
+    expect(rawBuy.demandKind).toBe('BUY');
+    expect(rawBuy.businessType).toBeNull();
+    expect(rawBuy.demandTypeCode).toBe('2室1厅');
 
     const rent = await createCustomer(adminToken, { clientSurname: `测试-勿用 求租${tag}` });
     expect((await rawRow(rent.id)).demandKind).toBe('RENT');
 
-    // 求购列与表单待采集：库里的 BUY 行只可能来自后续导入，这里直接落库验证 tab 过滤。
+    // 直接落库一条 BUY 行，验证 tab 过滤与录入路径互不混淆。
     const buyId = randomUUID();
     createdCustomerIds.push(buyId);
     await prisma.withTenant(DEMO_IDS.companyAlpha, async (tx) => {
@@ -1146,6 +1193,58 @@ describe('储备客源对齐全房通（第3批 PR17）', () => {
     const r9Delete = await req('DELETE', `/api/v1/crm/reserve-customers/${created.id}`, { token: betaAdminToken });
     expect(r9Delete.status).toBe(404);
     expect((await rawRow(created.id)).urgencyLevel).toBe('HIGH');
+  });
+
+  it('9.2 求购导出使用求购列头，价格区间按万元原样展示', async () => {
+    const sent = buyBody({ clientSurname: `测试-勿用 求购导出${tag}` });
+    const created = await req('POST', '/api/v1/crm/reserve-customers', { token: adminToken, body: sent });
+    expect(created.status, JSON.stringify(created.json)).toBe(201);
+    createdCustomerIds.push(created.json.data.id);
+
+    const exportRes = await req(
+      'GET',
+      `/api/v1/crm/reserve-customers/export?demandKind=BUY&clientSurname=${encodeURIComponent(`求购导出${tag}`)}`,
+      { token: adminToken },
+    );
+    expect(exportRes.status).toBe(200);
+    const rows = sheetRows(exportRes.raw);
+    expect(rows[0]).toEqual([...RESERVE_CUSTOMER_BUY_EXPORT_HEADERS]);
+    const line = rows[1];
+    expect(line[2]).toBe(sent.seekRentAddress);
+    expect(line[3]).toBe('2室1厅');
+    expect(line[4]).toBe('高层');
+    expect(line[5]).toBe('60.00-100.00');
+    expect(line[6]).toBe('100.00-150.00');
+    expect(line[8]).toBe('投资');
+    expect(line[11]).toBe('按揭');
+    expect(line[13]).toBe('跟进中');
+  });
+
+  it('9.2 求购编辑：求购房型 / 付款方式 / 装修需求 / 备注 / 客户状态可保存', async () => {
+    const created = await req('POST', '/api/v1/crm/reserve-customers', { token: adminToken, body: buyBody() });
+    expect(created.status, JSON.stringify(created.json)).toBe(201);
+    const id = created.json.data.id as string;
+    createdCustomerIds.push(id);
+
+    const edit = await req('PATCH', `/api/v1/crm/reserve-customers/${id}`, {
+      token: adminToken,
+      body: {
+        buyHouseType: '洋房',
+        paymentMethod: '全款',
+        decorationDemand: '毛坯房',
+        remark: '测试-勿用 已确认',
+        layoutRooms: '3室2厅',
+        clientState: 'BOUGHT',
+      },
+    });
+    expect(edit.status, JSON.stringify(edit.json)).toBe(200);
+    const raw = await rawRow(id);
+    expect(raw.buyHouseType).toBe('洋房');
+    expect(raw.paymentMethod).toBe('全款');
+    expect(raw.decorationDemand).toBe('毛坯房');
+    expect(raw.remark).toBe('测试-勿用 已确认');
+    expect(raw.demandTypeCode).toBe('3室2厅');
+    expect(raw.clientState).toBe('BOUGHT');
   });
 
   it('迁移默认：不带 demandKind 直接落库的旧行读出 RENT 且新列为空，接口折成「手动录入」', async () => {

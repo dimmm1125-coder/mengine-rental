@@ -3,16 +3,19 @@ import type { CreateReserveCustomerRequest, UpdateReserveCustomerRequest } from 
 
 /** 与 crm.service 一致的录入字段占位校验（service 层单测入口，N21）。 */
 export function reserveCustomerCreateHasForbiddenStorage(input: CreateReserveCustomerRequest): boolean {
-  const qft = 'rentScope' in input ? input : null;
-  const legacy = 'rentScope' in input ? null : input;
+  const qft = 'rentScope' in input || ('demandKind' in input && input.demandKind === 'BUY') ? input : null;
+  const legacy = qft ? null : input;
   return (
     findForbiddenReserveCustomerStorageFields([
       { path: 'purposeCode', value: input.purposeCode },
       { path: 'sourceChannelCode', value: input.sourceChannelCode },
       { path: 'seekRentAddress', value: input.seekRentAddress },
       { path: 'layoutRooms', value: qft?.layoutRooms },
-      { path: 'demandTypeCode', value: legacy?.demandTypeCode },
-      { path: 'dataSource', value: qft?.dataSource },
+      { path: 'buyHouseType', value: qft && 'buyHouseType' in qft ? qft.buyHouseType : undefined },
+      { path: 'paymentMethod', value: qft && 'paymentMethod' in qft ? qft.paymentMethod : undefined },
+      { path: 'decorationDemand', value: qft?.decorationDemand },
+      { path: 'demandTypeCode', value: legacy && 'demandTypeCode' in legacy ? legacy.demandTypeCode : undefined },
+      { path: 'dataSource', value: qft && 'dataSource' in qft ? qft.dataSource : undefined },
     ]).length > 0
   );
 }
@@ -24,6 +27,9 @@ export function reserveCustomerUpdateHasForbiddenStorage(input: UpdateReserveCus
       { path: 'purposeCode', value: input.purposeCode },
       { path: 'sourceChannelCode', value: input.sourceChannelCode },
       { path: 'layoutRooms', value: input.layoutRooms ?? undefined },
+      { path: 'buyHouseType', value: input.buyHouseType ?? undefined },
+      { path: 'paymentMethod', value: input.paymentMethod ?? undefined },
+      { path: 'decorationDemand', value: input.decorationDemand ?? undefined },
       { path: 'dataSource', value: input.dataSource },
       { path: 'seekRentAddress', value: input.seekRentAddress },
     ]).length > 0

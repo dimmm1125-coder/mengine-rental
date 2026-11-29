@@ -56,7 +56,7 @@ export const RESERVE_CUSTOMER_SALUTATION_OPTIONS = [
 export const RESERVE_CUSTOMER_RENT_SCOPE_VALUES = ['WHOLE', 'JOINT', 'ANY', 'CENTRALIZED'] as const;
 export const ReserveCustomerRentScopeSchema = z.enum(RESERVE_CUSTOMER_RENT_SCOPE_VALUES);
 
-/** 需求户型 1室…6室、7室以上 */
+/** 求租需求户型 1室…6室、7室以上 */
 export const RESERVE_CUSTOMER_LAYOUT_ROOM_OPTIONS = [
   '1室',
   '2室',
@@ -67,9 +67,122 @@ export const RESERVE_CUSTOMER_LAYOUT_ROOM_OPTIONS = [
   '7室以上',
 ] as const;
 
+/** 求购需求户型（录入表单） */
+export const RESERVE_CUSTOMER_BUY_LAYOUT_ROOM_OPTIONS = [
+  '1室0厅',
+  '1室1厅',
+  '2室1厅',
+  '2室2厅',
+  '3室2厅',
+  '4室2厅',
+  '5室以上',
+] as const;
+
+/**
+ * 求购「更多筛选」需求户型：batch-E 原文「1室1厅」出现两次，按采集原文保留，
+ * 不要自行去重。
+ */
+export const RESERVE_CUSTOMER_BUY_DEMAND_LAYOUT_FILTER_OPTIONS = [
+  '全部',
+  '1室0厅',
+  '1室1厅',
+  '1室1厅',
+  '2室2厅',
+  '3室2厅',
+  '4室2厅',
+  '5室以上',
+] as const;
+
+/** 求购房型（录入表单） */
+export const RESERVE_CUSTOMER_BUY_HOUSE_TYPE_OPTIONS = [
+  '公寓',
+  '高层',
+  '洋房',
+  '别墅',
+  '商铺',
+  '写字楼',
+] as const;
+
+/** 求购购买用途（录入表单另含「全部」；筛选只列自住 / 投资） */
+export const RESERVE_CUSTOMER_BUY_PURPOSE_OPTIONS = ['自住', '投资'] as const;
+
+/** 求购付款方式 */
+export const RESERVE_CUSTOMER_PAYMENT_METHOD_OPTIONS = ['皆可', '全款', '按揭'] as const;
+
+/** 求购装修需求：表单采集时未读到，按同页筛选已采四项铺齐。 */
+export const RESERVE_CUSTOMER_DECORATION_DEMAND_OPTIONS = [
+  '毛坯房',
+  '简装房',
+  '改装房',
+  '精装房',
+] as const;
+
+/** 求租装修需求：录入表单按钮三项（筛选用词为精装 / 简装 / 毛坯）。 */
+export const RESERVE_CUSTOMER_RENT_DECORATION_DEMAND_OPTIONS = ['精装', '简装', '毛坯'] as const;
+
+/** 求租客户状态（batch-E 9.2 原文）。 */
+export const RESERVE_CUSTOMER_RENT_STATE_OPTIONS = [
+  { value: 'NOT_RENTED', label: '未租' },
+  { value: 'RENTED', label: '已租' },
+  { value: 'NOT_RENTING', label: '暂不租' },
+  { value: 'CALL_UNANSWERED', label: '电话未接听' },
+  { value: 'MOVED_JOINT', label: '转到合租' },
+  { value: 'MOVED_WHOLE', label: '转到整租' },
+  { value: 'BOOKED', label: '已定' },
+  { value: 'MOVED_CENTRALIZED', label: '转到集中' },
+] as const;
+
+/** 求购客户状态（batch-E 9.2 原文）。 */
+export const RESERVE_CUSTOMER_BUY_STATE_OPTIONS = [
+  { value: 'NOT_BOUGHT', label: '未购' },
+  { value: 'BOUGHT', label: '已购' },
+  { value: 'NOT_BUYING', label: '暂不购' },
+  { value: 'CALL_UNANSWERED', label: '电话未接听' },
+] as const;
+
+/** 新客户状态码 + 旧数据状态码，编辑 / 跟进 PATCH 共用。 */
+export const RESERVE_CUSTOMER_STATE_VALUES = [
+  'FOLLOWING',
+  'BOOKED',
+  'SIGNED',
+  'LOST',
+  'NOT_RENTED',
+  'RENTED',
+  'NOT_RENTING',
+  'CALL_UNANSWERED',
+  'MOVED_JOINT',
+  'MOVED_WHOLE',
+  'MOVED_CENTRALIZED',
+  'NOT_BOUGHT',
+  'BOUGHT',
+  'NOT_BUYING',
+] as const;
+
+export const RESERVE_CUSTOMER_STATE_LABELS: Record<string, string> = {
+  FOLLOWING: '有效',
+  BOOKED: '已定',
+  SIGNED: '我租',
+  LOST: '无效',
+  NOT_RENTED: '未租',
+  RENTED: '已租',
+  NOT_RENTING: '暂不租',
+  CALL_UNANSWERED: '电话未接听',
+  MOVED_JOINT: '转到合租',
+  MOVED_WHOLE: '转到整租',
+  MOVED_CENTRALIZED: '转到集中',
+  NOT_BOUGHT: '未购',
+  BOUGHT: '已购',
+  NOT_BUYING: '暂不购',
+};
+
 /** 旧数据的 demand_type_code 存的是 join_demand 之类旧口径，只有命中户型档位才当作「需求户型」展示。 */
 export function asReserveCustomerLayoutRooms(value: string | null | undefined): string | null {
   return value && (RESERVE_CUSTOMER_LAYOUT_ROOM_OPTIONS as readonly string[]).includes(value) ? value : null;
+}
+
+/** 求购需求户型命中表内档位才展示，避免把旧口径码当户型。 */
+export function asReserveCustomerBuyLayoutRooms(value: string | null | undefined): string | null {
+  return value && (RESERVE_CUSTOMER_BUY_LAYOUT_ROOM_OPTIONS as readonly string[]).includes(value) ? value : null;
 }
 
 /** 租赁用途（raw2:37） */
@@ -128,7 +241,7 @@ const qftCreateReserveCustomerSchema = z
   .object({
     storeId: uuidSchema.optional(),
     groupId: uuidSchema.nullable().optional(),
-    demandKind: ReserveCustomerDemandKindSchema.default('RENT'),
+    demandKind: z.literal('RENT').default('RENT'),
     contactType: ReserveCustomerContactTypeSchema.default('PHONE'),
     dataSource: z.string().max(64).nullable().optional(),
     salesmanMemberId: uuidSchema.optional(),
@@ -144,17 +257,12 @@ const qftCreateReserveCustomerSchema = z
     minMoney: decimalMoneySchema,
     maxMoney: decimalMoneySchema,
     urgencyLevel: z.enum(['HIGH', 'MEDIUM', 'LOW']).default('MEDIUM'),
+    decorationDemand: z.string().max(32).nullable().optional(),
+    remark: z.string().max(300).nullable().optional(),
     sourceChannelCode: z.string().max(64).nullable().optional(),
     publicOrPrivate: z.union([z.literal(1), z.literal(2)]).default(1),
   })
   .superRefine((data, ctx) => {
-    if (data.demandKind === 'BUY') {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        message: '求购录入表单待采集，暂不接受 BUY',
-        path: ['demandKind'],
-      });
-    }
     if (data.minArea && data.maxArea && Number(data.minArea) > Number(data.maxArea)) {
       ctx.addIssue({ code: z.ZodIssueCode.custom, message: '面积下限不能大于上限', path: ['minArea'] });
     }
@@ -168,6 +276,7 @@ const qftCreateReserveCustomerSchema = z
         ['purposeCode', data.purposeCode],
         ['sourceChannelCode', data.sourceChannelCode],
         ['layoutRooms', data.layoutRooms],
+        ['decorationDemand', data.decorationDemand],
         ['dataSource', data.dataSource],
         ['seekRentAddress', data.seekRentAddress],
       ],
@@ -175,8 +284,61 @@ const qftCreateReserveCustomerSchema = z
     );
   });
 
-/** 录入：带 rentScope 走全房通表单；否则走搬家前旧口径（等价测试锁死旧形状）。 */
-export const CreateReserveCustomerRequestSchema = z.union([qftCreateReserveCustomerSchema, legacyCreateReserveCustomerSchema]);
+/** 录入求购（batch-E 9.2）：求购房型 / 需求户型 / 价格（万元）等字段独立校验。 */
+const qftBuyCreateReserveCustomerSchema = z
+  .object({
+    storeId: uuidSchema.optional(),
+    groupId: uuidSchema.nullable().optional(),
+    demandKind: z.literal('BUY'),
+    contactType: ReserveCustomerContactTypeSchema.default('PHONE'),
+    salesmanMemberId: uuidSchema.optional(),
+    clientSurname: z.string().min(1).max(64),
+    salutation: z.string().max(24).nullable().optional(),
+    phone: z.string().min(1).max(64),
+    seekRentAddress: z.string().min(1).max(255),
+    layoutRooms: z.string().min(1).max(24),
+    buyHouseType: z.string().min(1).max(32),
+    purposeCode: z.string().max(64).nullable().optional(),
+    paymentMethod: z.string().max(32).nullable().optional(),
+    decorationDemand: z.string().max(32).nullable().optional(),
+    remark: z.string().max(300).nullable().optional(),
+    minArea: positiveAreaSchema,
+    maxArea: positiveAreaSchema,
+    minMoney: decimalMoneySchema,
+    maxMoney: decimalMoneySchema,
+    urgencyLevel: z.enum(['HIGH', 'MEDIUM', 'LOW']).default('MEDIUM'),
+    sourceChannelCode: z.string().max(64).nullable().optional(),
+    publicOrPrivate: z.union([z.literal(1), z.literal(2)]).default(1),
+  })
+  .superRefine((data, ctx) => {
+    if (data.minArea && data.maxArea && Number(data.minArea) > Number(data.maxArea)) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, message: '面积下限不能大于上限', path: ['minArea'] });
+    }
+    const minM = Number(data.minMoney);
+    const maxM = Number(data.maxMoney);
+    if (minM > maxM) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, message: '价格下限不能大于上限', path: ['minMoney'] });
+    }
+    rejectForbiddenReserveCustomerStorage(
+      [
+        ['purposeCode', data.purposeCode],
+        ['sourceChannelCode', data.sourceChannelCode],
+        ['layoutRooms', data.layoutRooms],
+        ['buyHouseType', data.buyHouseType],
+        ['paymentMethod', data.paymentMethod],
+        ['decorationDemand', data.decorationDemand],
+        ['seekRentAddress', data.seekRentAddress],
+      ],
+      ctx,
+    );
+  });
+
+/** 录入：求租 / 求购走全房通表单；否则走搬家前旧口径（等价测试锁死旧形状）。 */
+export const CreateReserveCustomerRequestSchema = z.union([
+  qftCreateReserveCustomerSchema,
+  qftBuyCreateReserveCustomerSchema,
+  legacyCreateReserveCustomerSchema,
+]);
 export type CreateReserveCustomerRequest = z.infer<typeof CreateReserveCustomerRequestSchema>;
 
 export const UpdateReserveCustomerRequestSchema = z
@@ -190,6 +352,10 @@ export const UpdateReserveCustomerRequestSchema = z
     sourceChannelCode: z.string().max(64).nullable().optional(),
     layoutRooms: z.string().max(64).nullable().optional(),
     purposeCode: z.string().max(64).nullable().optional(),
+    buyHouseType: z.string().max(32).nullable().optional(),
+    paymentMethod: z.string().max(32).nullable().optional(),
+    decorationDemand: z.string().max(32).nullable().optional(),
+    remark: z.string().max(300).nullable().optional(),
     rentScope: ReserveCustomerRentScopeSchema.optional(),
     minArea: positiveAreaSchema,
     maxArea: positiveAreaSchema,
@@ -197,7 +363,7 @@ export const UpdateReserveCustomerRequestSchema = z
     minMoney: decimalMoneySchema.nullable().optional(),
     maxMoney: decimalMoneySchema.nullable().optional(),
     urgencyLevel: z.string().max(32).nullable().optional(),
-    clientState: z.enum(['FOLLOWING', 'BOOKED', 'SIGNED', 'LOST']).optional(),
+    clientState: z.enum(RESERVE_CUSTOMER_STATE_VALUES).optional(),
     publicOrPrivate: z.union([z.literal(1), z.literal(2)]).optional(),
     followUpNow: z.boolean().optional(),
     followUpNote: z.string().max(1000).optional(),
@@ -208,6 +374,9 @@ export const UpdateReserveCustomerRequestSchema = z
         ['purposeCode', data.purposeCode],
         ['sourceChannelCode', data.sourceChannelCode],
         ['layoutRooms', data.layoutRooms],
+        ['buyHouseType', data.buyHouseType],
+        ['paymentMethod', data.paymentMethod],
+        ['decorationDemand', data.decorationDemand],
         ['dataSource', data.dataSource],
         ['seekRentAddress', data.seekRentAddress],
       ],
@@ -228,7 +397,7 @@ export const RESERVE_CUSTOMER_EXPORT_HEADERS = [
   '求租位置',
   '求租类型',
   '需求户型',
-  '面积区间（m²）',
+  '面积区间（㎡）',
   '价格区间（元）',
   '客户来源',
   '用途',
@@ -237,6 +406,26 @@ export const RESERVE_CUSTOMER_EXPORT_HEADERS = [
   '跟进',
   '客户状态',
   '数据来源',
+  '录入人员',
+  '登记时间',
+] as const;
+
+/** 求购导出列头（与求购 tab 列名一致，去掉「其他操作」）。 */
+export const RESERVE_CUSTOMER_BUY_EXPORT_HEADERS = [
+  '店面',
+  '客户姓氏',
+  '求购位置',
+  '需求户型',
+  '求购房型',
+  '面积区间（㎡）',
+  '价格区间（万元）',
+  '客户来源',
+  '用途',
+  '业务员',
+  '着急程度',
+  '付款方式',
+  '跟进',
+  '客户状态',
   '录入人员',
   '登记时间',
 ] as const;

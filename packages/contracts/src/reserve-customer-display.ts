@@ -1,4 +1,9 @@
-import { RESERVE_CUSTOMER_LAYOUT_ROOM_OPTIONS, RESERVE_CUSTOMER_PURPOSE_OPTIONS, RESERVE_CUSTOMER_SOURCE_OPTIONS } from './schemas-reserve-customer';
+import {
+  RESERVE_CUSTOMER_BUY_PURPOSE_OPTIONS,
+  RESERVE_CUSTOMER_LAYOUT_ROOM_OPTIONS,
+  RESERVE_CUSTOMER_PURPOSE_OPTIONS,
+  RESERVE_CUSTOMER_SOURCE_OPTIONS,
+} from './schemas-reserve-customer';
 
 /** 无法与全房通中文对齐的码统一标记，列表与导出共用。 */
 export const RESERVE_CUSTOMER_PENDING_COLLECT_LABEL = '待采集';
@@ -47,7 +52,12 @@ export function formatReserveCustomerSourceLabel(code: string | null | undefined
 
 export function formatReserveCustomerPurposeLabel(code: string | null | undefined): string {
   if (!code) return '';
-  if ((RESERVE_CUSTOMER_PURPOSE_OPTIONS as readonly string[]).includes(code)) return code;
+  if (
+    (RESERVE_CUSTOMER_PURPOSE_OPTIONS as readonly string[]).includes(code) ||
+    (RESERVE_CUSTOMER_BUY_PURPOSE_OPTIONS as readonly string[]).includes(code)
+  ) {
+    return code;
+  }
   const mapped = RESERVE_CUSTOMER_LEGACY_PURPOSE_LABELS[code];
   return mapped ?? RESERVE_CUSTOMER_PENDING_COLLECT_LABEL;
 }

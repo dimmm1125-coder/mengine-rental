@@ -1,0 +1,112 @@
+import { describe, expect, it } from 'vitest';
+import {
+  EMPTY_RESERVE_CUSTOMER_MORE_FILTERS,
+  applyReserveCustomerMoreFilters,
+  countActiveMoreFilters,
+  parseReserveCustomerBand,
+} from './reserve-customer-more-filters';
+import type { ReserveCustomerRow } from './crm-types';
+
+const NOW = Date.parse('2026-11-30T00:00:00.000Z');
+
+function row(overrides: Partial<ReserveCustomerRow> = {}): ReserveCustomerRow {
+  return {
+    id: overrides.id ?? 'r-1',
+    storeId: 's-1',
+    storeName: '测试-勿用 门店',
+    clientSurname: '测试-勿用 王',
+    salutation: '先生',
+    phoneMasked: '138****0000',
+    seekRentAddress: '测试-勿用 张江',
+    businessType: 'WHOLE',
+    rentScope: 'WHOLE',
+    layoutRooms: '2室',
+    minArea: '60.00',
+    maxArea: '90.00',
+    minMoney: '1500.00',
+    maxMoney: '2200.00',
+    urgencyLevel: 'HIGH',
+    clientState: 'NOT_RENTED',
+    publicOrPrivate: 1,
+    salesmanMemberId: 'm-1',
+    sourceChannelCode: '58同城',
+    decorationDemand: '精装',
+    contactType: 'PHONE',
+    followUpAt: '2026-11-28T00:00:00.000Z',
+    followUpCount: 1,
+    createdAt: '2026-11-27T08:00:00.000Z',
+    ...overrides,
+  };
+}
+
+describe('更多筛选纯函数', () => {
+  it('区间档位解析：以下 / 区间 / 以上，不限与全部不筛', () => {
+    expect(parseReserveCustomerBand('50以下')).toEqual({ min: 0, max: 50 });
+    expect(parseReserveCustomerBand('50-100')).toEqual({ min: 50, max: 100 });
+    expect(parseReserveCustomerBand('300以上')).toEqual({ min: 300, max: Number.POSITIVE_INFINITY });
+    expect(parseReserveCustomerBand('不限')).toBeNull();
+    expect(parseReserveCustomerBand('全部')).toBeNull();
+    expect(parseReserveCustomerBand('')).toBeNull();
+  });
+
+  it('空筛选不改变列表，计数为 0', () => {
+    const rows = [row(), row({ id: 'r-2', clientSurname: '测试-勿用 李' })];
+    expect(applyReserveCustomerMoreFilters(rows, EMPTY_RESERVE_CUSTOMER_MORE_FILTERS, NOW)).toEqual(rows);
+    expect(countActiveMoreFilters(EMPTY_RESERVE_CUSTOMER_MORE_FILTERS)).toBe(0);
+  });
+
+  it('装修 / 求租类型 / 着急程度 / 联系方式 / 业务员 / 客户来源逐项生效', () => {
+    const rows = [
+      row(),
+      row({ id: 'r-2', decorationDemand: '毛坯', rentScope: 'JOINT', urgencyLevel: 'LOW', contactType: 'WECHAT' }),
+    ];
+    const ids = (filters: Partial<typeof EMPTY_RESERVE_CUSTOMER_MORE_FILTERS>) =>
+      applyReserveCustomerMoreFilters(rows, { ...EMPTY_RESERVE_CUSTOMER_MORE_FILTERS, ...filters }, NOW).map((r) => r.id);
+    expect(ids({ decorationDemand: '毛坯' })).toEqual(['r-2']);
+    expect(ids({ rentScope: 'WHOLE' })).toEqual(['r-1']);
+    expect(ids({ urgencyLevel: 'LOW' })).toEqual(['r-2']);
+    expect(ids({ contactType: 'WECHAT' })).toEqual(['r-2']);
+    expect(ids({ salesmanMemberId: 'm-1' })).toEqual(['r-1', 'r-2']);
+    expect(ids({ sourceChannelCode: '58同城' })).toEqual(['r-1', 'r-2']);
+    expect(ids({ sourceChannelCode: '闲鱼' })).toEqual([]);
+  });
+
+  it('面积 / 价格按区间有交集命中，不换算金额', () => {
+    const rows = [row({ id: 'r-lo', minArea: '30.00', maxArea: '55.00', minMoney: '800.00', maxMoney: '1200.00' }), row()];
+    expect(
+      applyReserveCustomerMoreFilters(rows, { ...EMPTY_RESERVE_CUSTOMER_MORE_FILTERS, areaBand: '50以下' }, NOW).map((r) => r.id),
+    ).toEqual(['r-lo']);
+    expect(
+      applyReserveCustomerMoreFilters(rows, { ...EMPTY_RESERVE_CUSTOMER_MORE_FILTERS, priceBand: '1000以下' }, NOW).map(
+        (r) => r.id,
+      ),
+    ).toEqual(['r-lo']);
+    expect(
+      applyReserveCustomerMoreFilters(rows, { ...EMPTY_RESERVE_CUSTOMER_MORE_FILTERS, priceBand: '2000-5000' }, NOW).map(
+        (r) => r.id,
+      ),
+    ).toEqual(['r-1']);
+  });
+
+  it('登记时间按天闭区间；跟进周期按未跟进与天数档位', () => {
+    const rows = [
+      row({ id: 'r-new', createdAt: '2026-11-30T01:00:00.000Z', followUpAt: '2026-11-29T00:00:00.000Z', followUpCount: 1 }),
+      row({ id: 'r-old', createdAt: '2026-11-01T01:00:00.000Z', followUpAt: null, followUpCount: 0 }),
+    ];
+    const ids = (filters: Partial<typeof EMPTY_RESERVE_CUSTOMER_MORE_FILTERS>) =>
+      applyReserveCustomerMoreFilters(rows, { ...EMPTY_RESERVE_CUSTOMER_MORE_FILTERS, ...filters }, NOW).map((r) => r.id);
+    expect(ids({ createdFrom: '2026-11-20' })).toEqual(['r-new']);
+    expect(ids({ createdTo: '2026-11-10' })).toEqual(['r-old']);
+    expect(ids({ followUpCycle: '未跟进' })).toEqual(['r-old']);
+    expect(ids({ followUpCycle: '0-7天' })).toEqual(['r-new']);
+  });
+
+  it('求购重复的「1室1厅」筛选值可用同一值过滤', () => {
+    const rows = [row({ id: 'r-2', layoutRooms: '1室1厅' }), row({ id: 'r-1', layoutRooms: '2室' })];
+    expect(
+      applyReserveCustomerMoreFilters(rows, { ...EMPTY_RESERVE_CUSTOMER_MORE_FILTERS, layoutRooms: '1室1厅' }, NOW).map(
+        (r) => r.id,
+      ),
+    ).toEqual(['r-2']);
+  });
+});
