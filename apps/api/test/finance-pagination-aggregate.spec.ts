@@ -597,6 +597,55 @@ describe('第3批 PR28 财务账单与流水账分页及汇总', () => {
     expect(summary.json.data.income.pendingRecv).toBe('100.00');
   });
 
+  it('清单1d-2 支出侧「抵」「技术服务费」汇总与手算一致', async () => {
+    const billCode = `${EXTRA_TAG}-PAY-OFF`;
+    await prisma.withTenant(DEMO_IDS.companyAlpha, async (tx) => {
+      await tx.financeBill.create({
+        data: {
+          companyId: DEMO_IDS.companyAlpha,
+          billCode,
+          storeId: storePudong,
+          sourceType: 'MANUAL_ENTRY',
+          tradeDirection: 'PAYABLE',
+          counterpartyType: 'LANDLORD',
+          counterpartyName: '测试-勿用 支出抵与服务费',
+          propertyAddressSnapshot: '测试-勿用 小区A',
+          tradeDate: new Date('2035-06-15'),
+          receivableAmount: '100.00',
+          realAmount: '0.00',
+          debtAmount: '100.00',
+          billStatus: 'PENDING',
+          serviceFeeAmount: '15.00',
+          items: {
+            create: {
+              companyId: DEMO_IDS.companyAlpha,
+              billItemCode: `${billCode}-I1`,
+              feeSubjectId: _feeSubjectPayId,
+              level1Code: 'expense',
+              level2Code: 'rent',
+              tradeDirection: 'PAYABLE',
+              itemTradeDate: new Date('2035-06-15'),
+              amount: '100.00',
+              couponMoney: '3.00',
+              discountMoney: '2.00',
+              costBearingParty: 'LANDLORD',
+            },
+          },
+        },
+      });
+    });
+
+    const qs = `keyword=${encodeURIComponent(billCode)}`;
+    const summary = await req('GET', `/api/v1/finance/bills/balance-summary?${qs}`, { token: adminToken });
+    expect(summary.status).toBe(200);
+    expect(summary.json.data.expense.payable).toBe('100.00');
+    expect(summary.json.data.expense.offset).toBe('5.00');
+    expect(summary.json.data.expense.serviceFee).toBe('15.00');
+    expect(summary.json.data.expense.paid).toBe('0.00');
+    expect(summary.json.data.expense.pendingPay).toBe('100.00');
+    expect(summary.json.data.income.receivable).toBe('0.00');
+  });
+
   it('清单1e dataRange=STORE 用户只见本店账单流水与汇总', async () => {
     const keyword = encodeURIComponent(BATCH_TAG);
     const xuhuiList = await req('GET', `/api/v1/finance/bills?keyword=${keyword}`, { token: storeXuhuiToken });

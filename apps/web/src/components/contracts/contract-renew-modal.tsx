@@ -8,7 +8,7 @@ import { ContractBillPreviewStep, type ContractBillPreviewResponse } from '@/com
 import { MwSelect } from '@/components/mw-select';
 import { calculateEndDateByTerm } from '@/components/property/property-labels';
 import { apiRequest } from '@/lib/api';
-import { normalizeMoneyInput } from '@/lib/format';
+import { isMoneyRedacted, normalizeMoneyInput } from '@/lib/format';
 import { RenewalHintDialog, type RenewalHintData } from './renewal-hint-dialog';
 
 export interface ContractRenewTarget {
@@ -66,10 +66,6 @@ function editableMoney(value: string | null | undefined): string {
   if (!value || value === REDACTED_MONEY || value.includes('*')) return '';
   if (!/^\d+(\.\d{1,2})?$/.test(value)) return '';
   return value;
-}
-
-function isMoneyRedacted(value: string | null | undefined): boolean {
-  return value === REDACTED_MONEY || Boolean(value?.includes('*'));
 }
 
 function depositIncrease(original: string, updated: string): string | null {

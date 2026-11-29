@@ -10,6 +10,7 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { REDACTED_MONEY } from '@mengine/domain-rules/redacted-money';
 import FinancePage from '@/app/finance/page';
 
 const nav = vi.hoisted(() => ({ tab: 'arrears' }));
@@ -583,6 +584,42 @@ describe('财务页拆标签后的共享状态', () => {
     expect(host.textContent).toContain('总笔数：40');
   });
 
+  it('日期筛选变化时账单与流水都重置到第 1 页', async () => {
+    nav.tab = 'bills';
+    await mount();
+    await clickLabel(host, '下一页');
+    await settle();
+    expect(
+      paths().filter((path) => path.startsWith('/api/v1/finance/bills?')).at(-1),
+    ).toBe('/api/v1/finance/bills?page=2&pageSize=30');
+
+    const billStart = host.querySelector<HTMLInputElement>('input[type="date"]')!;
+    await act(async () => {
+      setInputValue(billStart, '2026-11-01');
+    });
+    await settle();
+    expect(
+      paths().filter((path) => path.startsWith('/api/v1/finance/bills?')).at(-1),
+    ).toBe('/api/v1/finance/bills?startDate=2026-11-01&page=1&pageSize=30');
+
+    await clickText(host, '流水账');
+    await settle();
+    await clickLabel(host, '下一页');
+    await settle();
+    expect(
+      paths().filter((path) => path.startsWith('/api/v1/finance/flows?')).at(-1),
+    ).toBe('/api/v1/finance/flows?startDate=2026-11-01&page=2&pageSize=30');
+
+    const flowDates = host.querySelectorAll<HTMLInputElement>('input[type="date"]');
+    await act(async () => {
+      setInputValue(flowDates[1]!, '2026-11-02');
+    });
+    await settle();
+    expect(
+      paths().filter((path) => path.startsWith('/api/v1/finance/flows?')).at(-1),
+    ).toBe('/api/v1/finance/flows?startDate=2026-11-01&endDate=2026-11-02&page=1&pageSize=30');
+  });
+
   it('流水合计遮蔽时不出现 NaN', async () => {
     apiRequest.mockImplementation(async (path: string) => {
       const url = String(path);
@@ -664,6 +701,116 @@ describe('财务页拆标签后的共享状态', () => {
     expect(row.textContent).toContain('已作废');
     expect(row.textContent).not.toContain('核销');
     expect(row.querySelector<HTMLInputElement>('input[type="checkbox"]')?.disabled).toBe(true);
+  });
+
+  it('被遮蔽的账单编辑弹窗金额只读，提交请求体不带 receivableAmount', async () => {
+    nav.tab = 'bills';
+    const defaultRequest = apiRequest.getMockImplementation()!;
+    const bill = {
+      ...billItems()[0]!,
+      id: 'BILL-EDIT-1',
+      billCode: '测试-勿用-BILL-EDIT-1',
+      houseCode: 'H-EDIT-1',
+      version: 3,
+      debtAmount: REDACTED_MONEY,
+      receivableAmount: REDACTED_MONEY,
+      realAmount: REDACTED_MONEY,
+      lateFeeAmount: REDACTED_MONEY,
+    };
+    apiRequest.mockImplementation(async (path: string) => {
+      if (path === '/api/v1/finance/bills?page=1&pageSize=30') {
+        return { data: [bill], meta: { pagination: { page: 1, pageSize: 30, total: 1 } } };
+      }
+      if (path === '/api/v1/finance/bills/BILL-EDIT-1') {
+        return { data: { ...bill, remark: '', items: [], flows: [] } };
+      }
+      return defaultRequest(path);
+    });
+
+    await mount();
+    await clickText(host, 'H-EDIT-1');
+    await settle();
+    await clickText(host, '编辑账单');
+
+    const form = formContaining(document.body, '修改未结账单');
+    const inputs = form.querySelectorAll<HTMLInputElement>('input');
+    expect(inputs[0]?.value).toBe(REDACTED_MONEY);
+    expect(inputs[0]?.readOnly).toBe(true);
+    expect(inputs[1]?.value).toBe('2026-11-01');
+
+    await act(async () => {
+      setInputValue(inputs[2]!, '测试-勿用 只改备注');
+    });
+    await clickText(form, '保存账单修改');
+    await settle();
+
+    const patchCall = apiRequest.mock.calls.find(
+      (call) => String(call[0]) === '/api/v1/finance/bills/BILL-EDIT-1' && call[1]?.method === 'PATCH',
+    );
+    if (!patchCall) throw new Error('未提交账单修改请求');
+    expect(patchCall[1]?.body).toEqual({
+      tradeDate: '2026-11-01',
+      remark: '测试-勿用 只改备注',
+      isBadDebt: false,
+      isFrozen: false,
+      version: 3,
+    });
+    expect(patchCall[1]?.body).not.toHaveProperty('receivableAmount');
+  });
+
+  it('金额可见时编辑弹窗可改金额，提交请求体与 main 一致', async () => {
+    nav.tab = 'bills';
+    const defaultRequest = apiRequest.getMockImplementation()!;
+    const bill = {
+      ...billItems()[0]!,
+      id: 'BILL-EDIT-2',
+      billCode: '测试-勿用-BILL-EDIT-2',
+      houseCode: 'H-EDIT-2',
+      version: 4,
+      debtAmount: '5200.00',
+      receivableAmount: '5200.00',
+      realAmount: '0.00',
+      lateFeeAmount: '0.00',
+    };
+    apiRequest.mockImplementation(async (path: string) => {
+      if (path === '/api/v1/finance/bills?page=1&pageSize=30') {
+        return { data: [bill], meta: { pagination: { page: 1, pageSize: 30, total: 1 } } };
+      }
+      if (path === '/api/v1/finance/bills/BILL-EDIT-2') {
+        return { data: { ...bill, remark: '', items: [], flows: [] } };
+      }
+      return defaultRequest(path);
+    });
+
+    await mount();
+    await clickText(host, 'H-EDIT-2');
+    await settle();
+    await clickText(host, '编辑账单');
+
+    const form = formContaining(document.body, '修改未结账单');
+    const inputs = form.querySelectorAll<HTMLInputElement>('input');
+    expect(inputs[0]?.value).toBe('5200.00');
+    expect(inputs[0]?.readOnly).toBe(false);
+
+    await act(async () => {
+      setInputValue(inputs[0]!, '5300.50');
+      setInputValue(inputs[2]!, '测试-勿用 可见改价');
+    });
+    await clickText(form, '保存账单修改');
+    await settle();
+
+    const patchCall = apiRequest.mock.calls.find(
+      (call) => String(call[0]) === '/api/v1/finance/bills/BILL-EDIT-2' && call[1]?.method === 'PATCH',
+    );
+    if (!patchCall) throw new Error('未提交账单修改请求');
+    expect(patchCall[1]?.body).toEqual({
+      receivableAmount: '5300.50',
+      tradeDate: '2026-11-01',
+      remark: '测试-勿用 可见改价',
+      isBadDebt: false,
+      isFrozen: false,
+      version: 4,
+    });
   });
 
   it('流水第 2 页从选中行发起代付时提交该行流水与门店', async () => {
