@@ -17,6 +17,15 @@ function requiredReserveCustomerText(maxLength: number, message: string) {
     .refine((value) => normalizeReserveCustomerStorageCompareValue(value) !== '', message);
 }
 
+/** 旧格式创建保留原号码长度限制，同时与新建共用同一套空白（零宽 / 全角）判断。 */
+function legacyRequiredReserveCustomerText(minLength: number, maxLength: number, message: string) {
+  return z
+    .string()
+    .min(minLength)
+    .max(maxLength)
+    .refine((value) => normalizeReserveCustomerStorageCompareValue(value) !== '', message);
+}
+
 function rejectForbiddenReserveCustomerStorage(
   entries: ReadonlyArray<readonly [string, string | null | undefined]>,
   ctx: z.RefinementCtx,
@@ -261,9 +270,9 @@ const positiveAreaSchema = z
 const legacyCreateReserveCustomerSchema = z.object({
   storeId: uuidSchema.optional(),
   groupId: uuidSchema.nullable().optional(),
-  clientSurname: z.string().min(1).max(64),
+  clientSurname: legacyRequiredReserveCustomerText(1, 64, '客户姓名不能只包含空白字符'),
   salutation: z.string().max(24).nullable().optional(),
-  phone: z.string().min(6).max(32),
+  phone: legacyRequiredReserveCustomerText(6, 32, '联系电话不能只包含空白字符'),
   seekRentAddress: z.string().max(255).nullable().optional(),
   businessType: BusinessTypeSchema.nullable().optional(),
   demandTypeCode: z.string().max(64).nullable().optional(),

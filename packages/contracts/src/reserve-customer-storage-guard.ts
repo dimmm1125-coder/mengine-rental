@@ -14,13 +14,16 @@ export function reserveCustomerCreateHasForbiddenStorage(input: CreateReserveCus
   const qft = 'rentScope' in input || ('demandKind' in input && input.demandKind === 'BUY') ? input : null;
   const legacy = qft ? null : input;
   const qftBuy = qft && 'buyHouseType' in qft ? qft : null;
-  /** 求购必填字段不得只有空白字符（schema 已拦截，服务层单元测试入口保持一致）。 */
+  /** 新式与旧格式创建的姓名 / 电话都不得只有空白字符（含零宽与全角空白）。 */
+  const blankNameOrPhone = [input.clientSurname, input.phone].some(isBlankReserveCustomerRequiredValue);
+  /** 求购其他必填字段不得只有空白字符（schema 已拦截，服务层单元测试入口保持一致）。 */
   const blankBuyRequired =
     qftBuy != null &&
-    [qftBuy.clientSurname, qftBuy.phone, qftBuy.seekRentAddress, qftBuy.sourceChannelCode, qftBuy.buyHouseType].some(
+    [qftBuy.seekRentAddress, qftBuy.sourceChannelCode, qftBuy.buyHouseType].some(
       isBlankReserveCustomerRequiredValue,
     );
   return (
+    blankNameOrPhone ||
     blankBuyRequired ||
     findForbiddenReserveCustomerStorageFields([
       { path: 'purposeCode', value: input.purposeCode },

@@ -44,6 +44,10 @@ import {
 } from '../../common/data-scope.helper';
 import { buildReserveCustomerScopeWhere } from '../../common/reserve-customer-scope';
 import { appendAuditLog, appendOutboxEvent } from '../../common/outbox.service';
+import {
+  lockReserveProtectPolicyExclusive,
+  lockReserveProtectPolicyShared,
+} from '../../common/reserve-protect-lock';
 import type { TenantContext } from '../../common/tenant.context';
 import { assertWorkStoreWritable, defaultWorkStoreId, workStoreWhere } from '../../common/work-context';
 import { TenantPrismaService } from '../../common/tenant-prisma.service';
@@ -896,14 +900,17 @@ export class CrmService {
     tenant: TenantContext,
     filters: ReserveCustomerListFilters,
   ): Prisma.ReserveCustomerWhereInput[] {
-    const phone = filters.phone?.trim();
+    const phone = filters.phone ? normalizeReserveCustomerStorageCompareValue(filters.phone) : '';
+    const clientSurname = filters.clientSurname
+      ? normalizeReserveCustomerStorageCompareValue(filters.clientSurname)
+      : '';
     return [
       workStoreWhere(tenant, filters.storeId),
       ...(filters.demandKind ? [{ demandKind: filters.demandKind }] : []),
       ...(filters.purposeCode ? [{ purposeCode: filters.purposeCode }] : []),
       ...(filters.groupId ? [{ groupId: filters.groupId }] : []),
-      ...(filters.clientSurname?.trim()
-        ? [{ clientSurname: { contains: filters.clientSurname.trim(), mode: Prisma.QueryMode.insensitive } }]
+      ...(clientSurname
+        ? [{ clientSurname: { contains: clientSurname, mode: Prisma.QueryMode.insensitive } }]
         : []),
       ...(phone
         ? [tenant.isSuperManager ? { phoneHash: hmacBlindIndex(phone) } : { id: { in: [] as string[] } }]
@@ -1098,25 +1105,8 @@ export class CrmService {
    * 防撞单规则的读写顺序：创建 / 改号先取共享锁再读规则；管理员修改规则先取排他锁再写配置。
    * 这样同一号码的写入与开关切换不会交错：读旧配置的写入一定在开关提交前完成，
    * 开关提交后的写入才会读到新配置，避免关闭期间的空去重键与开启后的去重键同时落库。
+   * 锁函数放在 common，CRM 专用入口与通用 rules 入口共用同一把键。
    */
-  private async lockReserveProtectPolicyShared(
-    tx: Prisma.TransactionClient,
-    companyId: string,
-  ): Promise<void> {
-    await tx.$executeRaw`
-      SELECT pg_advisory_xact_lock_shared(hashtextextended(${`${companyId}:crm:reserve_protect_policy`}, 0))
-    `;
-  }
-
-  private async lockReserveProtectPolicyExclusive(
-    tx: Prisma.TransactionClient,
-    companyId: string,
-  ): Promise<void> {
-    await tx.$executeRaw`
-      SELECT pg_advisory_xact_lock(hashtextextended(${`${companyId}:crm:reserve_protect_policy`}, 0))
-    `;
-  }
-
   private async loadProtectPolicyInTx(tx: Prisma.TransactionClient, companyId: string) {
     const cfg = await tx.businessRuleConfig.findUnique({
       where: {
@@ -1145,9 +1135,11 @@ export class CrmService {
     };
   }
 
-  /** 电话掩码（138****0000）不能当真值写回，创建与编辑都拒绝。 */
+  /** 电话掩码（138****0000）不能当真值写回，创建与编辑都拒绝；先走统一规范化，尾部零宽字符不能绕过。 */
   private assertNoReserveCustomerMaskedWriteBack(input: { phone?: string | null }): void {
-    if (input.phone != null && isMaskedPlaceholder(input.phone)) {
+    if (input.phone == null) return;
+    const normalizedPhone = normalizeReserveCustomerStorageCompareValue(input.phone);
+    if (isMaskedPlaceholder(normalizedPhone)) {
       throw new DomainHttpException(
         HttpStatus.BAD_REQUEST,
         ERROR_CODES.VALIDATION_ERROR,
@@ -1335,6 +1327,9 @@ export class CrmService {
 
   async createReserveCustomer(tenant: TenantContext, input: CreateReserveCustomerRequest) {
     this.assertNoReserveCustomerMaskedWriteBack(input);
+    // 姓名 / 电话先按统一规范化结果处理，后续空白校验、掩码、哈希、锁键与落库都只用这一份值。
+    const clientSurname = normalizeReserveCustomerStorageCompareValue(input.clientSurname);
+    const phone = normalizeReserveCustomerStorageCompareValue(input.phone);
     const qftRent = 'rentScope' in input ? input : null;
     const qftBuy = 'demandKind' in input && input.demandKind === 'BUY' ? input : null;
     const legacy = qftRent || qftBuy ? null : input;
@@ -1393,9 +1388,9 @@ export class CrmService {
         salesmanMemberId = salesman.id;
       }
 
-      await this.lockReserveProtectPolicyShared(tx, tenant.companyId);
+      await lockReserveProtectPolicyShared(tx, tenant.companyId);
       const policy = await this.loadProtectPolicyInTx(tx, tenant.companyId);
-      const pHash = hmacBlindIndex(input.phone);
+      const pHash = hmacBlindIndex(phone);
 
       if (policy.preventDuplicatePhone) {
         await this.lockReserveCustomerPhone(tx, tenant.companyId, pHash);
@@ -1435,12 +1430,12 @@ export class CrmService {
           decorationDemand: qft?.decorationDemand ?? null,
           remark: qft?.remark ?? null,
           createdByMemberId: tenant.memberId,
-          clientSurname: input.clientSurname,
+          clientSurname,
           salutation: input.salutation ?? null,
-          phoneEncrypted: encryptPii(input.phone),
+          phoneEncrypted: encryptPii(phone),
           phoneHash: pHash,
           phoneDedupeKey: policy.preventDuplicatePhone ? pHash : null,
-          phoneMasked: maskPhone(input.phone),
+          phoneMasked: maskPhone(phone),
           seekRentAddress: input.seekRentAddress ?? null,
           businessType,
           demandTypeCode,
@@ -1490,6 +1485,10 @@ export class CrmService {
   async updateReserveCustomer(tenant: TenantContext, id: string, input: UpdateReserveCustomerRequest) {
     this.assertNoReserveCustomerMaskedWriteBack(input);
     this.assertReserveCustomerSubmittedTextNotBlank(input);
+    // 只规范化本次实际提交的字段；省略字段继续保留旧值。
+    const clientSurname =
+      input.clientSurname !== undefined ? normalizeReserveCustomerStorageCompareValue(input.clientSurname) : undefined;
+    const phone = input.phone !== undefined ? normalizeReserveCustomerStorageCompareValue(input.phone) : undefined;
     return this.prisma.withTenant(tenant.companyId, async (tx) => {
       // 同一行串行化：并发 PATCH 若分别只改下限/上限，后到的事务必须先看到前一笔提交后的区间再做校验，
       // 否则两边都基于旧区间通过校验，最终写出下限大于上限。只改备注不触发区间校验，但仍复用同一把行锁。
@@ -1563,9 +1562,9 @@ export class CrmService {
         }
       }
 
-      await this.lockReserveProtectPolicyShared(tx, tenant.companyId);
+      await lockReserveProtectPolicyShared(tx, tenant.companyId);
       const policy = await this.loadProtectPolicyInTx(tx, tenant.companyId);
-      const nextPhoneHash = input.phone !== undefined ? hmacBlindIndex(input.phone) : null;
+      const nextPhoneHash = phone !== undefined ? hmacBlindIndex(phone) : null;
       if (nextPhoneHash !== null && policy.preventDuplicatePhone) {
         await this.lockReserveCustomerPhone(tx, tenant.companyId, nextPhoneHash);
         await this.assertReserveCustomerPhoneNotDuplicated(tx, tenant, nextPhoneHash, id);
@@ -1614,14 +1613,14 @@ export class CrmService {
       const updated = await tx.reserveCustomer.update({
         where: { id },
         data: {
-          ...(input.clientSurname !== undefined ? { clientSurname: input.clientSurname } : {}),
+          ...(clientSurname !== undefined ? { clientSurname } : {}),
           ...(input.salutation !== undefined ? { salutation: input.salutation } : {}),
-          ...(input.phone !== undefined
+          ...(phone !== undefined
             ? {
-                phoneEncrypted: encryptPii(input.phone),
+                phoneEncrypted: encryptPii(phone),
                 phoneHash: nextPhoneHash as string,
                 phoneDedupeKey: policy.preventDuplicatePhone ? nextPhoneHash : null,
-                phoneMasked: maskPhone(input.phone),
+                phoneMasked: maskPhone(phone),
               }
             : {}),
           ...(input.seekRentAddress !== undefined ? { seekRentAddress: input.seekRentAddress } : {}),
@@ -1827,7 +1826,7 @@ export class CrmService {
     }
     return this.prisma.withTenant(tenant.companyId, async (tx) => {
       // 与创建 / 改号共用同一把规则锁，保证开关切换与同号写入有确定的先后顺序。
-      await this.lockReserveProtectPolicyExclusive(tx, tenant.companyId);
+      await lockReserveProtectPolicyExclusive(tx, tenant.companyId);
       const saved = await tx.businessRuleConfig.upsert({
         where: {
           companyId_scopeType_scopeId_ruleDomain_ruleKey: {

@@ -104,11 +104,14 @@ export function formatReserveCustomerShanghaiDateTime(value: string | Date | nul
   return `${parts.year}-${parts.month}-${parts.day} ${parts.hour}:${parts.minute}`;
 }
 
-const RESERVE_CUSTOMER_ZERO_WIDTH_CHARS = /[\u200B-\u200D\uFEFF]/g;
+const RESERVE_CUSTOMER_INVISIBLE_CHARS = /[\u200B-\u200D\uFEFF\u3000]/g;
 
-/** 占位校验前先 trim 并去掉零宽字符（N22）。 */
+/**
+ * 姓名 / 电话 / 占位文案共用的规范化：先去零宽字符和全角空白，再 trim（N22）。
+ * 空白校验、掩码校验、哈希 / 咨询锁键 / 去重键与落库值都必须使用同一结果。
+ */
 export function normalizeReserveCustomerStorageCompareValue(value: string): string {
-  return value.replace(RESERVE_CUSTOMER_ZERO_WIDTH_CHARS, '').trim();
+  return value.replace(RESERVE_CUSTOMER_INVISIBLE_CHARS, '').trim();
 }
 
 /** 展示层占位文案不得写入数据库。 */

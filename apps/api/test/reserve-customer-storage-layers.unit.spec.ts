@@ -11,6 +11,7 @@ import {
 import { DEFAULT_VISIBLE_RANGE } from '../src/common/auth.guards';
 import type { TenantContext } from '../src/common/tenant.context';
 import { CrmService } from '../src/modules/crm/crm.service';
+import { PropertyService } from '../src/modules/property/property.service';
 
 const QFT_CREATE_BASE = {
   storeId: '11111111-0001-4000-8000-000000000001',
@@ -134,6 +135,98 @@ describe('求购必填字段纯空白（B12）', () => {
       ),
     ).toBe(true);
   });
+});
+
+describe('姓名 / 电话统一规范化（第 9 批复审 8）', () => {
+  const LEGACY_BASE = {
+    storeId: QFT_CREATE_BASE.storeId,
+    clientSurname: '测试',
+    phone: '13900000001',
+    publicOrPrivate: 1 as const,
+  };
+
+  it.each([
+    ['客户姓名', { clientSurname: ' ' }],
+    ['客户姓名', { clientSurname: '      ' }],
+    ['客户姓名', { clientSurname: '\u200b' }],
+    ['客户姓名', { clientSurname: '\u3000' }],
+    ['联系电话', { phone: '      ' }],
+    ['联系电话', { phone: '\u200b\u200b\u200b\u200b\u200b\u200b' }],
+    ['联系电话', { phone: '\u3000\u3000\u3000\u3000\u3000\u3000' }],
+  ])('旧格式创建%s为纯空白 %j 时 schema 与存储守卫都拒绝', (_label, override) => {
+    expect(CreateReserveCustomerRequestSchema.safeParse({ ...LEGACY_BASE, ...override }).success).toBe(false);
+    expect(reserveCustomerCreateHasForbiddenStorage({ ...LEGACY_BASE, ...override })).toBe(true);
+  });
+
+  function createTx(capture: { data?: Record<string, unknown> }) {
+    return {
+      $executeRaw: vi.fn().mockResolvedValue(1),
+      storeFront: { findFirst: vi.fn().mockResolvedValue({ id: QFT_CREATE_BASE.storeId }) },
+      storeGroup: { findFirst: vi.fn() },
+      companyMember: { findFirst: vi.fn() },
+      businessRuleConfig: {
+        findUnique: vi.fn().mockResolvedValue({
+          rulePayload: { preventDuplicatePhone: true, maxPrivateCustomersPerStaff: 0 },
+        }),
+      },
+      reserveCustomer: {
+        findFirst: vi.fn().mockResolvedValue(null),
+        count: vi.fn().mockResolvedValue(0),
+        create: vi.fn(async ({ data }: { data: Record<string, unknown> }) => {
+          capture.data = data;
+          return { ...data, store: { storeName: '测试-勿用 门店' } };
+        }),
+      },
+    };
+  }
+
+  async function createWithPhone(phone: string): Promise<Record<string, unknown>> {
+    const capture: { data?: Record<string, unknown> } = {};
+    const tx = createTx(capture);
+    const withTenant = vi.fn((_companyId: string, run: (transaction: typeof tx) => Promise<unknown>) => run(tx));
+    const service: CrmService = Object.assign(Object.create(CrmService.prototype), { prisma: { withTenant } });
+    await service.createReserveCustomer(TENANT, { ...QFT_CREATE_BASE, phone });
+    return capture.data!;
+  }
+
+  it('尾部零宽 / 全角空白不改变号码哈希、掩码与锁键，第二条同号仍按同一去重键判断', async () => {
+    const plain = await createWithPhone('13900000001');
+    const zeroWidth = await createWithPhone('13900000001\u200b');
+    const fullWidth = await createWithPhone('13900000001\u3000');
+    expect(zeroWidth.phoneHash).toBe(plain.phoneHash);
+    expect(fullWidth.phoneHash).toBe(plain.phoneHash);
+    expect(zeroWidth.phoneMasked).toBe('139****0001');
+    expect(fullWidth.phoneMasked).toBe('139****0001');
+    expect(zeroWidth.phoneDedupeKey).toBe(plain.phoneDedupeKey);
+  });
+
+  it('尾部零宽 / 全角空白不改变姓氏规范化结果', async () => {
+    const capture: { data?: Record<string, unknown> } = {};
+    const tx = createTx(capture);
+    const withTenant = vi.fn((_companyId: string, run: (transaction: typeof tx) => Promise<unknown>) => run(tx));
+    const service: CrmService = Object.assign(Object.create(CrmService.prototype), { prisma: { withTenant } });
+    await service.createReserveCustomer(TENANT, {
+      ...QFT_CREATE_BASE,
+      clientSurname: '测试\u200b\u3000',
+    });
+    expect(capture.data?.clientSurname).toBe('测试');
+  });
+
+  it.each(['138****0000\u200b', '138****0000\u3000', '138****0000 '])(
+    '脱敏占位带不可见字符 %j 仍拒绝写回',
+    async (phone) => {
+      const withTenant = vi.fn(() => {
+        throw new Error('掩码写回不应访问数据库');
+      });
+      const service: CrmService = Object.assign(Object.create(CrmService.prototype), { prisma: { withTenant } });
+      await expect(service.createReserveCustomer(TENANT, { ...QFT_CREATE_BASE, phone })).rejects.toMatchObject({
+        status: 400,
+        errorCode: ERROR_CODES.VALIDATION_ERROR,
+        message: '联系电话为脱敏占位，不能写回；请填写完整号码',
+      });
+      expect(withTenant).not.toHaveBeenCalled();
+    },
+  );
 });
 
 describe('CrmService 储备客源占位写入守卫（B11）', () => {
@@ -364,6 +457,64 @@ describe('防撞单规则读写顺序（第 9 批复审）', () => {
     await service.upsertProtectRuleConfig(TENANT, payload);
 
     expect(order).toEqual(['policy-lock', 'upsert']);
+  });
+
+  it('通用 PUT /rules/COMPANY/:scopeId 写同一条防撞单规则时先取同一把排他锁', async () => {
+    const order: string[] = [];
+    const tx = {
+      $executeRaw: vi.fn(async (strings: TemplateStringsArray) => {
+        const sql = String(strings?.raw?.join('') ?? '');
+        order.push(
+          sql.includes('pg_advisory_xact_lock_shared')
+            ? 'unexpected-shared-lock'
+            : sql.includes('pg_advisory_xact_lock(')
+              ? 'policy-lock'
+              : 'unexpected-lock',
+        );
+        return 1;
+      }),
+      businessRuleConfig: {
+        upsert: vi.fn(async ({ create }: { create: { rulePayload: unknown } }) => {
+          order.push('upsert');
+          return { ...create, id: '测试规则' };
+        }),
+      },
+    };
+    const withTenant = vi.fn((_companyId: string, run: (transaction: typeof tx) => Promise<unknown>) => run(tx));
+    const service: PropertyService = Object.assign(Object.create(PropertyService.prototype), {
+      prisma: { withTenant },
+    });
+
+    await service.upsertScopedRule(TENANT, 'COMPANY', TENANT.companyId, {
+      ruleDomain: 'CRM_PROTECT',
+      ruleKey: 'reserve_protect_policy',
+      rulePayload: { preventDuplicatePhone: true },
+    });
+
+    expect(order).toEqual(['policy-lock', 'upsert']);
+  });
+
+  it('通用 rules 入口写其他规则时不误取防撞单排他锁', async () => {
+    const executeRaw = vi.fn();
+    const tx = {
+      $executeRaw: executeRaw,
+      businessRuleConfig: {
+        upsert: vi.fn(async ({ create }: { create: Record<string, unknown> }) => ({ ...create, id: '测试规则' })),
+      },
+    };
+    const withTenant = vi.fn((_companyId: string, run: (transaction: typeof tx) => Promise<unknown>) => run(tx));
+    const service: PropertyService = Object.assign(Object.create(PropertyService.prototype), {
+      prisma: { withTenant },
+    });
+
+    await service.upsertScopedRule(TENANT, 'COMPANY', TENANT.companyId, {
+      ruleDomain: 'CRM_PROTECT',
+      ruleKey: 'RBAC_CORE_FIELDS_CONFIG',
+      rulePayload: {},
+    });
+
+    expect(executeRaw).not.toHaveBeenCalled();
+    expect(tx.businessRuleConfig.upsert).toHaveBeenCalledOnce();
   });
 });
 

@@ -9,6 +9,8 @@ import { AppShell } from '@/components/app-shell';
 import { useAuth } from '@/components/auth-provider';
 import { ReserveHousingTab } from '@/components/crm/reserve-housing-tab';
 import { ReserveCustomerTab } from '@/components/crm/reserve-customer-tab';
+import { buildCrmMemberOptions } from '@/components/crm/crm-member-options';
+import type { OrgTreeNode } from '@/components/property/property-labels';
 import { apiRequest } from '@/lib/api';
 
 function CrmContent() {
@@ -84,17 +86,24 @@ function CrmContent() {
       ).data,
   });
 
-  const { data: members } = useQuery({
-    queryKey: ['crm-members', profile?.companyId],
+  /**
+   * 业务员下拉与录入候选走 org/tree（不要求 SYSTEM_ORG_MANAGE），
+   * 店长 / 业务员有客源权限也能拿到线下可读成员；不再使用要求系统组织管理的 org/members。
+   */
+  const { data: orgTree } = useQuery<OrgTreeNode[]>({
+    queryKey: ['crm-org-tree', profile?.companyId],
     enabled: Boolean(profile),
-    queryFn: async () =>
-      (await apiRequest<Array<{ id: string; displayName: string; positionName?: string }>>('/api/v1/org/members?pageSize=100'))
-        .data,
+    queryFn: async () => (await apiRequest<OrgTreeNode[]>('/api/v1/org/tree')).data,
   });
+
+  const members = useMemo<Array<{ id: string; displayName: string; positionName?: string }>>(
+    () => buildCrmMemberOptions(orgTree, { id: profile?.memberId, displayName: profile?.displayName }),
+    [orgTree, profile?.memberId, profile?.displayName],
+  );
 
   const memberMap = useMemo(() => {
     const m = new Map<string, string>();
-    for (const mem of members ?? []) m.set(mem.id, mem.displayName);
+    for (const mem of members) m.set(mem.id, mem.displayName);
     return m;
   }, [members]);
 

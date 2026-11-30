@@ -1555,6 +1555,145 @@ describe('储备客源对齐全房通（第3批 PR17）', () => {
     expect(afterRemark.phoneMasked).toBe(before.phoneMasked);
   });
 
+  it('9.2 同一号码带尾部零宽 / 全角空白仍按同一去重键冲突', async () => {
+    const policy = await req('GET', '/api/v1/crm/protect-rules', { token: adminToken });
+    expect(policy.status).toBe(200);
+    expect(policy.json.data.preventDuplicatePhone).toBe(true);
+
+    const phone = newPhone();
+    const first = await createCustomer(adminToken, {
+      phone,
+      clientSurname: `测试-勿用 规范化撞单${tag}`,
+      publicOrPrivate: 2,
+    });
+    const firstRaw = await rawRow(first.id);
+
+    for (const variant of [`${phone}\u200b`, `${phone}\u3000`]) {
+      const duplicate = await req('POST', '/api/v1/crm/reserve-customers', {
+        token: adminToken,
+        body: qftBody({
+          phone: variant,
+          clientSurname: `测试-勿用 规范化重复${tag}`,
+          publicOrPrivate: 2,
+        }),
+      });
+      expect(duplicate.status, JSON.stringify(duplicate.json)).toBe(409);
+    }
+
+    const rows = await prisma.withTenant(DEMO_IDS.companyAlpha, async (tx) =>
+      tx.reserveCustomer.count({
+        where: { companyId: DEMO_IDS.companyAlpha, deletedAt: null, phoneHash: firstRaw.phoneHash },
+      }),
+    );
+    expect(rows).toBe(1);
+    expect(firstRaw.phoneMasked).toBe(`${phone.slice(0, 3)}****${phone.slice(-4)}`);
+  });
+
+  it('9.2 脱敏占位带零宽 / 全角空白仍拒绝写回', async () => {
+    const phone = newPhone();
+    const created = await createCustomer(adminToken, {
+      phone,
+      clientSurname: `测试-勿用 掩码规范化${tag}`,
+      publicOrPrivate: 2,
+    });
+    const before = await rawRow(created.id);
+    for (const masked of [
+      `${phone.slice(0, 3)}****${phone.slice(-4)}\u200b`,
+      `${phone.slice(0, 3)}****${phone.slice(-4)}\u3000`,
+    ]) {
+      const rejected = await req('PATCH', `/api/v1/crm/reserve-customers/${created.id}`, {
+        token: adminToken,
+        body: { phone: masked },
+      });
+      expect(rejected.status, JSON.stringify(rejected.json)).toBe(400);
+      const createdMasked = await req('POST', '/api/v1/crm/reserve-customers', {
+        token: adminToken,
+        body: qftBody({ phone: masked }),
+      });
+      expect(createdMasked.status, JSON.stringify(createdMasked.json)).toBe(400);
+    }
+    const after = await rawRow(created.id);
+    expect(after.phoneEncrypted).toBe(before.phoneEncrypted);
+    expect(after.phoneHash).toBe(before.phoneHash);
+    expect(after.phoneMasked).toBe(before.phoneMasked);
+  });
+
+  it('9.2 旧格式创建拒绝纯空白姓氏 / 电话，保留旧请求形状与号码长度限制', async () => {
+    const legacyBase = {
+      storeId: DEMO_IDS.storePudong,
+      clientSurname: `测试-勿用 旧格式空白${tag}`,
+      phone: newPhone(),
+    };
+    const cases = [
+      { clientSurname: ' ' },
+      { clientSurname: '      ' },
+      { clientSurname: '\u200b' },
+      { clientSurname: '\u3000' },
+      { phone: '      ' },
+      { phone: '\u200b\u200b\u200b\u200b\u200b\u200b' },
+      { phone: '\u3000\u3000\u3000\u3000\u3000\u3000' },
+    ];
+    for (const overrides of cases) {
+      const res = await req('POST', '/api/v1/crm/reserve-customers', {
+        token: adminToken,
+        body: { ...legacyBase, ...overrides },
+      });
+      expect(res.status, `${JSON.stringify(overrides)} -> ${JSON.stringify(res.json)}`).toBe(400);
+    }
+  });
+
+  it('9.2 通用 rules 入口写防撞单规则时与共享锁互斥', async () => {
+    const before = await req('GET', '/api/v1/crm/protect-rules', { token: adminToken });
+    expect(before.status).toBe(200);
+    const policy = before.json.data as Record<string, unknown>;
+    const disable = await req('PUT', '/api/v1/crm/protect-rules', {
+      token: adminToken,
+      body: { ...policy, maxPrivateCustomersPerStaff: 1000, preventDuplicatePhone: false },
+    });
+    expect(disable.status, JSON.stringify(disable.json)).toBe(200);
+
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const locking = prisma.withTenant(DEMO_IDS.companyAlpha, async (tx) => {
+      await tx.$executeRaw`
+        SELECT pg_advisory_xact_lock_shared(hashtextextended(${`${DEMO_IDS.companyAlpha}:crm:reserve_protect_policy`}, 0))
+      `;
+      await held;
+    });
+
+    let settled = false;
+    const genericPut = req('PUT', `/api/v1/rules/COMPANY/${DEMO_IDS.companyAlpha}`, {
+      token: adminToken,
+      body: {
+        ruleDomain: 'CRM_PROTECT',
+        ruleKey: 'reserve_protect_policy',
+        rulePayload: { ...policy, maxPrivateCustomersPerStaff: 1000, preventDuplicatePhone: true },
+      },
+    }).then((res) => {
+      settled = true;
+      return res;
+    });
+
+    try {
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      expect(settled).toBe(false);
+    } finally {
+      release();
+    }
+    await locking.catch((err) => {
+      throw err;
+    });
+    const saved = await genericPut;
+    expect(saved.status, JSON.stringify(saved.json)).toBe(200);
+    const enabled = await req('GET', '/api/v1/crm/protect-rules', { token: adminToken });
+    expect(enabled.json.data.preventDuplicatePhone).toBe(true);
+
+    const restore = await req('PUT', '/api/v1/crm/protect-rules', { token: adminToken, body: policy });
+    expect(restore.status, JSON.stringify(restore.json)).toBe(200);
+  });
+
   it('9.2 求购 PATCH 拒绝与 demandKind 不符的户型 / 状态', async () => {
     const created = await req('POST', '/api/v1/crm/reserve-customers', { token: adminToken, body: buyBody() });
     expect(created.status, JSON.stringify(created.json)).toBe(201);
