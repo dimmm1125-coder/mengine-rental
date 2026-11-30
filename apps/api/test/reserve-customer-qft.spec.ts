@@ -1098,6 +1098,28 @@ describe('储备客源对齐全房通（第3批 PR17）', () => {
     expect(halfQft.status).toBe(400);
   });
 
+  it('9.2 求购创建必填字段拒绝普通空格与零宽空格', async () => {
+    const cases: Array<Record<string, unknown>> = [
+      { clientSurname: ' ' },
+      { clientSurname: '\u200b' },
+      { phone: ' ' },
+      { phone: '\u200b' },
+      { seekRentAddress: ' ' },
+      { seekRentAddress: '\u200b' },
+      { sourceChannelCode: ' ' },
+      { sourceChannelCode: '\u200b' },
+      { buyHouseType: ' ' },
+      { buyHouseType: '\u200b' },
+    ];
+    for (const override of cases) {
+      const res = await req('POST', '/api/v1/crm/reserve-customers', {
+        token: adminToken,
+        body: buyBody(override),
+      });
+      expect(res.status, `${JSON.stringify(override)} -> ${JSON.stringify(res.json)}`).toBe(400);
+    }
+  });
+
   it('清单9 导出同口径：与列表同筛选、同范围，不含他人私客与电话', async () => {
     const mine = await createCustomer(r4SelfToken, { clientSurname: `测试-勿用 导出我的${tag}`, purposeCode: '库房' });
     const others = await createCustomer(adminToken, { clientSurname: `测试-勿用 导出他人${tag}`, purposeCode: '库房' });
@@ -1439,6 +1461,59 @@ describe('储备客源对齐全房通（第3批 PR17）', () => {
     });
     expect(remarkOnly.status, JSON.stringify(remarkOnly.json)).toBe(200);
     expect((await rawRow(legacyId)).remark).toBe('测试-勿用 旧行仅改备注');
+  });
+
+  it('9.2 并发 PATCH 分别只改价格一端时串行校验，最终不留下倒置区间', async () => {
+    const created = await req('POST', '/api/v1/crm/reserve-customers', {
+      token: adminToken,
+      body: buyBody({ minMoney: '100.00', maxMoney: '200.00' }),
+    });
+    expect(created.status, JSON.stringify(created.json)).toBe(201);
+    const id = created.json.data.id as string;
+    createdCustomerIds.push(id);
+
+    const [raiseMin, lowerMax] = await Promise.all([
+      req('PATCH', `/api/v1/crm/reserve-customers/${id}`, { token: adminToken, body: { minMoney: '175.00' } }),
+      req('PATCH', `/api/v1/crm/reserve-customers/${id}`, { token: adminToken, body: { maxMoney: '150.00' } }),
+    ]);
+    expect([raiseMin.status, lowerMax.status].sort((a, b) => a - b)).toEqual([200, 400]);
+
+    const after = await rawRow(id);
+    const min = Number(after.minMoney);
+    const max = Number(after.maxMoney);
+    expect(Number.isFinite(min) && Number.isFinite(max)).toBe(true);
+    expect(min).toBeLessThanOrEqual(max);
+    // 先提交的一笔保留，后到的一笔因看到新区间而被 400 拒绝。
+    expect(`${min}-${max}`).toBe(raiseMin.status === 200 ? '175-200' : '100-150');
+  });
+
+  it('工作台「租客意向」「租客来源」不统计求购，储备客源总数仍按原口径', async () => {
+    const overviewBefore = await req('GET', '/api/v1/workbench/overview?role=boss', { token: adminToken });
+    expect(overviewBefore.status, JSON.stringify(overviewBefore.json)).toBe(200);
+    const followingBefore = overviewBefore.json.data.contracts.tenantIntention.following as number;
+    const totalBefore = overviewBefore.json.data.housingOverview.reserveStats.customersTotal as number;
+    const channel = `测试-勿用来源-${tag}`;
+    const sourceCount = (overview: typeof overviewBefore) =>
+      (overview.json.data.customerAndAfterSales.tenantSources as Array<{ label: string; count: number }>).find(
+        (item) => item.label === channel,
+      )?.count ?? 0;
+    expect(sourceCount(overviewBefore)).toBe(0);
+
+    const created = await req('POST', '/api/v1/crm/reserve-customers', {
+      token: adminToken,
+      body: buyBody({ sourceChannelCode: channel }),
+    });
+    expect(created.status, JSON.stringify(created.json)).toBe(201);
+    const id = created.json.data.id as string;
+    createdCustomerIds.push(id);
+    expect((await rawRow(id)).clientState).toBe('FOLLOWING');
+    expect((await rawRow(id)).demandKind).toBe('BUY');
+
+    const overviewAfter = await req('GET', '/api/v1/workbench/overview?role=boss', { token: adminToken });
+    expect(overviewAfter.status, JSON.stringify(overviewAfter.json)).toBe(200);
+    expect(overviewAfter.json.data.contracts.tenantIntention.following).toBe(followingBefore);
+    expect(sourceCount(overviewAfter)).toBe(0);
+    expect(overviewAfter.json.data.housingOverview.reserveStats.customersTotal).toBe(totalBefore + 1);
   });
 
   it('9.2 迁移后 buy_house_type 为 NULL 的旧求购行只改备注可保存，户型仍为空', async () => {

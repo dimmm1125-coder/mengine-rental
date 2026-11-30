@@ -129,6 +129,24 @@ describe('更多筛选纯函数', () => {
     expect(ids({ followUpCycle: '8-15天' })).toEqual([]);
   });
 
+  it('登记日期按北京时间日界计算：北京 11 月 30 日 00:30 只命中 11 月 30 日', () => {
+    // 2026-11-29T16:30:00.000Z = 北京时间 2026-11-30 00:30。
+    const rows = [
+      row({
+        id: 'bj-early',
+        createdAt: '2026-11-29T16:30:00.000Z',
+        followUpAt: null,
+        followUpCount: 0,
+      }),
+    ];
+    const ids = (filters: Partial<typeof EMPTY_RESERVE_CUSTOMER_MORE_FILTERS>) =>
+      applyReserveCustomerMoreFilters(rows, { ...EMPTY_RESERVE_CUSTOMER_MORE_FILTERS, ...filters }, NOW).map((r) => r.id);
+    expect(ids({ createdFrom: '2026-11-30', createdTo: '2026-11-30' })).toEqual(['bj-early']);
+    expect(ids({ createdFrom: '2026-11-29', createdTo: '2026-11-29' })).toEqual([]);
+    expect(ids({ createdTo: '2026-11-29' })).toEqual([]);
+    expect(ids({ createdFrom: '2026-11-30' })).toEqual(['bj-early']);
+  });
+
   it('旧行 contactType 为空但号码已被精确命中时，选电话 / 微信 / QQ 不会被前端滤空', () => {
     const legacy = row({ id: 'legacy', contactType: null });
     const phoneHit = (filters: Partial<typeof EMPTY_RESERVE_CUSTOMER_MORE_FILTERS>) =>

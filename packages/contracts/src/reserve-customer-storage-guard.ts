@@ -1,5 +1,13 @@
-import { findForbiddenReserveCustomerStorageFields } from './reserve-customer-display';
+import {
+  findForbiddenReserveCustomerStorageFields,
+  normalizeReserveCustomerStorageCompareValue,
+} from './reserve-customer-display';
 import type { CreateReserveCustomerRequest, UpdateReserveCustomerRequest } from './schemas-reserve-customer';
+
+/** 与 schema 必填校验同一口径：去零宽字符并 trim 后为空即视为纯空白。 */
+function isBlankReserveCustomerRequiredValue(value: string | null | undefined): boolean {
+  return typeof value === 'string' && normalizeReserveCustomerStorageCompareValue(value) === '';
+}
 
 /** 与 crm.service 一致的录入字段占位校验（service 层单测入口，N21）。 */
 export function reserveCustomerCreateHasForbiddenStorage(input: CreateReserveCustomerRequest): boolean {
@@ -9,8 +17,9 @@ export function reserveCustomerCreateHasForbiddenStorage(input: CreateReserveCus
   /** 求购必填字段不得只有空白字符（schema 已拦截，服务层单元测试入口保持一致）。 */
   const blankBuyRequired =
     qftBuy != null &&
-    ((typeof qftBuy.sourceChannelCode === 'string' && qftBuy.sourceChannelCode.trim() === '') ||
-      (typeof qftBuy.buyHouseType === 'string' && qftBuy.buyHouseType.trim() === ''));
+    [qftBuy.clientSurname, qftBuy.phone, qftBuy.seekRentAddress, qftBuy.sourceChannelCode, qftBuy.buyHouseType].some(
+      isBlankReserveCustomerRequiredValue,
+    );
   return (
     blankBuyRequired ||
     findForbiddenReserveCustomerStorageFields([

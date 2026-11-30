@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { TenantTxClient } from '@mengine/database';
+import { AUTH_CODES } from '@mengine/contracts';
 import { DEFAULT_VISIBLE_RANGE } from '../src/common/auth.guards';
 import type { TenantContext } from '../src/common/tenant.context';
 import { loadSignableReserveCustomerInTx } from '../src/modules/contract/tenant-registration.helper';
@@ -21,9 +22,15 @@ const SELF_TENANT: TenantContext = {
   phoneMasked: '000****0000',
   visibleRangePolicy: DEFAULT_VISIBLE_RANGE,
   fieldMaskingConfig: {},
-  authCodes: [],
+  authCodes: [AUTH_CODES.LEASE_HOUSING_VIEW],
   isSuperManager: false,
   dataRange: 'SELF',
+};
+
+/** 有租赁签约权限、但岗位没有客源列表的 `lease:housing:view`。 */
+const NO_VIEW_TENANT: TenantContext = {
+  ...SELF_TENANT,
+  authCodes: [AUTH_CODES.CONTRACT_TREATY_CREATE],
 };
 
 function txWithFindFirst(result: unknown) {
@@ -87,5 +94,40 @@ describe('签约预检先按客源可见范围查找', () => {
     await expect(
       loadSignableReserveCustomerInTx(rent.tx, SELF_TENANT, '33333333-0000-4000-8000-000000000002'),
     ).resolves.toEqual(rentRow);
+  });
+
+  it('无客源查看权限时，范围内 BUY / RENT 与不存在 ID 一律 404，不泄露求购类型', async () => {
+    const cases: Array<{ id: string; existing: unknown }> = [
+      {
+        id: '44444444-0000-4000-8000-000000000001',
+        existing: {
+          id: '44444444-0000-4000-8000-000000000001',
+          demandKind: 'BUY',
+          salesmanMemberId: '成员-本人',
+          sourceChannelCode: '闲鱼',
+        },
+      },
+      {
+        id: '44444444-0000-4000-8000-000000000002',
+        existing: {
+          id: '44444444-0000-4000-8000-000000000002',
+          demandKind: 'RENT',
+          salesmanMemberId: '成员-本人',
+          sourceChannelCode: '58同城',
+        },
+      },
+      { id: '44444444-0000-4000-8000-000000000003', existing: null },
+    ];
+
+    for (const { id, existing } of cases) {
+      const { findFirst, tx } = txWithFindFirst(existing);
+      await expect(
+        loadSignableReserveCustomerInTx(tx, NO_VIEW_TENANT, id),
+      ).rejects.toMatchObject({
+        status: 404,
+        message: '关联预定客户不存在',
+      });
+      expect(findFirst).toHaveBeenCalledOnce();
+    }
   });
 });

@@ -73,8 +73,23 @@ function rangeHitsBand(min: string | null | undefined, max: string | null | unde
   return rowMin <= band.max && rowMax >= band.min;
 }
 
+const SHANGHAI_DAY_FORMATTER = new Intl.DateTimeFormat('en-CA', {
+  timeZone: 'Asia/Shanghai',
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+});
+
+/** 按北京时间（Asia/Shanghai）取自然日，避免对 UTC ISO 直接截前十位导致凌晨漏行。 */
 function toDay(value: string | null | undefined): string {
-  return value ? value.slice(0, 10) : '';
+  if (!value) return '';
+  const time = Date.parse(value);
+  if (!Number.isFinite(time)) return '';
+  const parts = SHANGHAI_DAY_FORMATTER.formatToParts(new Date(time));
+  const year = parts.find((part) => part.type === 'year')?.value;
+  const month = parts.find((part) => part.type === 'month')?.value;
+  const day = parts.find((part) => part.type === 'day')?.value;
+  return year && month && day ? `${year}-${month}-${day}` : '';
 }
 
 function followUpDays(row: ReserveCustomerRow, now: number): number | null {

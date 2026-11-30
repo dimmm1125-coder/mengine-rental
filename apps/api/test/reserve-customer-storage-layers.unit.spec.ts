@@ -101,17 +101,33 @@ describe('求购必填字段纯空白（B12）', () => {
   };
 
   it.each([
+    ['客户姓名', { clientSurname: ' ' }],
+    ['联系电话', { phone: ' ' }],
+    ['求租地址', { seekRentAddress: ' ' }],
     ['客户来源', { sourceChannelCode: ' ' }],
     ['求购房型', { buyHouseType: ' ' }],
-  ])('%s 纯空白与缺省 / 空串一样被 schema 拒绝', (_label, override) => {
+    ['客户姓名', { clientSurname: '\u200b' }],
+    ['联系电话', { phone: '\u200b' }],
+    ['求租地址', { seekRentAddress: '\u200b' }],
+    ['客户来源', { sourceChannelCode: '\u200b' }],
+    ['求购房型', { buyHouseType: '\u200b' }],
+  ])('%s 纯空白（含零宽空格）与缺省 / 空串一样被 schema 拒绝', (_label, override) => {
     const parsed = CreateReserveCustomerRequestSchema.safeParse({ ...BUY_BASE, ...override });
     expect(parsed.success).toBe(false);
   });
 
   it.each([
+    ['客户姓名', { clientSurname: ' ' }],
+    ['联系电话', { phone: ' ' }],
+    ['求租地址', { seekRentAddress: ' ' }],
     ['客户来源', { sourceChannelCode: ' ' }],
     ['求购房型', { buyHouseType: ' ' }],
-  ])('%s 纯空白时存储守卫同样为 true', (_label, override) => {
+    ['客户姓名', { clientSurname: '\u200b' }],
+    ['联系电话', { phone: '\u200b' }],
+    ['求租地址', { seekRentAddress: '\u200b' }],
+    ['客户来源', { sourceChannelCode: '\u200b' }],
+    ['求购房型', { buyHouseType: '\u200b' }],
+  ])('%s 纯空白（含零宽空格）时存储守卫同样为 true', (_label, override) => {
     expect(
       reserveCustomerCreateHasForbiddenStorage(
         { ...BUY_BASE, ...override } as Parameters<typeof reserveCustomerCreateHasForbiddenStorage>[0],
@@ -139,10 +155,12 @@ describe('CrmService 储备客源占位写入守卫（B11）', () => {
     const unexpectedQuery = vi.fn(() => {
       throw new Error('占位编辑不应执行后续数据库操作');
     });
+    const rowLock = vi.fn().mockResolvedValue(1);
     const findFirst = vi.fn()
       .mockResolvedValueOnce({ id, businessType: 'WHOLE' })
       .mockImplementation(unexpectedQuery);
     const tx = {
+      $executeRaw: rowLock,
       reserveCustomer: { findFirst, update: unexpectedQuery },
       businessRuleConfig: { findUnique: unexpectedQuery },
     };
@@ -153,6 +171,7 @@ describe('CrmService 储备客源占位写入守卫（B11）', () => {
       purposeCode: RESERVE_CUSTOMER_PENDING_COLLECT_LABEL,
     })).rejects.toMatchObject(STORAGE_ERROR);
     expect(withTenant).toHaveBeenCalledOnce();
+    expect(rowLock).toHaveBeenCalledOnce();
     expect(findFirst).toHaveBeenCalledExactlyOnceWith({ where: { id, deletedAt: null } });
     expect(unexpectedQuery).not.toHaveBeenCalled();
   });

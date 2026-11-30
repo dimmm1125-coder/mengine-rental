@@ -1308,6 +1308,15 @@ export class CrmService {
   async updateReserveCustomer(tenant: TenantContext, id: string, input: UpdateReserveCustomerRequest) {
     this.assertNoReserveCustomerMaskedWriteBack(input);
     return this.prisma.withTenant(tenant.companyId, async (tx) => {
+      // 同一行串行化：并发 PATCH 若分别只改下限/上限，后到的事务必须先看到前一笔提交后的区间再做校验，
+      // 否则两边都基于旧区间通过校验，最终写出下限大于上限。只改备注不触发区间校验，但仍复用同一把行锁。
+      await tx.$executeRaw`
+        SELECT id FROM "reserve_customers"
+        WHERE id = ${id}::uuid
+          AND company_id = ${tenant.companyId}::uuid
+          AND deleted_at IS NULL
+        FOR UPDATE
+      `;
       const existing = await tx.reserveCustomer.findFirst({ where: { id, deletedAt: null } });
       if (!existing) {
         throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, 'Reserve customer not found');
