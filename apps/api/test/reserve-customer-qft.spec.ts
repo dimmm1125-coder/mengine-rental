@@ -1780,4 +1780,190 @@ describe('储备客源对齐全房通（第3批 PR17）', () => {
     const lines = await exportSurnames(adminToken, `clientSurname=${encodeURIComponent(`旧行${tag}`)}`);
     expect(lines).toEqual([`测试-勿用 旧行${tag}`]);
   });
+
+  it('9.2 防撞单命中他店不可见私客时只返回通用冲突提示，不泄露对方姓氏', async () => {
+    const phone = newPhone();
+    const otherSurname = `测试-勿用 他店私客${tag}`;
+    const other = await req('POST', '/api/v1/crm/reserve-customers', {
+      token: r8OtherStoreToken,
+      body: qftBody({
+        storeId: DEMO_IDS.storeXuhui,
+        clientSurname: otherSurname,
+        phone,
+        publicOrPrivate: 1,
+      }),
+    });
+    expect(other.status, JSON.stringify(other.json)).toBe(201);
+    createdCustomerIds.push(other.json.data.id as string);
+
+    const hit = await req('POST', '/api/v1/crm/reserve-customers', {
+      token: r4SelfToken,
+      body: qftBody({
+        storeId: DEMO_IDS.storePudong,
+        clientSurname: `测试-勿用 本店撞单${tag}`,
+        phone,
+        publicOrPrivate: 1,
+      }),
+    });
+    expect(hit.status, JSON.stringify(hit.json)).toBe(409);
+    expect(hit.json.error.message).toBe('客户手机号已存在（防撞单保护已开启）');
+    expect(hit.json.error.message).not.toContain('他店私客');
+    expect(JSON.stringify(hit.json)).not.toContain(otherSurname);
+  });
+
+  it('9.2 本次提交的求购 / 求租预算拒绝负数，历史负值只改备注不被误伤', async () => {
+    const buyNegative = await req('POST', '/api/v1/crm/reserve-customers', {
+      token: adminToken,
+      body: buyBody({ minMoney: '-2.00', maxMoney: '-1.00' }),
+    });
+    expect(buyNegative.status, JSON.stringify(buyNegative.json)).toBe(400);
+
+    const rentNegative = await req('POST', '/api/v1/crm/reserve-customers', {
+      token: adminToken,
+      body: qftBody({ minMoney: '-1.00', maxMoney: '10.00' }),
+    });
+    expect(rentNegative.status, JSON.stringify(rentNegative.json)).toBe(400);
+
+    const created = await req('POST', '/api/v1/crm/reserve-customers', {
+      token: adminToken,
+      body: buyBody({ clientSurname: `测试-勿用 预算旧行${tag}` }),
+    });
+    expect(created.status, JSON.stringify(created.json)).toBe(201);
+    const id = created.json.data.id as string;
+    createdCustomerIds.push(id);
+
+    const patchNegative = await req('PATCH', `/api/v1/crm/reserve-customers/${id}`, {
+      token: adminToken,
+      body: { minMoney: '-0.50' },
+    });
+    expect(patchNegative.status, JSON.stringify(patchNegative.json)).toBe(400);
+
+    await prisma.withTenant(DEMO_IDS.companyAlpha, async (tx) => {
+      await tx.reserveCustomer.update({
+        where: { id },
+        data: { minMoney: '-1.00', maxMoney: '-0.50' },
+      });
+    });
+    const remarkOnly = await req('PATCH', `/api/v1/crm/reserve-customers/${id}`, {
+      token: adminToken,
+      body: { remark: '测试-勿用 历史负预算只改备注' },
+    });
+    expect(remarkOnly.status, JSON.stringify(remarkOnly.json)).toBe(200);
+    const raw = await rawRow(id);
+    expect(raw.minMoney?.toString()).toBe('-1');
+    expect(raw.maxMoney?.toString()).toBe('-0.5');
+    expect(raw.remark).toBe('测试-勿用 历史负预算只改备注');
+  });
+
+  it('9.2 求购房型 / 付款方式按各自枚举校验，旧行未提交字段可继续留空', async () => {
+    const wrongHouseType = await req('POST', '/api/v1/crm/reserve-customers', {
+      token: adminToken,
+      body: buyBody({ buyHouseType: '按揭' }),
+    });
+    expect(wrongHouseType.status, JSON.stringify(wrongHouseType.json)).toBe(400);
+
+    const wrongPayment = await req('POST', '/api/v1/crm/reserve-customers', {
+      token: adminToken,
+      body: buyBody({ paymentMethod: '高层' }),
+    });
+    expect(wrongPayment.status, JSON.stringify(wrongPayment.json)).toBe(400);
+
+    const created = await req('POST', '/api/v1/crm/reserve-customers', {
+      token: adminToken,
+      body: buyBody({ clientSurname: `测试-勿用 枚举旧行${tag}` }),
+    });
+    expect(created.status, JSON.stringify(created.json)).toBe(201);
+    const id = created.json.data.id as string;
+    createdCustomerIds.push(id);
+
+    const wrongHouseTypePatch = await req('PATCH', `/api/v1/crm/reserve-customers/${id}`, {
+      token: adminToken,
+      body: { buyHouseType: '按揭' },
+    });
+    expect(wrongHouseTypePatch.status, JSON.stringify(wrongHouseTypePatch.json)).toBe(400);
+    const wrongPaymentPatch = await req('PATCH', `/api/v1/crm/reserve-customers/${id}`, {
+      token: adminToken,
+      body: { paymentMethod: '高层' },
+    });
+    expect(wrongPaymentPatch.status, JSON.stringify(wrongPaymentPatch.json)).toBe(400);
+    const afterInvalid = await rawRow(id);
+    expect(afterInvalid.buyHouseType).toBe('高层');
+    expect(afterInvalid.paymentMethod).toBe('按揭');
+
+    // 旧行把两个字段留空时，只改备注仍可通过，且不被强制补值。
+    await prisma.withTenant(DEMO_IDS.companyAlpha, async (tx) => {
+      await tx.reserveCustomer.update({
+        where: { id },
+        data: { buyHouseType: null, paymentMethod: null },
+      });
+    });
+    const remarkOnly = await req('PATCH', `/api/v1/crm/reserve-customers/${id}`, {
+      token: adminToken,
+      body: { remark: '测试-勿用 旧行枚举留空只改备注' },
+    });
+    expect(remarkOnly.status, JSON.stringify(remarkOnly.json)).toBe(200);
+    const raw = await rawRow(id);
+    expect(raw.buyHouseType).toBeNull();
+    expect(raw.paymentMethod).toBeNull();
+  });
+
+  it('9.2 防撞单开启时并发录入同号只成功一条，关闭时仍允许合法重复', async () => {
+    const phone = newPhone();
+    const attempts = Array.from({ length: 4 }, (_, index) =>
+      req('POST', '/api/v1/crm/reserve-customers', {
+        token: adminToken,
+        body: qftBody({
+          clientSurname: `测试-勿用 并发撞单${tag}-${index}`,
+          phone,
+        }),
+      }),
+    );
+    const results = await Promise.all(attempts);
+    const succeeded = results.filter((res) => res.status === 201);
+    const conflicts = results.filter((res) => res.status === 409);
+    expect(succeeded, results.map((res) => `${res.status}:${JSON.stringify(res.json)}`).join('\n')).toHaveLength(1);
+    expect(conflicts).toHaveLength(3);
+    const createdId = succeeded[0].json.data.id as string;
+    createdCustomerIds.push(createdId);
+    const raw = await rawRow(createdId);
+    const samePhoneRows = await prisma.withTenant(DEMO_IDS.companyAlpha, async (tx) =>
+      tx.reserveCustomer.count({
+        where: {
+          companyId: DEMO_IDS.companyAlpha,
+          deletedAt: null,
+          phoneHash: raw.phoneHash,
+        },
+      }),
+    );
+    expect(samePhoneRows).toBe(1);
+
+    const before = await req('GET', '/api/v1/crm/protect-rules', { token: adminToken });
+    expect(before.status).toBe(200);
+    const policy = before.json.data as Record<string, unknown>;
+    const disable = await req('PUT', '/api/v1/crm/protect-rules', {
+      token: adminToken,
+      body: { ...policy, maxPrivateCustomersPerStaff: 1000, preventDuplicatePhone: false },
+    });
+    expect(disable.status, JSON.stringify(disable.json)).toBe(200);
+    try {
+      const duplicatePhone = newPhone();
+      const first = await req('POST', '/api/v1/crm/reserve-customers', {
+        token: adminToken,
+        body: qftBody({ clientSurname: `测试-勿用 关闭撞单甲${tag}`, phone: duplicatePhone }),
+      });
+      const second = await req('POST', '/api/v1/crm/reserve-customers', {
+        token: adminToken,
+        body: qftBody({ clientSurname: `测试-勿用 关闭撞单乙${tag}`, phone: duplicatePhone }),
+      });
+      expect(first.status, JSON.stringify(first.json)).toBe(201);
+      expect(second.status, JSON.stringify(second.json)).toBe(201);
+      createdCustomerIds.push(first.json.data.id as string, second.json.data.id as string);
+    } finally {
+      const restore = await req('PUT', '/api/v1/crm/protect-rules', {
+        token: adminToken,
+        body: policy,
+      });
+      expect(restore.status, JSON.stringify(restore.json)).toBe(200);
+    }
+  });
 });

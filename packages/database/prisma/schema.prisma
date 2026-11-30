@@ -1282,6 +1282,8 @@ model ReserveCustomer {
   salutation          String?      @db.VarChar(24)
   phoneEncrypted      String?      @map("phone_encrypted") @db.VarChar(512)
   phoneHash           String?      @map("phone_hash") @db.Char(64)
+  /** 防撞单开启时写入 phone_hash；关闭时留空，仅用于部分唯一索引保证并发不重复。 */
+  phoneDedupeKey      String?      @map("phone_dedupe_key") @db.Char(64)
   phoneMasked         String?      @map("phone_masked") @db.VarChar(32)
   seekRentAddress     String?      @map("seek_rent_address") @db.VarChar(255)
   businessType        BusinessType? @map("business_type")

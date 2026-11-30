@@ -3,9 +3,11 @@ import { HttpStatus, Injectable } from '@nestjs/common';
 import {
   ERROR_CODES,
   RESERVE_CUSTOMER_BUY_EXPORT_HEADERS,
+  RESERVE_CUSTOMER_BUY_HOUSE_TYPE_OPTIONS,
   RESERVE_CUSTOMER_DEFAULT_DATA_SOURCE,
   RESERVE_CUSTOMER_EXPORT_HEADERS,
   RESERVE_CUSTOMER_MIXED_EXPORT_HEADERS,
+  RESERVE_CUSTOMER_PAYMENT_METHOD_OPTIONS,
   RESERVE_CUSTOMER_STATE_LABELS,
   asReserveCustomerBuyLayoutRooms,
   asReserveCustomerLayoutRooms,
@@ -1129,6 +1131,105 @@ export class CrmService {
     }
   }
 
+  /** 本次提交的预算不允许为负数；历史行未提交的负值不在这里回扫。 */
+  private assertReserveCustomerMoneyNonNegative(input: {
+    minMoney?: string | null;
+    maxMoney?: string | null;
+  }): void {
+    for (const [label, value] of [
+      ['价格下限', input.minMoney],
+      ['价格上限', input.maxMoney],
+    ] as const) {
+      if (value != null && Number(value) < 0) {
+        throw new DomainHttpException(
+          HttpStatus.BAD_REQUEST,
+          ERROR_CODES.VALIDATION_ERROR,
+          `${label}不能为负数`,
+        );
+      }
+    }
+  }
+
+  /** 求购房型 / 付款方式必须命中 9.2 已采选项；null 表示清空旧值。 */
+  private assertReserveCustomerBuyFieldEnums(input: {
+    buyHouseType?: string | null;
+    paymentMethod?: string | null;
+  }): void {
+    const checks = [
+      ['求购房型', input.buyHouseType, RESERVE_CUSTOMER_BUY_HOUSE_TYPE_OPTIONS],
+      ['付款方式', input.paymentMethod, RESERVE_CUSTOMER_PAYMENT_METHOD_OPTIONS],
+    ] as const;
+    for (const [label, value, allowed] of checks) {
+      if (value != null && !(allowed as readonly string[]).includes(value)) {
+        throw new DomainHttpException(
+          HttpStatus.BAD_REQUEST,
+          ERROR_CODES.VALIDATION_ERROR,
+          `${label}不在已采选项内`,
+        );
+      }
+    }
+  }
+
+  private reserveCustomerDuplicateWhere(companyId: string, phoneHash: string, excludeId?: string) {
+    return {
+      companyId,
+      deletedAt: null,
+      phoneHash,
+      ...(excludeId ? { id: { not: excludeId } } : {}),
+    } satisfies Prisma.ReserveCustomerWhereInput;
+  }
+
+  private async lockReserveCustomerPhone(
+    tx: Prisma.TransactionClient,
+    companyId: string,
+    phoneHash: string,
+  ): Promise<void> {
+    // 事务级咨询锁：同公司同号码的“查重 + 插入 / 改号”串行化，
+    // 提交或回滚后自动释放，不占用连接级锁。
+    await tx.$executeRaw`
+      SELECT pg_advisory_xact_lock(hashtextextended(${`${companyId}:${phoneHash}`}, 0))
+    `;
+  }
+
+  /**
+   * 公司级查重仍然生效；命中当前员工不可见的私客时只返回通用冲突提示，
+   * 不把对方姓氏拼进 409 响应。必须在 lockReserveCustomerPhone 之后调用。
+   */
+  private async assertReserveCustomerPhoneNotDuplicated(
+    tx: Prisma.TransactionClient,
+    tenant: TenantContext,
+    phoneHash: string,
+    excludeId?: string,
+  ): Promise<void> {
+    const baseWhere = this.reserveCustomerDuplicateWhere(tenant.companyId, phoneHash, excludeId);
+    const visible = await tx.reserveCustomer.findFirst({
+      where: { AND: [baseWhere, buildReserveCustomerScopeWhere(tenant)] },
+      select: { clientSurname: true },
+    });
+    if (visible) {
+      throw new DomainHttpException(
+        HttpStatus.CONFLICT,
+        ERROR_CODES.CONFLICT,
+        `客户手机号已存在（防撞单保护已开启）：${visible.clientSurname}`,
+      );
+    }
+    const hidden = await tx.reserveCustomer.findFirst({
+      where: baseWhere,
+      select: { id: true },
+    });
+    if (hidden) {
+      throw new DomainHttpException(
+        HttpStatus.CONFLICT,
+        ERROR_CODES.CONFLICT,
+        '客户手机号已存在（防撞单保护已开启）',
+      );
+    }
+  }
+
+  private isReserveCustomerUniqueViolation(err: unknown): boolean {
+    return typeof err === 'object' && err !== null && (err as { code?: string }).code === 'P2002';
+  }
+
   private assertReserveCustomerCreateStorage(input: CreateReserveCustomerRequest): void {
     if (reserveCustomerCreateHasForbiddenStorage(input)) {
       throw new DomainHttpException(
@@ -1180,6 +1281,8 @@ export class CrmService {
           ? legacy.demandTypeCode ?? null
           : null;
     this.assertReserveCustomerCreateStorage(input);
+    this.assertReserveCustomerMoneyNonNegative(input);
+    if (qftBuy) this.assertReserveCustomerBuyFieldEnums(qftBuy);
 
     return this.prisma.withTenant(tenant.companyId, async (tx) => {
       const storeId = input.storeId ?? defaultWorkStoreId(tenant);
@@ -1219,17 +1322,8 @@ export class CrmService {
       const pHash = hmacBlindIndex(input.phone);
 
       if (policy.preventDuplicatePhone) {
-        const dup = await tx.reserveCustomer.findFirst({
-          where: { companyId: tenant.companyId, deletedAt: null, phoneHash: pHash },
-          select: { id: true, clientSurname: true },
-        });
-        if (dup) {
-          throw new DomainHttpException(
-            HttpStatus.CONFLICT,
-            ERROR_CODES.CONFLICT,
-            `客户手机号已存在（防撞单保护已开启）：${dup.clientSurname}`,
-          );
-        }
+        await this.lockReserveCustomerPhone(tx, tenant.companyId, pHash);
+        await this.assertReserveCustomerPhoneNotDuplicated(tx, tenant, pHash);
       }
 
       if (policy.maxPrivateCustomersPerStaff > 0) {
@@ -1269,6 +1363,7 @@ export class CrmService {
           salutation: input.salutation ?? null,
           phoneEncrypted: encryptPii(input.phone),
           phoneHash: pHash,
+          phoneDedupeKey: policy.preventDuplicatePhone ? pHash : null,
           phoneMasked: maskPhone(input.phone),
           seekRentAddress: input.seekRentAddress ?? null,
           businessType,
@@ -1287,6 +1382,16 @@ export class CrmService {
           followUpAt: new Date(),
         },
         include: { store: { select: { storeName: true } } },
+      }).catch((err: unknown) => {
+        // 唯一索引兜底：并发在咨询锁之外到达时也只返回通用冲突，不泄露对方姓氏。
+        if (this.isReserveCustomerUniqueViolation(err)) {
+          throw new DomainHttpException(
+            HttpStatus.CONFLICT,
+            ERROR_CODES.CONFLICT,
+            '客户手机号已存在（防撞单保护已开启）',
+          );
+        }
+        throw err;
       });
 
       return {
@@ -1362,6 +1467,8 @@ export class CrmService {
         }
       }
       this.assertReserveCustomerUpdateStorage(input, existing.businessType);
+      this.assertReserveCustomerMoneyNonNegative(input);
+      this.assertReserveCustomerBuyFieldEnums(input);
 
       // 只校验本次实际提交的区间字段；旧行只改备注时不因历史倒置区间被误伤。
       if (input.minArea !== undefined || input.maxArea !== undefined) {
@@ -1382,17 +1489,8 @@ export class CrmService {
       const policy = await this.loadProtectPolicyInTx(tx, tenant.companyId);
       if (input.phone !== undefined && policy.preventDuplicatePhone) {
         const pHash = hmacBlindIndex(input.phone);
-        const dup = await tx.reserveCustomer.findFirst({
-          where: { companyId: tenant.companyId, deletedAt: null, phoneHash: pHash, id: { not: id } },
-          select: { id: true },
-        });
-        if (dup) {
-          throw new DomainHttpException(
-            HttpStatus.CONFLICT,
-            ERROR_CODES.CONFLICT,
-            '客户手机号已存在（防撞单保护已开启）',
-          );
-        }
+        await this.lockReserveCustomerPhone(tx, tenant.companyId, pHash);
+        await this.assertReserveCustomerPhoneNotDuplicated(tx, tenant, pHash, id);
       }
 
       if (
@@ -1444,6 +1542,7 @@ export class CrmService {
             ? {
                 phoneEncrypted: encryptPii(input.phone),
                 phoneHash: hmacBlindIndex(input.phone),
+                phoneDedupeKey: policy.preventDuplicatePhone ? hmacBlindIndex(input.phone) : null,
                 phoneMasked: maskPhone(input.phone),
               }
             : {}),
@@ -1468,6 +1567,15 @@ export class CrmService {
           ...(nextLogs ? { followUpLogs: nextLogs as Prisma.InputJsonValue, followUpAt: new Date() } : {}),
           ...(!nextLogs && input.followUpNow ? { followUpAt: new Date() } : {}),
         },
+      }).catch((err: unknown) => {
+        if (this.isReserveCustomerUniqueViolation(err)) {
+          throw new DomainHttpException(
+            HttpStatus.CONFLICT,
+            ERROR_CODES.CONFLICT,
+            '客户手机号已存在（防撞单保护已开启）',
+          );
+        }
+        throw err;
       });
       return {
         id: updated.id,
