@@ -912,6 +912,36 @@ describe('列设置保存目标（9.6 复审 #1）', () => {
     expect(send.mock.calls[1]?.[1].body.rowHeight).toBe('RELAXED');
   });
 
+  it('从空列表打开后读到外部创建的个人视图，不继承其版本或向其发 PUT', async () => {
+    const identity = { companyId: 'company-a', memberId: 'member-a', viewCode: 'ROOM_JOINT' };
+    const session = createQftPersonalViewSaveSession();
+    const binding = captureQftColumnViewSaveBinding([]);
+    const refreshed = [{ ...personalView, version: 4 }];
+    synchronizeQftPersonalViewSaveSession(session, refreshed, identity);
+    const send = vi.fn<QftColumnViewSend>();
+    const result = await savePersonalColumnViewForIdentity(session, identity, refreshed, {
+      columns: [], frozenColCount: 1, rowDensity: 'COMPACT',
+    }, send, { binding });
+    expect(result).toBeNull();
+    expect(session.created).toBeUndefined();
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it('幂等命中比较请求与落库配置，只有相同草稿可以确认成功', async () => {
+    const identity = { companyId: 'company-a', memberId: 'member-a', viewCode: 'ROOM_JOINT' };
+    const session = createQftPersonalViewSaveSession();
+    const draft = { columns: [], frozenColCount: 2, rowDensity: 'COMPACT' as const };
+    const existing = { ...buildPersonalColumnViewPayload(draft), id: 'existing', version: 0, createdNow: false };
+    const send = vi.fn<QftColumnViewSend>(async () => existing);
+    await expect(savePersonalColumnViewForIdentity(session, identity, [], { ...draft, frozenColCount: 3 }, send))
+      .rejects.toThrow('本次更改未保存');
+    expect(session.lastSaved).toBeUndefined();
+    expect(session.created).toBeUndefined();
+    const result = await savePersonalColumnViewForIdentity(session, identity, [], draft, send);
+    expect(result?.savedView).toEqual(existing);
+    expect(session.created).toBeUndefined();
+  });
+
   it('弹层打开时绑定视图 ID 与版本：最新默认视图和新版本都不绕过冲突', async () => {
     const identity = {
       companyId: 'company-a',

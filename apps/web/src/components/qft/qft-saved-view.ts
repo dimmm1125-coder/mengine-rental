@@ -1,3 +1,4 @@
+import { hashKey } from '@tanstack/react-query';
 import {
   mergeSavedColumnConfig,
   resolveQftFrozenVisibleColumnKeys,
@@ -12,6 +13,8 @@ export interface QftSavedViewFilterConfig {
 export interface QftSavedViewLike {
   id: string;
   scope?: 'PERSONAL' | 'COMPANY';
+  /** POST 响应区分本次插入与幂等命中。 */
+  createdNow?: boolean;
   viewName?: string;
   isDefault?: boolean;
   rowHeight?: 'COMPACT' | 'DEFAULT' | 'RELAXED';
@@ -302,13 +305,12 @@ export function synchronizeQftPersonalViewSaveSession(
   views: ReadonlyArray<QftSavedViewLike> | undefined,
   identity: QftColumnViewIdentityScope,
 ): void {
-  if (views === undefined) return;
-  const personalView = resolvePersonalSavedView(views);
-  if (!personalView) return;
-  session.created = {
-    identityKey: qftColumnViewIdentityKey(identity),
-    view: personalView,
-  };
+  if (!session.created || !views?.length) return;
+  // 刷新只能作废旧引用。创建的来源和初始版本都只能来自本页的 POST 响应。
+  if (session.created.identityKey !== qftColumnViewIdentityKey(identity) ||
+      resolvePersonalSavedView(views)?.id !== session.created.view.id) {
+    delete session.created;
+  }
 }
 
 /** 等待期间身份已切换：本次保存必须放弃，不能带新凭据去写旧视图 id。 */
@@ -423,6 +425,7 @@ export async function savePersonalColumnViewForIdentity(
     const binding = options?.binding;
     let target: QftColumnViewSaveTarget | null;
     let baseView: QftSavedViewLike | undefined;
+    if (binding && !binding.target) return null;
     if (binding?.target?.method === 'PUT') {
       // 弹层打开时已绑定视图 id + 版本：即使最新列表换了默认个人视图，
       // 也不改目标；同一视图的新版本也不会被借来绕过冲突。
@@ -484,7 +487,7 @@ export async function savePersonalColumnViewForIdentity(
       // 会话已清空（身份切换）时不得把晚到的 id 写回，否则新身份会拿它 PUT。
       if (outcome?.savedView && isCurrent()) {
         session.lastSaved = { identityKey, view: outcome.savedView };
-        if (outcome.target.method === 'POST') {
+        if (outcome.target.method === 'POST' && outcome.savedView.createdNow !== false) {
           session.created = { identityKey, view: outcome.savedView };
         }
       }
@@ -524,6 +527,12 @@ export interface QftColumnViewSaveOutcome {
  * 未就绪或仅有公司共享视图时返回 null 且绝不调用 `send`，
  * 把「不得用默认草稿覆盖、不得改写公司视图」锁在数据层。
  */
+export class QftViewCreateConflict extends Error {
+  constructor() {
+    super('已有个人视图与本次编辑不同，本次更改未保存。请关闭并重新打开列设置，核对已保存的配置。');
+  }
+}
+
 export async function savePersonalColumnView(
   views: ReadonlyArray<QftSavedViewLike> | undefined,
   viewCode: string,
@@ -546,6 +555,12 @@ export async function savePersonalColumnView(
       ? `/api/v1/views/${viewCode}/${target.viewId}`
       : `/api/v1/views/${viewCode}`;
   const savedView = await send(url, { method: target.method, body });
+  if (target.method === 'POST' && savedView?.createdNow === false) {
+    // JSONB 不保留对象键顺序，但列数组的顺序是布局的一部分。
+    const config = (view: QftSavedViewLike | QftPersonalColumnViewPayload) =>
+      hashKey([view.scope, view.viewName, view.isDefault, view.rowHeight, view.filterConfig, view.columnConfig]);
+    if (config(savedView) !== config(body)) throw new QftViewCreateConflict();
+  }
   return { target, savedView };
 }
 

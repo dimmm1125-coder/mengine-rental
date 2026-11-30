@@ -855,6 +855,7 @@ describe('Tier 1 — F8: Room State Views, Panoramic Profiles & Saved Views (5 t
     const updated = assertApiSuccess(
       await client.put<Record<string, any>>(`/api/v1/views/${viewCode}/${created.id}`, {
         scope: 'PERSONAL',
+        expectedVersion: created.version,
         viewName: updatedName,
         isDefault: false,
         rowHeight: 'RELAXED',

@@ -75,6 +75,8 @@ import {
   createQftPersonalViewSaveSession,
   isQftColumnViewIdentityCurrent,
   qftColumnViewIdentityKey,
+  QftViewCreateConflict,
+  resolveQftColumnViewsForIdentity,
   resolveQftColumnViewLayout,
   savePersonalColumnViewForIdentity,
   synchronizeQftPersonalViewSaveSession,
@@ -341,13 +343,6 @@ export function PropertyContent() {
   const { openRoomDetailById, activeRoomId } = useQftRoomDetail();
 
   const urlMode = searchParams.get('mode') || 'JOINT';
-  const urlAction = searchParams.get('action') || '';
-  const urlReserveCustomerId = searchParams.get('reserveCustomerId') || '';
-  const urlRoomId = searchParams.get('roomId') || '';
-  const urlChannelDicId = searchParams.get('channelDicId') || '';
-  const urlSalesmanMemberId = searchParams.get('salesmanMemberId') || '';
-  const prefillName = searchParams.get('prefillName') || '';
-  const prefillPhone = searchParams.get('prefillPhone') || '';
   const lockedBusinessType = qftRoute?.businessType;
   const [businessType, setBusinessType] = useState<string>(lockedBusinessType ?? urlMode);
   useEffect(() => {
@@ -406,46 +401,42 @@ export function PropertyContent() {
       : biz === 'CENTRALIZED'
         ? hasPermission(AUTH_CODES.FOCUS_LOOK_HOUSING_INFO)
         : hasPermission(AUTH_CODES.JOINT_LOOK_HOUSING_INFO);
-  const [crmPrefillState, setCrmPrefillState] = useState<CrmTenantPrefill | null>(
-    prefillName || urlReserveCustomerId
-      ? {
-          reserveCustomerId: urlReserveCustomerId || undefined,
-          prefillName: prefillName || undefined,
-          prefillPhone: prefillPhone || undefined,
-          channelDicId: urlChannelDicId || undefined,
-          salesmanMemberId: urlSalesmanMemberId || undefined,
-        }
-      : null,
-  );
+  const [crmPrefillState, setCrmPrefillState] = useState<CrmTenantPrefill | null>(null);
   const [crmRoomPickerOpen, setCrmRoomPickerOpen] = useState(false);
   const [crmSelectedRoomId, setCrmSelectedRoomId] = useState('');
-  const crmConsumedRef = useRef<string>('');
   useEffect(() => {
-    if (urlAction === 'registerTenant') {
-      const signature = `${urlAction}:${urlReserveCustomerId}:${prefillName}:${prefillPhone}:${urlRoomId}`;
-      if (crmConsumedRef.current !== signature) {
-        crmConsumedRef.current = signature;
-        const prefillPayload: CrmTenantPrefill = {
-          reserveCustomerId: urlReserveCustomerId || undefined,
-          prefillName: prefillName || undefined,
-          prefillPhone: prefillPhone || undefined,
-          channelDicId: urlChannelDicId || undefined,
-          salesmanMemberId: urlSalesmanMemberId || undefined,
-        };
-        setCrmPrefillState(prefillPayload);
-        if (urlRoomId) {
-          setTenantModalState({
-            open: true,
-            mode: 'create',
-            roomId: urlRoomId,
-            crmPrefill: prefillPayload,
-          });
-        } else {
-          setCrmRoomPickerOpen(true);
-        }
-      }
+    if (!profile || searchParams.get('action') !== 'registerTenant') return;
+    // 从实际地址同步取走一次参数。身份重建或路由仍持有旧 searchParams 时不能再次消费。
+    const url = new URL(window.location.href);
+    const params = new URLSearchParams(url.search);
+    if (params.get('action') !== 'registerTenant') return;
+    for (const key of ['action', 'sourceCompanyId', 'sourceMemberId', 'reserveCustomerId', 'prefillName',
+      'prefillPhone', 'channelDicId', 'salesmanMemberId', 'roomId']) {
+      url.searchParams.delete(key);
     }
-  }, [urlAction, urlReserveCustomerId, prefillName, prefillPhone, urlChannelDicId, urlSalesmanMemberId, urlRoomId]);
+    window.history.replaceState(null, '', url);
+    if (!isStoredAuthSessionCurrent() || profileSessionEpoch !== getAuthSessionEpoch() ||
+      (params.has('sourceCompanyId') && params.get('sourceCompanyId') !== profile.companyId) ||
+      (params.has('sourceMemberId') && params.get('sourceMemberId') !== profile.memberId)) return;
+
+    const prefill: CrmTenantPrefill = {
+      reserveCustomerId: params.get('reserveCustomerId') || undefined,
+      prefillName: params.get('prefillName') || undefined,
+      prefillPhone: params.get('prefillPhone') || undefined,
+      channelDicId: params.get('channelDicId') || undefined,
+      salesmanMemberId: params.get('salesmanMemberId') || undefined,
+    };
+    setCrmPrefillState(prefill);
+    if (prefill.prefillName) {
+      setStatusNotice(`已从私海客源自动带入意向租客「${prefill.prefillName}」，点击任意空房即可一键签约或下定`);
+    }
+    const roomId = params.get('roomId');
+    if (roomId) {
+      setTenantModalState({ open: true, mode: 'create', roomId, crmPrefill: prefill });
+    } else {
+      setCrmRoomPickerOpen(true);
+    }
+  }, [profile, profileSessionEpoch, searchParams]);
 
   const [leaseState, setLeaseState] = useState<string>('');
   const [opFilter, setOpFilter] = useState<
@@ -487,9 +478,7 @@ export function PropertyContent() {
     initialTab?: LandlordDetailTabKey;
   } | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
-  const [statusNotice, setStatusNotice] = useState<string | null>(
-    prefillName ? `已从私海客源自动带入意向租客「${prefillName}」，点击任意空房即可一键签约或下定` : null,
-  );
+  const [statusNotice, setStatusNotice] = useState<string | null>(null);
   const [frozenRegisterRoom, setFrozenRegisterRoom] = useState<RoomRow | null>(null);
   const [frozenResolveLoading, setFrozenResolveLoading] = useState(false);
   const renewFormSyncedKey = useRef<string | null>(null);
@@ -543,10 +532,10 @@ export function PropertyContent() {
   );
   const viewCode = `ROOM_${businessType || 'JOINT'}`;
   const [columns, setColumns] = useState<QftRentColumnDef[]>(baseColumns);
-  const [columnModalOpen, setColumnModalOpen] = useState(false);
-  /** 弹层打开时绑定的视图 ID + 版本；保存时不再按最新列表重选目标。 */
-  const [columnSettingsBinding, setColumnSettingsBinding] =
-    useState<QftColumnViewSaveBinding | null>(null);
+  const [columnSettings, setColumnSettings] = useState<{
+    binding: QftColumnViewSaveBinding;
+    layout: QftColumnSettingsDraft;
+  } | null>(null);
   /** 每次打开 / 取消列设置递增；保存请求返回后据此判断是否已被取消。 */
   const columnSettingsSessionRef = useRef(0);
   /**
@@ -613,8 +602,7 @@ export function PropertyContent() {
   useEffect(() => {
     clearQftPersonalViewSaveSession(personalViewSaveSessionRef.current);
     columnSettingsSessionRef.current += 1;
-    setColumnModalOpen(false);
-    setColumnSettingsBinding(null);
+    setColumnSettings(null);
     const layout = resolveQftColumnViewLayout(undefined, baseColumns);
     setColumns(layout.columns);
     setFrozenColCount(layout.frozenColCount);
@@ -640,19 +628,21 @@ export function PropertyContent() {
   const openColumnSettings = () => {
     if (!savedViewsReady) return;
     columnSettingsSessionRef.current += 1;
-    const lastSaved = personalViewSaveSessionRef.current.lastSaved;
-    setColumnSettingsBinding(
-      captureQftColumnViewSaveBinding(
-        savedViews,
-        lastSaved?.identityKey === personalViewIdentityKey ? lastSaved.view : undefined,
-      ),
+    const { created, lastSaved } = personalViewSaveSessionRef.current;
+    const binding = captureQftColumnViewSaveBinding(
+      resolveQftColumnViewsForIdentity(savedViews, created, personalViewIdentity),
+      lastSaved?.identityKey === personalViewIdentityKey ? lastSaved.view : undefined,
     );
-    setColumnModalOpen(true);
+    // 即使上次成功响应晚于取消，重开时版本、列和行高也从同一条记录取值。
+    const layout = binding.view ? resolveQftColumnViewLayout([binding.view], baseColumns) : null;
+    setColumnSettings({
+      binding,
+      layout: layout ? { ...layout, rowDensity: layout.rowHeight } : { columns, frozenColCount, rowDensity },
+    });
   };
   const cancelColumnSettings = () => {
     columnSettingsSessionRef.current += 1;
-    setColumnSettingsBinding(null);
-    setColumnModalOpen(false);
+    setColumnSettings(null);
   };
 
   useEffect(() => {
@@ -1285,9 +1275,14 @@ export function PropertyContent() {
         // 等待期间视图列表可能从 [] 刷新成仅含公司视图，必须按最新列表重新判断。
         getCurrentViews: () => savedViewsRef.current,
         // 弹层打开时绑定的视图 ID + 版本，保存时不再按最新列表重选目标。
-        binding: columnSettingsBinding ?? undefined,
+        binding: columnSettings?.binding,
       },
-    );
+    ).catch(async (error: unknown) => {
+      if (error instanceof QftViewCreateConflict && currentIdentityKeyOrInvalid() === identityKey) {
+        await queryClient.invalidateQueries({ queryKey: ['views', identityKey] });
+      }
+      throw error;
+    });
     if (!outcome) {
       throw new Error(
         savedViewsRef.current === undefined
@@ -1302,8 +1297,7 @@ export function PropertyContent() {
         setColumns(draft.columns);
         setFrozenColCount(draft.frozenColCount);
         setRowDensity(draft.rowDensity);
-        setColumnModalOpen(false);
-        setColumnSettingsBinding(null);
+        setColumnSettings(null);
         setStatusNotice(buildPersonalColumnViewSavedNotice(draft));
       },
       {
@@ -4052,11 +4046,9 @@ export function PropertyContent() {
         )}
 
         {/* Column Config Modal（batch-A「最多冻结5个」+ 列高 小/中/大） */}
-        {columnModalOpen && (
+        {columnSettings && (
           <QftColumnSettingsModal
-            columns={columns}
-            frozenColCount={frozenColCount}
-            rowDensity={rowDensity}
+            {...columnSettings.layout}
             businessType={(businessType as 'WHOLE' | 'JOINT' | 'CENTRALIZED') || 'JOINT'}
             identityKey={personalViewIdentityKey}
             onCancel={cancelColumnSettings}

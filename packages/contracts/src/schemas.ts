@@ -299,7 +299,7 @@ export const UpsertViewPreferenceRequestSchema = z.object({
   viewName: z.string().min(1).max(100),
   isDefault: z.boolean().default(false),
   rowHeight: z.enum(['COMPACT', 'DEFAULT', 'RELAXED']).default('DEFAULT'),
-  filterConfig: z.record(z.unknown()).default({}),
+  filterConfig: z.record(z.unknown()).optional(),
   columnConfig: z.array(z.record(z.unknown())).default([]),
   /**
    * 更新已有视图时携带读取到的整数版本号。服务端只在该版本未变化时落库，

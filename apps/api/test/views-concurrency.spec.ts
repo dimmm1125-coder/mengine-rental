@@ -178,6 +178,27 @@ describe('个人视图版本、幂等创建与筛选合并语义', () => {
     expect(cleared.json.data.version).toBe(3);
   });
 
+  it('个人视图拒绝漏传版本，单改列时保留省略的筛选', async () => {
+    const viewCode = 'ROOM_TEST_COLUMNS_ONLY';
+    const url = `/api/v1/views/${viewCode}`;
+    const body = { scope: 'PERSONAL', viewName: '列设置' };
+    const filters = { state: 'VACANT' };
+    const created = await req('POST', url, { token: adminToken, body: { ...body, filterConfig: filters } });
+    expect(created.status).toBe(201);
+    const { id, version } = created.json.data;
+    createdIds.push({ id, viewCode });
+    const update = { ...body, columnConfig: [{ key: 'storeName', visible: true }] };
+    const missing = await req('PUT', `${url}/${id}`, { token: adminToken, body: update });
+    expect(missing.status).toBe(400);
+    const saved = await req('PUT', `${url}/${id}`, {
+      token: adminToken, body: { ...update, expectedVersion: version },
+    });
+    expect(saved.status).toBe(200);
+    expect(saved.json.data.version).toBe(version + 1);
+    expect(saved.json.data.columnConfig).toEqual(update.columnConfig);
+    expect(saved.json.data.filterConfig).toEqual(filters);
+  });
+
   it('公司视图仍按提交对象替换：PUT {} 能清空筛选，不回填旧键', async () => {
     const viewCode = 'ROOM_TEST_COMPANY_FILTER';
     const created = await req('POST', `/api/v1/views/${viewCode}`, {
@@ -261,6 +282,8 @@ describe('个人视图版本、幂等创建与筛选合并语义', () => {
       },
     });
     expect([200, 201]).toContain(retry.status);
+    expect(first.json.data.createdNow).toBe(true);
+    expect(retry.json.data.createdNow).toBe(false);
     expect(retry.json.data.id).toBe(firstId);
     // 返回已落库那条，而不是再插一条并改掉它的默认标记。
     expect(retry.json.data.viewName).toBe('第一次保存');

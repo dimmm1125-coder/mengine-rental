@@ -4,10 +4,14 @@ import React, { createContext, useCallback, useContext, useEffect, useRef, useSt
 import { QueryClient, QueryClientProvider, useQueryClient } from '@tanstack/react-query';
 import type { VisibleRangePolicyDto, WorkContextDto } from '@mengine/contracts';
 import {
+  ApiClientError,
   apiRequest,
   clearAuthSession,
   getAuthSessionEpoch,
   getStoredTokens,
+  isStoredAuthSessionCurrent,
+  isCompanySwitchPending,
+  withCompanySwitch,
   startAuthSession,
   subscribeAuthSessionChange,
 } from '@/lib/api';
@@ -67,11 +71,12 @@ function AuthStateProvider({ children }: { children: React.ReactNode }) {
   }, []);
   const isOwnAuthRequest = useCallback(
     (requestId: number, epoch: number) =>
-      authRequestRef.current === requestId && getAuthSessionEpoch() === epoch,
+      authRequestRef.current === requestId && getAuthSessionEpoch() === epoch && isStoredAuthSessionCurrent(),
     [],
   );
 
   const loadMe = useCallback(async () => {
+    if (isCompanySwitchPending()) return;
     const requestId = beginAuthRequest();
     const epoch = getAuthSessionEpoch();
     const { accessToken } = getStoredTokens();
@@ -88,12 +93,11 @@ function AuthStateProvider({ children }: { children: React.ReactNode }) {
       if (!isOwnAuthRequest(requestId, epoch)) return;
       setProfile(res.data);
       setSessionEpoch(epoch);
-    } catch {
-      // 晚到的失败不能清掉已经提交的新会话；只有仍属于本代请求才清空。
+    } catch (error) {
       if (!isOwnAuthRequest(requestId, epoch)) return;
-      clearAuthSession();
-      setProfile(null);
-      setSessionEpoch(getAuthSessionEpoch());
+      if (error instanceof ApiClientError && error.status === 401 && error.code !== 'SESSION_CHANGED') {
+        clearAuthSession();
+      }
     } finally {
       if (authRequestRef.current === requestId) setLoading(false);
     }
@@ -113,8 +117,8 @@ function AuthStateProvider({ children }: { children: React.ReactNode }) {
     async (
       tokens: { accessToken: string; refreshToken: string },
       requestId: number,
+      epoch: number,
     ): Promise<boolean> => {
-      const epoch = getAuthSessionEpoch();
       const res = await apiRequest<SessionProfile>('/api/v1/auth/me', {
         accessToken: tokens.accessToken,
       });
@@ -161,6 +165,7 @@ function AuthStateProvider({ children }: { children: React.ReactNode }) {
 
   const login = async (account: string, password: string, companyId?: string | null) => {
     const requestId = beginAuthRequest();
+    const epoch = getAuthSessionEpoch();
     const res = await apiRequest<{
       tokens: { accessToken: string; refreshToken: string };
     }>('/api/v1/auth/login', {
@@ -169,33 +174,22 @@ function AuthStateProvider({ children }: { children: React.ReactNode }) {
       body: { account, password, companyId: companyId ?? null, terminalMode: 'PC' },
     });
     // 先用新令牌读回身份，再原子提交令牌与 profile（见 applyTokensWithProfile）。
-    await applyTokensWithProfile(res.data.tokens, requestId);
+    await applyTokensWithProfile(res.data.tokens, requestId, epoch);
   };
 
-  const switchCompany = async (companyId: string) => {
+  const switchCompany = (companyId: string) => withCompanySwitch(async (switchOwner) => {
     const requestId = beginAuthRequest();
-    const epochBefore = getAuthSessionEpoch();
-    let tokens: { accessToken: string; refreshToken: string };
+    const epoch = getAuthSessionEpoch();
+    const { data: tokens } = await apiRequest<{ accessToken: string; refreshToken: string }>(
+      '/api/v1/auth/switch-company',
+      { method: 'POST', body: { companyId }, switchOwner },
+    );
+    if (!isOwnAuthRequest(requestId, epoch)) return;
     try {
-      const res = await apiRequest<{ accessToken: string; refreshToken: string }>(
-        '/api/v1/auth/switch-company',
-        {
-          method: 'POST',
-          body: { companyId },
-        },
-      );
-      tokens = res.data;
+      await applyTokensWithProfile(tokens, requestId, epoch);
     } catch (error) {
-      // 切企请求本身失败：没有新令牌可提交，仍保持旧会话（若期间没有被新会话取代）。
-      throw error;
-    }
-    try {
-      await applyTokensWithProfile(tokens, requestId);
-    } catch (error) {
-      if (!isOwnAuthRequest(requestId, epochBefore)) throw error;
-      // 服务端已经受理 switch-company 并轮换了令牌；随后 B 的 /auth/me 失败时，
-      // 绝不能继续显示 A 却留着已失效的 A 令牌，也不能清掉已提交的 B 令牌。
-      // 提交 B 令牌、清空 profile 与缓存，由用户重新登录或下一轮 refreshProfile 恢复。
+      if (!isOwnAuthRequest(requestId, epoch)) throw error;
+      // 服务端已经轮换令牌。保留新凭据供下次读取身份，同时卸载旧页面。
       startAuthSession(tokens.accessToken, tokens.refreshToken);
       setProfile(null);
       setSessionEpoch(getAuthSessionEpoch());
@@ -203,7 +197,7 @@ function AuthStateProvider({ children }: { children: React.ReactNode }) {
       queryClient.clear();
       throw error;
     }
-  };
+  });
 
   const logout = async () => {
     const requestId = beginAuthRequest();
@@ -227,6 +221,7 @@ function AuthStateProvider({ children }: { children: React.ReactNode }) {
 
   return (
     <AuthContext.Provider
+      key={sessionEpoch}
       value={{
         profile,
         sessionEpoch,

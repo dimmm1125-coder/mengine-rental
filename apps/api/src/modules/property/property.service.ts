@@ -2441,7 +2441,7 @@ export class PropertyService {
       viewName: string;
       isDefault: boolean;
       rowHeight: string;
-      filterConfig: Record<string, unknown>;
+      filterConfig?: Record<string, unknown>;
       columnConfig: Record<string, unknown>[];
     },
   ) {
@@ -2465,7 +2465,7 @@ export class PropertyService {
               memberId: targetMemberId,
             },
           });
-          if (existing) return existing;
+          if (existing) return { ...existing, createdNow: false };
         }
         if (input.isDefault) {
           await tx.userViewPreference.updateMany({
@@ -2473,7 +2473,7 @@ export class PropertyService {
             data: { isDefault: false },
           });
         }
-        return tx.userViewPreference.create({
+        const view = await tx.userViewPreference.create({
           data: {
             companyId: tenant.companyId,
             viewCode,
@@ -2482,10 +2482,11 @@ export class PropertyService {
             viewName: input.viewName,
             isDefault: input.isDefault,
             rowHeight: input.rowHeight,
-            filterConfig: input.filterConfig as Prisma.InputJsonValue,
+            filterConfig: (input.filterConfig ?? {}) as Prisma.InputJsonValue,
             columnConfig: input.columnConfig as Prisma.InputJsonValue,
           },
         });
+        return { ...view, createdNow: true };
       });
     try {
       return await create();
@@ -2505,7 +2506,7 @@ export class PropertyService {
               memberId: targetMemberId,
             },
           });
-          return existing;
+          return { ...existing, createdNow: false };
         });
       }
       throw error;
@@ -2521,7 +2522,7 @@ export class PropertyService {
       viewName: string;
       isDefault: boolean;
       rowHeight: string;
-      filterConfig: Record<string, unknown>;
+      filterConfig?: Record<string, unknown>;
       columnConfig: Record<string, unknown>[];
       expectedVersion?: number;
     },
@@ -2541,6 +2542,11 @@ export class PropertyService {
       if (existing.scope === 'PERSONAL' && existing.memberId !== tenant.memberId) {
         throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, '视图配置不存在');
       }
+      if ((existing.scope === 'PERSONAL' || input.scope === 'PERSONAL') && !Number.isInteger(input.expectedVersion)) {
+        throw new DomainHttpException(
+          HttpStatus.BAD_REQUEST, ERROR_CODES.VALIDATION_ERROR, '修改个人视图必须提供整数 expectedVersion',
+        );
+      }
       const targetMemberId = input.scope === 'PERSONAL' ? existing.memberId ?? tenant.memberId : null;
       if (input.isDefault) {
         await tx.userViewPreference.updateMany({
@@ -2552,11 +2558,10 @@ export class PropertyService {
        * filterConfig 合并只用于个人视图：只改列 / 行高时保留原有筛选键。
        * 显式提交 `{}` 视为清空；公司视图仍按提交对象整份替换，保持既有更新语义。
        */
-      const submittedFilterKeys = Object.keys(input.filterConfig);
       const filterConfig =
         existing.scope === 'PERSONAL' &&
         input.scope === 'PERSONAL' &&
-        submittedFilterKeys.length > 0
+        input.filterConfig && Object.keys(input.filterConfig).length > 0
           ? {
               ...((existing.filterConfig ?? {}) as Record<string, unknown>),
               ...input.filterConfig,
@@ -2568,7 +2573,7 @@ export class PropertyService {
         viewName: input.viewName,
         isDefault: input.isDefault,
         rowHeight: input.rowHeight,
-        filterConfig: filterConfig as Prisma.InputJsonValue,
+        ...(filterConfig !== undefined ? { filterConfig: filterConfig as Prisma.InputJsonValue } : {}),
         columnConfig: input.columnConfig as Prisma.InputJsonValue,
         // 整数版本号每次写入递增；不再依赖 TIMESTAMPTZ(6) 的微秒精度。
         version: { increment: 1 },

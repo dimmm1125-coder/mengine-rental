@@ -8,7 +8,7 @@ import {
   useAuth,
   type SessionProfile,
 } from './auth-provider';
-import { ApiClientError, getAuthSessionEpoch, getStoredTokens, startAuthSession } from '@/lib/api';
+import { apiRequest, ApiClientError, getAuthSessionEpoch, getStoredTokens, startAuthSession } from '@/lib/api';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -154,6 +154,51 @@ describe('切企时令牌与页面身份必须原子提交（9.6 复审 #1）', 
     });
     // 令牌与 profile 同步提交时递增登录会话代号，立即让旧保存失效。
     expect(getAuthSessionEpoch()).toBe(epochBeforeSwitch + 1);
+  });
+
+  it('服务端已受理切企、B 身份尚未提交时，旧 401 不登出也不刷新', async () => {
+    let finishOld!: (res: Response) => void;
+    let finishProfile!: (res: Response) => void;
+    let readingB!: () => void;
+    const profileStarted = new Promise<void>((resolve) => { readingB = resolve; });
+    const fetchMock = vi.fn<typeof fetch>(async (url, init) => {
+      if (url === '/old') return new Promise<Response>((resolve) => { finishOld = resolve; });
+      if (url === '/api/v1/auth/switch-company') {
+        return response(200, success({ accessToken: 'access-b', refreshToken: 'refresh-b' }));
+      }
+      if ((init?.headers as Record<string, string>).Authorization === 'Bearer access-b') {
+        readingB();
+        return new Promise<Response>((resolve) => { finishProfile = resolve; });
+      }
+      return response(200, success(profile('company-a', 'member-a')));
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    await act(async () => { root.render(<AuthProvider><Probe /></AuthProvider>); });
+    const old = apiRequest('/old');
+    const switching = runSwitchCompany!();
+    await profileStarted;
+    finishOld(response(401, {}));
+    await expect(old).rejects.toMatchObject({ code: 'SESSION_CHANGED' });
+    expect(fetchMock.mock.calls.some(([url]) => url === '/api/v1/auth/refresh')).toBe(false);
+    await act(async () => {
+      finishProfile(response(200, success(profile('company-b', 'member-b'))));
+      await switching;
+    });
+    expect(host.textContent).toBe('company-b');
+    expect(getStoredTokens().refreshToken).toBe('refresh-b');
+  });
+
+  it.each(['network', '5xx'])('storage 事件前晚到的 /me 失败保留 B 凭据 (%s)', async (kind) => {
+    let fail!: () => void;
+    vi.stubGlobal('fetch', vi.fn(() => new Promise<Response>((resolve, reject) => {
+      fail = () => kind === 'network' ? reject(new Error('offline')) : resolve(response(503, {}));
+    })));
+    await act(async () => { root.render(<AuthProvider><Probe /></AuthProvider>); });
+    window.localStorage.setItem('mengine_access_token', 'access-b');
+    window.localStorage.setItem('mengine_refresh_token', 'refresh-b');
+    await act(async () => { fail(); });
+    expect(getStoredTokens()).toEqual({ accessToken: 'access-b', refreshToken: 'refresh-b' });
+    expect(host.textContent).toBe('none');
   });
 
   it('新身份读取失败：提交已轮换的 B 令牌并清空 profile，不留下 A 身份配失效令牌', async () => {

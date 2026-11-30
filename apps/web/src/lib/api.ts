@@ -36,12 +36,7 @@ export function getStoredTokens(): AuthSessionTokens {
 }
 
 /** 本页当前绑定的令牌快照；跨标签页比较变化时以它为基准。 */
-let boundTokens: AuthSessionTokens | null = null;
-
-function currentBoundTokens(): AuthSessionTokens {
-  if (!boundTokens) boundTokens = getStoredTokens();
-  return boundTokens;
-}
+let boundTokens = getStoredTokens();
 
 function tokensEqual(a: AuthSessionTokens, b: AuthSessionTokens): boolean {
   return a.accessToken === b.accessToken && a.refreshToken === b.refreshToken;
@@ -78,7 +73,7 @@ export function getAuthSessionEpoch(): number {
 
 /** localStorage 当前令牌是否仍是本页绑定的会话；用于 storage 事件到达前的防御。 */
 export function isStoredAuthSessionCurrent(): boolean {
-  return tokensEqual(getStoredTokens(), currentBoundTokens());
+  return tokensEqual(getStoredTokens(), boundTokens);
 }
 
 /** 订阅令牌会话变化；返回取消订阅函数。 */
@@ -92,6 +87,7 @@ export function subscribeAuthSessionChange(
 }
 
 function notifyAuthSessionChange(source: AuthSessionChangeSource): void {
+  pendingCompanySwitch = undefined;
   const change: AuthSessionChange = {
     source,
     epoch: authSessionEpoch,
@@ -107,7 +103,7 @@ function notifyAuthSessionChange(source: AuthSessionChangeSource): void {
  */
 function adoptExternalTokenChange(): boolean {
   const next = getStoredTokens();
-  if (tokensEqual(next, currentBoundTokens())) return false;
+  if (tokensEqual(next, boundTokens)) return false;
   boundTokens = next;
   authSessionEpoch += 1;
   notifyAuthSessionChange('external');
@@ -116,7 +112,7 @@ function adoptExternalTokenChange(): boolean {
 
 if (typeof window !== 'undefined') {
   window.addEventListener('storage', (event) => {
-    if (event.key !== ACCESS_TOKEN_KEY && event.key !== REFRESH_TOKEN_KEY) return;
+    if (event.key !== null && event.key !== ACCESS_TOKEN_KEY && event.key !== REFRESH_TOKEN_KEY) return;
     adoptExternalTokenChange();
   });
 }
@@ -142,35 +138,66 @@ function generateIdempotencyKey(): string {
   return `idem-${Date.now()}-${Math.random().toString(16).slice(2, 14)}`;
 }
 
-async function tryRefreshToken(expectedEpoch?: number): Promise<string | null> {
-  // 刷新前先确认真实凭据仍属于发起请求时的同一个登录会话；
-  // 切企后绝不能用 B 的 refresh token 给 A 的旧请求换新令牌再重发。
-  if (expectedEpoch !== undefined && getAuthSessionEpoch() !== expectedEpoch) {
-    return null;
+// 从切企请求发出直到提交新 profile，只有该请求自己可以刷新旧凭据。
+let pendingCompanySwitch: symbol | undefined;
+
+export function isCompanySwitchPending(): boolean {
+  return pendingCompanySwitch !== undefined;
+}
+
+export async function withCompanySwitch(action: (owner: symbol) => Promise<void>): Promise<void> {
+  const owner = Symbol();
+  pendingCompanySwitch = owner;
+  try {
+    await action(owner);
+  } finally {
+    if (pendingCompanySwitch === owner) pendingCompanySwitch = undefined;
   }
-  const { refreshToken } = getStoredTokens();
-  if (!refreshToken) return null;
-  const base = process.env.NEXT_PUBLIC_API_BASE_URL || '';
-  const res = await fetch(`${base}/api/v1/auth/refresh`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ refreshToken }),
-  });
-  if (!res.ok) {
-    // 刷新失败时只清空发起本次刷新的同一个会话；若刷新期间其他标签页 /
-    // 本页已经提交了新会话，晚到的失败不得删掉新令牌。
-    if (expectedEpoch === undefined || getAuthSessionEpoch() === expectedEpoch) {
-      clearAuthSession();
+}
+
+function requireCurrentSession(epoch: number): void {
+  if (epoch !== authSessionEpoch || !isStoredAuthSessionCurrent()) {
+    throw new ApiClientError(401, 'SESSION_CHANGED', '登录身份已切换，已取消原请求');
+  }
+}
+
+async function fetchWithSession(
+  send: (token: string | null) => Promise<Response>,
+  epoch: number,
+  switchOwner?: symbol,
+): Promise<Response> {
+  requireCurrentSession(epoch);
+  const tokens = boundTokens;
+  const response = await send(tokens.accessToken);
+  if (response.status !== 401) return response;
+
+  const requireRefreshOwner = () => {
+    requireCurrentSession(epoch);
+    if (pendingCompanySwitch !== switchOwner) {
+      throw new ApiClientError(401, 'SESSION_CHANGED', '正在切换登录身份，已取消原请求');
     }
-    return null;
+  };
+  requireRefreshOwner();
+  if (tokens === boundTokens && tokens.refreshToken) {
+    const base = process.env.NEXT_PUBLIC_API_BASE_URL || '';
+    const refreshed = await fetch(`${base}/api/v1/auth/refresh`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ refreshToken: tokens.refreshToken }),
+    });
+    requireRefreshOwner();
+    if (tokens === boundTokens) {
+      if (!refreshed.ok) {
+        if (refreshed.status === 401) clearAuthSession();
+        throw new ApiClientError(refreshed.status, 'REFRESH_FAILED', '登录凭据刷新失败');
+      }
+      const payload = (await refreshed.json()) as ApiSuccessEnvelope<{ accessToken: string; refreshToken: string }>;
+      requireRefreshOwner();
+      if (tokens === boundTokens) setStoredTokens(payload.data.accessToken, payload.data.refreshToken);
+    }
   }
-  const payload = (await res.json()) as ApiSuccessEnvelope<{ accessToken: string; refreshToken: string }>;
-  // 刷新期间切企：丢弃刷新结果，不能把新会话的令牌覆盖到 localStorage。
-  if (expectedEpoch !== undefined && getAuthSessionEpoch() !== expectedEpoch) {
-    return null;
-  }
-  setStoredTokens(payload.data.accessToken, payload.data.refreshToken);
-  return payload.data.accessToken;
+  // 同一会话中也可能有另一请求先完成刷新。只使用已验证、已提交的轮换结果。
+  return tokens !== boundTokens ? send(boundTokens.accessToken) : response;
 }
 
 export async function apiRequest<T>(
@@ -180,6 +207,7 @@ export async function apiRequest<T>(
     body?: unknown;
     withIdempotency?: boolean;
     skipAuth?: boolean;
+    switchOwner?: symbol;
     /**
      * 使用指定令牌发送（登录 / 切企时尚未提交的新会话）。
      * 显式令牌请求不参与 localStorage 的 401 自动刷新：刷新会用当前已提交
@@ -191,7 +219,6 @@ export async function apiRequest<T>(
   const method = options.method || 'GET';
   const base = process.env.NEXT_PUBLIC_API_BASE_URL || '';
   const pinnedToken = options.accessToken;
-  const { accessToken } = getStoredTokens();
   const sessionEpoch = getAuthSessionEpoch();
 
   const buildHeaders = (token: string | null) => {
@@ -215,22 +242,9 @@ export async function apiRequest<T>(
       body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
     });
 
-  let res = await sendFetch(pinnedToken ?? accessToken);
-
-  if (res.status === 401 && !options.skipAuth && !pinnedToken) {
-    // 请求在途期间切换了企业 / 登出：旧请求不得用新凭据自动重发。
-    if (getAuthSessionEpoch() === sessionEpoch) {
-      const refreshed = await tryRefreshToken(sessionEpoch);
-      if (refreshed) {
-        if (getAuthSessionEpoch() !== sessionEpoch) {
-          throw new ApiClientError(401, 'SESSION_CHANGED', '登录身份已切换，已取消原请求');
-        }
-        res = await sendFetch(refreshed);
-      }
-    } else {
-      throw new ApiClientError(401, 'SESSION_CHANGED', '登录身份已切换，已取消原请求');
-    }
-  }
+  const res = options.skipAuth || pinnedToken
+    ? await sendFetch(pinnedToken ?? null)
+    : await fetchWithSession(sendFetch, sessionEpoch, options.switchOwner);
 
   if (res.status === 204) {
     return {
@@ -253,7 +267,6 @@ export async function apiRequest<T>(
  */
 export async function apiDownloadFile(path: string, fallbackFilename: string): Promise<string> {
   const base = process.env.NEXT_PUBLIC_API_BASE_URL || '';
-  const { accessToken } = getStoredTokens();
   const sessionEpoch = getAuthSessionEpoch();
 
   const doFetch = (token: string | null) =>
@@ -262,21 +275,8 @@ export async function apiDownloadFile(path: string, fallbackFilename: string): P
       headers: token ? { Authorization: `Bearer ${token}` } : {},
     });
 
-  let res = await doFetch(accessToken);
-  if (res.status === 401) {
-    // 下载请求在途期间切企：不得用 B 的凭据重发 A 的文件请求。
-    if (getAuthSessionEpoch() !== sessionEpoch) {
-      throw new ApiClientError(401, 'SESSION_CHANGED', '登录身份已切换，已取消原请求');
-    }
-    const refreshed = await tryRefreshToken(sessionEpoch);
-    if (refreshed) {
-      if (getAuthSessionEpoch() !== sessionEpoch) {
-        throw new ApiClientError(401, 'SESSION_CHANGED', '登录身份已切换，已取消原请求');
-      }
-      res = await doFetch(refreshed);
-    }
-  }
-
+  const res = await fetchWithSession(doFetch, sessionEpoch);
+  requireCurrentSession(sessionEpoch);
   if (!res.ok) {
     let msg = res.statusText || '下载失败';
     let code = 'DOWNLOAD_FAILED';
@@ -305,6 +305,7 @@ export async function apiDownloadFile(path: string, fallbackFilename: string): P
   }
 
   const blob = await res.blob();
+  requireCurrentSession(sessionEpoch);
   const url = URL.createObjectURL(blob);
   const link = document.createElement('a');
   link.href = url;

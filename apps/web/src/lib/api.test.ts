@@ -249,4 +249,64 @@ describe('apiRequest 401 自动重发必须复核登录会话（9.6 复审 #1）
     expect(getStoredTokens()).toEqual({ accessToken: 'access-b', refreshToken: 'refresh-b' });
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
+
+  it('事件未送达时，旧请求的 401 和已在途刷新的失败都保留外部令牌', async () => {
+    for (const phase of ['request', 'refresh']) {
+      startAuthSession('access-a', 'refresh-a');
+      let finish!: (value: Response) => void;
+      let started!: () => void;
+      const inFlight = new Promise<void>((resolve) => { started = resolve; });
+      const fetchMock = vi.fn<typeof fetch>(async (url) => {
+        if (phase === 'request' || String(url).endsWith('/auth/refresh')) {
+          started();
+          return new Promise<Response>((resolve) => { finish = resolve; });
+        }
+        return response(401, failure('UNAUTHORIZED'));
+      });
+      vi.stubGlobal('fetch', fetchMock);
+      const pending = apiRequest('/api/v1/views/ROOM_JOINT');
+      await inFlight;
+      window.localStorage.setItem('mengine_access_token', 'access-b');
+      window.localStorage.setItem('mengine_refresh_token', 'refresh-b');
+      finish(response(401, failure('UNAUTHORIZED')));
+      await expect(pending).rejects.toMatchObject({ code: 'SESSION_CHANGED' });
+      expect(fetchMock).toHaveBeenCalledTimes(phase === 'request' ? 1 : 2);
+      expect(getStoredTokens()).toEqual({ accessToken: 'access-b', refreshToken: 'refresh-b' });
+    }
+  });
+
+  it('下载成功也检查身份，在读取文件之前和读取期间均可作废', async () => {
+    for (const phase of ['headers', 'blob']) {
+      startAuthSession('access-a', 'refresh-a');
+      const switchStorage = () => window.localStorage.setItem('mengine_access_token', 'access-b');
+      const blob = vi.fn(async () => { switchStorage(); return new Blob(); });
+      vi.stubGlobal('fetch', vi.fn(async () => {
+        if (phase === 'headers') switchStorage();
+        return { ...response(200, null), blob };
+      }));
+      const click = vi.spyOn(HTMLAnchorElement.prototype, 'click');
+      await expect(apiDownloadFile('/report', 'report.xlsx')).rejects.toMatchObject({ code: 'SESSION_CHANGED' });
+      expect(blob).toHaveBeenCalledTimes(phase === 'headers' ? 0 : 1);
+      expect(click).not.toHaveBeenCalled();
+    }
+  });
+
+  it('已有登录冷启动后、首次比较之前外部换令牌，以及 clear 的空键事件均能识别', async () => {
+    window.localStorage.setItem('mengine_access_token', 'cold-a');
+    window.localStorage.setItem('mengine_refresh_token', 'refresh-a');
+    vi.resetModules();
+    const cold = await import('./api');
+    const changed = vi.fn();
+    const unsubscribe = cold.subscribeAuthSessionChange(changed);
+    window.localStorage.setItem('mengine_access_token', 'cold-b');
+    expect(cold.isStoredAuthSessionCurrent()).toBe(false);
+    window.dispatchEvent(new StorageEvent('storage', { key: 'mengine_access_token' }));
+    window.localStorage.clear();
+    window.dispatchEvent(new StorageEvent('storage', { key: null }));
+    expect(changed).toHaveBeenCalledTimes(2);
+    expect(changed.mock.lastCall?.[0]).toMatchObject({
+      source: 'external', tokens: { accessToken: null, refreshToken: null },
+    });
+    unsubscribe();
+  });
 });
