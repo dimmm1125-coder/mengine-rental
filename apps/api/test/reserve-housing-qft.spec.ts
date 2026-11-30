@@ -7,7 +7,7 @@ import { NestFactory } from '@nestjs/core';
 import { FastifyAdapter, type NestFastifyApplication } from '@nestjs/platform-fastify';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { DEMO_IDS } from '@mengine/database/scripts/seed-demo';
-import { hashPassword } from '@mengine/domain-rules';
+import { decryptPii, hashPassword } from '@mengine/domain-rules';
 import { AppModule } from '../src/app.module';
 import { TenantPrismaService } from '../src/common/tenant-prisma.service';
 
@@ -631,6 +631,27 @@ describe('储备房源对齐全房通（第3批 PR16）', () => {
     expect(afterEdit.keyNote).toBeNull();
     expect(afterEdit.detailInfo).toBeNull();
     expect(afterEdit.suitableTypes).toBeNull();
+  });
+
+  it('创建返回的含换行电话掩码写回时返回 400，保留原密文', async () => {
+    const ownerPhone = '𝟙2\n345678901';
+    const created = await createReserveHousing(adminToken, { ownerPhone });
+    const before = await prisma.withTenant(DEMO_IDS.companyAlpha, (tx) =>
+      tx.reserveHousing.findUniqueOrThrow({ where: { id: created.id } }),
+    );
+    expect(created.body.ownerPhoneMasked).toBe('𝟙2\n****8901');
+    expect(decryptPii(before.ownerPhoneEncrypted!)).toBe(ownerPhone);
+
+    const patch = await req('PATCH', `/api/v1/crm/reserve-housings/${created.id}`, {
+      token: adminToken,
+      body: { ownerPhone: created.body.ownerPhoneMasked },
+    });
+    expect(patch.status).toBe(400);
+
+    const after = await prisma.withTenant(DEMO_IDS.companyAlpha, (tx) =>
+      tx.reserveHousing.findUniqueOrThrow({ where: { id: created.id } }),
+    );
+    expect(after.ownerPhoneEncrypted).toBe(before.ownerPhoneEncrypted);
   });
 
   it('清单8 排行只含姓名与计数，不含业主姓名电话底价；SELF 沿用现有可见性', async () => {

@@ -93,9 +93,9 @@ export interface BillAmountVisibilityInput {
 
 const PURE_STARS = /^\*+$/;
 const BANK_MASK = /^\*{4} \*{4} \*{4} .{4}$/;
-/** 长号前 3 后 4，短号前 2 后 2。旧掩码按 UTF-16 码元截取，新掩码按 Unicode 码点截取。 */
-const LEGACY_PHONE_MASK = /^(?:.{3}\*{4}.{4}|.{2}\*{4}.{2})$/;
-const PHONE_MASK = new RegExp(LEGACY_PHONE_MASK.source, 'u');
+/** 长号前 3 后 4，短号前 2 后 2。兼容旧掩码的 UTF-16 码元和新掩码的 Unicode 码点，并匹配可见段保留的换行。 */
+const LEGACY_PHONE_MASK = /^(?:.{3}\*{4}.{4}|.{2}\*{4}.{2})$/s;
+const PHONE_MASK = new RegExp(LEGACY_PHONE_MASK.source, 'su');
 /** 规范化可能删去旧掩码两端的格式字符，按码点计数也能覆盖剩余的旧掩码。 */
 const NORMALIZED_PHONE_MASK = /^.{0,3}\*{4}.{0,4}$/su;
 /** 与合同 / 登记服务里的证件掩码同形：不少于 8 位时为前 4 + 四星 + 末 4。 */
