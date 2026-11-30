@@ -1184,8 +1184,9 @@ export function PropertyContent() {
     setExtendForm(buildExtendFormFromContract(matchedContract));
   }, [extendModalRoom, matchedContract]);
 
+  const deliveryQueryKey = ['room-delivery-assets', personalViewIdentityKey, deliveryModalRoom?.id];
   const deliveryQuery = useQuery({
-    queryKey: ['room-delivery-assets', personalViewIdentityKey, deliveryModalRoom?.id],
+    queryKey: deliveryQueryKey,
     enabled: Boolean(profile && deliveryModalRoom),
     staleTime: 0,
     queryFn: async (): Promise<RoomDeliveryDraft> => {
@@ -1210,7 +1211,7 @@ export function PropertyContent() {
   });
   const loadedDelivery = deliveryQuery.isSuccess && deliveryQuery.fetchStatus === 'idle' && deliveryModalRoom &&
     deliveryQuery.data.roomId === deliveryModalRoom.id ? deliveryQuery.data : null;
-  const deliverySource = deliveryEdits && deliveryEdits.roomId === deliveryModalRoom?.id
+  const deliverySource = loadedDelivery && deliveryEdits?.roomId === loadedDelivery.roomId
     ? deliveryEdits : loadedDelivery;
   const deliveryDraft = deliverySource?.items ?? [];
   const setDeliveryDraft = (items: DeliveryDraftItem[]) => {
@@ -1488,6 +1489,8 @@ export function PropertyContent() {
   const handleSaveDeliveryAssets = async (e: React.FormEvent, submitApproval = false) => {
     e.preventDefault();
     if (!deliveryModalRoom || !deliverySource || !isProfileIdentityCurrent()) return;
+    const latestRead = queryClient.getQueryState(deliveryQueryKey);
+    if (latestRead?.status !== 'success' || latestRead.fetchStatus !== 'idle') return;
     setModalError(null);
     const items = deliveryDraft.map((item) => ({
       ...item,

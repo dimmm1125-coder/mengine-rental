@@ -475,6 +475,8 @@ describe('审核 6110377534 修复验证（#3 CRM签约可见性 & #4 单步原�
     const secondRoom = { ...leasedRoom, id: 'room-deliv-2', roomNumber: '202' };
     let finishRead!: () => void;
     const reading = new Promise<void>((resolve) => { finishRead = resolve; });
+    let deliveryReadAllowed = true;
+    let deliveryVersion = 'a'.repeat(64);
     mockState.apiRequest.mockImplementation(async (path: string, init?: { method?: string }) => {
       if (path.startsWith('/api/v1/rooms/statistics?')) {
         return {
@@ -500,10 +502,11 @@ describe('审核 6110377534 修复验证（#3 CRM签约可见性 & #4 单步原�
       }
       if (path === '/api/v1/rooms/room-deliv-1/delivery-assets' && (!init?.method || init.method === 'GET')) {
         await reading;
+        if (!deliveryReadAllowed) throw Object.assign(new Error('房间不在当前工作范围内'), { status: 404 });
         return {
           success: true,
           data: {
-            version: 'a'.repeat(64),
+            version: deliveryVersion,
             items: [
               {
                 itemCode: 'AC_1',
@@ -617,6 +620,38 @@ describe('审核 6110377534 修复验证（#3 CRM签约可见性 & #4 单步原�
     await act(async () => {
       await new Promise((resolve) => setTimeout(resolve, 25));
     });
+    const deliveryForm = buttonByText(host, '仅保存交割单').form!;
+    const itemNameInput = deliveryForm.querySelector<HTMLInputElement>('input[value="格力空调"]')!;
+    await act(async () => { setInputValue(itemNameInput, '核验后空调'); });
+
+    mockState.apiRequest.mockClear();
+    deliveryReadAllowed = false;
+    await act(async () => {
+      await queryClient.invalidateQueries({ queryKey: ['room-delivery-assets'] });
+      deliveryForm.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(deliveryForm.textContent).toContain('交割清单读取失败');
+    expect(deliveryForm.querySelector('input')).toBeNull();
+    expect(buttonByText(deliveryForm, '仅保存交割单').disabled).toBe(true);
+    expect(buttonByText(deliveryForm, '保存并提交交割单审批').disabled).toBe(true);
+    await act(async () => {
+      buttonByText(deliveryForm, '仅保存交割单').click();
+      buttonByText(deliveryForm, '保存并提交交割单审批').click();
+      deliveryForm.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    });
+    expect(mockState.apiRequest.mock.calls.filter(([, init]) =>
+      init?.method === 'PUT' || init?.method === 'POST',
+    )).toHaveLength(0);
+
+    deliveryReadAllowed = true;
+    deliveryVersion = 'b'.repeat(64);
+    await act(async () => {
+      await queryClient.invalidateQueries({ queryKey: ['room-delivery-assets'] });
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(deliveryForm.querySelector('input[value="核验后空调"]')).not.toBeNull();
+    expect(buttonByText(deliveryForm, '保存并提交交割单审批').disabled).toBe(false);
     mockState.apiRequest.mockClear();
 
     await act(async () => {
@@ -638,6 +673,7 @@ describe('审核 6110377534 修复验证（#3 CRM签约可见性 & #4 单步原�
       expectedVersion: 'a'.repeat(64),
       items: [{ remark: '保留原交割备注', unitValue: '2200.00' }, { itemCode: 'CHAIR_1', unitValue: null }],
     });
+    expect(putCallsAfterSaveOnly[0]?.[1]?.body.items[0].itemName).toBe('核验后空调');
     expect(submitCallsAfterSaveOnly).toHaveLength(0);
 
     const secondRow = Array.from(host.querySelectorAll('tr')).find((row) =>
