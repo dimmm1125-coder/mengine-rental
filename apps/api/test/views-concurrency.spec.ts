@@ -10,14 +10,16 @@ import { AppModule } from '../src/app.module';
 dotenv.config({ path: path.resolve(__dirname, '../../../.env') });
 
 /**
- * 9.6 复审 #3/#4：个人视图保存不得用过期载荷覆盖最新配置，
- * 只改列设置时必须保留原有名称、筛选与非默认标记。
+ * 9.6 复审 #5/#6/#8/#9：
+ * - 整数版本号：刚保存返回的最新版本下一次必须能更新，旧版本返回 409；
+ * - 个人视图 filterConfig 合并、显式 {} 清空；
+ * - 公司视图 filterConfig 仍按提交对象替换，PUT {} 能清空；
+ * - 首次创建响应丢失后重试返回同一条个人视图。
  */
-describe('个人视图保存的并发与字段保留', () => {
+describe('个人视图版本、幂等创建与筛选合并语义', () => {
   let app: NestFastifyApplication;
   let adminToken = '';
-  const viewCode = `TEST_ROOM_CONCURRENCY_${Date.now()}`;
-  const createdIds: string[] = [];
+  const createdIds: Array<{ id: string; viewCode: string }> = [];
 
   async function req(
     method: 'GET' | 'POST' | 'PUT' | 'DELETE',
@@ -54,13 +56,14 @@ describe('个人视图保存的并发与字段保留', () => {
   });
 
   afterAll(async () => {
-    for (const id of createdIds) {
+    for (const { id, viewCode } of createdIds) {
       await req('DELETE', `/api/v1/views/${viewCode}/${id}`, { token: adminToken });
     }
     await app.close();
   });
 
-  it('带版本更新：过期载荷返回 409，不覆盖最新配置，并保留原筛选与名称', async () => {
+  it('整数版本号：最新版本再次保存成功，旧版本 409；个人筛选默认合并且可显式清空', async () => {
+    const viewCode = 'ROOM_TEST_PERSONAL_VERSION';
     const created = await req('POST', `/api/v1/views/${viewCode}`, {
       token: adminToken,
       body: {
@@ -74,19 +77,11 @@ describe('个人视图保存的并发与字段保留', () => {
     });
     expect([200, 201]).toContain(created.status);
     const viewId = created.json.data.id as string;
-    createdIds.push(viewId);
-    expect(created.json.data.updatedAt).toBeTruthy();
+    createdIds.push({ id: viewId, viewCode });
+    // 新建记录是整数版本 0，不是 TIMESTAMPTZ 的毫秒/微秒字符串。
+    expect(created.json.data.version).toBe(0);
 
-    const listed = await req('GET', `/api/v1/views/${viewCode}`, { token: adminToken });
-    expect(listed.status).toBe(200);
-    const snapshot = (listed.json.data as Array<{ id: string; updatedAt: string }>).find(
-      (view) => view.id === viewId,
-    );
-    expect(snapshot).toBeTruthy();
-    const firstVersion = snapshot!.updatedAt;
-
-    // 最新一笔保存：只改列 / 冻结数 / 行高，名称与非默认标记原样带回。
-    const saved = await req('PUT', `/api/v1/views/${viewCode}/${viewId}`, {
+    const firstSave = await req('PUT', `/api/v1/views/${viewCode}/${viewId}`, {
       token: adminToken,
       body: {
         scope: 'PERSONAL',
@@ -95,23 +90,41 @@ describe('个人视图保存的并发与字段保留', () => {
         rowHeight: 'RELAXED',
         filterConfig: { frozenColCount: 2 },
         columnConfig: [{ key: 'storeName', label: '店面', visible: true }],
-        expectedUpdatedAt: firstVersion,
+        expectedVersion: 0,
       },
     });
-    expect(saved.status).toBe(200);
-    expect(saved.json.data.viewName).toBe('我的房态');
-    expect(saved.json.data.isDefault).toBe(false);
-    expect(saved.json.data.rowHeight).toBe('RELAXED');
-    // 服务端合并筛选配置：原有 leaseState / hiddenTabs 不丢，只覆写 frozenColCount。
-    expect(saved.json.data.filterConfig).toEqual({
+    expect(firstSave.status).toBe(200);
+    expect(firstSave.json.data.version).toBe(1);
+    expect(firstSave.json.data.rowHeight).toBe('RELAXED');
+    // 个人视图合并筛选：原有 leaseState / hiddenTabs 不丢，只覆写 frozenColCount。
+    expect(firstSave.json.data.filterConfig).toEqual({
       frozenColCount: 2,
       leaseState: 'VACANT',
       hiddenTabs: ['bill'],
     });
-    const latestVersion = saved.json.data.updatedAt as string;
-    expect(latestVersion).not.toBe(firstVersion);
 
-    // 较早的保存晚到：仍带第一次读取到的版本号，必须被拒绝。
+    // 关键回归：用刚保存返回的最新版本再保存一次，不能被微秒精度误判为过期。
+    const secondSave = await req('PUT', `/api/v1/views/${viewCode}/${viewId}`, {
+      token: adminToken,
+      body: {
+        scope: 'PERSONAL',
+        viewName: '我的房态',
+        isDefault: false,
+        rowHeight: 'DEFAULT',
+        filterConfig: { frozenColCount: 3 },
+        columnConfig: [{ key: 'storeName', label: '店面', visible: true }],
+        expectedVersion: firstSave.json.data.version,
+      },
+    });
+    expect(secondSave.status).toBe(200);
+    expect(secondSave.json.data.version).toBe(2);
+    expect(secondSave.json.data.filterConfig).toEqual({
+      frozenColCount: 3,
+      leaseState: 'VACANT',
+      hiddenTabs: ['bill'],
+    });
+
+    // 过期版本晚到：拒绝，且不得覆盖最新名称 / 筛选 / 行高。
     const stale = await req('PUT', `/api/v1/views/${viewCode}/${viewId}`, {
       token: adminToken,
       body: {
@@ -121,12 +134,11 @@ describe('个人视图保存的并发与字段保留', () => {
         rowHeight: 'COMPACT',
         filterConfig: { frozenColCount: 0 },
         columnConfig: [{ key: 'storeName', label: '店面', visible: false }],
-        expectedUpdatedAt: firstVersion,
+        expectedVersion: 0,
       },
     });
     expect(stale.status).toBe(409);
 
-    // 最新配置没有被旧载荷覆盖。
     const after = await req('GET', `/api/v1/views/${viewCode}`, { token: adminToken });
     const current = (
       after.json.data as Array<{
@@ -135,38 +147,130 @@ describe('个人视图保存的并发与字段保留', () => {
         isDefault: boolean;
         rowHeight: string;
         filterConfig: Record<string, unknown>;
-        updatedAt: string;
+        version: number;
       }>
     ).find((view) => view.id === viewId)!;
     expect(current.viewName).toBe('我的房态');
     expect(current.isDefault).toBe(false);
-    expect(current.rowHeight).toBe('RELAXED');
+    expect(current.rowHeight).toBe('DEFAULT');
+    expect(current.version).toBe(2);
     expect(current.filterConfig).toEqual({
-      frozenColCount: 2,
+      frozenColCount: 3,
       leaseState: 'VACANT',
       hiddenTabs: ['bill'],
     });
-    expect(current.updatedAt).toBe(latestVersion);
 
-    // 不带版本号的旧调用仍可整份更新（兼容既有客户端）。
-    const legacy = await req('PUT', `/api/v1/views/${viewCode}/${viewId}`, {
+    // 个人视图显式提交 {} 视为清空筛选，不是把旧键继续合并回来。
+    const cleared = await req('PUT', `/api/v1/views/${viewCode}/${viewId}`, {
       token: adminToken,
       body: {
         scope: 'PERSONAL',
         viewName: '我的房态',
         isDefault: false,
         rowHeight: 'DEFAULT',
-        filterConfig: { frozenColCount: 1 },
+        filterConfig: {},
         columnConfig: [],
+        expectedVersion: 2,
       },
     });
-    expect(legacy.status).toBe(200);
-    expect(legacy.json.data.rowHeight).toBe('DEFAULT');
-    // 不带版本号也仍保留原有筛选键。
-    expect(legacy.json.data.filterConfig).toEqual({
-      frozenColCount: 1,
-      leaseState: 'VACANT',
-      hiddenTabs: ['bill'],
+    expect(cleared.status).toBe(200);
+    expect(cleared.json.data.filterConfig).toEqual({});
+    expect(cleared.json.data.version).toBe(3);
+  });
+
+  it('公司视图仍按提交对象替换：PUT {} 能清空筛选，不回填旧键', async () => {
+    const viewCode = 'ROOM_TEST_COMPANY_FILTER';
+    const created = await req('POST', `/api/v1/views/${viewCode}`, {
+      token: adminToken,
+      body: {
+        scope: 'COMPANY',
+        viewName: '全公司房态',
+        isDefault: true,
+        rowHeight: 'DEFAULT',
+        filterConfig: { leaseState: 'VACANT', hiddenTabs: ['bill'] },
+        columnConfig: [{ key: 'storeName', label: '店面', visible: true }],
+      },
     });
+    expect([200, 201]).toContain(created.status);
+    const viewId = created.json.data.id as string;
+    createdIds.push({ id: viewId, viewCode });
+    expect(created.json.data.version).toBe(0);
+
+    const cleared = await req('PUT', `/api/v1/views/${viewCode}/${viewId}`, {
+      token: adminToken,
+      body: {
+        scope: 'COMPANY',
+        viewName: '全公司房态',
+        isDefault: true,
+        rowHeight: 'DEFAULT',
+        filterConfig: {},
+        columnConfig: [],
+        expectedVersion: 0,
+      },
+    });
+    expect(cleared.status).toBe(200);
+    // 公司视图不允许被个人口径的合并逻辑回填旧筛选。
+    expect(cleared.json.data.filterConfig).toEqual({});
+    expect(cleared.json.data.version).toBe(1);
+
+    const replaced = await req('PUT', `/api/v1/views/${viewCode}/${viewId}`, {
+      token: adminToken,
+      body: {
+        scope: 'COMPANY',
+        viewName: '全公司房态',
+        isDefault: true,
+        rowHeight: 'COMPACT',
+        filterConfig: { onlyMine: true },
+        columnConfig: [],
+        expectedVersion: 1,
+      },
+    });
+    expect(replaced.status).toBe(200);
+    // 按提交对象整份替换：没提交的 leaseState / hiddenTabs 不再保留。
+    expect(replaced.json.data.filterConfig).toEqual({ onlyMine: true });
+    expect(replaced.json.data.version).toBe(2);
+  });
+
+  it('首次创建已落库但响应丢失：重复 POST 返回同一条个人视图，不插入第二条', async () => {
+    const viewCode = 'ROOM_TEST_IDEMPOTENT_CREATE';
+    const first = await req('POST', `/api/v1/views/${viewCode}`, {
+      token: adminToken,
+      body: {
+        scope: 'PERSONAL',
+        viewName: '第一次保存',
+        isDefault: true,
+        rowHeight: 'COMPACT',
+        filterConfig: { frozenColCount: 2 },
+        columnConfig: [{ key: 'storeName', label: '店面', visible: true }],
+      },
+    });
+    expect([200, 201]).toContain(first.status);
+    const firstId = first.json.data.id as string;
+    createdIds.push({ id: firstId, viewCode });
+
+    // 模拟客户端没收到第一次响应，按缓存的空列表再次 POST。
+    const retry = await req('POST', `/api/v1/views/${viewCode}`, {
+      token: adminToken,
+      body: {
+        scope: 'PERSONAL',
+        viewName: '第二次保存',
+        isDefault: true,
+        rowHeight: 'RELAXED',
+        filterConfig: { frozenColCount: 5 },
+        columnConfig: [{ key: 'storeName', label: '店面', visible: true }],
+      },
+    });
+    expect([200, 201]).toContain(retry.status);
+    expect(retry.json.data.id).toBe(firstId);
+    // 返回已落库那条，而不是再插一条并改掉它的默认标记。
+    expect(retry.json.data.viewName).toBe('第一次保存');
+    expect(retry.json.data.version).toBe(0);
+
+    const listed = await req('GET', `/api/v1/views/${viewCode}`, { token: adminToken });
+    const personal = (listed.json.data as Array<{ id: string; scope: string }>).filter(
+      (view) => view.scope === 'PERSONAL',
+    );
+    expect(personal).toHaveLength(1);
+    expect(personal[0]?.id).toBe(firstId);
   });
 });

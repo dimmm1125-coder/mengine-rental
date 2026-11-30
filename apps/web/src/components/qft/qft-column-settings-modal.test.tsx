@@ -319,4 +319,37 @@ describe('列设置弹层（9.6 复审 #1/#2/#3/#5）', () => {
     expect(draft.rowDensity).toBe('RELAXED');
     expect(draft.columns.find((column) => column.key === 'houseCode')?.visible).toBe(true);
   });
+
+  it('普通父级刷新（列/冻结数/行高变化但身份不变）不重建草稿，保留用户编辑', async () => {
+    const columns = resolveQftRentColumns('WHOLE');
+    await renderHarness(vi.fn(), vi.fn(), columns, 2);
+
+    const checkbox = host.querySelector<HTMLInputElement>('input[aria-label="显示 房源编号"]');
+    expect(checkbox?.checked).toBe(false);
+    act(() => {
+      checkbox?.click();
+    });
+    chooseSelect('左侧列冻结数量', '冻结前 4 列');
+
+    // 父级列表刷新带来新的初始值，但 businessType / identityKey 未变。
+    const refreshedColumns = resolveQftRentColumns('WHOLE').map((column) =>
+      column.key === 'butlerName' ? { ...column, visible: true } : column,
+    );
+    await act(async () => {
+      root.render(
+        <Harness
+          initialColumns={refreshedColumns}
+          initialFrozen={1}
+          onSave={vi.fn()}
+          onCancel={vi.fn()}
+        />,
+      );
+    });
+
+    const after = host.querySelector<HTMLInputElement>('input[aria-label="显示 房源编号"]');
+    expect(after?.checked).toBe(true);
+    expect(
+      host.querySelector<HTMLButtonElement>('button[aria-label="左侧列冻结数量"]')?.textContent,
+    ).toContain('冻结前 4 列');
+  });
 });

@@ -173,11 +173,14 @@ function OverdueFeeBlockEditor({
 export function PreferenceSettingsModal({
   open,
   companyId,
+  identityKey,
   onClose,
   onApplied,
 }: {
   open: boolean;
   companyId?: string;
+  /** 企业 + 成员身份键；用于隔离偏好查询缓存，换身份不串上一人的配置。 */
+  identityKey?: string;
   onClose: () => void;
   onApplied?: (cfg: PreferenceTopicConfig) => void;
 }) {
@@ -191,7 +194,7 @@ export function PreferenceSettingsModal({
   const [validationPrompt, setValidationPrompt] = useState<string | null>(null);
 
   const { data: effRules } = useQuery({
-    queryKey: ['qft-pref-rules', companyId],
+    queryKey: ['qft-pref-rules', identityKey ?? companyId],
     enabled: Boolean(open && companyId),
     queryFn: async () =>
       (

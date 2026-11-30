@@ -2452,28 +2452,64 @@ export class PropertyService {
         '仅企业级管理员可创建全公司共享视图',
       );
     }
-    return this.prisma.withTenant(tenant.companyId, async (tx) => {
-      const targetMemberId = input.scope === 'PERSONAL' ? tenant.memberId : null;
-      if (input.isDefault) {
-        await tx.userViewPreference.updateMany({
-          where: { viewCode, scope: input.scope, memberId: targetMemberId, isDefault: true },
-          data: { isDefault: false },
+    const targetMemberId = input.scope === 'PERSONAL' ? tenant.memberId : null;
+    const create = () =>
+      this.prisma.withTenant(tenant.companyId, async (tx) => {
+        // 首次创建已落库但响应丢失时，重试必须返回同一条个人视图，
+        // 不能取消第一条的默认标记后再插入第二条（PENDING 195）。
+        if (input.scope === 'PERSONAL') {
+          const existing = await tx.userViewPreference.findFirst({
+            where: {
+              viewCode,
+              scope: 'PERSONAL',
+              memberId: targetMemberId,
+            },
+          });
+          if (existing) return existing;
+        }
+        if (input.isDefault) {
+          await tx.userViewPreference.updateMany({
+            where: { viewCode, scope: input.scope, memberId: targetMemberId, isDefault: true },
+            data: { isDefault: false },
+          });
+        }
+        return tx.userViewPreference.create({
+          data: {
+            companyId: tenant.companyId,
+            viewCode,
+            scope: input.scope,
+            memberId: targetMemberId,
+            viewName: input.viewName,
+            isDefault: input.isDefault,
+            rowHeight: input.rowHeight,
+            filterConfig: input.filterConfig as Prisma.InputJsonValue,
+            columnConfig: input.columnConfig as Prisma.InputJsonValue,
+          },
+        });
+      });
+    try {
+      return await create();
+    } catch (error) {
+      // 两个并发创建同时查不到记录时，唯一约束只允许一个成功；
+      // 后到的创建返回已经落库的那条，仍然只有一条个人视图。
+      if (
+        input.scope === 'PERSONAL' &&
+        error instanceof Prisma.PrismaClientKnownRequestError &&
+        error.code === 'P2002'
+      ) {
+        return this.prisma.withTenant(tenant.companyId, async (tx) => {
+          const existing = await tx.userViewPreference.findFirstOrThrow({
+            where: {
+              viewCode,
+              scope: 'PERSONAL',
+              memberId: targetMemberId,
+            },
+          });
+          return existing;
         });
       }
-      return tx.userViewPreference.create({
-        data: {
-          companyId: tenant.companyId,
-          viewCode,
-          scope: input.scope,
-          memberId: targetMemberId,
-          viewName: input.viewName,
-          isDefault: input.isDefault,
-          rowHeight: input.rowHeight,
-          filterConfig: input.filterConfig as Prisma.InputJsonValue,
-          columnConfig: input.columnConfig as Prisma.InputJsonValue,
-        },
-      });
-    });
+      throw error;
+    }
   }
 
   async updateView(
@@ -2487,7 +2523,7 @@ export class PropertyService {
       rowHeight: string;
       filterConfig: Record<string, unknown>;
       columnConfig: Record<string, unknown>[];
-      expectedUpdatedAt?: string;
+      expectedVersion?: number;
     },
   ) {
     return this.prisma.withTenant(tenant.companyId, async (tx) => {
@@ -2512,31 +2548,38 @@ export class PropertyService {
           data: { isDefault: false },
         });
       }
+      /**
+       * filterConfig 合并只用于个人视图：只改列 / 行高时保留原有筛选键。
+       * 显式提交 `{}` 视为清空；公司视图仍按提交对象整份替换，保持既有更新语义。
+       */
+      const submittedFilterKeys = Object.keys(input.filterConfig);
+      const filterConfig =
+        existing.scope === 'PERSONAL' &&
+        input.scope === 'PERSONAL' &&
+        submittedFilterKeys.length > 0
+          ? {
+              ...((existing.filterConfig ?? {}) as Record<string, unknown>),
+              ...input.filterConfig,
+            }
+          : input.filterConfig;
       const data = {
         scope: input.scope,
         memberId: targetMemberId,
         viewName: input.viewName,
         isDefault: input.isDefault,
         rowHeight: input.rowHeight,
-        // 只改列 / 行高时保留个人视图原有的筛选条件（如隐藏页签、其它筛选键），
-        // 仅覆写本次真正改动的字段，不再用「仅含 frozenColCount」的对象整份替换。
-        filterConfig: {
-          ...((existing.filterConfig ?? {}) as Record<string, unknown>),
-          ...input.filterConfig,
-        } as Prisma.InputJsonValue,
+        filterConfig: filterConfig as Prisma.InputJsonValue,
         columnConfig: input.columnConfig as Prisma.InputJsonValue,
+        // 整数版本号每次写入递增；不再依赖 TIMESTAMPTZ(6) 的微秒精度。
+        version: { increment: 1 },
       };
       /**
        * 带版本的条件更新：读取后若已有更新落库（例如同一视图的另一次保存），
        * 本次过期载荷返回 409，不得用旧配置整份覆盖最新配置。
        */
-      if (input.expectedUpdatedAt) {
-        const expected = new Date(input.expectedUpdatedAt);
-        if (Number.isNaN(expected.getTime())) {
-          throw new DomainHttpException(HttpStatus.BAD_REQUEST, ERROR_CODES.VALIDATION_ERROR, '视图版本无效');
-        }
+      if (input.expectedVersion !== undefined) {
         const applied = await tx.userViewPreference.updateMany({
-          where: { id: viewId, updatedAt: expected },
+          where: { id: viewId, version: input.expectedVersion },
           data,
         });
         if (applied.count === 0) {

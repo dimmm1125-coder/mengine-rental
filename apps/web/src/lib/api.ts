@@ -3,6 +3,19 @@ import type { ApiErrorEnvelope, ApiSuccessEnvelope } from '@mengine/contracts';
 const ACCESS_TOKEN_KEY = 'mengine_access_token';
 const REFRESH_TOKEN_KEY = 'mengine_refresh_token';
 
+export interface AuthSessionTokens {
+  accessToken: string | null;
+  refreshToken: string | null;
+}
+
+export type AuthSessionChangeSource = 'local' | 'external' | 'logout';
+
+export interface AuthSessionChange {
+  source: AuthSessionChangeSource;
+  epoch: number;
+  tokens: AuthSessionTokens;
+}
+
 export class ApiClientError extends Error {
   readonly code: string;
   readonly status: number;
@@ -14,7 +27,7 @@ export class ApiClientError extends Error {
   }
 }
 
-export function getStoredTokens(): { accessToken: string | null; refreshToken: string | null } {
+export function getStoredTokens(): AuthSessionTokens {
   if (typeof window === 'undefined') return { accessToken: null, refreshToken: null };
   return {
     accessToken: window.localStorage.getItem(ACCESS_TOKEN_KEY),
@@ -22,41 +35,104 @@ export function getStoredTokens(): { accessToken: string | null; refreshToken: s
   };
 }
 
+/** 本页当前绑定的令牌快照；跨标签页比较变化时以它为基准。 */
+let boundTokens: AuthSessionTokens | null = null;
+
+function currentBoundTokens(): AuthSessionTokens {
+  if (!boundTokens) boundTokens = getStoredTokens();
+  return boundTokens;
+}
+
+function tokensEqual(a: AuthSessionTokens, b: AuthSessionTokens): boolean {
+  return a.accessToken === b.accessToken && a.refreshToken === b.refreshToken;
+}
+
 export function setStoredTokens(accessToken: string, refreshToken: string): void {
   if (typeof window === 'undefined') return;
   window.localStorage.setItem(ACCESS_TOKEN_KEY, accessToken);
   window.localStorage.setItem(REFRESH_TOKEN_KEY, refreshToken);
+  // 刷新令牌是同一登录会话内的令牌轮换，不递增会话代号，也不触发身份重置。
+  boundTokens = { accessToken, refreshToken };
 }
 
 export function clearStoredTokens(): void {
   if (typeof window === 'undefined') return;
   window.localStorage.removeItem(ACCESS_TOKEN_KEY);
   window.localStorage.removeItem(REFRESH_TOKEN_KEY);
+  boundTokens = { accessToken: null, refreshToken: null };
 }
 
 /**
- * 登录会话代号：登录 / 切企 / 登出时同步递增，令牌刷新不递增。
+ * 登录会话代号：登录 / 切企 / 登出 / 其他标签页换令牌时同步递增，令牌刷新不递增。
  *
  * 切企时页面 profile 要等下一次渲染才更新，但令牌已经换新；只凭 profile
  * 组成的身份键会留下「旧身份 + 新凭据」的窗口。保存请求在发送前和写回前
  * 比对会话代号，切企后立即失效，不需要等 React 重渲染。
  */
 let authSessionEpoch = 0;
+const authSessionListeners = new Set<(change: AuthSessionChange) => void>();
 
 export function getAuthSessionEpoch(): number {
   return authSessionEpoch;
+}
+
+/** localStorage 当前令牌是否仍是本页绑定的会话；用于 storage 事件到达前的防御。 */
+export function isStoredAuthSessionCurrent(): boolean {
+  return tokensEqual(getStoredTokens(), currentBoundTokens());
+}
+
+/** 订阅令牌会话变化；返回取消订阅函数。 */
+export function subscribeAuthSessionChange(
+  listener: (change: AuthSessionChange) => void,
+): () => void {
+  authSessionListeners.add(listener);
+  return () => {
+    authSessionListeners.delete(listener);
+  };
+}
+
+function notifyAuthSessionChange(source: AuthSessionChangeSource): void {
+  const change: AuthSessionChange = {
+    source,
+    epoch: authSessionEpoch,
+    tokens: getStoredTokens(),
+  };
+  for (const listener of authSessionListeners) listener(change);
+}
+
+/**
+ * 其他标签页改写 localStorage 令牌时，本页内存里的会话代号不会自动变化。
+ * 对比本页绑定的令牌快照：任一 access / refresh 变化都视为身份已变，
+ * 立即递增会话代号并通知页面丢弃草稿、保存队列与查询缓存。
+ */
+function adoptExternalTokenChange(): boolean {
+  const next = getStoredTokens();
+  if (tokensEqual(next, currentBoundTokens())) return false;
+  boundTokens = next;
+  authSessionEpoch += 1;
+  notifyAuthSessionChange('external');
+  return true;
+}
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('storage', (event) => {
+    if (event.key !== ACCESS_TOKEN_KEY && event.key !== REFRESH_TOKEN_KEY) return;
+    adoptExternalTokenChange();
+  });
 }
 
 /** 登录或切企成功后原子提交新令牌：先递增会话代号，再写 localStorage。 */
 export function startAuthSession(accessToken: string, refreshToken: string): void {
   authSessionEpoch += 1;
   setStoredTokens(accessToken, refreshToken);
+  notifyAuthSessionChange('local');
 }
 
 /** 登出 / 登录失效：递增会话代号并清空令牌，旧请求全部失效。 */
 export function clearAuthSession(): void {
   authSessionEpoch += 1;
   clearStoredTokens();
+  notifyAuthSessionChange('logout');
 }
 
 function generateIdempotencyKey(): string {
@@ -81,7 +157,11 @@ async function tryRefreshToken(expectedEpoch?: number): Promise<string | null> {
     body: JSON.stringify({ refreshToken }),
   });
   if (!res.ok) {
-    clearStoredTokens();
+    // 刷新失败时只清空发起本次刷新的同一个会话；若刷新期间其他标签页 /
+    // 本页已经提交了新会话，晚到的失败不得删掉新令牌。
+    if (expectedEpoch === undefined || getAuthSessionEpoch() === expectedEpoch) {
+      clearAuthSession();
+    }
     return null;
   }
   const payload = (await res.json()) as ApiSuccessEnvelope<{ accessToken: string; refreshToken: string }>;

@@ -59,7 +59,6 @@ import { QftAddMemoDialog } from '@/components/qft/qft-add-memo-dialog';
 import { QftQuickAccountingDialog } from '@/components/qft/qft-quick-accounting-dialog';
 import { buildExtendFormFromContract, buildRenewFormFromContract } from '@/lib/room-contract-renew-form';
 import {
-  mergeSavedColumnConfig,
   resolveQftRentColumns,
   type QftRentColumnDef,
 } from '@/components/qft/qft-rent-columns';
@@ -71,12 +70,16 @@ import {
   applyPersonalColumnViewIfCurrent,
   buildPersonalColumnViewSavedNotice,
   canOpenQftColumnSettings,
+  captureQftColumnViewSaveBinding,
   clearQftPersonalViewSaveSession,
   createQftPersonalViewSaveSession,
+  isQftColumnViewIdentityCurrent,
   qftColumnViewIdentityKey,
-  resolveDefaultSavedView,
+  resolveQftColumnViewLayout,
   savePersonalColumnViewForIdentity,
+  synchronizeQftPersonalViewSaveSession,
   type QftColumnViewIdentityScope,
+  type QftColumnViewSaveBinding,
   type QftSavedViewLike,
 } from '@/components/qft/qft-saved-view';
 import { useQftRentListRoute } from '@/components/qft/qft-rent-list-context';
@@ -86,7 +89,6 @@ import { QftRoomGrid } from '@/components/qft/qft-room-grid';
 import { QftRoomStatusLegend } from '@/components/qft/qft-room-status-legend';
 import { buildUrlWithoutOpenQftRoomId } from '@/components/qft/use-open-qft-room-from-query';
 import {
-  clampFrozenColumnCount,
   formatJointRoomListMeta,
   formatJointRoomListSummary,
   QFT_BATCH_MENU_ITEMS,
@@ -128,7 +130,7 @@ import { type DetailTabKey } from '@/components/property/room-detail-modal';
 import { RoomImportModal } from '@/components/property/room-import-modal';
 import { SearchableMemberSelect, type SearchableOption } from '@/components/property/searchable-member-select';
 import { TransferStoreModal } from '@/components/property/transfer-store-modal';
-import { apiDownloadFile, apiRequest, getAuthSessionEpoch } from '@/lib/api';
+import { apiDownloadFile, apiRequest, getAuthSessionEpoch, isStoredAuthSessionCurrent } from '@/lib/api';
 import { normalizeMoneyInput } from '@/lib/format';
 import {
   appendRoomListPaging,
@@ -301,12 +303,36 @@ function formatDoorNumberCell(r: RoomRow, businessType: string): string {
   return r.doorNumber || '—';
 }
 
+/**
+ * 分页 / 切换 tab 时可以复用上一页数据，但只能复用同一「企业 + 成员 + 业态」
+ * 身份的结果。跨企业复用会让 B 的请求返回前短暂显示 A 的房号、租客与金额。
+ */
+export function resolveQftPlaceholderDataForIdentity<T>(
+  previous: T | undefined,
+  previousIdentityKey: unknown,
+  currentIdentityKey: string,
+): T | undefined {
+  return previous !== undefined && previousIdentityKey === currentIdentityKey
+    ? previous
+    : undefined;
+}
+
 export function PropertyRentListContent() {
-  return <PropertyContent />;
+  const { profile } = useAuth();
+  // 企业 / 成员变化时整页重建：列草案、冻结数、行高、保存队列、筛选和选中行
+  // 都不会从上一身份带过来；查询缓存另由 AuthProvider 按会话清空。
+  const identityKey = profile
+    ? qftColumnViewIdentityKey({
+        companyId: profile.companyId,
+        memberId: profile.memberId,
+        viewCode: 'ROOM_SHELL',
+      })
+    : 'anonymous';
+  return <PropertyContent key={identityKey} />;
 }
 
 export function PropertyContent() {
-  const { profile, hasPermission } = useAuth();
+  const { profile, sessionEpoch: profileSessionEpoch, hasPermission } = useAuth();
   const router = useRouter();
   const pathname = usePathname();
   const searchParams = useSearchParams();
@@ -518,6 +544,9 @@ export function PropertyContent() {
   const viewCode = `ROOM_${businessType || 'JOINT'}`;
   const [columns, setColumns] = useState<QftRentColumnDef[]>(baseColumns);
   const [columnModalOpen, setColumnModalOpen] = useState(false);
+  /** 弹层打开时绑定的视图 ID + 版本；保存时不再按最新列表重选目标。 */
+  const [columnSettingsBinding, setColumnSettingsBinding] =
+    useState<QftColumnViewSaveBinding | null>(null);
   /** 每次打开 / 取消列设置递增；保存请求返回后据此判断是否已被取消。 */
   const columnSettingsSessionRef = useRef(0);
   /**
@@ -538,9 +567,24 @@ export function PropertyContent() {
    */
   const personalViewIdentityRef = useRef(personalViewIdentity);
   personalViewIdentityRef.current = personalViewIdentity;
+  /**
+   * profile 对应的登录会话代号。跨标签页换令牌 / 登录 / 切企后，全局代号先变，
+   * profile 要等下一次渲染才更新；保存前必须同时核对这两个值，避免在窗口期
+   * 用旧身份校验放行新凭据。
+   */
+  const profileSessionEpochRef = useRef<number>(
+    profileSessionEpoch ?? getAuthSessionEpoch(),
+  );
+  profileSessionEpochRef.current = profileSessionEpoch ?? profileSessionEpochRef.current;
+  const isProfileIdentityCurrent = () =>
+    getAuthSessionEpoch() === profileSessionEpochRef.current && isStoredAuthSessionCurrent();
+  const currentIdentityKeyOrInvalid = () =>
+    isProfileIdentityCurrent()
+      ? qftColumnViewIdentityKey(personalViewIdentityRef.current)
+      : '__auth-identity-changed__';
 
   const { data: savedViews } = useQuery({
-    queryKey: ['views', profile?.companyId, viewCode],
+    queryKey: ['views', personalViewIdentityKey],
     enabled: Boolean(profile),
     queryFn: async () =>
       (
@@ -554,48 +598,69 @@ export function PropertyContent() {
             filterConfig?: QftSavedViewLike['filterConfig'];
             columnConfig: QftRentColumnDef[];
             updatedAt?: string;
+            version?: number;
           }>
         >(`/api/v1/views/${viewCode}`)
       ).data,
   });
+  const savedViewsRef = useRef(savedViews);
+  savedViewsRef.current = savedViews;
   const savedViewsReady = canOpenQftColumnSettings(savedViews);
 
-  // 企业、成员或视图类型任一变化，都丢弃上一身份临时记住的新建记录与在途创建。
-  // 弹层若仍开着，其草稿属于旧身份，必须立即作废并关闭；同时递增界面会话号，
-  // 让旧保存晚到的成功回调无法把 A 的列 / 冻结数 / 行高应用到 B 的页面。
+  // 企业、成员或视图类型任一变化，都丢弃上一身份临时记住的新建记录与在途创建，
+  // 并把列 / 冻结数 / 行高一起回到当前业态默认值。只重置 columns 会让 A 的
+  // 「大、冻结 5 列」被 B 首次保存写进自己的视图。
   useEffect(() => {
     clearQftPersonalViewSaveSession(personalViewSaveSessionRef.current);
     columnSettingsSessionRef.current += 1;
     setColumnModalOpen(false);
-  }, [personalViewIdentityKey]);
-  useEffect(() => {
-    if (savedViews?.some((view) => view.scope === 'PERSONAL')) {
+    setColumnSettingsBinding(null);
+    const layout = resolveQftColumnViewLayout(undefined, baseColumns);
+    setColumns(layout.columns);
+    setFrozenColCount(layout.frozenColCount);
+    setRowDensity(layout.rowHeight);
+  }, [personalViewIdentityKey, baseColumns]);
+  // 页面卸载 / 切换业态时，旧等待者不得继续用新页面身份发写请求。
+  useEffect(
+    () => () => {
       clearQftPersonalViewSaveSession(personalViewSaveSessionRef.current);
-    }
-  }, [savedViews]);
+      columnSettingsSessionRef.current += 1;
+    },
+    [],
+  );
+  // 视图列表刷新只同步服务端已知的个人视图，不清 epoch / saveTail。
+  useEffect(() => {
+    synchronizeQftPersonalViewSaveSession(
+      personalViewSaveSessionRef.current,
+      savedViews,
+      personalViewIdentityRef.current,
+    );
+  }, [savedViews, personalViewIdentityKey]);
 
   const openColumnSettings = () => {
     if (!savedViewsReady) return;
     columnSettingsSessionRef.current += 1;
+    const lastSaved = personalViewSaveSessionRef.current.lastSaved;
+    setColumnSettingsBinding(
+      captureQftColumnViewSaveBinding(
+        savedViews,
+        lastSaved?.identityKey === personalViewIdentityKey ? lastSaved.view : undefined,
+      ),
+    );
     setColumnModalOpen(true);
   };
   const cancelColumnSettings = () => {
     columnSettingsSessionRef.current += 1;
+    setColumnSettingsBinding(null);
     setColumnModalOpen(false);
   };
 
   useEffect(() => {
-    const def = resolveDefaultSavedView(savedViews);
-    if (def && Array.isArray(def.columnConfig) && def.columnConfig.length > 0) {
-      setColumns(mergeSavedColumnConfig(baseColumns, def.columnConfig));
-      if (def.rowHeight) setRowDensity(def.rowHeight);
-      if (typeof def.filterConfig?.frozenColCount === 'number') {
-        setFrozenColCount(clampFrozenColumnCount(def.filterConfig.frozenColCount));
-      }
-    } else {
-      setColumns(baseColumns);
-    }
-  }, [savedViews, businessType, baseColumns]);
+    const layout = resolveQftColumnViewLayout(savedViews, baseColumns);
+    setColumns(layout.columns);
+    setFrozenColCount(layout.frozenColCount);
+    setRowDensity(layout.rowHeight);
+  }, [savedViews, baseColumns]);
 
   // M4 Modals: Landlord Registration/Edit, Tenant Registration/Edit, Butler Assign, Batch Salesman, Store/Group Transfer
   const [modalError, setModalError] = useState<string | null>(null);
@@ -836,15 +901,21 @@ export function PropertyContent() {
   );
 
   const { data: roomsPage, isLoading } = useQuery({
-    queryKey: ['rooms', profile?.companyId, roomListQueryString, debouncedFilterSignature],
+    queryKey: ['rooms', personalViewIdentityKey, roomListQueryString, debouncedFilterSignature],
     enabled: Boolean(profile),
     queryFn: async () => {
       const res = await apiRequest<RoomRow[]>(`/api/v1/rooms?${roomListQueryString}`);
       return { items: res.data, total: res.meta?.pagination?.total ?? res.data.length };
     },
     // 切到「房东信息」tab 会换 query key（快照模式），切回来时先用上一次的页数据，
-    // 避免表格闪一下空态。分页与筛选变化仍走新的 key，不会串数据。
-    placeholderData: (previous) => previous,
+    // 避免表格闪一下空态。分页与筛选变化仍走新的 key，不会串数据；
+    // 跨企业 / 换成员时绝不复用，以免短暂展示上一身份的房号与金额。
+    placeholderData: (previous, previousQuery) =>
+      resolveQftPlaceholderDataForIdentity(
+        previous,
+        previousQuery?.queryKey[1],
+        personalViewIdentityKey,
+      ),
   });
   const roomsRaw = roomsPage?.items;
   /** 服务端返回的真实总条数（不是已加载条数）。 */
@@ -862,7 +933,7 @@ export function PropertyContent() {
   if (businessType) vacantRoomsParams.set('businessType', businessType);
   if (storeFilter) vacantRoomsParams.set('storeId', storeFilter);
   const { data: vacantRoomsForPicker } = useQuery({
-    queryKey: ['rooms-vacant-picker', profile?.companyId, vacantRoomsParams.toString()],
+    queryKey: ['rooms-vacant-picker', personalViewIdentityKey, vacantRoomsParams.toString()],
     enabled: Boolean(profile),
     queryFn: async () =>
       (await apiRequest<RoomRow[]>(`/api/v1/rooms?${vacantRoomsParams.toString()}`)).data.filter(
@@ -876,7 +947,7 @@ export function PropertyContent() {
   });
   if (storeFilter) centralizedHousingParams.set('storeId', storeFilter);
   const { data: centralizedHousingsList } = useQuery({
-    queryKey: ['housings', profile?.companyId, centralizedHousingParams.toString()],
+    queryKey: ['housings', personalViewIdentityKey, centralizedHousingParams.toString()],
     enabled: Boolean(profile) && businessType === 'CENTRALIZED',
     queryFn: async () =>
       (
@@ -993,13 +1064,13 @@ export function PropertyContent() {
   }, [rooms, businessType, centralizedHousingsList]);
 
   const { data: stats } = useQuery({
-    queryKey: ['room-stats', profile?.companyId, statsQueryString],
+    queryKey: ['room-stats', personalViewIdentityKey, statsQueryString],
     enabled: Boolean(profile),
     queryFn: async () => (await apiRequest<RoomStats>(`/api/v1/rooms/statistics?${statsQueryString}`)).data,
   });
 
   const { data: orgTree } = useQuery({
-    queryKey: ['org-tree', profile?.companyId],
+    queryKey: ['org-tree', personalViewIdentityKey],
     enabled: Boolean(profile),
     queryFn: async () => (await apiRequest<OrgTreeNode[]>('/api/v1/org/tree')).data,
   });
@@ -1018,7 +1089,7 @@ export function PropertyContent() {
   );
 
   const { data: feeSubjects } = useQuery({
-    queryKey: ['fee-subjects', profile?.companyId],
+    queryKey: ['fee-subjects', personalViewIdentityKey],
     enabled: Boolean(profile && billModalRoom),
     retry: false,
     queryFn: async () => {
@@ -1035,7 +1106,7 @@ export function PropertyContent() {
     checkoutRoom || renewModalRoom || extendModalRoom || exchangeModalRoom || subleaseModalRoom;
   const actionContractId = activeTargetRoom?.activeContractId ?? null;
   const { data: matchedContract, isFetching: matchedContractFetching } = useQuery({
-    queryKey: ['room-action-contract', profile?.companyId, actionContractId],
+    queryKey: ['room-action-contract', personalViewIdentityKey, actionContractId],
     enabled: Boolean(profile && actionContractId),
     queryFn: async () =>
       (
@@ -1079,7 +1150,7 @@ export function PropertyContent() {
   }, [extendModalRoom, matchedContract]);
 
   const { data: deliveryAssetsData } = useQuery({
-    queryKey: ['room-delivery-assets', deliveryModalRoom?.id],
+    queryKey: ['room-delivery-assets', personalViewIdentityKey, deliveryModalRoom?.id],
     enabled: Boolean(profile && deliveryModalRoom),
     queryFn: async () =>
       (
@@ -1105,7 +1176,7 @@ export function PropertyContent() {
   }, [deliveryModalRoom, deliveryAssetsData]);
 
   const { data: checkoutPreview } = useQuery({
-    queryKey: ['room-checkout-preview', matchedContract?.id, checkoutDate],
+    queryKey: ['room-checkout-preview', personalViewIdentityKey, matchedContract?.id, checkoutDate],
     enabled: Boolean(checkoutRoom && matchedContract),
     queryFn: async () =>
       (
@@ -1199,25 +1270,29 @@ export function PropertyContent() {
     const outcome = await savePersonalColumnViewForIdentity(
       personalViewSaveSessionRef.current,
       personalViewIdentity,
-      savedViews,
+      savedViewsRef.current,
       draft,
       (url, init) =>
         apiRequest<QftSavedViewLike>(url, init).then((response) => response.data),
       {
         // 等待首次创建期间可能已切换企业；apiRequest 发送时读取的是当前凭据，
         // 因此必须在真正发送前复核身份，发现不一致就放弃本次保存。
-        getCurrentIdentityKey: () =>
-          qftColumnViewIdentityKey(personalViewIdentityRef.current),
-        // 切企时 localStorage 立即换成新令牌，但页面 profile 要等下一次渲染；
-        // 会话代号在换令牌时同步递增，能挡住「旧身份 + 新凭据」的窗口。
-        getCurrentSessionEpoch: () => getAuthSessionEpoch(),
+        getCurrentIdentityKey: currentIdentityKeyOrInvalid,
+        // 跨标签页换令牌时全局代号先变、profile 后变；只有 profile 对应的
+        // 会话仍是当前会话才放行，避免旧身份校验放行新凭据。
+        getCurrentSessionEpoch: () =>
+          isProfileIdentityCurrent() ? getAuthSessionEpoch() : -1,
+        // 等待期间视图列表可能从 [] 刷新成仅含公司视图，必须按最新列表重新判断。
+        getCurrentViews: () => savedViewsRef.current,
+        // 弹层打开时绑定的视图 ID + 版本，保存时不再按最新列表重选目标。
+        binding: columnSettingsBinding ?? undefined,
       },
     );
     if (!outcome) {
       throw new Error(
-        savedViews === undefined
+        savedViewsRef.current === undefined
           ? '个人视图尚未读取完成，请稍后再试'
-          : '当前只有公司共享视图，不能新建或改写公司共享视图',
+          : '当前视图状态已变化，请关闭后重新打开列设置',
       );
     }
     const applied = applyPersonalColumnViewIfCurrent(
@@ -1228,14 +1303,15 @@ export function PropertyContent() {
         setFrozenColCount(draft.frozenColCount);
         setRowDensity(draft.rowDensity);
         setColumnModalOpen(false);
+        setColumnSettingsBinding(null);
         setStatusNotice(buildPersonalColumnViewSavedNotice(draft));
       },
       {
         identityKey,
-        getCurrentIdentityKey: () =>
-          qftColumnViewIdentityKey(personalViewIdentityRef.current),
+        getCurrentIdentityKey: currentIdentityKeyOrInvalid,
         sessionEpoch,
-        getCurrentSessionEpoch: () => getAuthSessionEpoch(),
+        getCurrentSessionEpoch: () =>
+          isProfileIdentityCurrent() ? getAuthSessionEpoch() : -1,
       },
     );
     // 保存期间已取消：成功回调不再写回草稿，也不触发视图刷新把草稿带回页面。
@@ -4946,8 +5022,21 @@ export function PropertyContent() {
         <PreferenceSettingsModal
           open={prefModalOpen}
           companyId={profile?.companyId}
+          identityKey={personalViewIdentityKey}
           onClose={() => setPrefModalOpen(false)}
           onApplied={(cfg) => {
+            const appliedIdentityKey = personalViewIdentityKey;
+            const appliedSessionEpoch = profileSessionEpoch;
+            if (
+              !isQftColumnViewIdentityCurrent({
+                identityKey: appliedIdentityKey,
+                getCurrentIdentityKey: currentIdentityKeyOrInvalid,
+                sessionEpoch: appliedSessionEpoch,
+                getCurrentSessionEpoch: () => profileSessionEpochRef.current,
+              })
+            ) {
+              return;
+            }
             setFrozenColCount(cfg.defaultFrozenCols);
             setRowDensity(cfg.defaultRowDensity);
             setStatusNotice('已保存并应用偏好设置（14 项）');

@@ -52,10 +52,11 @@ function response(status: number, body: unknown): Response {
 }
 
 let runSwitchCompany: (() => Promise<void>) | null = null;
+let nextSwitchCompany = 'company-b';
 
 function Probe() {
   const { profile: current, switchCompany } = useAuth();
-  runSwitchCompany = () => switchCompany('company-b');
+  runSwitchCompany = () => switchCompany(nextSwitchCompany);
   return <span data-testid="profile">{current?.companyId ?? 'none'}</span>;
 }
 
@@ -65,6 +66,7 @@ describe('切企时令牌与页面身份必须原子提交（9.6 复审 #1）', 
 
   beforeEach(() => {
     window.localStorage.clear();
+    nextSwitchCompany = 'company-b';
     host = document.createElement('div');
     document.body.appendChild(host);
     root = createRoot(host);
@@ -154,7 +156,7 @@ describe('切企时令牌与页面身份必须原子提交（9.6 复审 #1）', 
     expect(getAuthSessionEpoch()).toBe(epochBeforeSwitch + 1);
   });
 
-  it('新身份读取失败时不写入 B 的令牌，旧会话保持可用', async () => {
+  it('新身份读取失败：提交已轮换的 B 令牌并清空 profile，不留下 A 身份配失效令牌', async () => {
     const fetchMock = vi.fn<typeof fetch>(async (input, init) => {
       const url = String(input);
       const authorization = (init?.headers as Record<string, string> | undefined)?.Authorization;
@@ -189,12 +191,198 @@ describe('切企时令牌与页面身份必须原子提交（9.6 复审 #1）', 
       await Promise.resolve();
     });
 
-    // 切企失败：身份仍是 A，令牌仍是 A，登录会话代号未变，在途保存不受影响。
-    expect(host.querySelector('[data-testid="profile"]')?.textContent).toBe('company-a');
+    // 服务端已受理 switch-company 并轮换了令牌：不能继续显示 A 再留着失效的 A 令牌；
+    // 也不能清掉已经提交的 B 令牌。改为提交 B 令牌、清空 profile 与缓存。
+    expect(host.querySelector('[data-testid="profile"]')?.textContent).toBe('none');
     expect(getStoredTokens()).toEqual({
-      accessToken: 'access-a',
-      refreshToken: 'refresh-a',
+      accessToken: 'access-b',
+      refreshToken: 'refresh-b',
     });
-    expect(getAuthSessionEpoch()).toBe(epochBeforeSwitch);
+    expect(getAuthSessionEpoch()).toBe(epochBeforeSwitch + 1);
+  });
+
+  it('其他标签页换令牌：旧 profile 立即清空，晚到的旧 /auth/me 成功响应不写回', async () => {
+    let resolveOldMe!: (value: Response) => void;
+    const oldMe = new Promise<Response>((resolve) => {
+      resolveOldMe = resolve;
+    });
+    let resolveNewMe!: (value: Response) => void;
+    const newMe = new Promise<Response>((resolve) => {
+      resolveNewMe = resolve;
+    });
+    const fetchMock = vi.fn<typeof fetch>(async (input, init) => {
+      const url = String(input);
+      const authorization = (init?.headers as Record<string, string> | undefined)?.Authorization;
+      if (url.endsWith('/auth/me') && authorization === 'Bearer access-b') {
+        return newMe;
+      }
+      if (url.endsWith('/auth/me')) {
+        return oldMe;
+      }
+      return response(500, { success: false, error: { code: 'UNEXPECTED', message: url } });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    await act(async () => {
+      root.render(
+        <AuthProvider>
+          <Probe />
+        </AuthProvider>,
+      );
+      await Promise.resolve();
+    });
+    const epochBefore = getAuthSessionEpoch();
+
+    await act(async () => {
+      // 另一标签页切企：本页 localStorage 被改写并收到 storage 事件。
+      window.localStorage.setItem('mengine_access_token', 'access-b');
+      window.localStorage.setItem('mengine_refresh_token', 'refresh-b');
+      window.dispatchEvent(
+        new StorageEvent('storage', {
+          key: 'mengine_access_token',
+          newValue: 'access-b',
+          storageArea: window.localStorage,
+        }),
+      );
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    // 旧身份立即作废，B 身份返回前不再显示 A。
+    expect(getAuthSessionEpoch()).toBe(epochBefore + 1);
+    expect(host.querySelector('[data-testid="profile"]')?.textContent).toBe('none');
+
+    await act(async () => {
+      resolveNewMe(response(200, success(profile('company-b', 'member-b'))));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(host.querySelector('[data-testid="profile"]')?.textContent).toBe('company-b');
+
+    // A 标签页的旧 /auth/me 晚到成功：不得覆盖 B 的 profile。
+    await act(async () => {
+      resolveOldMe(response(200, success(profile('company-a', 'member-a'))));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(host.querySelector('[data-testid="profile"]')?.textContent).toBe('company-b');
+    expect(getStoredTokens()).toEqual({ accessToken: 'access-b', refreshToken: 'refresh-b' });
+  });
+
+  it('旧 /auth/me 晚到失败：不得清掉其他标签页已经提交的新会话', async () => {
+    let rejectOldMe!: (error: unknown) => void;
+    const oldMe = new Promise<Response>((_resolve, reject) => {
+      rejectOldMe = reject;
+    });
+    const fetchMock = vi.fn<typeof fetch>(async (input, init) => {
+      const url = String(input);
+      const authorization = (init?.headers as Record<string, string> | undefined)?.Authorization;
+      if (url.endsWith('/auth/me') && authorization === 'Bearer access-b') {
+        return response(200, success(profile('company-b', 'member-b')));
+      }
+      if (url.endsWith('/auth/me')) {
+        return oldMe;
+      }
+      return response(500, { success: false, error: { code: 'UNEXPECTED', message: url } });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    await act(async () => {
+      root.render(
+        <AuthProvider>
+          <Probe />
+        </AuthProvider>,
+      );
+      await Promise.resolve();
+    });
+
+    await act(async () => {
+      window.localStorage.setItem('mengine_access_token', 'access-b');
+      window.localStorage.setItem('mengine_refresh_token', 'refresh-b');
+      window.dispatchEvent(
+        new StorageEvent('storage', {
+          key: 'mengine_refresh_token',
+          newValue: 'refresh-b',
+          storageArea: window.localStorage,
+        }),
+      );
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(host.querySelector('[data-testid="profile"]')?.textContent).toBe('company-b');
+
+    await act(async () => {
+      rejectOldMe(new Error('old request failed'));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    // 旧请求失败不能走 clearAuthSession 把 B 的令牌删掉。
+    expect(host.querySelector('[data-testid="profile"]')?.textContent).toBe('company-b');
+    expect(getStoredTokens()).toEqual({ accessToken: 'access-b', refreshToken: 'refresh-b' });
+  });
+
+  it('连续切企：先发起的 /auth/me 晚到不得覆盖后发起的会话', async () => {
+    let resolveFirstSwitch!: (value: Response) => void;
+    const firstSwitchMe = new Promise<Response>((resolve) => {
+      resolveFirstSwitch = resolve;
+    });
+    const fetchMock = vi.fn<typeof fetch>(async (input, init) => {
+      const url = String(input);
+      const authorization = (init?.headers as Record<string, string> | undefined)?.Authorization;
+      if (url.endsWith('/auth/switch-company')) {
+        const body = JSON.parse(String(init?.body ?? '{}')) as { companyId?: string };
+        if (body.companyId === 'company-c') {
+          return response(200, success({ accessToken: 'access-c', refreshToken: 'refresh-c' }));
+        }
+        return response(200, success({ accessToken: 'access-b', refreshToken: 'refresh-b' }));
+      }
+      if (url.endsWith('/auth/me') && authorization === 'Bearer access-c') {
+        return response(200, success(profile('company-c', 'member-c')));
+      }
+      if (url.endsWith('/auth/me') && authorization === 'Bearer access-b') {
+        return firstSwitchMe;
+      }
+      if (url.endsWith('/auth/me')) {
+        return response(200, success(profile('company-a', 'member-a')));
+      }
+      return response(500, { success: false, error: { code: 'UNEXPECTED', message: url } });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    await act(async () => {
+      root.render(
+        <AuthProvider>
+          <Probe />
+        </AuthProvider>,
+      );
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(host.querySelector('[data-testid="profile"]')?.textContent).toBe('company-a');
+
+    let firstSwitch!: Promise<void>;
+    let secondSwitch!: Promise<void>;
+    await act(async () => {
+      nextSwitchCompany = 'company-b';
+      firstSwitch = runSwitchCompany!();
+      await Promise.resolve();
+      nextSwitchCompany = 'company-c';
+      secondSwitch = runSwitchCompany!();
+      await secondSwitch;
+      await Promise.resolve();
+    });
+    // 第二次切企先完成，页面是 C；第一次的 B 响应随后才回来。
+    expect(host.querySelector('[data-testid="profile"]')?.textContent).toBe('company-c');
+    expect(getStoredTokens()).toEqual({ accessToken: 'access-c', refreshToken: 'refresh-c' });
+
+    await act(async () => {
+      resolveFirstSwitch(response(200, success(profile('company-b', 'member-b'))));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(host.querySelector('[data-testid="profile"]')?.textContent).toBe('company-c');
+    expect(getStoredTokens()).toEqual({ accessToken: 'access-c', refreshToken: 'refresh-c' });
+    await expect(firstSwitch).resolves.toBeUndefined();
   });
 });

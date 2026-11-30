@@ -1,4 +1,5 @@
 import {
+  mergeSavedColumnConfig,
   resolveQftFrozenVisibleColumnKeys,
   type QftRentColumnDef,
 } from './qft-rent-columns';
@@ -17,6 +18,8 @@ export interface QftSavedViewLike {
   filterConfig?: QftSavedViewFilterConfig;
   columnConfig?: QftRentColumnDef[];
   updatedAt?: string;
+  /** 整数版本号；条件更新只比较它，避免 Date 毫秒与 TIMESTAMPTZ(6) 微秒不等。 */
+  version?: number;
 }
 
 /**
@@ -58,8 +61,8 @@ export interface QftPersonalColumnViewPayload {
   rowHeight: 'COMPACT' | 'DEFAULT' | 'RELAXED';
   filterConfig: QftSavedViewFilterConfig;
   columnConfig: QftRentColumnDef[];
-  /** 更新已有视图时带上读取到的版本，服务端据此拒绝过期载荷覆盖新配置。 */
-  expectedUpdatedAt?: string;
+  /** 更新已有视图时带上读取到的整数版本；服务端据此拒绝过期载荷覆盖新配置。 */
+  expectedVersion?: number;
 }
 
 /**
@@ -90,7 +93,7 @@ export function buildPersonalColumnViewPayload(
       (column) => !column.pendingCollection || column.visible,
     ),
   };
-  if (existingView?.updatedAt) payload.expectedUpdatedAt = existingView.updatedAt;
+  if (typeof existingView?.version === 'number') payload.expectedVersion = existingView.version;
   return payload;
 }
 
@@ -143,6 +146,70 @@ export function resolveQftColumnViewSaveTarget<T extends QftSavedViewLike>(
   if (personalView) return { method: 'PUT', viewId: personalView.id };
   // 只有空数组才允许新建；仅含公司共享视图时明确阻止请求。
   return views.length === 0 ? { method: 'POST' } : null;
+}
+
+/**
+ * 列设置弹层打开时的保存目标快照：视图 ID 与当时版本必须一起绑定。
+ *
+ * 保存时不得用最新列表重新选目标：若期间另一处改了默认个人视图，旧草稿
+ * 只能写回打开时那条视图；若同一视图已被更新，草稿携带的旧版本应得到 409，
+ * 不能借用最新列表里的新版本绕过冲突。
+ */
+export interface QftColumnViewSaveBinding {
+  target: QftColumnViewSaveTarget | null;
+  /** 打开时读取到的个人视图快照（含名称、筛选和整数版本）。 */
+  view?: QftSavedViewLike;
+}
+
+export function captureQftColumnViewSaveBinding<T extends QftSavedViewLike>(
+  views: ReadonlyArray<T> | undefined,
+  latestKnownView?: QftSavedViewLike,
+): QftColumnViewSaveBinding {
+  const target = resolveQftColumnViewSaveTarget(views);
+  const personalView = resolvePersonalSavedView(views);
+  const known =
+    target?.method === 'PUT' &&
+    personalView?.id === target.viewId &&
+    latestKnownView?.id === target.viewId &&
+    (latestKnownView.version ?? -1) > (personalView.version ?? -1)
+      ? latestKnownView
+      : undefined;
+  return {
+    target,
+    view:
+      target?.method === 'PUT' && personalView?.id === target.viewId
+        ? known ?? personalView
+        : undefined,
+  };
+}
+
+/**
+ * 当前身份应该展示的列布局。savedViews 为空 / 没有个人视图 / columnConfig
+ * 为空时一律回到当前业态的默认列、默认行高和默认冻结数，不能沿用上一企业
+ * 遗留的 `rowHeight` / `frozenColCount`，否则 B 首次保存会把 A 的偏好落库。
+ */
+export function resolveQftColumnViewLayout(
+  savedViews: ReadonlyArray<QftSavedViewLike> | undefined,
+  baseColumns: QftRentColumnDef[],
+): {
+  columns: QftRentColumnDef[];
+  rowHeight: 'COMPACT' | 'DEFAULT' | 'RELAXED';
+  frozenColCount: number;
+} {
+  const def = resolveDefaultSavedView(savedViews);
+  const hasSavedColumns =
+    Boolean(def) && Array.isArray(def?.columnConfig) && (def?.columnConfig?.length ?? 0) > 0;
+  return {
+    columns: hasSavedColumns
+      ? mergeSavedColumnConfig(baseColumns, def?.columnConfig)
+      : baseColumns,
+    rowHeight: def?.rowHeight ?? 'COMPACT',
+    frozenColCount:
+      typeof def?.filterConfig?.frozenColCount === 'number' &&
+      Number.isFinite(def.filterConfig.frozenColCount)
+        ? Math.max(0, Math.min(5, Math.trunc(def.filterConfig.frozenColCount)))
+        : 2,
+  };
 }
 
 /**
@@ -223,6 +290,27 @@ export function clearQftPersonalViewSaveSession(session: QftPersonalViewSaveSess
   delete session.lastSaved;
 }
 
+/**
+ * 视图列表刷新只同步服务端已知的个人视图引用，不递增 epoch、不清保存队列。
+ *
+ * 刷新后含个人视图并不代表身份切换；在途 PUT 的排队者仍在同一身份下，
+ * 不能被误判为身份已变。真正清空会话只发生在企业 / 成员 / viewCode 变化
+ * 或页面卸载时。
+ */
+export function synchronizeQftPersonalViewSaveSession(
+  session: QftPersonalViewSaveSession,
+  views: ReadonlyArray<QftSavedViewLike> | undefined,
+  identity: QftColumnViewIdentityScope,
+): void {
+  if (views === undefined) return;
+  const personalView = resolvePersonalSavedView(views);
+  if (!personalView) return;
+  session.created = {
+    identityKey: qftColumnViewIdentityKey(identity),
+    view: personalView,
+  };
+}
+
 /** 等待期间身份已切换：本次保存必须放弃，不能带新凭据去写旧视图 id。 */
 export class QftColumnViewIdentityChangedError extends Error {
   constructor() {
@@ -243,6 +331,16 @@ export interface QftPersonalViewSaveOptions {
    * B 凭据」的窗口。会话代号在换令牌时立即递增，能挡住这段窗口。
    */
   getCurrentSessionEpoch?: () => number;
+  /**
+   * 等待队列期间读取最新的视图列表。入队时列表可能是 `[]`，等待期间刷新成
+   * 仅含公司视图时，等待者必须按最新列表重新判断，不能拿旧空数组继续 POST。
+   */
+  getCurrentViews?: () => ReadonlyArray<QftSavedViewLike> | undefined;
+  /**
+   * 弹层打开时绑定的保存目标与视图版本。提供后不再按最新列表重选目标，
+   * 旧草稿只能写回原视图、携带原版本，冲突由服务端 409 暴露。
+   */
+  binding?: QftColumnViewSaveBinding;
 }
 
 /**
@@ -318,24 +416,53 @@ export async function savePersonalColumnViewForIdentity(
     if (!isCurrent()) throw new QftColumnViewIdentityChangedError();
 
     const viewsForSave = resolveQftColumnViewsForIdentity(
-      views,
+      options?.getCurrentViews ? options.getCurrentViews() : views,
       session.created,
       identity,
     );
-    const target = resolveQftColumnViewSaveTarget(viewsForSave);
+    const binding = options?.binding;
+    let target: QftColumnViewSaveTarget | null;
+    let baseView: QftSavedViewLike | undefined;
+    if (binding?.target?.method === 'PUT') {
+      // 弹层打开时已绑定视图 id + 版本：即使最新列表换了默认个人视图，
+      // 也不改目标；同一视图的新版本也不会被借来绕过冲突。
+      if (!binding.view || binding.view.id !== binding.target.viewId) return null;
+      target = binding.target;
+      baseView = binding.view;
+    } else if (binding?.target?.method === 'POST') {
+      if (viewsForSave === undefined) return null;
+      const personalForSave = resolvePersonalSavedView(viewsForSave);
+      const created =
+        session.created?.identityKey === identityKey ? session.created.view : undefined;
+      if (personalForSave) {
+        // 编辑期间出现了新的个人视图：只有确实是本次会话创建的那条，
+        // 才改 PUT；否则不重选目标，避免把旧草稿写进别人的视图。
+        if (!created || created.id !== personalForSave.id) return null;
+        target = { method: 'PUT', viewId: personalForSave.id };
+        baseView = created;
+      } else if (viewsForSave.length === 0) {
+        target = { method: 'POST' };
+      } else {
+        // 刷新后只剩公司共享视图：不再按入队时的空数组续写。
+        return null;
+      }
+    } else {
+      target = resolveQftColumnViewSaveTarget(viewsForSave);
+      if (!target) return null;
+      // 上次成功保存返回的视图记录只在 id 与本次 PUT 目标一致时复用，
+      // 既保留原名称 / 筛选，也带上最新版本号做条件更新。
+      const personalForSave =
+        target.method === 'PUT' ? resolvePersonalSavedView(viewsForSave) : undefined;
+      const lastSaved = session.lastSaved;
+      baseView =
+        target.method === 'PUT' &&
+        personalForSave &&
+        lastSaved?.identityKey === identityKey &&
+        lastSaved.view.id === personalForSave.id
+          ? lastSaved.view
+          : personalForSave;
+    }
     if (!target) return null;
-    // 上次成功保存返回的视图记录只在 id 与本次 PUT 目标一致时复用，
-    // 既保留原名称 / 筛选，也带上最新 updatedAt 做条件更新。
-    const personalForSave =
-      target.method === 'PUT' ? resolvePersonalSavedView(viewsForSave) : undefined;
-    const lastSaved = session.lastSaved;
-    const baseView =
-      target.method === 'PUT' &&
-      personalForSave &&
-      lastSaved?.identityKey === identityKey &&
-      lastSaved.view.id === personalForSave.id
-        ? lastSaved.view
-        : personalForSave;
 
     // 真正调用 send 前再复核一次身份：等待期间可能已经切换企业，
     // 此时 apiRequest 会读取新凭据，绝不能拿它去写旧身份的视图 id。
@@ -351,6 +478,7 @@ export async function savePersonalColumnViewForIdentity(
       draft,
       guardedSend,
       baseView,
+      target,
     );
     const tracked = savePromise.then((outcome) => {
       // 会话已清空（身份切换）时不得把晚到的 id 写回，否则新身份会拿它 PUT。
@@ -406,8 +534,9 @@ export async function savePersonalColumnView(
   },
   send: QftColumnViewSend,
   baseView?: QftSavedViewLike,
+  targetOverride?: QftColumnViewSaveTarget | null,
 ): Promise<QftColumnViewSaveOutcome | null> {
-  const target = resolveQftColumnViewSaveTarget(views);
+  const target = targetOverride === undefined ? resolveQftColumnViewSaveTarget(views) : targetOverride;
   if (!target) return null;
   const personalView =
     target.method === 'PUT' ? resolvePersonalSavedView(views) : undefined;
@@ -449,13 +578,7 @@ export interface QftColumnViewApplyGuard {
   getCurrentSessionEpoch?: () => number;
 }
 
-export function applyPersonalColumnViewIfCurrent(
-  session: number,
-  getCurrentSession: () => number,
-  apply: () => void,
-  guard?: QftColumnViewApplyGuard,
-): boolean {
-  if (session !== getCurrentSession()) return false;
+export function isQftColumnViewIdentityCurrent(guard?: QftColumnViewApplyGuard): boolean {
   if (
     guard?.identityKey !== undefined &&
     guard.getCurrentIdentityKey &&
@@ -470,6 +593,17 @@ export function applyPersonalColumnViewIfCurrent(
   ) {
     return false;
   }
+  return true;
+}
+
+export function applyPersonalColumnViewIfCurrent(
+  session: number,
+  getCurrentSession: () => number,
+  apply: () => void,
+  guard?: QftColumnViewApplyGuard,
+): boolean {
+  if (session !== getCurrentSession()) return false;
+  if (!isQftColumnViewIdentityCurrent(guard)) return false;
   apply();
   return true;
 }

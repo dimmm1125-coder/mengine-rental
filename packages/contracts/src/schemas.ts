@@ -302,10 +302,13 @@ export const UpsertViewPreferenceRequestSchema = z.object({
   filterConfig: z.record(z.unknown()).default({}),
   columnConfig: z.array(z.record(z.unknown())).default([]),
   /**
-   * 更新已有视图时携带读取到的 updatedAt。服务端只在该版本未变化时落库，
+   * 更新已有视图时携带读取到的整数版本号。服务端只在该版本未变化时落库，
    * 防止较早的保存晚到后覆盖已经成功保存的最新配置。
+   *
+   * 不再使用 `updatedAt` 做条件：`TIMESTAMPTZ(6)` 的微秒精度会被 API 的
+   * JavaScript `Date` 截成毫秒，刚保存返回的版本也无法与库内值精确相等。
    */
-  expectedUpdatedAt: z.string().datetime().optional(),
+  expectedVersion: z.number().int().min(0).optional(),
 });
 
 // Contract DTOs

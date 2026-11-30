@@ -1,19 +1,24 @@
 import { describe, expect, it, vi } from 'vitest';
+import { resolveQftRentColumns } from './qft-rent-columns';
 import {
   applyPersonalColumnViewIfCurrent,
   buildPersonalColumnViewSavedNotice,
   buildPersonalColumnViewPayload,
   canOpenQftColumnSettings,
+  captureQftColumnViewSaveBinding,
   clearQftPersonalViewSaveSession,
   createQftPersonalViewSaveSession,
+  isQftColumnViewIdentityCurrent,
   QftColumnViewIdentityChangedError,
   qftColumnViewIdentityKey,
   resolveDefaultSavedView,
   resolvePersonalSavedView,
+  resolveQftColumnViewLayout,
   resolveQftColumnViewsForIdentity,
   resolveQftColumnViewsForSave,
   savePersonalColumnView,
   savePersonalColumnViewForIdentity,
+  synchronizeQftPersonalViewSaveSession,
   type QftColumnViewSend,
   type QftSavedViewLike,
 } from './qft-saved-view';
@@ -617,7 +622,7 @@ describe('列设置保存目标（9.6 复审 #1）', () => {
       isDefault: false,
       rowHeight: 'DEFAULT' as const,
       filterConfig: { frozenColCount: 1, filters: { leaseState: 'VACANT' }, hiddenTabs: ['bill'] },
-      updatedAt: '2026-11-30T01:02:03.000Z',
+      version: 3,
     };
     const payload = buildPersonalColumnViewPayload(
       {
@@ -635,7 +640,7 @@ describe('列设置保存目标（9.6 复审 #1）', () => {
       filters: { leaseState: 'VACANT' },
       hiddenTabs: ['bill'],
     });
-    expect(payload.expectedUpdatedAt).toBe('2026-11-30T01:02:03.000Z');
+    expect(payload.expectedVersion).toBe(3);
   });
 
   it('PUT 已有非默认个人视图时自动沿用原名称、筛选与非默认标记', async () => {
@@ -646,7 +651,7 @@ describe('列设置保存目标（9.6 复审 #1）', () => {
       isDefault: false,
       filterConfig: { frozenColCount: 1, leaseState: 'VACANT' },
       columnConfig: [],
-      updatedAt: '2026-11-30T01:02:03.000Z',
+      version: 7,
     };
     const send = vi.fn<QftColumnViewSend>(async () => existing);
     await savePersonalColumnView(
@@ -663,7 +668,7 @@ describe('列设置保存目标（9.6 复审 #1）', () => {
     expect(body.viewName).toBe('合租自定义');
     expect(body.isDefault).toBe(false);
     expect(body.filterConfig).toEqual({ frozenColCount: 2, leaseState: 'VACANT' });
-    expect(body.expectedUpdatedAt).toBe('2026-11-30T01:02:03.000Z');
+    expect(body.expectedVersion).toBe(7);
   });
 
   it('同一视图的并发保存串行落库：后发起的保存等待前一笔，并用最新版本号更新', async () => {
@@ -674,7 +679,7 @@ describe('列设置保存目标（9.6 复审 #1）', () => {
       isDefault: false,
       filterConfig: { frozenColCount: 1 },
       columnConfig: [],
-      updatedAt: '2026-11-30T01:00:00.000Z',
+      version: 0,
     };
     const identity = {
       companyId: 'company-a',
@@ -692,7 +697,7 @@ describe('列设置保存目标（9.6 复审 #1）', () => {
       return Promise.resolve({
         ...existing,
         filterConfig: init.body.filterConfig,
-        updatedAt: '2026-11-30T01:00:02.000Z',
+        version: 1,
       });
     });
     const draftA = {
@@ -728,7 +733,7 @@ describe('列设置保存目标（9.6 复审 #1）', () => {
     resolveFirst?.({
       ...existing,
       filterConfig: { frozenColCount: 1 },
-      updatedAt: '2026-11-30T01:00:01.000Z',
+      version: 1,
     });
     const [firstOutcome, secondOutcome] = await Promise.all([first, second]);
     expect(firstOutcome?.target).toEqual({ method: 'PUT', viewId: 'view-personal' });
@@ -737,7 +742,7 @@ describe('列设置保存目标（9.6 复审 #1）', () => {
     // 后发起的保存最后落库，并带上第一笔返回的最新版本号，避免被服务端判为过期。
     expect(send.mock.calls[1]?.[1].body.filterConfig.frozenColCount).toBe(2);
     expect(send.mock.calls[1]?.[1].body.rowHeight).toBe('RELAXED');
-    expect(send.mock.calls[1]?.[1].body.expectedUpdatedAt).toBe('2026-11-30T01:00:01.000Z');
+    expect(send.mock.calls[1]?.[1].body.expectedVersion).toBe(1);
   });
 
   it('首次创建失败后若切企换了令牌，等待者不再按旧空列表重试 POST', async () => {
@@ -781,5 +786,254 @@ describe('列设置保存目标（9.6 复审 #1）', () => {
     expect(secondResult).toBeInstanceOf(QftColumnViewIdentityChangedError);
     // 只有最初的 POST，没有按旧空列表续发第二次 POST。
     expect(send.mock.calls.filter(([, init]) => init.method === 'POST')).toHaveLength(1);
+  });
+
+  it('视图刷新成仅含公司视图后，等待者按最新列表取消，不再按入队空数组 POST', async () => {
+    const draft = {
+      columns: [{ key: 'storeName', label: '店面', visible: true }],
+      frozenColCount: 1,
+      rowDensity: 'COMPACT' as const,
+    };
+    const identity = {
+      companyId: 'company-a',
+      memberId: 'member-1',
+      viewCode: 'ROOM_JOINT',
+    };
+    const session = createQftPersonalViewSaveSession();
+    const created: QftSavedViewLike = {
+      id: 'view-created',
+      scope: 'PERSONAL',
+      isDefault: true,
+      columnConfig: [],
+      version: 0,
+    };
+    let currentViews: ReadonlyArray<QftSavedViewLike> = [];
+    let resolveFirst: ((value: QftSavedViewLike) => void) | undefined;
+    const send = vi.fn<QftColumnViewSend>((_url, init) => {
+      if (init.method === 'POST') {
+        return new Promise<QftSavedViewLike>((resolve) => {
+          resolveFirst = resolve;
+        });
+      }
+      return Promise.resolve(created);
+    });
+
+    const first = savePersonalColumnViewForIdentity(
+      session,
+      identity,
+      [],
+      draft,
+      send,
+      { getCurrentViews: () => currentViews },
+    );
+    const second = savePersonalColumnViewForIdentity(
+      session,
+      identity,
+      [],
+      draft,
+      send,
+      { getCurrentViews: () => currentViews },
+    );
+    await Promise.resolve();
+    expect(send).toHaveBeenCalledTimes(1);
+
+    // 等待期间列表刷新成仅含公司共享视图：第二笔必须按最新列表判空，不能续写。
+    currentViews = [companyView];
+    resolveFirst?.(created);
+    const [firstOutcome, secondOutcome] = await Promise.all([first, second]);
+    expect(firstOutcome?.target).toEqual({ method: 'POST' });
+    expect(secondOutcome).toBeNull();
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(send.mock.calls.filter(([, init]) => init.method === 'PUT')).toHaveLength(0);
+    expect(send.mock.calls.some(([url]) => url.includes('view-created'))).toBe(false);
+    expect(companyView.scope).toBe('COMPANY');
+  });
+
+  it('视图刷新含个人视图只同步引用，不拆同身份保存队列', async () => {
+    const existing: QftSavedViewLike = {
+      id: 'view-personal',
+      scope: 'PERSONAL',
+      viewName: '我的房态',
+      isDefault: true,
+      filterConfig: { frozenColCount: 1 },
+      columnConfig: [],
+      version: 1,
+    };
+    const identity = {
+      companyId: 'company-a',
+      memberId: 'member-1',
+      viewCode: 'ROOM_JOINT',
+    };
+    const draftA = {
+      columns: [{ key: 'storeName', label: '店面', visible: true }],
+      frozenColCount: 1,
+      rowDensity: 'COMPACT' as const,
+    };
+    const draftB = { ...draftA, frozenColCount: 2, rowDensity: 'RELAXED' as const };
+    const session = createQftPersonalViewSaveSession();
+    const epochBefore = session.epoch;
+    let resolveFirst: ((value: QftSavedViewLike) => void) | undefined;
+    const send = vi.fn<QftColumnViewSend>((_url, init) => {
+      if (init.body.filterConfig.frozenColCount === 1) {
+        return new Promise<QftSavedViewLike>((resolve) => {
+          resolveFirst = resolve;
+        });
+      }
+      return Promise.resolve({ ...existing, filterConfig: init.body.filterConfig, version: 2 });
+    });
+
+    const first = savePersonalColumnViewForIdentity(
+      session,
+      identity,
+      [companyView, existing],
+      draftA,
+      send,
+    );
+    const second = savePersonalColumnViewForIdentity(
+      session,
+      identity,
+      [companyView, existing],
+      draftB,
+      send,
+    );
+    await Promise.resolve();
+    expect(send).toHaveBeenCalledTimes(1);
+
+    // 列表刷新回包含个人视图：不能清空 saveTail / 递增 epoch 把第二笔判成切身份。
+    synchronizeQftPersonalViewSaveSession(session, [companyView, existing], identity);
+    expect(session.epoch).toBe(epochBefore);
+
+    resolveFirst?.({ ...existing, filterConfig: { frozenColCount: 1 }, version: 2 });
+    const [firstOutcome, secondOutcome] = await Promise.all([first, second]);
+    expect(firstOutcome?.target).toEqual({ method: 'PUT', viewId: 'view-personal' });
+    expect(secondOutcome?.target).toEqual({ method: 'PUT', viewId: 'view-personal' });
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(send.mock.calls[1]?.[1].body.expectedVersion).toBe(2);
+    expect(send.mock.calls[1]?.[1].body.rowHeight).toBe('RELAXED');
+  });
+
+  it('弹层打开时绑定视图 ID 与版本：最新默认视图和新版本都不绕过冲突', async () => {
+    const identity = {
+      companyId: 'company-a',
+      memberId: 'member-1',
+      viewCode: 'ROOM_JOINT',
+    };
+    const openedView: QftSavedViewLike = {
+      id: 'view-personal-old',
+      scope: 'PERSONAL',
+      viewName: '打开时的视图',
+      isDefault: true,
+      filterConfig: { frozenColCount: 1, leaseState: 'VACANT' },
+      columnConfig: [],
+      version: 3,
+    };
+    const binding = captureQftColumnViewSaveBinding([
+      companyView,
+      openedView,
+      { ...openedView, id: 'view-personal-new-default', isDefault: false, version: 8 },
+    ]);
+    expect(binding.target).toEqual({ method: 'PUT', viewId: 'view-personal-old' });
+    expect(binding.view?.version).toBe(3);
+
+    // 编辑期间另一处把这组视图改成新默认，并把原视图更新到 version 9。
+    const latestDefault: QftSavedViewLike = {
+      ...openedView,
+      id: 'view-personal-new-default',
+      isDefault: true,
+      version: 12,
+    };
+    const latestOpenedView: QftSavedViewLike = {
+      ...openedView,
+      viewName: '别处改过的名称',
+      version: 9,
+    };
+    const latestViews = [latestDefault, latestOpenedView];
+    const session = createQftPersonalViewSaveSession();
+    const send = vi.fn<QftColumnViewSend>(async () => latestOpenedView);
+
+    const outcome = await savePersonalColumnViewForIdentity(
+      session,
+      identity,
+      latestViews,
+      {
+        columns: [{ key: 'storeName', label: '店面', visible: true }],
+        frozenColCount: 2,
+        rowDensity: 'RELAXED',
+      },
+      send,
+      {
+        binding,
+        getCurrentViews: () => latestViews,
+      },
+    );
+
+    expect(outcome?.target).toEqual({ method: 'PUT', viewId: 'view-personal-old' });
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(send.mock.calls[0]?.[0]).toBe('/api/v1/views/ROOM_JOINT/view-personal-old');
+    const body = send.mock.calls[0]?.[1].body;
+    // 使用打开时绑定的版本/名称，不借用最新列表的 version 9/12。
+    expect(body.expectedVersion).toBe(3);
+    expect(body.viewName).toBe('打开时的视图');
+    expect(body.filterConfig).toEqual({ frozenColCount: 2, leaseState: 'VACANT' });
+  });
+
+  it('切企后布局重置为当前业态默认，不把 A 的冻结数与行高带入 B', () => {
+    const baseColumns = resolveQftRentColumns('JOINT');
+    const layoutA = resolveQftColumnViewLayout(
+      [
+        {
+          id: 'view-a',
+          scope: 'PERSONAL',
+          isDefault: true,
+          rowHeight: 'RELAXED',
+          filterConfig: { frozenColCount: 5 },
+          columnConfig: [{ key: 'storeName', label: '店面', visible: true }],
+        },
+      ],
+      baseColumns,
+    );
+    expect(layoutA.rowHeight).toBe('RELAXED');
+    expect(layoutA.frozenColCount).toBe(5);
+
+    // 新身份没有视图 / 视图列表尚未返回：回到默认列、默认小行高、默认冻结 2。
+    const layoutB = resolveQftColumnViewLayout(undefined, baseColumns);
+    expect(layoutB.columns).toEqual(baseColumns);
+    expect(layoutB.rowHeight).toBe('COMPACT');
+    expect(layoutB.frozenColCount).toBe(2);
+
+    // 新身份自己的视图即使没有 columnConfig，也只用它自己的行高 / 冻结数。
+    const layoutBDirect = resolveQftColumnViewLayout(
+      [
+        {
+          id: 'view-b',
+          scope: 'PERSONAL',
+          isDefault: true,
+          rowHeight: 'DEFAULT',
+          filterConfig: { frozenColCount: 1 },
+          columnConfig: [],
+        },
+      ],
+      baseColumns,
+    );
+    expect(layoutBDirect.columns).toEqual(baseColumns);
+    expect(layoutBDirect.rowHeight).toBe('DEFAULT');
+    expect(layoutBDirect.frozenColCount).toBe(1);
+  });
+
+  it('偏好保存回调按身份与会话代号校验，切企后晚到结果不写回', () => {
+    let identityKey = 'company-a::member-1::ROOM_JOINT';
+    let sessionEpoch = 4;
+    const guard = {
+      identityKey: 'company-a::member-1::ROOM_JOINT',
+      getCurrentIdentityKey: () => identityKey,
+      sessionEpoch: 4,
+      getCurrentSessionEpoch: () => sessionEpoch,
+    };
+    expect(isQftColumnViewIdentityCurrent(guard)).toBe(true);
+    identityKey = 'company-b::member-1::ROOM_JOINT';
+    expect(isQftColumnViewIdentityCurrent(guard)).toBe(false);
+    identityKey = 'company-a::member-1::ROOM_JOINT';
+    sessionEpoch = 5;
+    expect(isQftColumnViewIdentityCurrent(guard)).toBe(false);
   });
 });

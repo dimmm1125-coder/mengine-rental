@@ -75,6 +75,8 @@ vi.mock('@tanstack/react-query', () => {
 
 vi.mock('@/lib/api', () => ({
   apiRequest: vi.fn(async () => ({ data: undefined })),
+  getAuthSessionEpoch: () => 0,
+  isStoredAuthSessionCurrent: () => true,
 }));
 
 import { PropertyContent } from './property-rent-list-inner';
