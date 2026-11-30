@@ -19,6 +19,7 @@ import {
   QFT_WALLET_ACTIONS,
   QFT_WALLET_MENU,
   resolveQftRoomCardAppearance,
+  resolveQftRoomPillCount,
 } from './qft-rent-shell-config';
 
 describe('9.6 整租/合租/集中外壳已采配置', () => {
@@ -137,6 +138,15 @@ describe('9.6 整租/合租/集中外壳已采配置', () => {
     expect(
       formatJointRoomListSummary('0.00', '0.00'),
     ).toBe('【总租客租金:0.00元 | 总租客押金:0.00元】');
+  });
+
+  it('补充：部分统计响应缺少 pillCounts 时药丸计数安全兜底，不抛错', () => {
+    expect(resolveQftRoomPillCount({ pillCounts: { totalRooms: 0 } }, 'totalRooms')).toBe(0);
+    expect(resolveQftRoomPillCount({ pillCounts: { totalRooms: 0 } }, 'vacantRooms')).toBeUndefined();
+    const partialStats = { totalSuites: 4, totalRooms: 9 };
+    expect(resolveQftRoomPillCount(partialStats, 'totalRooms')).toBeUndefined();
+    expect(resolveQftRoomPillCount(undefined, 'totalRooms')).toBeUndefined();
+    expect(resolveQftRoomPillCount({ pillCounts: { totalRooms: Number.NaN } }, 'totalRooms')).toBeUndefined();
   });
 
   it('合租套数取服务端完整筛选统计，不用当前页 rooms 去重', () => {

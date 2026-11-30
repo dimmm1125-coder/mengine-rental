@@ -75,6 +75,22 @@ export function canOpenQftColumnSettings(
   return views !== undefined;
 }
 
+/**
+ * 临时个人视图身份必须按「企业 + 成员 + 视图类型」隔离。
+ *
+ * 仅凭 viewCode 清理会让企业 A 新建的个人视图 id 在企业 B 的同业态列表里
+ * 继续生效；合并逻辑再把它追加进 B 的列表后，保存会把 PUT 发到 A 的记录上。
+ */
+export interface QftColumnViewIdentityScope {
+  companyId?: string | null;
+  memberId?: string | null;
+  viewCode: string;
+}
+
+export function qftColumnViewIdentityKey(scope: QftColumnViewIdentityScope): string {
+  return [scope.companyId ?? '', scope.memberId ?? '', scope.viewCode].join('::');
+}
+
 export type QftColumnViewSaveTarget =
   | { method: 'PUT'; viewId: string }
   | { method: 'POST' };
@@ -110,6 +126,108 @@ export function resolveQftColumnViewsForSave(
   if (!createdPersonalView) return views;
   if (resolvePersonalSavedView(views)) return views;
   return [...views, createdPersonalView];
+}
+
+/** 带身份校验的新建记录引用；身份不匹配时视同没有临时记录。 */
+export interface QftCreatedPersonalViewRef {
+  identityKey: string;
+  view: QftSavedViewLike;
+}
+
+/**
+ * 只有临时新建记录与当前「企业 + 成员 + 视图类型」完全匹配才并入保存列表。
+ * 切企业 / 切成员 / 切业态后，旧身份的个人视图 id 不得参与保存，
+ * 否则仅有公司共享视图的企业 B 也会收到 PUT。
+ */
+export function resolveQftColumnViewsForIdentity(
+  views: ReadonlyArray<QftSavedViewLike> | undefined,
+  createdPersonalView: QftCreatedPersonalViewRef | undefined,
+  identity: QftColumnViewIdentityScope,
+): ReadonlyArray<QftSavedViewLike> | undefined {
+  const identityKey = qftColumnViewIdentityKey(identity);
+  return resolveQftColumnViewsForSave(
+    views,
+    createdPersonalView?.identityKey === identityKey
+      ? createdPersonalView.view
+      : undefined,
+  );
+}
+
+/** 页面保存会话：记录当前身份下新建的个人视图 id，以及尚未返回的创建请求。 */
+export interface QftPersonalViewSaveSession {
+  created?: QftCreatedPersonalViewRef;
+  pendingCreation?: {
+    identityKey: string;
+    promise: Promise<QftColumnViewSaveOutcome | null>;
+  };
+}
+
+export function createQftPersonalViewSaveSession(): QftPersonalViewSaveSession {
+  return {};
+}
+
+export function clearQftPersonalViewSaveSession(session: QftPersonalViewSaveSession): void {
+  delete session.created;
+  delete session.pendingCreation;
+}
+
+/**
+ * 保存个人列设置，并按身份串行化首次创建。
+ *
+ * 场景：首次 POST 尚未返回时用户取消、重开并再次保存。第二次保存必须等待
+ * 同一个身份下正在进行的创建请求，拿到返回的 id 后改走 PUT，不能按缓存的
+ * 空数组再发一次 POST。
+ */
+export async function savePersonalColumnViewForIdentity(
+  session: QftPersonalViewSaveSession,
+  identity: QftColumnViewIdentityScope,
+  views: ReadonlyArray<QftSavedViewLike> | undefined,
+  draft: {
+    columns: QftRentColumnDef[];
+    frozenColCount: number;
+    rowDensity: 'COMPACT' | 'DEFAULT' | 'RELAXED';
+  },
+  send: QftColumnViewSend,
+): Promise<QftColumnViewSaveOutcome | null> {
+  const identityKey = qftColumnViewIdentityKey(identity);
+  const pending = session.pendingCreation;
+  if (pending?.identityKey === identityKey) {
+    // 首次创建失败时让本次重试重新 POST，不把上一次的失败转嫁给用户。
+    try {
+      await pending.promise;
+    } catch {
+      // pending.promise 的 rejected 状态已由首次调用方处理；这里继续走新请求。
+    }
+  }
+  const viewsForSave = resolveQftColumnViewsForIdentity(
+    views,
+    session.created,
+    identity,
+  );
+  const target = resolveQftColumnViewSaveTarget(viewsForSave);
+  if (!target) return null;
+  const savePromise = savePersonalColumnView(
+    viewsForSave,
+    identity.viewCode,
+    draft,
+    send,
+  );
+  if (target.method !== 'POST') return savePromise;
+
+  const tracked = savePromise.then((outcome) => {
+    if (outcome?.savedView) {
+      session.created = { identityKey, view: outcome.savedView };
+    }
+    return outcome;
+  });
+  session.pendingCreation = { identityKey, promise: tracked };
+  try {
+    return await tracked;
+  } finally {
+    if (session.pendingCreation?.promise === tracked) {
+      delete session.pendingCreation;
+    }
+  }
 }
 
 export type QftColumnViewSend = (

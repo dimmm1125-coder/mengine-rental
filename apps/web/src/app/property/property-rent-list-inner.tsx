@@ -71,9 +71,12 @@ import {
   applyPersonalColumnViewIfCurrent,
   buildPersonalColumnViewSavedNotice,
   canOpenQftColumnSettings,
-  resolveQftColumnViewsForSave,
-  savePersonalColumnView,
+  clearQftPersonalViewSaveSession,
+  createQftPersonalViewSaveSession,
+  qftColumnViewIdentityKey,
   resolveDefaultSavedView,
+  savePersonalColumnViewForIdentity,
+  type QftColumnViewIdentityScope,
   type QftSavedViewLike,
 } from '@/components/qft/qft-saved-view';
 import { useQftRentListRoute } from '@/components/qft/qft-rent-list-context';
@@ -91,6 +94,7 @@ import {
   QFT_VIEW_MENU_ITEMS,
   QFT_VIEW_MODE_TIPS,
   resolveQftRoomCardAppearance,
+  resolveQftRoomPillCount,
 } from '@/components/qft/qft-rent-shell-config';
 import {
   BatchTransferSalesmanModal,
@@ -247,8 +251,9 @@ interface RoomStats {
   /**
    * 药丸计数：后端固定去掉 `leaseState` / `subState` 再统计，
    * 否则点「可租」后「全部」会变成可租数、「已定」「已租」会变成 0。
+   * 部分统计响应可能整块缺失，页面读取时按缺失安全兜底。
    */
-  pillCounts: {
+  pillCounts?: {
     totalRooms: number;
     vacantRooms: number;
     reservedRooms: number;
@@ -517,9 +522,15 @@ export function PropertyContent() {
   const columnSettingsSessionRef = useRef(0);
   /**
    * 首次 POST 成功后即使用户取消，也要记住服务端新建的个人视图 id。
-   * 否则下次保存仍会按缓存的空数组再 POST 一条，服务端会把第一条取消默认。
+   * 临时身份按「企业 + 成员 + 视图类型」隔离；切换任一维度后不得拿旧 id 保存。
    */
-  const createdPersonalViewRef = useRef<QftSavedViewLike | null>(null);
+  const personalViewSaveSessionRef = useRef(createQftPersonalViewSaveSession());
+  const personalViewIdentity: QftColumnViewIdentityScope = {
+    companyId: profile?.companyId,
+    memberId: profile?.memberId,
+    viewCode,
+  };
+  const personalViewIdentityKey = qftColumnViewIdentityKey(personalViewIdentity);
 
   const { data: savedViews } = useQuery({
     queryKey: ['views', profile?.companyId, viewCode],
@@ -540,13 +551,13 @@ export function PropertyContent() {
   });
   const savedViewsReady = canOpenQftColumnSettings(savedViews);
 
-  // 切换视图类型或服务端已返回真正的个人视图后，丢弃临时记住的新建身份。
+  // 企业、成员或视图类型任一变化，都丢弃上一身份临时记住的新建记录与在途创建。
   useEffect(() => {
-    createdPersonalViewRef.current = null;
-  }, [viewCode]);
+    clearQftPersonalViewSaveSession(personalViewSaveSessionRef.current);
+  }, [personalViewIdentityKey]);
   useEffect(() => {
     if (savedViews?.some((view) => view.scope === 'PERSONAL')) {
-      createdPersonalViewRef.current = null;
+      clearQftPersonalViewSaveSession(personalViewSaveSessionRef.current);
     }
   }, [savedViews]);
 
@@ -1167,14 +1178,12 @@ export function PropertyContent() {
     // 只更新真正的个人视图；绝不能把公司共享视图改成 PERSONAL。
     // 只有接口成功返回空数组才新建；仅有公司共享视图时阻止请求。
     // savedViews 仍是 undefined（读取中 / 读取失败）时不做任何请求。
+    // 首次 POST 未返回就取消、重开再保存时，等待同一身份的创建请求并改 PUT。
     const session = columnSettingsSessionRef.current;
-    const viewsForSave = resolveQftColumnViewsForSave(
+    const outcome = await savePersonalColumnViewForIdentity(
+      personalViewSaveSessionRef.current,
+      personalViewIdentity,
       savedViews,
-      createdPersonalViewRef.current ?? undefined,
-    );
-    const outcome = await savePersonalColumnView(
-      viewsForSave,
-      viewCode,
       draft,
       (url, init) =>
         apiRequest<QftSavedViewLike>(url, init).then((response) => response.data),
@@ -1186,8 +1195,6 @@ export function PropertyContent() {
           : '当前只有公司共享视图，不能新建或改写公司共享视图',
       );
     }
-    // 无论会话是否仍有效，都同步新建记录的身份；后续保存改 PUT 这一条。
-    if (outcome.savedView) createdPersonalViewRef.current = outcome.savedView;
     const applied = applyPersonalColumnViewIfCurrent(
       session,
       () => columnSettingsSessionRef.current,
@@ -2186,7 +2193,7 @@ export function PropertyContent() {
                     {
                       key: 'ALL',
                       label: '全部',
-                      count: stats?.pillCounts.totalRooms ?? 0,
+                      count: resolveQftRoomPillCount(stats, 'totalRooms'),
                       active: !leaseState && opFilter === 'ALL',
                       onClick: () => {
                         setLeaseState('');
@@ -2197,7 +2204,7 @@ export function PropertyContent() {
                     {
                       key: 'VACANT',
                       label: '可租',
-                      count: stats?.pillCounts.vacantRooms ?? 0,
+                      count: resolveQftRoomPillCount(stats, 'vacantRooms'),
                       active: leaseState === 'VACANT' && opFilter === 'ALL',
                       onClick: () => {
                         setLeaseState('VACANT');
@@ -2208,7 +2215,7 @@ export function PropertyContent() {
                     {
                       key: 'RESERVED',
                       label: '已定',
-                      count: stats?.pillCounts.reservedRooms ?? 0,
+                      count: resolveQftRoomPillCount(stats, 'reservedRooms'),
                       active: leaseState === 'RESERVED' && opFilter === 'ALL',
                       onClick: () => {
                         setLeaseState('RESERVED');
@@ -2219,7 +2226,7 @@ export function PropertyContent() {
                     {
                       key: 'FROZEN',
                       label: '冻结',
-                      count: stats?.pillCounts.frozenRooms ?? 0,
+                      count: resolveQftRoomPillCount(stats, 'frozenRooms'),
                       active: opFilter === 'FROZEN',
                       onClick: () => {
                         setLeaseState('');
@@ -2237,7 +2244,7 @@ export function PropertyContent() {
                   {
                     key: 'UNLEASED',
                     label: '未租',
-                    count: stats?.pillCounts.unleasedRooms ?? 0,
+                    count: resolveQftRoomPillCount(stats, 'unleasedRooms'),
                     active: leaseState === 'UNLEASED' && opFilter === 'ALL',
                     onClick: () => {
                       setLeaseState(leaseState === 'UNLEASED' ? '' : 'UNLEASED');
@@ -2248,7 +2255,7 @@ export function PropertyContent() {
                   {
                     key: 'LEASED',
                     label: '已租',
-                    count: stats?.pillCounts.leasedRooms ?? 0,
+                    count: resolveQftRoomPillCount(stats, 'leasedRooms'),
                     active: leaseState === 'LEASED' && opFilter === 'ALL',
                     onClick: () => {
                       setLeaseState(leaseState === 'LEASED' ? '' : 'LEASED');
@@ -2259,7 +2266,7 @@ export function PropertyContent() {
                   {
                     key: 'EXPIRED',
                     label: '已到期',
-                    count: stats?.pillCounts.expiredRooms ?? 0,
+                    count: resolveQftRoomPillCount(stats, 'expiredRooms'),
                     active: leaseState === 'EXPIRED' && opFilter === 'ALL',
                     onClick: () => {
                       setLeaseState(leaseState === 'EXPIRED' ? '' : 'EXPIRED');

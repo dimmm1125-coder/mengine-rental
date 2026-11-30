@@ -4,10 +4,15 @@ import {
   buildPersonalColumnViewSavedNotice,
   buildPersonalColumnViewPayload,
   canOpenQftColumnSettings,
+  clearQftPersonalViewSaveSession,
+  createQftPersonalViewSaveSession,
+  qftColumnViewIdentityKey,
   resolveDefaultSavedView,
   resolvePersonalSavedView,
+  resolveQftColumnViewsForIdentity,
   resolveQftColumnViewsForSave,
   savePersonalColumnView,
+  savePersonalColumnViewForIdentity,
   type QftColumnViewSend,
   type QftSavedViewLike,
 } from './qft-saved-view';
@@ -152,6 +157,144 @@ describe('列设置保存目标（9.6 复审 #1）', () => {
     expect(send.mock.calls.filter(([, init]) => init.method === 'POST')).toHaveLength(1);
     expect(send.mock.calls.filter(([, init]) => init.method === 'PUT')).toHaveLength(1);
     expect(send.mock.calls.at(-1)?.[0]).toBe('/api/v1/views/ROOM_WHOLE/view-created');
+  });
+
+  it('首次保存未返回就取消重开再保存：第二次等待同一创建请求并 PUT，只有 1 次 POST', async () => {
+    const draft = {
+      columns: [{ key: 'storeName', label: '店面', visible: true }],
+      frozenColCount: 1,
+      rowDensity: 'COMPACT' as const,
+    };
+    const createdView: QftSavedViewLike = {
+      id: 'view-created',
+      scope: 'PERSONAL',
+      isDefault: true,
+      columnConfig: [],
+    };
+    const identity = {
+      companyId: 'company-a',
+      memberId: 'member-1',
+      viewCode: 'ROOM_JOINT',
+    };
+    const session = createQftPersonalViewSaveSession();
+    let resolveFirst: ((value: QftSavedViewLike) => void) | undefined;
+    const send = vi.fn<QftColumnViewSend>((_url, init) => {
+      if (init.method === 'POST') {
+        return new Promise<QftSavedViewLike>((resolve) => {
+          resolveFirst = resolve;
+        });
+      }
+      return Promise.resolve(createdView);
+    });
+
+    // 保存（首次 POST 尚未返回）→ 取消 → 重开 → 保存。
+    const first = savePersonalColumnViewForIdentity(session, identity, [], draft, send);
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(send.mock.calls[0]?.[1].method).toBe('POST');
+    const second = savePersonalColumnViewForIdentity(session, identity, [], draft, send);
+    await Promise.resolve();
+    // 第二次保存必须等待同一视图正在进行的创建请求，不能抢先再 POST。
+    expect(send).toHaveBeenCalledTimes(1);
+
+    // 首次响应在第二次保存之后才返回。
+    resolveFirst?.(createdView);
+    const [firstOutcome, secondOutcome] = await Promise.all([first, second]);
+    expect(firstOutcome?.target).toEqual({ method: 'POST' });
+    expect(secondOutcome?.target).toEqual({ method: 'PUT', viewId: 'view-created' });
+    expect(send.mock.calls.filter(([, init]) => init.method === 'POST')).toHaveLength(1);
+    expect(send.mock.calls.filter(([, init]) => init.method === 'PUT')).toHaveLength(1);
+    expect(send.mock.calls.at(-1)?.[0]).toBe('/api/v1/views/ROOM_JOINT/view-created');
+  });
+
+  it('临时个人视图身份按企业、成员、viewCode 隔离；切企业后仅有公司视图零写请求', async () => {
+    const draft = {
+      columns: [{ key: 'storeName', label: '店面', visible: true }],
+      frozenColCount: 1,
+      rowDensity: 'COMPACT' as const,
+    };
+    const createdView: QftSavedViewLike = {
+      id: 'view-company-a-personal',
+      scope: 'PERSONAL',
+      isDefault: true,
+      columnConfig: [],
+    };
+    const identityA = {
+      companyId: 'company-a',
+      memberId: 'member-1',
+      viewCode: 'ROOM_JOINT',
+    };
+    const send = vi.fn<QftColumnViewSend>(async () => createdView);
+    const session = createQftPersonalViewSaveSession();
+
+    const first = await savePersonalColumnViewForIdentity(session, identityA, [], draft, send);
+    expect(first?.target).toEqual({ method: 'POST' });
+    const callsAfterA = send.mock.calls.length;
+
+    // 企业 A 的个人视图 id 不得串到企业 B；B 仅公司共享视图时不得发 PUT。
+    const identityBCompany = { ...identityA, companyId: 'company-b' };
+    expect(
+      resolveQftColumnViewsForIdentity(
+        [companyView],
+        { identityKey: qftColumnViewIdentityKey(identityA), view: createdView },
+        identityBCompany,
+      ),
+    ).toEqual([companyView]);
+    const bCompany = await savePersonalColumnViewForIdentity(
+      session,
+      identityBCompany,
+      [companyView],
+      draft,
+      send,
+    );
+    expect(bCompany).toBeNull();
+    expect(send.mock.calls).toHaveLength(callsAfterA);
+
+    // 同企业换成员、同成员换业态同样隔离。
+    const bMember = await savePersonalColumnViewForIdentity(
+      session,
+      { ...identityA, memberId: 'member-2' },
+      [companyView],
+      draft,
+      send,
+    );
+    expect(bMember).toBeNull();
+    expect(send.mock.calls).toHaveLength(callsAfterA);
+    const bViewCode = await savePersonalColumnViewForIdentity(
+      session,
+      { ...identityA, viewCode: 'ROOM_WHOLE' },
+      [companyView],
+      draft,
+      send,
+    );
+    expect(bViewCode).toBeNull();
+    expect(send.mock.calls).toHaveLength(callsAfterA);
+    expect(send.mock.calls.some(([url]) => url.includes('view-company-a-personal'))).toBe(false);
+    expect(companyView.scope).toBe('COMPANY');
+    expect(companyView.columnConfig).toEqual([]);
+  });
+
+  it('清空保存会话后旧临时身份不再生效', async () => {
+    const draft = {
+      columns: [{ key: 'storeName', label: '店面', visible: true }],
+      frozenColCount: 1,
+      rowDensity: 'COMPACT' as const,
+    };
+    const identity = {
+      companyId: 'company-a',
+      memberId: 'member-1',
+      viewCode: 'ROOM_JOINT',
+    };
+    const createdView: QftSavedViewLike = { id: 'view-created', scope: 'PERSONAL' };
+    const session = createQftPersonalViewSaveSession();
+    const send = vi.fn<QftColumnViewSend>(async () => createdView);
+    await savePersonalColumnViewForIdentity(session, identity, [], draft, send);
+    clearQftPersonalViewSaveSession(session);
+    const views = resolveQftColumnViewsForIdentity(
+      [companyView],
+      session.created,
+      identity,
+    );
+    expect(views).toEqual([companyView]);
   });
 
   it('视图未就绪时不并入任何新建身份', () => {

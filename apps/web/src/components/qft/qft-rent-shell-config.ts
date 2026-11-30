@@ -155,6 +155,36 @@ export const QFT_WALLET_MENU: QftWalletMenuItem[] = [
 /** 钱包概览四个资金按钮；均未接入，只做界面。 */
 export const QFT_WALLET_ACTIONS = ['充值', '收款', '转账(代付)', '提现'] as const;
 
+/** 列表顶部房态药丸读取的统计键。 */
+export type QftRoomStatusPillKey =
+  | 'totalRooms'
+  | 'vacantRooms'
+  | 'reservedRooms'
+  | 'frozenRooms'
+  | 'unleasedRooms'
+  | 'leasedRooms'
+  | 'expiredRooms';
+
+export interface QftRoomPillCountStatsLike {
+  pillCounts?: Partial<Record<QftRoomStatusPillKey, number | null | undefined>>;
+  /** 部分统计响应只返回底栏字段时，药丸计数整块缺失。 */
+  totalRooms?: number;
+  totalSuites?: number;
+}
+
+/**
+ * 部分统计响应可能只有 totalSuites / totalRooms，没有 pillCounts。
+ * 页面状态栏必须容忍缺失：缺失项返回 undefined，让药丸只显示文字，
+ * 不能因为 `stats.pillCounts` 为空就抛 TypeError 导致整页白屏。
+ */
+export function resolveQftRoomPillCount(
+  stats: QftRoomPillCountStatsLike | null | undefined,
+  key: QftRoomStatusPillKey,
+): number | undefined {
+  const value = stats?.pillCounts?.[key];
+  return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
+}
+
 /** 合租底栏「共 N 套|合计 N 间;未租 N 间,已租 N 间」原文形态。 */
 export interface QftJointRoomListStats {
   /** 各字段都可缺失：逐字段缺失显示「—」，只有接口真实返回 0 才显示 0。 */
