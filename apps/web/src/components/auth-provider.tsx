@@ -2,7 +2,7 @@
 
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { QueryClient, QueryClientProvider, useQueryClient } from '@tanstack/react-query';
-import type { VisibleRangePolicyDto, WorkContextDto } from '@mengine/contracts';
+import { ERROR_CODES, type VisibleRangePolicyDto, type WorkContextDto } from '@mengine/contracts';
 import {
   ApiClientError,
   apiRequest,
@@ -50,6 +50,8 @@ interface AuthContextValue {
   sessionEpoch: number;
   loading: boolean;
   switchingCompany: boolean;
+  loggingOut: boolean;
+  logoutError: string | null;
   login: (account: string, password: string, companyId?: string | null) => Promise<boolean>;
   switchCompany: (companyId: string) => Promise<void>;
   logout: () => Promise<boolean>;
@@ -65,6 +67,8 @@ function AuthStateProvider({ children }: { children: React.ReactNode }) {
   const [loading, setLoading] = useState(true);
   const queryClient = useQueryClient();
   const [switchingCompany, setSwitchingCompany] = useState(false);
+  const [loggingOut, setLoggingOut] = useState(false);
+  const [logoutFailure, setLogoutFailure] = useState<{ epoch: number; message: string } | null>(null);
   const switchTail = useRef<Promise<number> | null>(null);
   /**
    * 鉴权请求代号：登录 / 切企 / 刷新身份 / 其他标签页换令牌都会递增。
@@ -244,38 +248,48 @@ function AuthStateProvider({ children }: { children: React.ReactNode }) {
   const logout = async (): Promise<boolean> => {
     if (sessionEpoch !== getAuthSessionEpoch()) return false;
     const originalSessionId = getBoundSessionId();
-    const startAuthReq = authRequestRef.current;
+    let logoutEpoch = sessionEpoch;
+    setLoggingOut(true);
+    setLogoutFailure(null);
 
-    return withRotationLock(async (rotationOwner) => {
-      // storage 事件可能晚于锁交接。先像其他页面一样作废旧身份，再只为退出跟随同一会话。
-      adoptExternalTokenChange();
-      const epoch = getAuthSessionEpoch();
-      if (sessionEpoch !== epoch) {
-        if (!originalSessionId || originalSessionId !== getBoundSessionId()) return false;
-      } else if (authRequestRef.current !== startAuthReq) {
-        return false;
-      }
-      if (!getStoredTokens().accessToken) return false;
-
-      const requestId = beginAuthRequest();
-      try {
+    try {
+      return await withRotationLock(async (rotationOwner) => {
+        // 锁交接可能先于 storage 事件。只跟随同一会话的轮换，让已启动的 /me 继续完成。
+        adoptExternalTokenChange();
+        const epoch = getAuthSessionEpoch();
+        if (sessionEpoch !== epoch && (!originalSessionId || originalSessionId !== getBoundSessionId())) {
+          return false;
+        }
+        if (!getStoredTokens().accessToken) return false;
+        logoutEpoch = epoch;
         await apiRequest('/api/v1/auth/logout', {
           method: 'POST',
           sessionEpoch: epoch,
           rotationOwner,
         });
-      } catch (error) {
-        if (error instanceof ApiClientError && error.status === 401) {
-          if (error.code === 'SESSION_CHANGED') return false;
-          throw new Error('未能确认服务器会话已退出，请重新验证登录身份');
-        }
-        throw error;
-      }
 
-      if (!isOwnAuthRequest(requestId, epoch)) return false;
-      clearAuthSession();
-      return true;
-    }, true);
+        if (epoch !== getAuthSessionEpoch() || !isStoredAuthSessionCurrent()) return false;
+        clearAuthSession();
+        return true;
+      }, true);
+    } catch (error) {
+      adoptExternalTokenChange();
+      if (logoutEpoch !== getAuthSessionEpoch() ||
+          (error instanceof ApiClientError &&
+            (error.code === 'SESSION_CHANGED' || error.code === ERROR_CODES.SESSION_REPLACED))) {
+        return false;
+      }
+      const failure = error instanceof ApiClientError && error.status === 401
+        ? new Error('未能确认服务器会话已退出，请重新验证登录身份')
+        : error;
+      setLogoutFailure({
+        epoch: logoutEpoch,
+        message: (failure instanceof Error && failure.message) || '退出登录失败，请稍后重试',
+      });
+      throw failure;
+    } finally {
+      setLoggingOut(false);
+    }
   };
 
   const hasPermission = (authCode: string) => {
@@ -291,6 +305,8 @@ function AuthStateProvider({ children }: { children: React.ReactNode }) {
         sessionEpoch,
         loading,
         switchingCompany,
+        loggingOut,
+        logoutError: logoutFailure?.epoch === sessionEpoch ? logoutFailure.message : null,
         login,
         switchCompany,
         logout,

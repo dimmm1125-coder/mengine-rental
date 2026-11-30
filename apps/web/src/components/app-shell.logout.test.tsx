@@ -32,32 +32,44 @@ vi.mock('@/lib/api', () => ({
 }));
 
 vi.mock('./auth-provider', () => ({
-  useAuth: () => ({
-    profile: {
-      userId: 'user-1',
-      memberId: 'member-1',
-      companyId: 'company-a',
-      displayName: '测试-勿用',
-      phoneMasked: '138****0000',
-      storeId: 'store-1',
-      workContext: { workScopeMode: 'STORE', currentWorkCityId: 'city-1', currentWorkStoreId: 'store-1' },
-      groupId: null,
-      positionId: 'pos-1',
-      isSuperManager: true,
-      dataRange: 'COMPANY',
-      authCodes: [],
-      fieldMaskingConfig: {},
-      visibleRangePolicy: {},
-      availableCompanies: [
-        { companyId: 'company-a', companyCode: 'A', companyName: '企业A', memberId: 'member-1' },
-      ],
-    },
-    loading: false,
-    switchingCompany: false,
-    switchCompany: vi.fn(),
-    logout: logoutMock,
-    hasPermission: () => false,
-  }),
+  useAuth: () => {
+    const [logoutError, setLogoutError] = React.useState<string | null>(null);
+    return {
+      profile: {
+        userId: 'user-1',
+        memberId: 'member-1',
+        companyId: 'company-a',
+        displayName: '测试-勿用',
+        phoneMasked: '138****0000',
+        storeId: 'store-1',
+        workContext: { workScopeMode: 'STORE', currentWorkCityId: 'city-1', currentWorkStoreId: 'store-1' },
+        groupId: null,
+        positionId: 'pos-1',
+        isSuperManager: true,
+        dataRange: 'COMPANY',
+        authCodes: [],
+        fieldMaskingConfig: {},
+        visibleRangePolicy: {},
+        availableCompanies: [
+          { companyId: 'company-a', companyCode: 'A', companyName: '企业A', memberId: 'member-1' },
+        ],
+      },
+      loading: false,
+      switchingCompany: false,
+      switchCompany: vi.fn(),
+      loggingOut: false,
+      logoutError,
+      logout: async () => {
+        try {
+          return await logoutMock();
+        } catch (error) {
+          setLogoutError((error as Error).message);
+          throw error;
+        }
+      },
+      hasPermission: () => false,
+    };
+  },
 }));
 
 vi.mock('./workspace-tabs-provider', () => ({

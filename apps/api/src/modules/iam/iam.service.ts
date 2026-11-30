@@ -280,11 +280,24 @@ export class IamService {
     };
   }
 
-  async logout(tenant: TenantContext): Promise<void> {
-    await this.prisma.runtime.refreshSession.updateMany({
-      where: { id: tenant.sessionId, userId: tenant.userId, currentCompanyId: tenant.companyId, revokedAt: null },
-      data: { revokedAt: new Date() },
+  async logout(tenant: TenantContext): Promise<'revoked' | 'inactive' | 'replaced'> {
+    const now = new Date();
+    const sessionOwner = { id: tenant.sessionId, userId: tenant.userId };
+    const revoked = await this.prisma.runtime.refreshSession.updateMany({
+      where: { ...sessionOwner, currentCompanyId: tenant.companyId, revokedAt: null, expiresAt: { gt: now } },
+      data: { revokedAt: now },
     });
+    if (revoked.count === 1) return 'revoked';
+
+    const current = await this.prisma.runtime.refreshSession.findUnique({
+      where: sessionOwner,
+      select: { currentCompanyId: true, revokedAt: true, expiresAt: true },
+    });
+    if (current?.currentCompanyId && current.currentCompanyId !== tenant.companyId &&
+        current.revokedAt === null && current.expiresAt > new Date()) {
+      return 'replaced';
+    }
+    return 'inactive';
   }
 
   async switchWorkContext(tenant: TenantContext, input: SwitchWorkContextRequest) {

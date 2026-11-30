@@ -30,7 +30,7 @@ import {
   Wrench,
   X,
 } from 'lucide-react';
-import { AUTH_CODES } from '@mengine/contracts';
+import { AUTH_CODES, type DeliveryAssetsSnapshot } from '@mengine/contracts';
 import { AppShell } from '@/components/app-shell';
 import { useWorkStores } from '@/lib/work-stores';
 import { useAuth } from '@/components/auth-provider';
@@ -235,7 +235,7 @@ interface DeliveryDraftItem {
   itemCode: string;
   itemName: string;
   quantity: number;
-  unitValue: string;
+  unitValue: string | null;
   condition: string;
   isVerified: boolean;
   remark?: string | null;
@@ -243,6 +243,7 @@ interface DeliveryDraftItem {
 
 interface RoomDeliveryDraft {
   roomId: string;
+  version: string;
   items: DeliveryDraftItem[];
 }
 
@@ -807,7 +808,7 @@ export function PropertyContent() {
   });
 
   const [deliveryModalRoom, setDeliveryModalRoom] = useState<RoomRow | null>(null);
-  const [deliveryEdits, setDeliveryEdits] = useState<{ source: RoomDeliveryDraft; items: DeliveryDraftItem[] } | null>(null);
+  const [deliveryEdits, setDeliveryEdits] = useState<RoomDeliveryDraft | null>(null);
 
   const [workOrderModal, setWorkOrderModal] = useState<{ room: RoomRow; kind: 'REPAIR' | 'CLEANING' } | null>(null);
   const [woForm, setWoForm] = useState({
@@ -1189,16 +1190,17 @@ export function PropertyContent() {
     staleTime: 0,
     queryFn: async (): Promise<RoomDeliveryDraft> => {
       const roomId = deliveryModalRoom!.id;
-      const { data } = await apiRequest<Array<Omit<DeliveryDraftItem, 'unitValue'> & { unitValue: string | null }>>(
+      const { data } = await apiRequest<DeliveryAssetsSnapshot>(
         `/api/v1/rooms/${roomId}/delivery-assets`,
       );
       return {
         roomId,
-        items: data.map((item) => ({
+        version: data.version,
+        items: data.items.map((item) => ({
           itemCode: item.itemCode,
           itemName: item.itemName,
           quantity: item.quantity,
-          unitValue: item.unitValue ?? '0.00',
+          unitValue: item.unitValue,
           condition: item.condition,
           isVerified: item.isVerified,
           remark: item.remark,
@@ -1206,12 +1208,13 @@ export function PropertyContent() {
       };
     },
   });
-  const deliverySource = deliveryQuery.isSuccess && deliveryQuery.fetchStatus === 'idle' && deliveryModalRoom &&
+  const loadedDelivery = deliveryQuery.isSuccess && deliveryQuery.fetchStatus === 'idle' && deliveryModalRoom &&
     deliveryQuery.data.roomId === deliveryModalRoom.id ? deliveryQuery.data : null;
-  const deliveryDraft = deliverySource && deliveryEdits?.source === deliverySource
-    ? deliveryEdits.items : deliverySource?.items ?? [];
+  const deliverySource = deliveryEdits && deliveryEdits.roomId === deliveryModalRoom?.id
+    ? deliveryEdits : loadedDelivery;
+  const deliveryDraft = deliverySource?.items ?? [];
   const setDeliveryDraft = (items: DeliveryDraftItem[]) => {
-    if (deliverySource) setDeliveryEdits({ source: deliverySource, items });
+    if (deliverySource) setDeliveryEdits({ ...deliverySource, items });
   };
 
   const { data: checkoutPreview } = useQuery({
@@ -1488,19 +1491,20 @@ export function PropertyContent() {
     setModalError(null);
     const items = deliveryDraft.map((item) => ({
       ...item,
-      unitValue: normalizeMoneyInput(item.unitValue, '0.00'),
+      unitValue: item.unitValue?.trim() ? normalizeMoneyInput(item.unitValue) : null,
     }));
+    const body = { expectedVersion: deliverySource.version, items };
     try {
       if (submitApproval) {
         await apiRequest(`/api/v1/rooms/${deliveryModalRoom.id}/submit-delivery-approval`, {
           method: 'POST',
-          body: { items },
+          body,
         });
         setStatusNotice('已保存房屋交割清单并提交「交割单审批」');
       } else {
         await apiRequest(`/api/v1/rooms/${deliveryModalRoom.id}/delivery-assets`, {
           method: 'PUT',
-          body: { items },
+          body,
         });
         setStatusNotice('已保存房屋物品交割清单并实时留存核验记录');
       }
@@ -4559,7 +4563,7 @@ export function PropertyContent() {
                   onClick={() =>
                     setDeliveryDraft([
                       ...deliveryDraft,
-                      { itemCode: `ITEM_${deliveryDraft.length + 1}`, itemName: '新增交割物品', quantity: 1, unitValue: '500.00', condition: 'GOOD', isVerified: true },
+                      { itemCode: `ITEM_${deliveryDraft.length + 1}`, itemName: '新增交割物品', quantity: 1, unitValue: null, condition: 'GOOD', isVerified: true },
                     ])
                   }
                   className="mw-btn-secondary px-2.5 py-1 text-[12px]"
@@ -4598,7 +4602,7 @@ export function PropertyContent() {
                       className="col-span-2 h-[32px] rounded border border-[#dce4ec] bg-white px-2"
                     />
                     <input
-                      value={item.unitValue}
+                      value={item.unitValue ?? ''}
                       onChange={(e) => {
                         const next = [...deliveryDraft];
                         next[idx] = { ...item, unitValue: e.target.value };

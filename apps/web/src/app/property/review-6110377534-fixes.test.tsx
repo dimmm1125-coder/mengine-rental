@@ -502,17 +502,29 @@ describe('审核 6110377534 修复验证（#3 CRM签约可见性 & #4 单步原�
         await reading;
         return {
           success: true,
-          data: [
-            {
-              itemCode: 'AC_1',
-              remark: '保留原交割备注',
-              itemName: '格力空调',
-              quantity: 1,
-              unitValue: '2200.00',
-              condition: 'GOOD',
-              isVerified: true,
-            },
-          ],
+          data: {
+            version: 'a'.repeat(64),
+            items: [
+              {
+                itemCode: 'AC_1',
+                remark: '保留原交割备注',
+                itemName: '格力空调',
+                quantity: 1,
+                unitValue: '2200.00',
+                condition: 'GOOD',
+                isVerified: true,
+              },
+              {
+                itemCode: 'CHAIR_1',
+                itemName: '椅子',
+                quantity: 1,
+                unitValue: null,
+                condition: 'GOOD',
+                isVerified: true,
+                remark: null,
+              },
+            ],
+          },
           meta: { requestId: 'req-4', timestamp: '' },
         };
       }
@@ -571,6 +583,7 @@ describe('审核 6110377534 修复验证（#3 CRM签约可见性 & #4 单步原�
 
     expect(submitApprovalCalls).toHaveLength(1);
     expect(submitApprovalCalls[0]?.[1]?.body).toEqual({
+      expectedVersion: 'a'.repeat(64),
       items: [
         {
           itemCode: 'AC_1',
@@ -580,6 +593,15 @@ describe('审核 6110377534 修复验证（#3 CRM签约可见性 & #4 单步原�
           unitValue: '2200.00',
           condition: 'GOOD',
           isVerified: true,
+        },
+        {
+          itemCode: 'CHAIR_1',
+          itemName: '椅子',
+          quantity: 1,
+          unitValue: null,
+          condition: 'GOOD',
+          isVerified: true,
+          remark: null,
         },
       ],
     });
@@ -612,7 +634,10 @@ describe('审核 6110377534 修复验证（#3 CRM签约可见性 & #4 单步原�
       (call) => call[0] === '/api/v1/rooms/room-deliv-1/submit-delivery-approval' && call[1]?.method === 'POST',
     );
     expect(putCallsAfterSaveOnly).toHaveLength(1);
-    expect(putCallsAfterSaveOnly[0]?.[1]?.body).toMatchObject({ items: [{ remark: '保留原交割备注' }] });
+    expect(putCallsAfterSaveOnly[0]?.[1]?.body).toMatchObject({
+      expectedVersion: 'a'.repeat(64),
+      items: [{ remark: '保留原交割备注', unitValue: '2200.00' }, { itemCode: 'CHAIR_1', unitValue: null }],
+    });
     expect(submitCallsAfterSaveOnly).toHaveLength(0);
 
     const secondRow = Array.from(host.querySelectorAll('tr')).find((row) =>

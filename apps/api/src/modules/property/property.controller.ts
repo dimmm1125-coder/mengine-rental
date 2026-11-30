@@ -1248,7 +1248,7 @@ export class PropertyController {
     @Body(new ZodValidationPipe(SubmitDeliveryApprovalRequestSchema))
     body?: ReturnType<typeof SubmitDeliveryApprovalRequestSchema.parse>,
   ) {
-    return this.propertyService.submitDeliveryApproval(tenant, roomId, body?.items);
+    return this.propertyService.submitDeliveryApproval(tenant, roomId, body?.items ? body : undefined);
   }
 
   @Post('rooms/:roomId/coupons')
@@ -1277,7 +1277,7 @@ export class PropertyController {
     @Body(new ZodValidationPipe(UpsertDeliveryAssetsRequestSchema))
     body: ReturnType<typeof UpsertDeliveryAssetsRequestSchema.parse>,
   ) {
-    return this.propertyService.upsertDeliveryAssets(tenant, roomId, body.items);
+    return this.propertyService.upsertDeliveryAssets(tenant, roomId, body);
   }
 
   @Post('rooms/:roomId/soft-delete')

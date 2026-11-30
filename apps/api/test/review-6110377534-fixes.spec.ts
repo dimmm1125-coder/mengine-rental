@@ -8,9 +8,10 @@ import { DEMO_IDS } from '@mengine/database/scripts/seed-demo';
 import { encryptPii, hashPassword, hmacBlindIndex } from '@mengine/domain-rules';
 import { NestFactory } from '@nestjs/core';
 import { FastifyAdapter, type NestFastifyApplication } from '@nestjs/platform-fastify';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { AppModule } from '../src/app.module';
 import { resolveTenantFromBearer } from '../src/common/resolve-tenant-bearer';
+import { IamController } from '../src/modules/iam/iam.controller';
 import { IamService } from '../src/modules/iam/iam.service';
 import { TenantPrismaService } from '../src/common/tenant-prisma.service';
 
@@ -476,7 +477,10 @@ describe('审核 6110377534 后端根因修复集成验证（#1 #3 #4）', () =>
     expect(updatedCustomer.clientState).toBe('SIGNED');
 
     // 单笔保存交割物品并提交交割单审批
-    const delivRes = await request('POST', `/rooms/${roomADelivery}/submit-delivery-approval`, {
+    const deliveryRoute = `/rooms/${roomADelivery}`;
+    const initialDelivery = await request('GET', `${deliveryRoute}/delivery-assets`);
+    const delivRes = await request('POST', `${deliveryRoute}/submit-delivery-approval`, {
+      expectedVersion: initialDelivery.body.data.version,
       items: [
         {
           itemCode: 'AC_TEST',
@@ -510,7 +514,9 @@ describe('审核 6110377534 后端根因修复集成验证（#1 #3 #4）', () =>
     expect(savedApprovals[0]?.auditStatus).toBe('PENDING');
 
     // 传入空 items 数组必须返回 400 且不得删除已有交割物品
-    const emptyDelivRes = await request('POST', `/rooms/${roomADelivery}/submit-delivery-approval`, {
+    const updatedDelivery = await request('GET', `${deliveryRoute}/delivery-assets`);
+    const emptyDelivRes = await request('POST', `${deliveryRoute}/submit-delivery-approval`, {
+      expectedVersion: updatedDelivery.body.data.version,
       items: [],
     });
     expect(emptyDelivRes.status).toBe(400);
@@ -550,27 +556,63 @@ describe('审核 6110377534 后端根因修复集成验证（#1 #3 #4）', () =>
     const token = login.body.data.tokens.accessToken;
     const originalTenant = await resolveTenantFromBearer(prisma, `Bearer ${token}`, randomUUID());
     expect(originalTenant?.companyId).toBe(companyId);
-    const switched = await request('POST', '/auth/switch-company', { companyId: DEMO_IDS.companyBeta }, token);
+    const iam = app.get(IamService);
+    const logout = iam.logout.bind(iam);
+    let enterLogout!: () => void;
+    let finishLogout!: () => void;
+    const entered = new Promise<void>((resolve) => { enterLogout = resolve; });
+    const canFinish = new Promise<void>((resolve) => { finishLogout = resolve; });
+    const logoutSpy = vi.spyOn(iam, 'logout').mockImplementationOnce(async (tenant) => {
+      enterLogout();
+      await canFinish;
+      return logout(tenant);
+    });
+    const lateLogout = request('POST', '/auth/logout', undefined, token);
+    await entered;
+    const switched = await request('POST', '/auth/switch-company', { companyId: DEMO_IDS.companyBeta }, token)
+      .finally(finishLogout);
+    const replaced = await lateLogout;
+    logoutSpy.mockRestore();
     expect(switched.status).toBe(200);
-    await app.get(IamService).logout(originalTenant!);
+    expect(replaced.status).toBe(409);
+    expect(replaced.body.error.code).toBe('SESSION_REPLACED');
     const refreshed = await request('POST', '/auth/refresh', { refreshToken: switched.body.data.refreshToken }, '');
     expect(refreshed.status).toBe(200);
     expect(refreshed.body.data.activeCompanyId).toBe(DEMO_IDS.companyBeta);
-    expect((await request('POST', '/auth/logout', undefined, refreshed.body.data.accessToken)).status).toBe(204);
+    const newToken = refreshed.body.data.accessToken;
+    const currentTenant = await resolveTenantFromBearer(prisma, `Bearer ${newToken}`, randomUUID());
+    expect(currentTenant?.companyId).toBe(DEMO_IDS.companyBeta);
+    expect((await request('POST', '/auth/logout', undefined, newToken)).status).toBe(204);
+    await expect(app.get(IamController).logout(currentTenant!)).rejects.toMatchObject({
+      status: 410, errorCode: 'SESSION_INACTIVE',
+    });
     expect((await request('POST', '/auth/refresh', { refreshToken: refreshed.body.data.refreshToken }, '')).status).toBe(401);
   });
 
-  it('同房间并发提交只保留最后的整单，旧审批不能核验新物品，估值保留到分', async () => {
+  it('同版本并发提交只有一笔成功，旧审批不能核验新物品，估值保留到分', async () => {
     await selectWorkContext({ mode: 'STORE', storeId: storeA });
     const route = `/rooms/${roomADelivery}`;
-    expect((await request('PUT', `${route}/delivery-assets`, { items: [] })).status).toBe(200);
-    const submissions = await Promise.all(['A', 'B'].map((code) => request('POST', `${route}/submit-delivery-approval`, {
+    const read = () => request('GET', `${route}/delivery-assets`);
+    const initial = await read();
+    const empty = await request('PUT', `${route}/delivery-assets`, {
+      expectedVersion: initial.body.data.version, items: [],
+    });
+    expect(empty.status).toBe(200);
+    const submit = (code: string, expectedVersion: string) => request('POST', `${route}/submit-delivery-approval`, {
+      expectedVersion,
       items: [{ itemCode: code, itemName: code, unitValue: '999999999999.99', quantity: 999 }],
-    })));
+    });
+    const racing = await Promise.all(['A', 'B'].map((code) => submit(code, empty.body.data.version)));
+    expect(racing.map((result) => result.status).sort()).toEqual([200, 409]);
+    const winnerIndex = racing.findIndex((result) => result.status === 200);
+    expect(racing[1 - winnerIndex]!.body.error.code).toBe('VERSION_CONFLICT');
+    const first = await read();
+    const submissions = [...racing];
+    submissions[1 - winnerIndex] = await submit(winnerIndex === 0 ? 'B' : 'A', first.body.data.version);
     expect(submissions.map((result) => result.status)).toEqual([200, 200]);
-    const assets = await request('GET', `${route}/delivery-assets`);
-    expect(assets.body.data).toHaveLength(1);
-    const [current] = assets.body.data;
+    const assets = await read();
+    expect(assets.body.data.items).toHaveLength(1);
+    const [current] = assets.body.data.items;
     const approvals = await prisma.withTenant(companyId, (tx) => tx.approvalInstance.findMany({
       where: { id: { in: submissions.map((result) => result.body.data.approvalId) } },
     }));
@@ -584,9 +626,44 @@ describe('审核 6110377534 后端根因修复集成验证（#1 #3 #4）', () =>
     expect((await decide(supersededId)).status).toBe(409);
     const stale = await prisma.withTenant(companyId, (tx) => tx.approvalInstance.findUniqueOrThrow({ where: { id: supersededId } }));
     expect(stale.auditStatus).toBe('PENDING');
-    expect((await request('GET', `${route}/delivery-assets`)).body.data[0].isVerified).toBe(false);
+    expect((await read()).body.data.items[0].isVerified).toBe(false);
     expect((await decide(submissions[currentIndex]!.body.data.approvalId)).status).toBe(200);
-    expect((await request('GET', `${route}/delivery-assets`)).body.data[0].isVerified).toBe(true);
+    expect((await read()).body.data.items[0].isVerified).toBe(true);
+  });
+
+  it('过期或缺少版本的清单不能覆盖新物品，两个保存入口保留空单价', async () => {
+    await selectWorkContext({ mode: 'STORE', storeId: storeA });
+    const roomRoute = `/rooms/${roomADelivery}`;
+    const assetsRoute = `${roomRoute}/delivery-assets`;
+    const approvalRoute = `${roomRoute}/submit-delivery-approval`;
+    const initial = await request('GET', assetsRoute);
+    const original = { itemCode: 'CHAIR', itemName: '椅子', quantity: 1, unitValue: null };
+    const created = await request('PUT', assetsRoute, { expectedVersion: initial.body.data.version, items: [original] });
+    expect(created.status).toBe(200);
+    const oldVersion = created.body.data.version;
+    const added = { itemCode: 'TABLE', itemName: '桌子', quantity: 1, unitValue: '0.00' };
+    const saved = await request('PUT', assetsRoute, { expectedVersion: oldVersion, items: [original, added] });
+    expect(saved.status).toBe(200);
+    expect(saved.body.data.items).toMatchObject([original, added]);
+
+    const staleItems = [{ ...original, quantity: 2 }];
+    for (const [method, route] of [['PUT', assetsRoute], ['POST', approvalRoute]] as const) {
+      const stale = await request(method, route, { expectedVersion: oldVersion, items: staleItems });
+      expect(stale.status).toBe(409);
+      expect(stale.body.error.code).toBe('VERSION_CONFLICT');
+      expect((await request(method, route, { items: staleItems })).status).toBe(400);
+    }
+    expect((await request('GET', assetsRoute)).body.data).toEqual(saved.body.data);
+
+    const submitted = await request('POST', approvalRoute, {
+      expectedVersion: saved.body.data.version,
+      items: [{ ...original, quantity: 2 }, added],
+    });
+    expect(submitted.status).toBe(200);
+    expect((await request('GET', assetsRoute)).body.data.items).toMatchObject([
+      { ...original, quantity: 2, isVerified: false },
+      { ...added, isVerified: false },
+    ]);
   });
 
 });

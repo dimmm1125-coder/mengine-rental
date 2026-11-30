@@ -713,13 +713,22 @@ export const DeliveryAssetItemInputSchema = z.object({
   remark: z.string().max(255).nullable().optional(),
 });
 export const UpsertDeliveryAssetsRequestSchema = z.object({
+  expectedVersion: z.string().regex(/^[a-f0-9]{64}$/),
   items: z.array(DeliveryAssetItemInputSchema),
 });
-export const SubmitDeliveryApprovalRequestSchema = z
-  .object({
-    items: z.array(DeliveryAssetItemInputSchema).optional(),
-  })
+export const SubmitDeliveryApprovalRequestSchema = UpsertDeliveryAssetsRequestSchema
+  .or(z.object({ items: z.undefined() }))
   .nullish();
+export type UpsertDeliveryAssetsRequest = z.infer<typeof UpsertDeliveryAssetsRequestSchema>;
+export type DeliveryAssetsSnapshot = {
+  version: string;
+  items: Array<UpsertDeliveryAssetsRequest['items'][number] & {
+    id: string;
+    roomId: string;
+    unitValue: string | null;
+    remark: string | null;
+  }>;
+};
 
 // Contract exchange / sublease / blacklist / channels
 export const ExchangeContractRequestSchema = z.object({

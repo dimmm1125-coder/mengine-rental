@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { HttpStatus, Injectable } from '@nestjs/common';
-import { ERROR_CODES } from '@mengine/contracts';
+import { ERROR_CODES, type DeliveryAssetsSnapshot, type UpsertDeliveryAssetsRequest } from '@mengine/contracts';
 import { Prisma, type TenantTxClient } from '@mengine/database';
 import {
   addMoney,
@@ -17,6 +17,7 @@ import {
   redactMoney,
   resolveEffectiveRules,
   resolveFieldVisible,
+  sha256Hex,
   subMoney,
   toDecimal,
   toMoneyStr,
@@ -3239,21 +3240,42 @@ export class PropertyService {
     });
   }
 
+  private async readRoomDeliveryAssets(tx: TenantTxClient, roomId: string): Promise<DeliveryAssetsSnapshot> {
+    const rows = await tx.roomDeliveryAsset.findMany({
+      where: { roomId },
+      orderBy: [{ itemCode: 'asc' }, { id: 'asc' }],
+    });
+    const items = rows.map((asset) => ({
+      id: asset.id,
+      roomId: asset.roomId,
+      itemCode: asset.itemCode,
+      itemName: asset.itemName,
+      quantity: asset.quantity,
+      unitValue: asset.unitValue === null ? null : toMoneyStr(asset.unitValue),
+      condition: asset.condition,
+      isVerified: asset.isVerified,
+      remark: asset.remark,
+    }));
+    // 行 ID 识别整单替换，内容和更新时间也能识别原行上的核验变化。
+    const version = sha256Hex(JSON.stringify([roomId, items, rows.map((asset) => asset.updatedAt)]));
+    return { version, items };
+  }
+
   private async replaceRoomDeliveryAssetsInTx(
     tx: TenantTxClient,
     companyId: string,
     roomId: string,
-    items: Array<{
-      itemCode: string;
-      itemName: string;
-      quantity: number;
-      unitValue?: string | null;
-      condition: string;
-      isVerified: boolean;
-      remark?: string | null;
-    }>,
+    { expectedVersion, items }: UpsertDeliveryAssetsRequest,
     forceVerified?: boolean,
   ): Promise<void> {
+    const current = await this.readRoomDeliveryAssets(tx, roomId);
+    if (current.version !== expectedVersion) {
+      throw new DomainHttpException(
+        HttpStatus.CONFLICT,
+        ERROR_CODES.VERSION_CONFLICT,
+        '交割清单已更新，请重新打开并核对后再保存',
+      );
+    }
     await tx.roomDeliveryAsset.deleteMany({ where: { roomId } });
     if (items.length > 0) {
       await tx.roomDeliveryAsset.createMany({
@@ -3275,15 +3297,7 @@ export class PropertyService {
   async submitDeliveryApproval(
     tenant: TenantContext,
     roomId: string,
-    items?: Array<{
-      itemCode: string;
-      itemName: string;
-      quantity: number;
-      unitValue?: string | null;
-      condition: string;
-      isVerified: boolean;
-      remark?: string | null;
-    }>,
+    draft?: UpsertDeliveryAssetsRequest,
   ) {
     return this.prisma.withTenant(tenant.companyId, async (tx) => {
       await lockRoomDeliveryAssets(tx, tenant.companyId, roomId);
@@ -3295,15 +3309,15 @@ export class PropertyService {
         throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, 'Room not found');
       }
       await this.assertRoomWriteInScope(tx, tenant, roomId);
-      if (items !== undefined) {
-        if (items.length === 0) {
+      if (draft) {
+        if (draft.items.length === 0) {
           throw new DomainHttpException(
             HttpStatus.BAD_REQUEST,
             ERROR_CODES.VALIDATION_ERROR,
             '请先录入至少一条房间交割清单物品再提交审批',
           );
         }
-        await this.replaceRoomDeliveryAssetsInTx(tx, tenant.companyId, roomId, items, false);
+        await this.replaceRoomDeliveryAssetsInTx(tx, tenant.companyId, roomId, draft, false);
       }
       const [snapshot] = await tx.$queryRaw<Array<{ assetIds: string[]; totalValue: string }>>`
         SELECT COALESCE(array_agg(id), '{}'::uuid[]) AS "assetIds",
@@ -3319,7 +3333,7 @@ export class PropertyService {
         );
       }
 
-      if (items === undefined) {
+      if (!draft) {
         await tx.roomDeliveryAsset.updateMany({ where: { roomId }, data: { isVerified: false } });
       }
       const { assetIds } = snapshot;
@@ -3423,36 +3437,14 @@ export class PropertyService {
   async getDeliveryAssets(tenant: TenantContext, roomId: string) {
     return this.prisma.withTenant(tenant.companyId, async (tx) => {
       await this.assertRoomInScope(tx, tenant, roomId);
-      const items = await tx.roomDeliveryAsset.findMany({
-        where: { roomId },
-        orderBy: [{ itemCode: 'asc' }],
-      });
-      return items.map((a) => ({
-        id: a.id,
-        roomId: a.roomId,
-        itemCode: a.itemCode,
-        itemName: a.itemName,
-        quantity: a.quantity,
-        unitValue: a.unitValue ? toMoneyStr(a.unitValue) : null,
-        condition: a.condition,
-        isVerified: a.isVerified,
-        remark: a.remark,
-      }));
+      return this.readRoomDeliveryAssets(tx, roomId);
     });
   }
 
   async upsertDeliveryAssets(
     tenant: TenantContext,
     roomId: string,
-    items: Array<{
-      itemCode: string;
-      itemName: string;
-      quantity: number;
-      unitValue?: string | null;
-      condition: string;
-      isVerified: boolean;
-      remark?: string | null;
-    }>,
+    draft: UpsertDeliveryAssetsRequest,
   ) {
     return this.prisma.withTenant(tenant.companyId, async (tx) => {
       await lockRoomDeliveryAssets(tx, tenant.companyId, roomId);
@@ -3461,20 +3453,8 @@ export class PropertyService {
         throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, 'Room not found');
       }
       await this.assertRoomWriteInScope(tx, tenant, roomId);
-      await this.replaceRoomDeliveryAssetsInTx(tx, tenant.companyId, roomId, items);
-
-      const saved = await tx.roomDeliveryAsset.findMany({ where: { roomId }, orderBy: { itemCode: 'asc' } });
-      return saved.map((a) => ({
-        id: a.id,
-        roomId: a.roomId,
-        itemCode: a.itemCode,
-        itemName: a.itemName,
-        quantity: a.quantity,
-        unitValue: a.unitValue ? toMoneyStr(a.unitValue) : null,
-        condition: a.condition,
-        isVerified: a.isVerified,
-        remark: a.remark,
-      }));
+      await this.replaceRoomDeliveryAssetsInTx(tx, tenant.companyId, roomId, draft);
+      return this.readRoomDeliveryAssets(tx, roomId);
     });
   }
 

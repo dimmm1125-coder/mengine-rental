@@ -53,7 +53,7 @@ interface AuditAlertItem {
 }
 
 function AppShellInner({ children }: { children: React.ReactNode }) {
-  const { profile, loading, switchingCompany, switchCompany, logout, hasPermission } = useAuth();
+  const { profile, loading, switchingCompany, switchCompany, logout, loggingOut, logoutError, hasPermission } = useAuth();
   const {
     tabs,
     activeKey,
@@ -75,15 +75,11 @@ function AppShellInner({ children }: { children: React.ReactNode }) {
   const [helpMenuOpen, setHelpMenuOpen] = useState(false);
   const [tabActionsOpen, setTabActionsOpen] = useState(false);
   const [userMenuOpen, setUserMenuOpen] = useState(false);
-  const [loggingOut, setLoggingOut] = useState(false);
-  const [logoutError, setLogoutError] = useState<string | null>(null);
   const [contextMenu, setContextMenu] = useState<{ key: string; x: number; y: number } | null>(null);
   const tabStripRef = useRef<HTMLDivElement | null>(null);
 
   const handleLogout = async () => {
     if (loggingOut) return;
-    setLogoutError(null);
-    setLoggingOut(true);
     try {
       const loggedOut = await logout();
       if (loggedOut) {
@@ -91,12 +87,14 @@ function AppShellInner({ children }: { children: React.ReactNode }) {
       } else {
         setUserMenuOpen(false);
       }
-    } catch (err) {
-      setLogoutError((err as Error).message || '退出登录失败，请稍后重试');
-    } finally {
-      setLoggingOut(false);
+    } catch {
+      // AuthProvider 保存退出错误，顶栏随会话重新挂载后也能显示。
     }
   };
+
+  useEffect(() => {
+    if (logoutError) setUserMenuOpen(true);
+  }, [logoutError]);
 
   useEffect(() => {
     const strip = tabStripRef.current;
@@ -885,7 +883,7 @@ function AppShellInner({ children }: { children: React.ReactNode }) {
                   </div>
                   <div className="my-1.5 border-t border-[#e8eef5]" />
                   {logoutError && (
-                    <div className="mb-1.5 rounded-lg border border-[#f3c9cb] bg-[#fff6f5] px-2.5 py-1.5 text-[11px] text-[#a43e42]">
+                    <div role="alert" className="mb-1.5 rounded-lg border border-[#f3c9cb] bg-[#fff6f5] px-2.5 py-1.5 text-[11px] text-[#a43e42]">
                       {logoutError}
                     </div>
                   )}
