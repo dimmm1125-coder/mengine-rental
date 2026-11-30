@@ -12,6 +12,7 @@ import {
   QFT_ROOM_MORE_DELIVERY_APPROVAL_DISABLED_NOTICE,
   QftRoomMoreMenuGroups,
   resolveQftRoomDepositColumnTarget,
+  resolveQftRoomMoreMenuPosition,
 } from './qft-room-more-menu';
 
 const OPTIONS = { canEditSalesman: true, canDeleteRoom: true };
@@ -214,5 +215,24 @@ describe('房间「更多」菜单分组', () => {
     expect(resolveQftRoomDepositColumnTarget(false)).toBe('add_deposit');
     expect(resolveQftRoomDepositColumnTarget(true)).toBe('view_records');
     expect(labelsOf(buildQftRoomMoreGroups({ leaseState: 'VACANT' }, OPTIONS))).not.toContain('登记定金');
+  });
+
+  it('已租 480px 菜单靠右卡片不会超出视口', () => {
+    const position = resolveQftRoomMoreMenuPosition(
+      { right: 1020, bottom: 200 },
+      { menuWidth: 480, viewportWidth: 1024, viewportHeight: 768 },
+    );
+    expect(position.x).toBe(532);
+    expect(position.x + 480).toBeLessThanOrEqual(1024 - 12);
+    expect(position.x).toBeGreaterThanOrEqual(12);
+    expect(position.y).toBeGreaterThanOrEqual(12);
+
+    const narrow = resolveQftRoomMoreMenuPosition(
+      { right: 300, bottom: 760 },
+      { menuWidth: 240, menuHeight: 420, viewportWidth: 320, viewportHeight: 768 },
+    );
+    expect(narrow.x).toBeGreaterThanOrEqual(12);
+    expect(narrow.x + 240).toBeLessThanOrEqual(320 - 12);
+    expect(narrow.y + 420).toBeLessThanOrEqual(768 - 12);
   });
 });

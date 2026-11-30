@@ -1,8 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import {
   QFT_SPEC_VISIBLE_LABELS,
+  partitionQftRentColumnsForSettings,
+  resolveQftFrozenVisibleColumnKeys,
   resolveQftRentColumns,
   sortQftRentColumnsForSettings,
+  type QftRentBusinessType,
 } from './qft-rent-columns';
 
 const EXPECTED_OPTION_LABELS = {
@@ -27,6 +30,12 @@ const EXPECTED_OPTION_LABELS = {
   ],
 } as const;
 
+const EXPECTED_OPTION_COUNTS: Record<QftRentBusinessType, number> = {
+  WHOLE: 29,
+  JOINT: 34,
+  CENTRALIZED: 29,
+};
+
 describe('qft-rent-columns', () => {
   it.each([
     ['WHOLE', 'WHOLE'],
@@ -39,19 +48,46 @@ describe('qft-rent-columns', () => {
   });
 
   it.each(['WHOLE', 'JOINT', 'CENTRALIZED'] as const)(
-    '列设置可选列顺序逐项对齐 batch-A：%s',
+    '列设置默认项完整精确对齐 batch-A（整租 29 / 合租 34 / 集中 29）：%s',
     (biz) => {
       const sorted = sortQftRentColumnsForSettings(resolveQftRentColumns(biz), biz);
-      expect(sorted.map((col) => col.label).slice(0, EXPECTED_OPTION_LABELS[biz].length)).toEqual([
-        ...EXPECTED_OPTION_LABELS[biz],
-      ]);
+      // 完整精确断言：不截前缀、不漏额外列。
+      expect(sorted.map((col) => col.label)).toEqual([...EXPECTED_OPTION_LABELS[biz]]);
+      expect(sorted).toHaveLength(EXPECTED_OPTION_COUNTS[biz]);
+      expect(sorted.every((col) => !col.pendingCollection)).toBe(true);
     },
   );
 
-  it('集中列表保留委托模式为可选列', () => {
+  it('未采集旧列默认不可见，且不会混进已采列设置顺序', () => {
+    for (const biz of ['WHOLE', 'JOINT', 'CENTRALIZED'] as const) {
+      const { collected, pending } = partitionQftRentColumnsForSettings(
+        resolveQftRentColumns(biz),
+        biz,
+      );
+      expect(collected.map((col) => col.key)).not.toContain('butlerName');
+      expect(collected.map((col) => col.key)).not.toContain('wegArrearsDays');
+      expect(pending.length).toBeGreaterThan(0);
+      expect(pending.every((col) => col.visible === false)).toBe(true);
+      expect(pending.every((col) => col.pendingCollection === true)).toBe(true);
+    }
+  });
+
+  it('图钉按表格实际冻结的可见列计算，而不是列设置弹层顺序', () => {
+    const whole = resolveQftRentColumns('WHOLE');
+    expect(resolveQftFrozenVisibleColumnKeys(whole, 2)).toEqual(['storeName', 'propertyAddress']);
+    // 房源编号默认隐藏，即便排在列设置第一项也不能被标记为已冻结。
+    expect(resolveQftFrozenVisibleColumnKeys(whole, 2)).not.toContain('houseCode');
+    expect(resolveQftFrozenVisibleColumnKeys(whole, 0)).toEqual([]);
+    expect(resolveQftFrozenVisibleColumnKeys(whole, 99)).toHaveLength(
+      whole.filter((col) => col.visible).length,
+    );
+  });
+
+  it('集中列表保留委托模式为待采集可选列', () => {
     const cols = resolveQftRentColumns('CENTRALIZED');
     const entrust = cols.find((c) => c.key === 'entrustMode');
     expect(entrust).toBeTruthy();
     expect(entrust?.visible).toBe(false);
+    expect(entrust?.pendingCollection).toBe(true);
   });
 });

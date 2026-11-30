@@ -50,6 +50,7 @@ import {
   getQftRoomMoreMenuWidth,
   QftRoomMoreMenuGroups,
   resolveQftRoomDepositColumnTarget,
+  resolveQftRoomMoreMenuPosition,
 } from '@/components/qft/qft-room-more-menu';
 import { QftFrozenRegisterDialog } from '@/components/qft/qft-frozen-register-dialog';
 import { QftAddDepositDialog } from '@/components/qft/qft-add-deposit-dialog';
@@ -60,9 +61,17 @@ import { buildExtendFormFromContract, buildRenewFormFromContract } from '@/lib/r
 import {
   mergeSavedColumnConfig,
   resolveQftRentColumns,
-  sortQftRentColumnsForSettings,
   type QftRentColumnDef,
 } from '@/components/qft/qft-rent-columns';
+import {
+  QftColumnSettingsModal,
+  type QftColumnSettingsDraft,
+} from '@/components/qft/qft-column-settings-modal';
+import {
+  buildPersonalColumnViewPayload,
+  resolveDefaultSavedView,
+  resolvePersonalSavedView,
+} from '@/components/qft/qft-saved-view';
 import { useQftRentListRoute } from '@/components/qft/qft-rent-list-context';
 import { useQftRoomDetail } from '@/components/qft/qft-room-detail-provider';
 import type { QftRoomDetailTabKey } from '@/components/qft/qft-room-detail-tabs';
@@ -74,12 +83,10 @@ import {
   formatJointRoomListMeta,
   formatJointRoomListSummary,
   QFT_BATCH_MENU_ITEMS,
-  QFT_COLUMN_DENSITY_OPTIONS,
-  QFT_COLUMNS_TITLE,
-  QFT_MAX_FROZEN_COLUMNS,
   QFT_QR_REGISTER_COPY,
   QFT_VIEW_MENU_ITEMS,
   QFT_VIEW_MODE_TIPS,
+  resolveQftRoomCardAppearance,
 } from '@/components/qft/qft-rent-shell-config';
 import {
   BatchTransferSalesmanModal,
@@ -508,6 +515,7 @@ export function PropertyContent() {
         await apiRequest<
           Array<{
             id: string;
+            scope?: 'PERSONAL' | 'COMPANY';
             isDefault: boolean;
             rowHeight?: 'COMPACT' | 'DEFAULT' | 'RELAXED';
             filterConfig?: { frozenColCount?: number };
@@ -518,7 +526,7 @@ export function PropertyContent() {
   });
 
   useEffect(() => {
-    const def = savedViews?.find((v) => v.isDefault) || savedViews?.[0];
+    const def = resolveDefaultSavedView(savedViews);
     if (def && Array.isArray(def.columnConfig) && def.columnConfig.length > 0) {
       setColumns(mergeSavedColumnConfig(baseColumns, def.columnConfig));
       if (def.rowHeight) setRowDensity(def.rowHeight);
@@ -1120,18 +1128,13 @@ export function PropertyContent() {
     }
   };
 
-  const saveColumnsPreference = async () => {
-    const existing = savedViews?.[0];
-    const payload = {
-      scope: 'PERSONAL',
-      viewName: '默认房态列',
-      isDefault: true,
-      rowHeight: rowDensity,
-      filterConfig: { frozenColCount },
-      columnConfig: columns,
-    };
-    if (existing) {
-      await apiRequest(`/api/v1/views/${viewCode}/${existing.id}`, {
+  const saveColumnsPreference = async (draft: QftColumnSettingsDraft) => {
+    // 只更新真正的个人视图；绝不能把公司共享视图改成 PERSONAL。
+    // 没有个人视图时新建，管理员和普通员工都走同一条路径。
+    const personalView = resolvePersonalSavedView(savedViews);
+    const payload = buildPersonalColumnViewPayload(draft);
+    if (personalView) {
+      await apiRequest(`/api/v1/views/${viewCode}/${personalView.id}`, {
         method: 'PUT',
         body: payload,
       });
@@ -1141,8 +1144,11 @@ export function PropertyContent() {
         body: payload,
       });
     }
+    setColumns(draft.columns);
+    setFrozenColCount(draft.frozenColCount);
+    setRowDensity(draft.rowDensity);
     setColumnModalOpen(false);
-    setStatusNotice(`已保存列显示、前 ${frozenColCount} 列冻结及行高配置`);
+    setStatusNotice(`已保存列显示、前 ${draft.frozenColCount} 列冻结及行高配置`);
     await queryClient.invalidateQueries({ queryKey: ['views'] });
   };
 
@@ -1733,7 +1739,6 @@ export function PropertyContent() {
       accLeft += COL_WIDTHS[k] ?? 96;
     }
   }
-  const rowPadClass = rowDensity === 'COMPACT' ? 'py-1.5' : rowDensity === 'RELAXED' ? 'py-3.5' : 'py-2';
   const getStickyHeaderProps = (colKey: string) => {
     const left = stickyLeftMap.get(colKey);
     const minW = COL_WIDTHS[colKey] ?? 96;
@@ -1747,9 +1752,9 @@ export function PropertyContent() {
   const getStickyCellProps = (colKey: string) => {
     const left = stickyLeftMap.get(colKey);
     const minW = COL_WIDTHS[colKey] ?? 96;
-    if (left === undefined) return { className: `whitespace-nowrap px-2.5 ${rowPadClass}`, style: { minWidth: minW } };
+    if (left === undefined) return { className: 'whitespace-nowrap px-2.5', style: { minWidth: minW } };
     return {
-      className: `sticky z-10 whitespace-nowrap bg-white px-2.5 ${rowPadClass} shadow-[2px_0_4px_-2px_rgba(15,23,42,0.12)]`,
+      className: 'sticky z-10 whitespace-nowrap bg-white px-2.5 shadow-[2px_0_4px_-2px_rgba(15,23,42,0.12)]',
       style: { left, minWidth: minW },
     };
   };
@@ -1782,8 +1787,8 @@ export function PropertyContent() {
    * 不再对已加载的最多 100 行求和，也不再用空置房定价顶替在租租金（R-40）。
    * 金额不可见时后端返回 `'***'`，这里原样展示。
    */
-  const totalRoomRent = stats?.totalTenantRent ?? '0.00';
-  const totalRoomDeposit = stats?.totalTenantDeposit ?? '0.00';
+  const totalRoomRent = stats?.totalTenantRent;
+  const totalRoomDeposit = stats?.totalTenantDeposit;
   /**
    * 合租底栏按 batch-A 原文使用「套 / 间」口径，金额只读接口快照，前端不重算。
    * 服务端统计没有单独的「套」计数，这里用当前筛选快照里的 housingId 去重数展示；
@@ -2627,15 +2632,7 @@ export function PropertyContent() {
 
                           {/* QFT Sub-Room Cards */}
                           {hg.rooms.map((r) => {
-                            const barClass = r.isFrozen
-                              ? 'bg-[#64748b]'
-                              : r.leaseState === 'VACANT'
-                                ? 'bg-[#f26363]'
-                                : r.leaseState === 'RESERVED'
-                                  ? 'bg-[#e6a23c]'
-                                  : r.leaseState === 'EXPIRED'
-                                    ? 'bg-[#c53030]'
-                                    : 'bg-[#245ce5]';
+                            const cardAppearance = resolveQftRoomCardAppearance(r);
                             const badge = ROOM_LEASE_BADGES[r.leaseState];
                             return (
                               <div
@@ -2653,12 +2650,17 @@ export function PropertyContent() {
                                   activeRoomId === r.id ? 'ring-2 ring-[#245ce5]' : ''
                                 }`}
                               >
-                                <div className={`h-1.5 w-full shrink-0 ${barClass}`} />
+                                <div className={`h-1.5 w-full shrink-0 ${cardAppearance.barClassName}`} />
                                 <div className="flex flex-1 flex-col justify-between p-3">
                                   <div>
                                     <div className="flex items-center justify-between gap-1">
                                       <span className="truncate text-[13px] font-semibold text-[#191b2e]">{r.roomNumber}</span>
-                                      <span className={badge.className}>{badge.label}</span>
+                                      <span className="flex shrink-0 items-center gap-1">
+                                        <span className={badge.className}>{badge.label}</span>
+                                        {cardAppearance.frozenBadge && (
+                                          <span data-frozen-badge className="rounded bg-[#64748b] px-1 py-0.5 text-[10px] text-white">冻</span>
+                                        )}
+                                      </span>
                                     </div>
                                     <div className="mt-1.5 flex items-baseline justify-between">
                                       <span className="font-mono text-[14px] font-semibold text-[#191b2e] tabular-nums">
@@ -2677,8 +2679,15 @@ export function PropertyContent() {
                                               ? null
                                               : {
                                                   room: r,
-                                                  x: Math.min(Math.max(12, rect.right - 220), window.innerWidth - 232),
-                                                  y: Math.min(rect.bottom + 4, window.innerHeight - 320),
+                                                  ...resolveQftRoomMoreMenuPosition(
+                                                    { right: rect.right, bottom: rect.bottom },
+                                                    {
+                                                      menuWidth: getQftRoomMoreMenuWidth(r.leaseState),
+                                                      menuHeight: 320,
+                                                      viewportWidth: window.innerWidth,
+                                                      viewportHeight: window.innerHeight,
+                                                    },
+                                                  ),
                                                 },
                                           );
                                         }}
@@ -2707,7 +2716,6 @@ export function PropertyContent() {
                                     <div className="flex flex-wrap gap-1">
                                       {r.isDirty && <span className="rounded bg-[#fef7ec] px-1 py-0.5 text-[10px] text-[#9a5b10]">脏</span>}
                                       {r.isConfiguring && <span className="rounded bg-[#f1f5f9] px-1 py-0.5 text-[10px] text-[#526077]">配</span>}
-                                      {r.isFrozen && <span className="rounded bg-[#fff6f5] px-1 py-0.5 text-[10px] text-[#a43e42]">冻</span>}
                                     </div>
                                     <div className="flex items-center gap-1">
                                       {r.leaseState === 'VACANT' && (
@@ -2738,8 +2746,15 @@ export function PropertyContent() {
                                           const rect = e.currentTarget.getBoundingClientRect();
                                           setRoomActionMenu({
                                             room: r,
-                                            x: Math.min(Math.max(12, rect.right - 220), window.innerWidth - 232),
-                                            y: Math.min(rect.bottom + 4, window.innerHeight - 320),
+                                            ...resolveQftRoomMoreMenuPosition(
+                                              { right: rect.right, bottom: rect.bottom },
+                                              {
+                                                menuWidth: getQftRoomMoreMenuWidth(r.leaseState),
+                                                menuHeight: 320,
+                                                viewportWidth: window.innerWidth,
+                                                viewportHeight: window.innerHeight,
+                                              },
+                                            ),
                                           });
                                         }}
                                         className="rounded border border-[#dce4ec] px-1.5 py-0.5 text-[10px] text-[#526077] hover:bg-[#f2f5fb]"
@@ -2760,15 +2775,7 @@ export function PropertyContent() {
               ) : (
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4 xl:grid-cols-5">
                   {pagedRooms.map((r) => {
-                    const barClass = r.isFrozen
-                      ? 'bg-[#64748b]'
-                      : r.leaseState === 'VACANT'
-                        ? 'bg-[#f26363]'
-                        : r.leaseState === 'RESERVED'
-                          ? 'bg-[#e6a23c]'
-                          : r.leaseState === 'EXPIRED'
-                            ? 'bg-[#c53030]'
-                            : 'bg-[#245ce5]';
+                    const cardAppearance = resolveQftRoomCardAppearance(r);
                     const badge = ROOM_LEASE_BADGES[r.leaseState];
                     return (
                       <div
@@ -2784,14 +2791,19 @@ export function PropertyContent() {
                         }}
                         className="flex cursor-pointer flex-col overflow-hidden rounded-[8px] border border-[#dce4ec] bg-white text-left transition hover:border-[#245ce5]/55 hover:shadow-sm"
                       >
-                        <div className={`h-1.5 w-full shrink-0 ${barClass}`} />
+                        <div className={`h-1.5 w-full shrink-0 ${cardAppearance.barClassName}`} />
                         <div className="flex flex-1 flex-col justify-between p-3">
                           <div>
                             <div className="flex items-center justify-between gap-1">
                               <span className="truncate text-[13px] font-semibold text-[#191b2e]">
                                 {r.communityName} {r.doorNumber} · {r.roomNumber}
                               </span>
-                              <span className={badge.className}>{badge.label}</span>
+                              <span className="flex shrink-0 items-center gap-1">
+                                <span className={badge.className}>{badge.label}</span>
+                                {cardAppearance.frozenBadge && (
+                                  <span data-frozen-badge className="rounded bg-[#64748b] px-1 py-0.5 text-[10px] text-white">冻</span>
+                                )}
+                              </span>
                             </div>
                             <div className="mt-1.5 flex items-baseline justify-between">
                               <span className="font-mono text-[14px] font-semibold text-[#191b2e] tabular-nums">
@@ -2837,8 +2849,15 @@ export function PropertyContent() {
                                 const rect = e.currentTarget.getBoundingClientRect();
                                 setRoomActionMenu({
                                   room: r,
-                                  x: Math.min(Math.max(12, rect.right - 220), window.innerWidth - 232),
-                                  y: Math.min(rect.bottom + 4, window.innerHeight - 320),
+                                  ...resolveQftRoomMoreMenuPosition(
+                                    { right: rect.right, bottom: rect.bottom },
+                                    {
+                                      menuWidth: getQftRoomMoreMenuWidth(r.leaseState),
+                                      menuHeight: 320,
+                                      viewportWidth: window.innerWidth,
+                                      viewportHeight: window.innerHeight,
+                                    },
+                                  ),
                                 });
                               }}
                               className="rounded border border-[#dce4ec] px-1.5 py-0.5 text-[10px] text-[#526077]"
@@ -2873,6 +2892,7 @@ export function PropertyContent() {
         {/* VIEW 2: HIGH-DENSITY TABLE VIEW (简约模式 — 1:1 QFT 35/30列配置支持 + 底部分页汇总) */}
         {subView === 'rooms' && viewMode === 'table' && (
           <QftListTable
+            rowDensity={rowDensity}
             pagination={{
               page,
               pageSize,
@@ -3365,7 +3385,7 @@ export function PropertyContent() {
                     return (
                       <tr key={r.id} className="hover:bg-[#f8fbff]">
                         <td
-                          className={`w-[36px] min-w-[36px] px-2.5 ${rowPadClass} ${
+                          className={`w-[36px] min-w-[36px] px-2.5 ${
                             frozenColCount > 0 ? 'sticky left-0 z-10 bg-white' : ''
                           }`}
                         >
@@ -3402,8 +3422,6 @@ export function PropertyContent() {
                             onMore={(e) => {
                                 e.stopPropagation();
                                 const rect = e.currentTarget.getBoundingClientRect();
-                                const menuWidth = getQftRoomMoreMenuWidth(r.leaseState);
-                                const maxLeft = Math.max(12, window.innerWidth - menuWidth - 12);
                                 setViewMenuOpen(false);
                                 setBatchMenuOpen(false);
                                 setLandlordActionMenu(null);
@@ -3412,8 +3430,15 @@ export function PropertyContent() {
                                     ? null
                                     : {
                                         room: r,
-                                        x: Math.min(Math.max(12, rect.right - menuWidth), maxLeft),
-                                        y: Math.max(12, Math.min(rect.bottom + 4, window.innerHeight - 420)),
+                                        ...resolveQftRoomMoreMenuPosition(
+                                          { right: rect.right, bottom: rect.bottom },
+                                          {
+                                            menuWidth: getQftRoomMoreMenuWidth(r.leaseState),
+                                            menuHeight: 420,
+                                            viewportWidth: window.innerWidth,
+                                            viewportHeight: window.innerHeight,
+                                          },
+                                        ),
                                       },
                                 );
                               }}
@@ -3848,106 +3873,14 @@ export function PropertyContent() {
 
         {/* Column Config Modal（batch-A「最多冻结5个」+ 列高 小/中/大） */}
         {columnModalOpen && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#191b2e]/30 p-4">
-            <div
-              role="dialog"
-              aria-label={QFT_COLUMNS_TITLE}
-              data-testid="qft-column-settings"
-              className="w-full max-w-2xl space-y-4 rounded-[18px] bg-white p-5 shadow-xl"
-            >
-              <div className="flex items-center justify-between">
-                <h3 className="text-[15px] font-semibold text-[#191b2e]">{QFT_COLUMNS_TITLE}</h3>
-                <span className="text-[11.5px] text-[#8b8fa3]">已冻结 {frozenColCount} / {QFT_MAX_FROZEN_COLUMNS} 列</span>
-              </div>
-              <div className="grid grid-cols-2 gap-3 rounded-[10px] border border-[#dce4ec] bg-[#f8fbff] p-3 text-[12px]">
-                <label className="space-y-1">
-                  <span className="text-[#526077]">左侧列冻结数量</span>
-                  <MwSelect
-                    aria-label="左侧列冻结数量"
-                    size="sm"
-                    value={String(frozenColCount)}
-                    onChange={(e) => setFrozenColCount(clampFrozenColumnCount(Number(e.target.value)))}
-                    className="w-full"
-                  >
-                    {[0, 1, 2, 3, 4, 5].map((n) => (
-                      <option key={n} value={String(n)}>
-                        {n === 0 ? '不冻结' : `冻结前 ${n} 列`}
-                      </option>
-                    ))}
-                  </MwSelect>
-                </label>
-                <label className="space-y-1">
-                  <span className="text-[#526077]">列高</span>
-                  <MwSelect
-                    aria-label="列高"
-                    size="sm"
-                    value={rowDensity}
-                    onChange={(e) => setRowDensity(e.target.value as 'COMPACT' | 'DEFAULT' | 'RELAXED')}
-                    className="w-full"
-                  >
-                    {QFT_COLUMN_DENSITY_OPTIONS.map((option) => (
-                      <option key={option.value} value={option.value}>
-                        {option.label}
-                      </option>
-                    ))}
-                  </MwSelect>
-                </label>
-              </div>
-              <div className="grid max-h-72 grid-cols-3 gap-2 overflow-y-auto pr-1">
-                {sortQftRentColumnsForSettings(columns, businessType as 'WHOLE' | 'JOINT' | 'CENTRALIZED').map((col, position) => {
-                  const frozen = position < frozenColCount;
-                  return (
-                    <div
-                      key={col.key}
-                      data-testid={`qft-column-option-${col.key}`}
-                      className="flex items-center justify-between rounded-lg border border-[#dce4ec] px-3 py-2 text-[12.5px]"
-                    >
-                      <label className="flex min-w-0 cursor-pointer items-center gap-1.5">
-                        <input
-                          type="checkbox"
-                          checked={col.visible}
-                          onChange={(e) => {
-                            const next = [...columns];
-                            const target = next.find((item) => item.key === col.key);
-                            if (!target) return;
-                            target.visible = e.target.checked;
-                            setColumns(next);
-                          }}
-                        />
-                        <span className="truncate">{col.label}</span>
-                      </label>
-                      <button
-                        type="button"
-                        title={frozen ? '取消冻结' : position >= QFT_MAX_FROZEN_COLUMNS ? '最多冻结5个' : '冻结此列'}
-                        aria-label={`冻结第 ${position + 1} 列`}
-                        disabled={!frozen && position >= QFT_MAX_FROZEN_COLUMNS}
-                        onClick={() => {
-                          if (frozen) {
-                            setFrozenColCount(clampFrozenColumnCount(position));
-                          } else if (position < QFT_MAX_FROZEN_COLUMNS) {
-                            setFrozenColCount(clampFrozenColumnCount(position + 1));
-                          }
-                        }}
-                        className={`inline-flex h-5 w-5 shrink-0 items-center justify-center rounded ${
-                          frozen ? 'text-[#245ce5]' : 'text-[#94a3b8] hover:bg-[#eef4ff] hover:text-[#245ce5]'
-                        } disabled:cursor-not-allowed disabled:opacity-40`}
-                      >
-                        <Lock className="h-3.5 w-3.5" />
-                      </button>
-                    </div>
-                  );
-                })}
-              </div>
-              <div className="flex justify-end gap-2">
-                <button type="button" onClick={() => setColumnModalOpen(false)} className="mw-btn-secondary px-3 py-1.5 text-[12px]">
-                  取消
-                </button>
-                <button type="button" onClick={() => void saveColumnsPreference()} className="mw-btn-primary px-3.5 py-1.5 text-[12px]">
-                  保存
-                </button>
-              </div>
-            </div>
-          </div>
+          <QftColumnSettingsModal
+            columns={columns}
+            frozenColCount={frozenColCount}
+            rowDensity={rowDensity}
+            businessType={(businessType as 'WHOLE' | 'JOINT' | 'CENTRALIZED') || 'JOINT'}
+            onCancel={() => setColumnModalOpen(false)}
+            onSave={saveColumnsPreference}
+          />
         )}
 
         {/* M4 Full RegisterLandlordModal (create / edit / perfect + centralized 3-step) */}
@@ -4912,7 +4845,7 @@ export function PropertyContent() {
           onApplied={(cfg) => {
             setFrozenColCount(cfg.defaultFrozenCols);
             setRowDensity(cfg.defaultRowDensity);
-            setStatusNotice('已保存并应用企业 15 专题偏好设置');
+            setStatusNotice('已保存并应用偏好设置（14 项）');
           }}
         />
 

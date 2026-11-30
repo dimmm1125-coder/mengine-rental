@@ -172,6 +172,32 @@ export function getQftRoomMoreMenuWidth(leaseState: string): number {
   return leaseState === 'VACANT' ? QFT_ROOM_MORE_VACANT_MENU_WIDTH : QFT_ROOM_MORE_LEASED_MENU_WIDTH;
 }
 
+/**
+ * 「更多 / ⋯」菜单定位。
+ *
+ * 已租菜单实际宽 480px，不能按空置菜单的 220px 去算右边界；
+ * 统一按菜单真实宽度夹在视口内，避免靠右卡片把菜单顶出屏幕。
+ */
+export function resolveQftRoomMoreMenuPosition(
+  anchor: { right: number; bottom: number },
+  options: {
+    menuWidth: number;
+    menuHeight?: number;
+    viewportWidth: number;
+    viewportHeight: number;
+    gutter?: number;
+  },
+): { x: number; y: number } {
+  const gutter = options.gutter ?? 12;
+  const menuHeight = options.menuHeight ?? 420;
+  const maxX = Math.max(gutter, options.viewportWidth - options.menuWidth - gutter);
+  const maxY = Math.max(gutter, options.viewportHeight - menuHeight - gutter);
+  return {
+    x: Math.min(Math.max(gutter, anchor.right - options.menuWidth), maxX),
+    y: Math.min(Math.max(gutter, anchor.bottom + 4), maxY),
+  };
+}
+
 export type QftRoomDepositColumnTarget = 'view_records' | 'add_deposit';
 
 /**

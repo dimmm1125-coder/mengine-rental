@@ -175,3 +175,24 @@ export function formatJointAggregateMoney(value: string | null | undefined): str
 export function formatJointRoomListSummary(rent: string | null | undefined, deposit: string | null | undefined): string {
   return `【总租客租金:${formatJointAggregateMoney(rent)} | 总租客押金:${formatJointAggregateMoney(deposit)}】`;
 }
+
+/**
+ * 房态图卡片外观。
+ *
+ * 冻结不能改写房态顶栏：采集原文里冻结的空置卡仍是粉红空置顶栏，
+ * 另外叠加灰色「冻」徽标；否则会把「可租」和灰顶栏同时挂在卡上，前后矛盾。
+ */
+export function resolveQftRoomCardAppearance(room: {
+  leaseState: string;
+  isFrozen?: boolean;
+}): { barClassName: string; frozenBadge: boolean } {
+  const barClassName =
+    room.leaseState === 'VACANT'
+      ? 'bg-[#f26363]'
+      : room.leaseState === 'RESERVED'
+        ? 'bg-[#e6a23c]'
+        : room.leaseState === 'EXPIRED'
+          ? 'bg-[#c53030]'
+          : 'bg-[#245ce5]';
+  return { barClassName, frozenBadge: Boolean(room.isFrozen) };
+}

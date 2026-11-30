@@ -18,6 +18,7 @@ import {
   QFT_VIEW_MODE_TIPS,
   QFT_WALLET_ACTIONS,
   QFT_WALLET_MENU,
+  resolveQftRoomCardAppearance,
 } from './qft-rent-shell-config';
 
 describe('9.6 整租/合租/集中外壳已采配置', () => {
@@ -124,6 +125,38 @@ describe('9.6 整租/合租/集中外壳已采配置', () => {
     expect(
       formatJointRoomListSummary('0.00', '0.00'),
     ).toBe('【总租客租金:0.00元 | 总租客押金:0.00元】');
+  });
+
+  it('合租底栏统计缺失显示「—」，不补 0.00；脱敏 *** 原样保留', () => {
+    expect(formatJointAggregateMoney(undefined)).toBe('—');
+    expect(formatJointAggregateMoney(null)).toBe('—');
+    expect(formatJointAggregateMoney('')).toBe('—');
+    expect(formatJointRoomListSummary(undefined, undefined)).toBe(
+      '【总租客租金:— | 总租客押金:—】',
+    );
+    expect(formatJointRoomListSummary('***', '***')).toBe(
+      '【总租客租金:*** | 总租客押金:***】',
+    );
+    // 真实零值只来自接口：接口给了 0.00 就显示 0.00，不把缺失当零。
+    expect(formatJointRoomListSummary('0.00', '0.00')).toBe(
+      '【总租客租金:0.00元 | 总租客押金:0.00元】',
+    );
+    expect(formatJointRoomListSummary(undefined, undefined)).not.toContain('0.00');
+  });
+
+  it('冻结空置卡保留粉红空置顶栏并另加「冻」徽标，不改写房态顶栏', () => {
+    expect(resolveQftRoomCardAppearance({ leaseState: 'VACANT', isFrozen: true })).toEqual({
+      barClassName: 'bg-[#f26363]',
+      frozenBadge: true,
+    });
+    expect(resolveQftRoomCardAppearance({ leaseState: 'VACANT', isFrozen: false })).toEqual({
+      barClassName: 'bg-[#f26363]',
+      frozenBadge: false,
+    });
+    expect(resolveQftRoomCardAppearance({ leaseState: 'LEASED', isFrozen: true })).toEqual({
+      barClassName: 'bg-[#245ce5]',
+      frozenBadge: true,
+    });
   });
 
   it('帮助中心下拉三项与钱包菜单元数据按已采铺齐', () => {

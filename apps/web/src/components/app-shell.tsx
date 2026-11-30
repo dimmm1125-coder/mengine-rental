@@ -815,17 +815,16 @@ function AppShellInner({ children }: { children: React.ReactNode }) {
               </button>
             )}
 
-            <a
-              href={QFT_HELP_DIRECTORY_URL}
-              target="_blank"
-              rel="noreferrer"
+            <button
+              type="button"
               aria-label="客服"
-              title="客服"
+              title="待采集"
+              onClick={() => setHelpMenuOpen(false)}
               className="inline-flex h-[30px] items-center gap-1 rounded-[7px] px-2 text-[12px] font-medium text-[#4f5368] transition hover:bg-[#eef4ff] hover:text-[#245ce5]"
             >
               <Headphones className="h-3.5 w-3.5 text-[#245ce5]" />
               <span className="hidden xl:inline">客服</span>
-            </a>
+            </button>
 
             <div className="mx-0.5 hidden h-4 w-px bg-[#dce4ec] lg:block" />
 

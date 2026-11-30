@@ -37,6 +37,7 @@ export function resolveWorkspaceContextSwitch(
   selectedStoreIds: ReadonlyArray<string>,
   stores: ReadonlyArray<{ id: string; cityId: string }>,
   canSelectCompany: boolean,
+  canSelectCity = true,
 ): WorkspaceContextSelection | null {
   if (selectedStoreIds.length === 0) return null;
   const selected = new Set(selectedStoreIds);
@@ -50,9 +51,11 @@ export function resolveWorkspaceContextSwitch(
     return { scopeMode: 'STORE', cityId: only.cityId, storeId: only.id };
   }
   const cityIds = new Set(selectedStores.map((store) => store.cityId));
-  if (cityIds.size === 1) {
+  if (cityIds.size === 1 && canSelectCity) {
     return { scopeMode: 'CITY', cityId: selectedStores[0].cityId, storeId: null };
   }
+  // 无城市范围权限时，多店勾选必须在确定前落到可提交的单店范围，
+  // 不能提交必然被服务端 403 的 CITY。
   const first = selectedStores[0];
   return { scopeMode: 'STORE', cityId: first.cityId, storeId: first.id };
 }
@@ -83,9 +86,26 @@ export function WorkspaceContextSwitcherSlot({
 }: WorkspaceContextSwitcherSlotProps) {
   const [open, setOpen] = useState(false);
   const [selectedStoreIds, setSelectedStoreIds] = useState<string[]>(() => initialSelectedStoreIds(current, stores));
+  const [restrictionNotice, setRestrictionNotice] = useState<string | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
 
   const allStoreIds = useMemo(() => stores.map((store) => store.id), [stores]);
+  const { scopeMode, cityId, storeId } = current;
+  const initialSelection = useMemo(
+    () => initialSelectedStoreIds({ scopeMode, cityId, storeId }, stores),
+    [scopeMode, cityId, storeId, stores],
+  );
+
+  /**
+   * 每次打开都按已生效的工作范围重新初始化勾选。
+   * Esc / 点空白关闭只是放弃草稿，不能把上次未确认的勾选留到下一次打开。
+   */
+  useEffect(() => {
+    if (!open) return;
+    setSelectedStoreIds(initialSelection);
+    setRestrictionNotice(null);
+  }, [open, initialSelection]);
+
   const selectedSet = useMemo(() => new Set(selectedStoreIds), [selectedStoreIds]);
   const allChecked = allStoreIds.length > 0 && allStoreIds.every((id) => selectedSet.has(id));
   const currentCityName = cities.find((city) => city.id === current.cityId)?.cityName ?? '';
@@ -132,8 +152,15 @@ export function WorkspaceContextSwitcherSlot({
 
   const confirm = () => {
     if (disabled || selectedStoreIds.length === 0) return;
-    const next = resolveWorkspaceContextSwitch(selectedStoreIds, stores, canSelectCompany);
+    const unrestricted = resolveWorkspaceContextSwitch(selectedStoreIds, stores, canSelectCompany, true);
+    const next = resolveWorkspaceContextSwitch(selectedStoreIds, stores, canSelectCompany, canSelectCity);
     if (!next) return;
+    if (!canSelectCity && unrestricted?.scopeMode === 'CITY' && next.scopeMode === 'STORE') {
+      const target = stores.find((store) => store.id === next.storeId);
+      setRestrictionNotice(
+        `当前账号无城市范围权限，已按「${target?.storeName ?? '首个门店'}」单店范围提交`,
+      );
+    }
     setOpen(false);
     void onSwitch(next);
   };
@@ -152,7 +179,12 @@ export function WorkspaceContextSwitcherSlot({
           if (value === current.cityId) return;
           if (canSelectCity) return void onSwitch({ scopeMode: 'CITY', cityId: value, storeId: null });
           const first = stores.find((store) => store.cityId === value);
-          if (first) void onSwitch({ scopeMode: 'STORE', cityId: value, storeId: first.id });
+          if (first) {
+            setRestrictionNotice(
+              `当前账号无城市范围权限，已按「${first.storeName ?? '首个门店'}」单店范围切换`,
+            );
+            void onSwitch({ scopeMode: 'STORE', cityId: value, storeId: first.id });
+          }
         }}
       >
         {canSelectCompany && <option value="COMPANY">全公司</option>}
@@ -262,6 +294,15 @@ export function WorkspaceContextSwitcherSlot({
           </div>
         )}
       </div>
+
+      {restrictionNotice && (
+        <span
+          role="status"
+          className="mw-popover absolute right-0 top-full z-40 mt-1 min-w-52 p-2 text-[11px] text-[#9a5b10]"
+        >
+          {restrictionNotice}
+        </span>
+      )}
 
       {error && <span role="alert" className="mw-popover absolute right-0 top-full min-w-40 p-2 text-xs text-red-700">{error}</span>}
     </div>
