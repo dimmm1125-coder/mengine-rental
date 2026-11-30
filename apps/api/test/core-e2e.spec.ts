@@ -7,7 +7,9 @@ import { FastifyAdapter, type NestFastifyApplication } from '@nestjs/platform-fa
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import * as XLSX from 'xlsx';
 import { DEMO_IDS } from '@mengine/database/scripts/seed-demo';
+import { hmacBlindIndex } from '@mengine/domain-rules';
 import { AppModule } from '../src/app.module';
+import { TenantPrismaService } from '../src/common/tenant-prisma.service';
 import {
   QFT_BILLS_ITEMS_HEADERS,
   QFT_BILLS_SUMMARY_HEADERS,
@@ -2317,6 +2319,24 @@ describe('mengine-rental Core 5-Domain NestJS Fastify E2E (Live PostgreSQL 16 FO
     const empDetailRes = await req('GET', `/api/v1/rbac/employees/${empId}`, { token: adminAlphaToken });
     expect(empDetailRes.status).toBe(200);
     expect(empDetailRes.json.data.displayName).toBe(`E2E授权员工_${suffix}`);
+
+    const prisma = app.get(TenantPrismaService);
+    const readEmployee = () => prisma.withTenant(DEMO_IDS.companyAlpha, (tx) =>
+      tx.companyMember.findUniqueOrThrow({
+        where: { id: empId },
+        select: { displayName: true, user: { select: { phoneEncrypted: true, phoneHash: true } } },
+      }),
+    );
+    const before = await readEmployee();
+    const mask: string = empDetailRes.json.data.phoneMasked;
+    expect(before.user.phoneHash).toBe(hmacBlindIndex(`139${suffix}001`));
+    expect(await prisma.runtime.userAccount.findUnique({ where: { phoneHash: hmacBlindIndex(mask) } })).toBeNull();
+    const maskedUpdate = await req('PATCH', `/api/v1/rbac/employees/${empId}`, {
+      token: adminAlphaToken,
+      body: { phone: ` ${mask} `, realName: '测试-勿用 拒绝改名' },
+    });
+    expect(maskedUpdate.status).toBe(400);
+    expect(await readEmployee()).toEqual(before);
 
     const lookupRes = await req('GET', '/api/v1/rbac/permission-lookup?authCode=finance:bill:view', {
       token: adminAlphaToken,

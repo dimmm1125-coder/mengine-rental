@@ -21,6 +21,7 @@ import {
 } from '../../common/data-scope.helper';
 import { buildQftExcelBuffer } from '../../common/excel.util';
 import { DomainHttpException } from '../../common/http-envelope';
+import { assertWritablePhone } from '../../common/zod-validation.pipe';
 import { appendAuditLog, appendOutboxEvent } from '../../common/outbox.service';
 import { defaultWorkStoreId, workStoreWhere } from '../../common/work-context';
 import type { TenantContext } from '../../common/tenant.context';
@@ -1021,6 +1022,7 @@ export class LeasingSubmenusService {
 
       const phonePatch: Prisma.SupplierUpdateInput = {};
       if (input.contactPhone !== undefined) {
+        assertWritablePhone(input.contactPhone);
         const phone = input.contactPhone.trim();
         phonePatch.contactPhoneEncrypted = encryptPii(phone);
         phonePatch.contactPhoneHash = hmacBlindIndex(phone);
@@ -1189,6 +1191,7 @@ export class LeasingSubmenusService {
 
       const phonePatch: Prisma.SupplierWorkerUpdateInput = {};
       if (input.workerPhone !== undefined) {
+        assertWritablePhone(input.workerPhone);
         const phone = input.workerPhone.trim();
         phonePatch.phoneEncrypted = encryptPii(phone);
         phonePatch.phoneHash = hmacBlindIndex(phone);

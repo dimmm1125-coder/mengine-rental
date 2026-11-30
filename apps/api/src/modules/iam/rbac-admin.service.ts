@@ -22,6 +22,7 @@ import {
 } from '@mengine/domain-rules';
 import * as XLSX from 'xlsx';
 import { DomainHttpException } from '../../common/http-envelope';
+import { assertWritablePhone } from '../../common/zod-validation.pipe';
 import { appendAuditLog } from '../../common/outbox.service';
 import type { TenantContext } from '../../common/tenant.context';
 import { TenantPrismaService } from '../../common/tenant-prisma.service';
@@ -760,6 +761,7 @@ export class RbacAdminService {
       if (existing.position.isSuperManager && input.positionId && input.positionId !== existing.positionId) {
         throw new DomainHttpException(HttpStatus.FORBIDDEN, ERROR_CODES.FORBIDDEN, '内置超管员工职位禁止变更为其他角色');
       }
+      assertWritablePhone(input.phone);
 
       const next = await tx.companyMember.update({
         where: { id: memberId },

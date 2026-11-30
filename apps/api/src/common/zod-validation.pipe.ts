@@ -1,5 +1,6 @@
 import { ArgumentMetadata, HttpStatus, PipeTransform } from '@nestjs/common';
 import { ERROR_CODES } from '@mengine/contracts';
+import { isMaskedPlaceholder } from '@mengine/domain-rules';
 import type { ZodSchema } from 'zod';
 import { DomainHttpException } from './http-envelope';
 
@@ -62,6 +63,16 @@ export function assertNoMaskedValue(value: unknown, fieldName: string): void {
       HttpStatus.BAD_REQUEST,
       ERROR_CODES.VALIDATION_ERROR,
       `${fieldName} 包含脱敏掩码字符（*），无法提交脱敏占位符`,
+    );
+  }
+}
+
+export function assertWritablePhone(value: string | null | undefined): void {
+  if (isMaskedPlaceholder(value)) {
+    throw new DomainHttpException(
+      HttpStatus.BAD_REQUEST,
+      ERROR_CODES.VALIDATION_ERROR,
+      '联系电话为脱敏占位，不能写回；请填写完整号码',
     );
   }
 }

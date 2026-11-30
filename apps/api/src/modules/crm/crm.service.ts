@@ -39,6 +39,7 @@ import {
   toMoneyStr,
 } from '@mengine/domain-rules';
 import { DomainHttpException } from '../../common/http-envelope';
+import { assertWritablePhone } from '../../common/zod-validation.pipe';
 import {
   isUnrestrictedScope,
   resolveAllowedGroupIds,
@@ -388,13 +389,7 @@ export class CrmService {
         '业主底价为脱敏占位，不能写回；如需修改请联系有权限的人员',
       );
     }
-    if (input.ownerPhone != null && isMaskedPlaceholder(input.ownerPhone)) {
-      throw new DomainHttpException(
-        HttpStatus.BAD_REQUEST,
-        ERROR_CODES.VALIDATION_ERROR,
-        '联系电话为脱敏占位，不能写回；请填写完整号码',
-      );
-    }
+    assertWritablePhone(input.ownerPhone);
   }
 
   async listReserveHousings(

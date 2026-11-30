@@ -103,21 +103,25 @@ const ID_CARD_MASK = /^.{4}\*{4}.{4}$/;
 /** maskPersonName：多于 1 个字时为首字加若干星。单字姓名的产出是单独一颗星，已由纯星规则覆盖。 */
 const NAME_MASK = /^[^*\s]\*+$/;
 
-/**
- * 更新接口用来拒绝把掩码写回去。
- * 空串视为「没填」，不是掩码，返回 false。非字符串同样返回 false。
- */
-export function isMaskedPlaceholder(value: unknown, options?: { normalizedPhone?: boolean }): boolean {
-  if (typeof value !== 'string' || value.length === 0) return false;
+function matchesMaskedPlaceholder(value: string, normalizedPhone: boolean): boolean {
   return (
     PURE_STARS.test(value) ||
     BANK_MASK.test(value) ||
-    (options?.normalizedPhone === true && NORMALIZED_PHONE_MASK.test(value)) ||
+    (normalizedPhone && NORMALIZED_PHONE_MASK.test(value)) ||
     LEGACY_PHONE_MASK.test(value) ||
     PHONE_MASK.test(value) ||
     ID_CARD_MASK.test(value) ||
     NAME_MASK.test(value)
   );
+}
+
+/** 更新接口按展示侧的 trim 规则识别掩码，同时兼容首尾空白占据可见位的原串。 */
+export function isMaskedPlaceholder(value: unknown, options?: { normalizedPhone?: boolean }): boolean {
+  if (typeof value !== 'string' || value.length === 0) return false;
+  const trimmed = value.trim();
+  const normalizedPhone = options?.normalizedPhone === true;
+  return matchesMaskedPlaceholder(trimmed, normalizedPhone) ||
+    (trimmed !== value && matchesMaskedPlaceholder(value, normalizedPhone));
 }
 
 export function findFieldRedactionRule(

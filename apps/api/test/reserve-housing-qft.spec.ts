@@ -633,6 +633,24 @@ describe('储备房源对齐全房通（第3批 PR16）', () => {
     expect(afterEdit.suitableTypes).toBeNull();
   });
 
+  it('房源电话掩码加上首尾空格写回时返回 400，保留原密文', async () => {
+    const ownerPhone = '13812340000';
+    const created = await createReserveHousing(adminToken, { ownerPhone });
+    const readPhone = () => prisma.withTenant(DEMO_IDS.companyAlpha, (tx) =>
+      tx.reserveHousing.findUniqueOrThrow({ where: { id: created.id }, select: { ownerPhoneEncrypted: true } }),
+    );
+    const before = await readPhone();
+    expect(decryptPii(before.ownerPhoneEncrypted!)).toBe(ownerPhone);
+    expect(created.body.ownerPhoneMasked).toBe('138****0000');
+
+    const patch = await req('PATCH', `/api/v1/crm/reserve-housings/${created.id}`, {
+      token: adminToken,
+      body: { ownerPhone: ` ${created.body.ownerPhoneMasked} ` },
+    });
+    expect(patch.status).toBe(400);
+    expect((await readPhone()).ownerPhoneEncrypted).toBe(before.ownerPhoneEncrypted);
+  });
+
   it('创建返回的含换行电话掩码写回时返回 400，保留原密文', async () => {
     const ownerPhone = '𝟙2\n345678901';
     const created = await createReserveHousing(adminToken, { ownerPhone });

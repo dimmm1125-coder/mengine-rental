@@ -8,6 +8,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import * as XLSX from 'xlsx';
 import { DEMO_IDS } from '@mengine/database/scripts/seed-demo';
 import { EXT_IDS } from '@mengine/database/scripts/seed-qft-extensions';
+import { decryptPii, hmacBlindIndex } from '@mengine/domain-rules';
 import { AppModule } from '../src/app.module';
 import { TenantPrismaService } from '../src/common/tenant-prisma.service';
 
@@ -323,6 +324,51 @@ describe('M3 Leasing Submenus Backend Parity (F10 + F11 + FORCE RLS + RBAC + PII
   // F11.2 供应商 & 工人 (/api/v1/suppliers)
   // ==========================================================================
   describe('F11.2 供应商与工人 (/api/v1/suppliers)', () => {
+    it('联系人和工人更新拒绝原样及带空格的电话掩码，保留各自的密文与哈希', async () => {
+      const contactPhone = '13812340000';
+      const workerPhone = '13856780000';
+      const supplier = await req('POST', '/api/v1/suppliers', {
+        token: adminAlphaToken,
+        body: { supplierName: '测试-勿用 掩码写回', contactName: '周经理', contactPhone },
+      });
+      expect(supplier.status).toBe(201);
+      const supplierId = supplier.json.data.id as string;
+      cleanupIds.suppliers.push(supplierId);
+      const supplierUrl = `/api/v1/suppliers/${supplierId}`;
+      const worker = await req('POST', `${supplierUrl}/workers`, {
+        token: adminAlphaToken,
+        body: { supplierId, workerName: '张电工', workerPhone },
+      });
+      expect(worker.status).toBe(201);
+      const workerId = worker.json.data.id as string;
+      const readPhones = () => prisma.withTenant(DEMO_IDS.companyAlpha, (tx) =>
+        tx.supplier.findUniqueOrThrow({
+          where: { id: supplierId },
+          select: {
+            contactPhoneEncrypted: true, contactPhoneHash: true,
+            workers: { where: { id: workerId }, select: { phoneEncrypted: true, phoneHash: true } },
+          },
+        }),
+      );
+      const before = await readPhones();
+      expect(decryptPii(before.contactPhoneEncrypted!)).toBe(contactPhone);
+      expect(before.contactPhoneHash).toBe(hmacBlindIndex(contactPhone));
+      expect(decryptPii(before.workers[0].phoneEncrypted)).toBe(workerPhone);
+      expect(before.workers[0].phoneHash).toBe(hmacBlindIndex(workerPhone));
+
+      for (const [method, mask] of [['PATCH', '138****0000'], ['PUT', ' 138****0000 ']] as const) {
+        const contactUpdate = await req(method, supplierUrl, {
+          token: adminAlphaToken, body: { contactPhone: mask },
+        });
+        expect(contactUpdate.status).toBe(400);
+        const workerUpdate = await req(method, `${supplierUrl}/workers/${workerId}`, {
+          token: adminAlphaToken, body: { workerPhone: mask },
+        });
+        expect(workerUpdate.status).toBe(400);
+        expect(await readPhones()).toEqual(before);
+      }
+    });
+
     it('supports supplier & worker CRUD, auto-code, duplicate 409, PII masking, soft-delete code reuse, RLS & RBAC', async () => {
       const tag = randomUUID().slice(0, 6).toUpperCase();
       const supCode = `SP-${tag}`;
