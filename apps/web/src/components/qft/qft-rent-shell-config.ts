@@ -156,12 +156,22 @@ export const QFT_WALLET_MENU: QftWalletMenuItem[] = [
 export const QFT_WALLET_ACTIONS = ['充值', '收款', '转账(代付)', '提现'] as const;
 
 /** 合租底栏「共 N 套|合计 N 间;未租 N 间,已租 N 间」原文形态。 */
+export interface QftJointRoomListStats {
+  totalRooms: number;
+  unleasedRooms: number;
+  leasedRooms: number;
+  /** 完整筛选结果中 housingId 的去重数，由服务端统计返回；不能用当前页估算。 */
+  totalSuites: number;
+}
+
 export function formatJointRoomListMeta(
-  stats: { totalRooms: number; unleasedRooms: number; leasedRooms: number } | undefined,
-  suiteCount: number,
+  stats: QftJointRoomListStats | undefined,
 ): string {
-  if (!stats) return '共0套|合计0间;未租0间,已租0间';
-  return `共${suiteCount}套|合计${stats.totalRooms}间;未租${stats.unleasedRooms}间,已租${stats.leasedRooms}间`;
+  // 统计未返回时四项都显示「—」，与金额的缺失口径一致；
+  // 只有接口真实返回 0 时才显示 0，不能把缺失补成「共0套、合计0间」。
+  if (!stats) return '共—套|合计—间;未租—间,已租—间';
+  const suites = typeof stats.totalSuites === 'number' ? stats.totalSuites : '—';
+  return `共${suites}套|合计${stats.totalRooms}间;未租${stats.unleasedRooms}间,已租${stats.leasedRooms}间`;
 }
 
 /** 合租底栏金额只读展示：0.00元，不加「¥」，脱敏值原样保留。 */

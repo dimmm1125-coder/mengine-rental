@@ -81,6 +81,13 @@ describe('qft-rent-columns', () => {
     expect(resolveQftFrozenVisibleColumnKeys(whole, 99)).toHaveLength(
       whole.filter((col) => col.visible).length,
     );
+    // 历史旧列可见且排在冻结范围内时，也属于表格实际冻结集合。
+    const sparse = whole.map((column) => ({
+      ...column,
+      visible: column.key === 'storeName' || column.key === 'butlerName',
+    }));
+    expect(resolveQftFrozenVisibleColumnKeys(sparse, 2)).toEqual(['storeName', 'butlerName']);
+    expect(resolveQftFrozenVisibleColumnKeys(sparse, 5)).toEqual(['storeName', 'butlerName']);
   });
 
   it('集中列表保留委托模式为待采集可选列', () => {

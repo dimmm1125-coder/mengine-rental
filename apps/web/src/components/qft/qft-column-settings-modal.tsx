@@ -113,6 +113,35 @@ export function QftColumnSettingsModal({
     if (visibleIndex < QFT_MAX_FROZEN_COLUMNS) updateFrozenCount(visibleIndex + 1);
   };
 
+  const renderPin = (col: QftRentColumnDef) => {
+    const frozen = frozenKeySet.has(col.key);
+    const visibleIndex = visibleKeys.indexOf(col.key);
+    const canPin = visibleIndex >= 0 && (frozen || visibleIndex < QFT_MAX_FROZEN_COLUMNS);
+    const pinTitle = !canPin
+      ? visibleIndex < 0
+        ? '勾选该列后才可冻结'
+        : '最多冻结5个'
+      : frozen
+        ? '取消冻结'
+        : '冻结此列';
+    return (
+      <button
+        type="button"
+        title={pinTitle}
+        aria-label={`冻结 ${col.label}`}
+        aria-pressed={frozen}
+        data-frozen={frozen ? 'true' : 'false'}
+        disabled={!canPin}
+        onClick={() => togglePin(col.key)}
+        className={`inline-flex h-5 w-5 shrink-0 items-center justify-center rounded ${
+          frozen ? 'text-[#245ce5]' : 'text-[#94a3b8] hover:bg-[#eef4ff] hover:text-[#245ce5]'
+        } disabled:cursor-not-allowed disabled:opacity-40`}
+      >
+        <Lock className="h-3.5 w-3.5" />
+      </button>
+    );
+  };
+
   const handleSave = async () => {
     setSaveError(null);
     setSaving(true);
@@ -125,8 +154,17 @@ export function QftColumnSettingsModal({
     }
   };
 
+  const handleBackdropClick = (event: React.MouseEvent<HTMLDivElement>) => {
+    if (event.target !== event.currentTarget) return;
+    onCancel();
+  };
+
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#191b2e]/30 p-4">
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-[#191b2e]/30 p-4"
+      data-testid="qft-column-settings-backdrop"
+      onClick={handleBackdropClick}
+    >
       <div
         role="dialog"
         aria-label={QFT_COLUMNS_TITLE}
@@ -135,8 +173,8 @@ export function QftColumnSettingsModal({
       >
         <div className="flex items-center justify-between">
           <h3 className="text-[15px] font-semibold text-[#191b2e]">{QFT_COLUMNS_TITLE}</h3>
-          <span className="text-[11.5px] text-[#8b8fa3]">
-            已冻结 {draft.frozenColCount} / {QFT_MAX_FROZEN_COLUMNS} 列
+          <span className="text-[11.5px] text-[#8b8fa3]" data-testid="qft-frozen-count">
+            已冻结 {frozenKeys.length} / {QFT_MAX_FROZEN_COLUMNS} 列
           </span>
         </div>
         <div className="grid grid-cols-2 gap-3 rounded-[10px] border border-[#dce4ec] bg-[#f8fbff] p-3 text-[12px]">
@@ -175,16 +213,6 @@ export function QftColumnSettingsModal({
         </div>
         <div className="grid max-h-72 grid-cols-3 gap-2 overflow-y-auto pr-1">
           {collected.map((col) => {
-            const frozen = frozenKeySet.has(col.key);
-            const visibleIndex = visibleKeys.indexOf(col.key);
-            const canPin = visibleIndex >= 0 && (frozen || visibleIndex < QFT_MAX_FROZEN_COLUMNS);
-            const pinTitle = !canPin
-              ? visibleIndex < 0
-                ? '勾选该列后才可冻结'
-                : '最多冻结5个'
-              : frozen
-                ? '取消冻结'
-                : '冻结此列';
             return (
               <div
                 key={col.key}
@@ -200,20 +228,7 @@ export function QftColumnSettingsModal({
                   />
                   <span className="truncate">{col.label}</span>
                 </label>
-                <button
-                  type="button"
-                  title={pinTitle}
-                  aria-label={`冻结 ${col.label}`}
-                  aria-pressed={frozen}
-                  data-frozen={frozen ? 'true' : 'false'}
-                  disabled={!canPin}
-                  onClick={() => togglePin(col.key)}
-                  className={`inline-flex h-5 w-5 shrink-0 items-center justify-center rounded ${
-                    frozen ? 'text-[#245ce5]' : 'text-[#94a3b8] hover:bg-[#eef4ff] hover:text-[#245ce5]'
-                  } disabled:cursor-not-allowed disabled:opacity-40`}
-                >
-                  <Lock className="h-3.5 w-3.5" />
-                </button>
+                {renderPin(col)}
               </div>
             );
           })}
@@ -225,21 +240,25 @@ export function QftColumnSettingsModal({
             </div>
             <div className="grid grid-cols-3 gap-2">
               {pendingVisible.map((col) => (
-                <label
+                <div
                   key={col.key}
-                  className="flex min-w-0 items-center gap-1.5 text-[#526077]"
+                  data-testid={`qft-pending-column-option-${col.key}`}
+                  className="flex min-w-0 items-center justify-between gap-1.5 text-[#526077]"
                 >
-                  <input
-                    type="checkbox"
-                    aria-label={`显示 ${col.label}`}
-                    checked={col.visible}
-                    onChange={(e) => updateColumn(col.key, e.target.checked)}
-                  />
-                  <span className="truncate">{col.label}</span>
-                  <span className="shrink-0 rounded bg-[#fff1d6] px-1 py-0 text-[10px] text-[#9a5b10]">
-                    待采集
-                  </span>
-                </label>
+                  <label className="flex min-w-0 cursor-pointer items-center gap-1.5">
+                    <input
+                      type="checkbox"
+                      aria-label={`显示 ${col.label}`}
+                      checked={col.visible}
+                      onChange={(e) => updateColumn(col.key, e.target.checked)}
+                    />
+                    <span className="truncate">{col.label}</span>
+                    <span className="shrink-0 rounded bg-[#fff1d6] px-1 py-0 text-[10px] text-[#9a5b10]">
+                      待采集
+                    </span>
+                  </label>
+                  {renderPin(col)}
+                </div>
               ))}
             </div>
           </div>

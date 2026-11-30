@@ -52,10 +52,12 @@ function chooseSelect(label: string, optionLabel: string) {
 
 function Harness({
   initialColumns,
+  initialFrozen = 2,
   onSave,
   onCancel,
 }: {
   initialColumns: QftRentColumnDef[];
+  initialFrozen?: number;
   onSave: (draft: QftColumnSettingsDraft) => void | Promise<void>;
   onCancel: () => void;
 }) {
@@ -68,7 +70,7 @@ function Harness({
       {open && (
         <QftColumnSettingsModal
           columns={initialColumns}
-          frozenColCount={2}
+          frozenColCount={initialFrozen}
           rowDensity="COMPACT"
           businessType="WHOLE"
           onCancel={() => {
@@ -103,9 +105,17 @@ describe('列设置弹层（9.6 复审 #1/#2/#3/#5）', () => {
     onSave: (draft: QftColumnSettingsDraft) => void | Promise<void> = vi.fn(),
     onCancel: () => void = vi.fn(),
     initialColumns: QftRentColumnDef[] = resolveQftRentColumns('WHOLE'),
+    initialFrozen = 2,
   ) {
     await act(async () => {
-      root.render(<Harness initialColumns={initialColumns} onSave={onSave} onCancel={onCancel} />);
+      root.render(
+        <Harness
+          initialColumns={initialColumns}
+          initialFrozen={initialFrozen}
+          onSave={onSave}
+          onCancel={onCancel}
+        />,
+      );
     });
     return { onSave, onCancel, initialColumns };
   }
@@ -130,6 +140,47 @@ describe('列设置弹层（9.6 复审 #1/#2/#3/#5）', () => {
     expect(houseCode?.getAttribute('data-frozen')).toBe('false');
     expect(houseCode?.disabled).toBe(true);
     expect(host.querySelectorAll('[data-frozen="true"]')).toHaveLength(2);
+  });
+
+  it('历史可见的旧列实际被冻结时也必须打图钉，「已冻结 N」取实际冻结集合', async () => {
+    const columns = resolveQftRentColumns('WHOLE').map((column) => ({
+      ...column,
+      visible: column.key === 'storeName' || column.key === 'butlerName',
+    }));
+    await renderHarness(vi.fn(), vi.fn(), columns, 2);
+
+    const storePin = host.querySelector('[data-testid="qft-column-option-storeName"] [data-frozen]');
+    const pendingPin = host.querySelector(
+      '[data-testid="qft-pending-column-option-butlerName"] [data-frozen]',
+    );
+    expect(storePin?.getAttribute('data-frozen')).toBe('true');
+    expect(pendingPin?.getAttribute('data-frozen')).toBe('true');
+    expect(host.querySelectorAll('[data-frozen="true"]')).toHaveLength(2);
+    expect(host.querySelector('[data-testid="qft-frozen-count"]')?.textContent).toBe(
+      '已冻结 2 / 5 列',
+    );
+  });
+
+  it('只剩 1 个可见列时即使草稿冻结 5 列，也只显示实际冻结 1 列', async () => {
+    const columns = resolveQftRentColumns('WHOLE').map((column) => ({
+      ...column,
+      visible: column.key === 'storeName',
+    }));
+    await renderHarness(vi.fn(), vi.fn(), columns, 5);
+    expect(host.querySelectorAll('[data-frozen="true"]')).toHaveLength(1);
+    expect(host.querySelector('[data-testid="qft-frozen-count"]')?.textContent).toBe(
+      '已冻结 1 / 5 列',
+    );
+  });
+
+  it('点遮罩关闭列设置，不保存草稿', async () => {
+    const onSave = vi.fn();
+    const onCancel = vi.fn();
+    await renderHarness(onSave, onCancel);
+    click(host.querySelector('[data-testid="qft-column-settings-backdrop"]'));
+    expect(onCancel).toHaveBeenCalledTimes(1);
+    expect(onSave).not.toHaveBeenCalled();
+    expect(host.querySelector('[data-testid="qft-column-settings"]')).toBeNull();
   });
 
   it('勾选、冻结数与列高都改在草稿上，点取消丢弃并恢复原值', async () => {

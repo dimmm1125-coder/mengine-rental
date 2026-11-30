@@ -116,15 +116,32 @@ describe('9.6 整租/合租/集中外壳已采配置', () => {
   });
 
   it('合租底栏按「共N套|合计N间;未租N间,已租N间」原文形态，金额只读且不加 ¥', () => {
-    expect(formatJointRoomListMeta(undefined, 0)).toBe('共0套|合计0间;未租0间,已租0间');
+    expect(formatJointRoomListMeta(undefined)).toBe('共—套|合计—间;未租—间,已租—间');
     expect(
-      formatJointRoomListMeta({ totalRooms: 12, unleasedRooms: 3, leasedRooms: 9 }, 4),
+      formatJointRoomListMeta({ totalRooms: 12, unleasedRooms: 3, leasedRooms: 9, totalSuites: 4 }),
     ).toBe('共4套|合计12间;未租3间,已租9间');
+    // 真实零值来自接口时才显示 0，不能把缺失补成 0。
+    expect(
+      formatJointRoomListMeta({ totalRooms: 0, unleasedRooms: 0, leasedRooms: 0, totalSuites: 0 }),
+    ).toBe('共0套|合计0间;未租0间,已租0间');
     expect(formatJointAggregateMoney('0.00')).toBe('0.00元');
     expect(formatJointAggregateMoney('***')).toBe('***');
     expect(
       formatJointRoomListSummary('0.00', '0.00'),
     ).toBe('【总租客租金:0.00元 | 总租客押金:0.00元】');
+  });
+
+  it('合租套数取服务端完整筛选统计，不用当前页 rooms 去重', () => {
+    const source = readFileSync(
+      fileURLToPath(new URL('../../app/property/property-rent-list-inner.tsx', import.meta.url)),
+      'utf8',
+    );
+    expect(source).toContain('formatJointRoomListMeta(stats)');
+    expect(source).toContain('totalSuites');
+    expect(source).not.toContain('new Set((rooms ?? []).map((room) => room.housingId)).size');
+    // 新增集中列不能再用一个同名 orientation 分支遮住原有「朝向/楼层」分支。
+    expect(source.match(/case 'orientation'/g)).toHaveLength(1);
+    expect(source).toContain('resolveDecorationStateLabel(r.decorationStateCode)');
   });
 
   it('合租底栏统计缺失显示「—」，不补 0.00；脱敏 *** 原样保留', () => {

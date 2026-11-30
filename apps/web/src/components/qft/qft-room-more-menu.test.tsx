@@ -10,8 +10,10 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   buildQftRoomMoreGroups,
   QFT_ROOM_MORE_DELIVERY_APPROVAL_DISABLED_NOTICE,
+  QFT_ROOM_MORE_LEASED_MENU_WIDTH,
   QftRoomMoreMenuGroups,
   resolveQftRoomDepositColumnTarget,
+  resolveQftRoomMoreMenuHeight,
   resolveQftRoomMoreMenuPosition,
 } from './qft-room-more-menu';
 
@@ -234,5 +236,33 @@ describe('房间「更多」菜单分组', () => {
     expect(narrow.x).toBeGreaterThanOrEqual(12);
     expect(narrow.x + 240).toBeLessThanOrEqual(320 - 12);
     expect(narrow.y + 420).toBeLessThanOrEqual(768 - 12);
+  });
+
+  it('按菜单实际项数/70vh 上限预留高度，底部菜单仍完整落在 768px 视口内', () => {
+    const vacantHeight = resolveQftRoomMoreMenuHeight(
+      buildQftRoomMoreGroups({ leaseState: 'VACANT' }, OPTIONS),
+      768,
+    );
+    const leasedHeight = resolveQftRoomMoreMenuHeight(
+      buildQftRoomMoreGroups({ leaseState: 'LEASED' }, OPTIONS),
+      768,
+    );
+    // 已租分组多，正文按 70vh 封顶后还要加上标题与内边距。
+    expect(vacantHeight).toBeGreaterThan(320);
+    expect(vacantHeight).toBeLessThan(leasedHeight);
+    expect(leasedHeight).toBe(Math.ceil(768 * 0.7) + 46);
+
+    const position = resolveQftRoomMoreMenuPosition(
+      { right: 500, bottom: 760 },
+      {
+        menuWidth: QFT_ROOM_MORE_LEASED_MENU_WIDTH,
+        menuHeight: leasedHeight,
+        viewportWidth: 1024,
+        viewportHeight: 768,
+      },
+    );
+    expect(position.y).toBeGreaterThanOrEqual(12);
+    expect(position.y + leasedHeight).toBeLessThanOrEqual(768 - 12);
+    expect(position.y).not.toBe(764);
   });
 });

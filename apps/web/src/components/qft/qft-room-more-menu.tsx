@@ -172,6 +172,35 @@ export function getQftRoomMoreMenuWidth(leaseState: string): number {
   return leaseState === 'VACANT' ? QFT_ROOM_MORE_VACANT_MENU_WIDTH : QFT_ROOM_MORE_LEASED_MENU_WIDTH;
 }
 
+/** 菜单正文的 CSS 上限 `max-h-[70vh]`；标题与内边距另算。 */
+export const QFT_ROOM_MORE_MENU_BODY_MAX_RATIO = 0.7;
+/** 标题行（含下边距、边框）与容器 p-2 的合计预留高度。 */
+export const QFT_ROOM_MORE_MENU_CHROME_HEIGHT = 46;
+const QFT_ROOM_MORE_GROUP_TITLE_HEIGHT = 24;
+const QFT_ROOM_MORE_ITEM_HEIGHT = 30;
+const QFT_ROOM_MORE_GROUP_GAP = 8;
+
+/**
+ * 菜单在视口里可能达到的真实高度：按分组项数估算正文高度，
+ * 再以 `70vh` 封顶，最后加上标题与内边距。
+ * 短菜单按实际项数算，长菜单按 CSS 上限算，不能再写死 320px。
+ */
+export function resolveQftRoomMoreMenuHeight(
+  groups: ReadonlyArray<QftRoomMoreGroup>,
+  viewportHeight: number,
+): number {
+  const contentHeight = groups.reduce(
+    (total, group) =>
+      total +
+      QFT_ROOM_MORE_GROUP_TITLE_HEIGHT +
+      group.items.length * QFT_ROOM_MORE_ITEM_HEIGHT +
+      QFT_ROOM_MORE_GROUP_GAP,
+    0,
+  );
+  const bodyMax = Math.ceil(viewportHeight * QFT_ROOM_MORE_MENU_BODY_MAX_RATIO);
+  return Math.min(contentHeight, bodyMax) + QFT_ROOM_MORE_MENU_CHROME_HEIGHT;
+}
+
 /**
  * 「更多 / ⋯」菜单定位。
  *

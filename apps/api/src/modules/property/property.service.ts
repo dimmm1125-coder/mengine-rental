@@ -1522,6 +1522,15 @@ export class PropertyService {
         where: pillWhere,
         _count: { _all: true },
       });
+      /**
+       * 合租底栏「共 N 套」：按与底栏计数完全相同的 where，对 housingId 去重。
+       * 不能由前端对当前页 rows 去重——分页后每页只含一部分套，数字会随页码变化。
+       */
+      const suiteGroups = await tx.room.groupBy({
+        by: ['housingId'],
+        where,
+      });
+      const totalSuites = suiteGroups.length;
 
       const tally = newRoomStatsTally();
       for (const row of grouped) tally.add(row, row._count._all);
@@ -1567,6 +1576,8 @@ export class PropertyService {
         treatSubleaseRooms: tally.treatSubleaseRooms,
         /** 底栏「未租」= 未租 + 已定（全房通房态图分组「未租含已定、含冻结」）。 */
         unleasedRooms: tally.vacantRooms + tally.reservedRooms,
+        /** 合租底栏「共 N 套」：完整筛选结果中 housingId 的去重数。 */
+        totalSuites,
         /** 底栏「总租客租金」：在租租客合同月租合计；任一行对本角色不可见时为 `'***'`。 */
         totalTenantRent: tenantRentTotals.rent,
         /** 底栏「总租客押金」：在租租客合同押金合计；任一行对本角色不可见时为 `'***'`。 */

@@ -189,6 +189,34 @@ describe('顶栏城市树（9.6 D14）', () => {
     expect(host.querySelector('[role="status"]')?.textContent).toContain('单店范围');
   });
 
+  it('受限账号跨城多选在确定前明确提示将生效的门店，不静默落到首个店', async () => {
+    const onSwitch = vi.fn();
+    await openTree(onSwitch, {
+      current: { cityId: 'city-a', storeId: 'store-a1', scopeMode: 'STORE' },
+      canSelectCity: false,
+      canSelectCompany: false,
+    });
+
+    await act(async () => checkbox('遵义店').click());
+    expect(checkbox('总部').checked).toBe(true);
+    expect(checkbox('遵义店').checked).toBe(true);
+    const warning = host.querySelector('[data-testid="workspace-downgrade-target"]');
+    expect(warning?.textContent).toBe(
+      '当前选择 2 家门店，当前账号无城市范围权限，确定后将按「总部」单店范围生效，不会提交城市范围。',
+    );
+    expect(onSwitch).not.toHaveBeenCalled();
+
+    const confirm = Array.from(host.querySelectorAll('button')).find((button) => button.textContent?.trim() === '确定');
+    if (!confirm) throw new Error('找不到确定按钮');
+    await act(async () => confirm.click());
+    expect(onSwitch).toHaveBeenCalledTimes(1);
+    expect(onSwitch).toHaveBeenCalledWith({ scopeMode: 'STORE', cityId: 'city-a', storeId: 'store-a1' });
+    expect(onSwitch).not.toHaveBeenCalledWith({ scopeMode: 'CITY', cityId: 'city-a', storeId: null });
+    expect(host.querySelector('[role="status"]')?.textContent).toBe(
+      '当前账号无城市范围权限，已按「总部」单店范围提交',
+    );
+  });
+
   it('受限解析函数不会在同城多选时返回 CITY', () => {
     expect(resolveWorkspaceContextSwitch(['store-a1', 'store-a2'], stores, false, false)).toEqual({
       scopeMode: 'STORE',

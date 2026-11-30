@@ -107,6 +107,25 @@ export function WorkspaceContextSwitcherSlot({
   }, [open, initialSelection]);
 
   const selectedSet = useMemo(() => new Set(selectedStoreIds), [selectedStoreIds]);
+  const selectedStores = useMemo(
+    () => stores.filter((store) => selectedSet.has(store.id)),
+    [stores, selectedSet],
+  );
+  const pendingSwitch = useMemo(
+    () => resolveWorkspaceContextSwitch(selectedStoreIds, stores, canSelectCompany, canSelectCity),
+    [selectedStoreIds, stores, canSelectCompany, canSelectCity],
+  );
+  /**
+   * 多店勾选但现有接口无法表达（跨城，或无城市权限）时，确定后会降级成单店。
+   * 必须在点「确定」之前就显示具体生效门店，不能等提交后才静默刷新。
+   */
+  const downgradeTarget =
+    pendingSwitch?.scopeMode === 'STORE' && selectedStores.length > 1
+      ? selectedStores[0]
+      : null;
+  const downgradeReason = !canSelectCity
+    ? '当前账号无城市范围权限'
+    : '跨城多选无法同时生效';
   const allChecked = allStoreIds.length > 0 && allStoreIds.every((id) => selectedSet.has(id));
   const currentCityName = cities.find((city) => city.id === current.cityId)?.cityName ?? '';
   const currentCityStores = stores.filter((store) => store.cityId === current.cityId);
@@ -152,13 +171,12 @@ export function WorkspaceContextSwitcherSlot({
 
   const confirm = () => {
     if (disabled || selectedStoreIds.length === 0) return;
-    const unrestricted = resolveWorkspaceContextSwitch(selectedStoreIds, stores, canSelectCompany, true);
     const next = resolveWorkspaceContextSwitch(selectedStoreIds, stores, canSelectCompany, canSelectCity);
     if (!next) return;
-    if (!canSelectCity && unrestricted?.scopeMode === 'CITY' && next.scopeMode === 'STORE') {
-      const target = stores.find((store) => store.id === next.storeId);
+    if (next.scopeMode === 'STORE' && selectedStores.length > 1) {
+      const target = stores.find((store) => store.id === next.storeId) ?? selectedStores[0];
       setRestrictionNotice(
-        `当前账号无城市范围权限，已按「${target?.storeName ?? '首个门店'}」单店范围提交`,
+        `${downgradeReason}，已按「${target?.storeName ?? '首个门店'}」单店范围提交`,
       );
     }
     setOpen(false);
@@ -280,6 +298,15 @@ export function WorkspaceContextSwitcherSlot({
                 );
               })}
             </div>
+            {downgradeTarget && (
+              <div
+                role="status"
+                data-testid="workspace-downgrade-target"
+                className="mx-2 mb-1 rounded border border-[#f3d9a8] bg-[#fef7ec] px-2 py-1 text-[11px] text-[#9a5b10]"
+              >
+                {`当前选择 ${selectedStores.length} 家门店，${downgradeReason}，确定后将按「${downgradeTarget.storeName}」单店范围生效，不会提交城市范围。`}
+              </div>
+            )}
             <div className="mt-2 flex items-center justify-end border-t border-[#edf1f7] px-2 pt-2">
               <button
                 type="button"

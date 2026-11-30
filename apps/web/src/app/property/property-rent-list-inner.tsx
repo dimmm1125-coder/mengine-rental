@@ -50,6 +50,7 @@ import {
   getQftRoomMoreMenuWidth,
   QftRoomMoreMenuGroups,
   resolveQftRoomDepositColumnTarget,
+  resolveQftRoomMoreMenuHeight,
   resolveQftRoomMoreMenuPosition,
 } from '@/components/qft/qft-room-more-menu';
 import { QftFrozenRegisterDialog } from '@/components/qft/qft-frozen-register-dialog';
@@ -68,9 +69,10 @@ import {
   type QftColumnSettingsDraft,
 } from '@/components/qft/qft-column-settings-modal';
 import {
-  buildPersonalColumnViewPayload,
+  applyPersonalColumnViewIfCurrent,
+  canOpenQftColumnSettings,
+  savePersonalColumnView,
   resolveDefaultSavedView,
-  resolvePersonalSavedView,
 } from '@/components/qft/qft-saved-view';
 import { useQftRentListRoute } from '@/components/qft/qft-rent-list-context';
 import { useQftRoomDetail } from '@/components/qft/qft-room-detail-provider';
@@ -111,6 +113,7 @@ import {
   flattenOrgTree,
   type OrgTreeNode,
   PAYMENT_PERIOD_CODE_LABELS,
+  resolveDecorationStateLabel,
   STAFF_ROLE_FILTER_LABELS,
 } from '@/components/property/property-labels';
 import { RegisterLandlordModal } from '@/components/property/register-landlord-modal';
@@ -231,6 +234,8 @@ interface RoomStats {
   treatSubleaseRooms?: number;
   /** 底栏「未租」= 未租 + 已定（全房通「未租含已定、含冻结」）。 */
   unleasedRooms: number;
+  /** 完整筛选结果中 housingId 的去重套数；合租底栏「共 N 套」只读它。 */
+  totalSuites: number;
   /** 在租租客合同月租合计；对本角色有不可见行时是 `'***'`。 */
   totalTenantRent: string;
   /** 在租租客合同押金合计；对本角色有不可见行时是 `'***'`。 */
@@ -506,6 +511,8 @@ export function PropertyContent() {
   const viewCode = `ROOM_${businessType || 'JOINT'}`;
   const [columns, setColumns] = useState<QftRentColumnDef[]>(baseColumns);
   const [columnModalOpen, setColumnModalOpen] = useState(false);
+  /** 每次打开 / 取消列设置递增；保存请求返回后据此判断是否已被取消。 */
+  const columnSettingsSessionRef = useRef(0);
 
   const { data: savedViews } = useQuery({
     queryKey: ['views', profile?.companyId, viewCode],
@@ -524,6 +531,17 @@ export function PropertyContent() {
         >(`/api/v1/views/${viewCode}`)
       ).data,
   });
+  const savedViewsReady = canOpenQftColumnSettings(savedViews);
+
+  const openColumnSettings = () => {
+    if (!savedViewsReady) return;
+    columnSettingsSessionRef.current += 1;
+    setColumnModalOpen(true);
+  };
+  const cancelColumnSettings = () => {
+    columnSettingsSessionRef.current += 1;
+    setColumnModalOpen(false);
+  };
 
   useEffect(() => {
     const def = resolveDefaultSavedView(savedViews);
@@ -1131,24 +1149,28 @@ export function PropertyContent() {
   const saveColumnsPreference = async (draft: QftColumnSettingsDraft) => {
     // 只更新真正的个人视图；绝不能把公司共享视图改成 PERSONAL。
     // 没有个人视图时新建，管理员和普通员工都走同一条路径。
-    const personalView = resolvePersonalSavedView(savedViews);
-    const payload = buildPersonalColumnViewPayload(draft);
-    if (personalView) {
-      await apiRequest(`/api/v1/views/${viewCode}/${personalView.id}`, {
-        method: 'PUT',
-        body: payload,
-      });
-    } else {
-      await apiRequest(`/api/v1/views/${viewCode}`, {
-        method: 'POST',
-        body: payload,
-      });
-    }
-    setColumns(draft.columns);
-    setFrozenColCount(draft.frozenColCount);
-    setRowDensity(draft.rowDensity);
-    setColumnModalOpen(false);
-    setStatusNotice(`已保存列显示、前 ${draft.frozenColCount} 列冻结及行高配置`);
+    // savedViews 仍是 undefined（读取中 / 读取失败）时不做任何请求。
+    const session = columnSettingsSessionRef.current;
+    const target = await savePersonalColumnView(
+      savedViews,
+      viewCode,
+      draft,
+      (url, init) => apiRequest(url, init),
+    );
+    if (!target) throw new Error('个人视图尚未读取完成，请稍后再试');
+    const applied = applyPersonalColumnViewIfCurrent(
+      session,
+      () => columnSettingsSessionRef.current,
+      () => {
+        setColumns(draft.columns);
+        setFrozenColCount(draft.frozenColCount);
+        setRowDensity(draft.rowDensity);
+        setColumnModalOpen(false);
+        setStatusNotice(`已保存列显示、前 ${draft.frozenColCount} 列冻结及行高配置`);
+      },
+    );
+    // 保存期间已取消：成功回调不再写回草稿，也不触发视图刷新把草稿带回页面。
+    if (!applied) return;
     await queryClient.invalidateQueries({ queryKey: ['views'] });
   };
 
@@ -1791,20 +1813,16 @@ export function PropertyContent() {
   const totalRoomDeposit = stats?.totalTenantDeposit;
   /**
    * 合租底栏按 batch-A 原文使用「套 / 间」口径，金额只读接口快照，前端不重算。
-   * 服务端统计没有单独的「套」计数，这里用当前筛选快照里的 housingId 去重数展示；
-   * 整租 / 集中仍沿用既有口径，避免影响其它列表。
+   * 「套」数由服务端按与列表相同的完整筛选 where 对 housingId 去重，
+   * 不能用当前页 rooms 去重（第 2 页只有 1 条时会显示「共1套」）。
    */
-  const jointSuiteCount = useMemo(
-    () => new Set((rooms ?? []).map((room) => room.housingId)).size,
-    [rooms],
-  );
   const leftRoomSummary =
     businessType === 'JOINT'
       ? formatJointRoomListSummary(totalRoomRent, totalRoomDeposit)
       : `【总租客租金：${formatRoomListAggregateMoney(totalRoomRent)} | 总租客押金：${formatRoomListAggregateMoney(totalRoomDeposit)}】`;
   const rightRoomMeta =
     businessType === 'JOINT'
-      ? formatJointRoomListMeta(stats, jointSuiteCount)
+      ? formatJointRoomListMeta(stats)
       : formatRoomListTotalMeta(stats);
 
   /**
@@ -2297,10 +2315,11 @@ export function PropertyContent() {
                 </button>
                 <button
                   type="button"
-                  title="列显示设置"
+                  title={savedViewsReady ? '列显示设置' : '正在读取个人列设置'}
                   aria-label="列显示设置"
-                  onClick={() => setColumnModalOpen(true)}
-                  className="inline-flex h-[26px] w-[26px] items-center justify-center rounded-[5px] border border-transparent text-[#526077] transition hover:border-[#dce4ec] hover:bg-[#f4f7fb] hover:text-[#245ce5]"
+                  disabled={!savedViewsReady}
+                  onClick={openColumnSettings}
+                  className="inline-flex h-[26px] w-[26px] items-center justify-center rounded-[5px] border border-transparent text-[#526077] transition hover:border-[#dce4ec] hover:bg-[#f4f7fb] hover:text-[#245ce5] disabled:cursor-not-allowed disabled:opacity-50"
                 >
                   <Columns3 className="h-4 w-4" />
                 </button>
@@ -2744,13 +2763,20 @@ export function PropertyContent() {
                                         onClick={(e) => {
                                           e.stopPropagation();
                                           const rect = e.currentTarget.getBoundingClientRect();
+                                          const menuGroups = buildQftRoomMoreGroups(r, {
+                                            canEditSalesman: canEditSalesmanForBiz(r.businessType),
+                                            canDeleteRoom: hasPermission(AUTH_CODES.LEASE_HOUSING_WRITE),
+                                          });
                                           setRoomActionMenu({
                                             room: r,
                                             ...resolveQftRoomMoreMenuPosition(
                                               { right: rect.right, bottom: rect.bottom },
                                               {
                                                 menuWidth: getQftRoomMoreMenuWidth(r.leaseState),
-                                                menuHeight: 320,
+                                                menuHeight: resolveQftRoomMoreMenuHeight(
+                                                  menuGroups,
+                                                  window.innerHeight,
+                                                ),
                                                 viewportWidth: window.innerWidth,
                                                 viewportHeight: window.innerHeight,
                                               },
@@ -3274,10 +3300,12 @@ export function PropertyContent() {
                           return <span className="text-[#8b8fa3]">—</span>;
                         case 'age':
                           return <span className="text-[#8b8fa3]">—</span>;
-                        case 'orientation':
-                          return <span className="text-[#4f5368]">{r.orientation || '—'}</span>;
                         case 'decorationState':
-                          return <span className="text-[#4f5368]">{r.decorationStateCode || '—'}</span>;
+                          return (
+                            <span className="text-[#4f5368]">
+                              {resolveDecorationStateLabel(r.decorationStateCode)}
+                            </span>
+                          );
                         case 'broadband':
                           return <span className="text-[#8b8fa3]">—</span>;
                         case 'smartDevices':
@@ -3467,6 +3495,7 @@ export function PropertyContent() {
                 top: roomActionMenu.y,
                 width: menuWidth,
                 maxWidth: 'calc(100vw - 24px)',
+                maxHeight: 'calc(100vh - 24px)',
               }}
               bodyClassName={
                 mr.leaseState === 'VACANT'
@@ -3878,7 +3907,7 @@ export function PropertyContent() {
             frozenColCount={frozenColCount}
             rowDensity={rowDensity}
             businessType={(businessType as 'WHOLE' | 'JOINT' | 'CENTRALIZED') || 'JOINT'}
-            onCancel={() => setColumnModalOpen(false)}
+            onCancel={cancelColumnSettings}
             onSave={saveColumnsPreference}
           />
         )}
