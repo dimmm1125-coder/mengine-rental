@@ -177,6 +177,196 @@ describe('CrmService 储备客源占位写入守卫（B11）', () => {
   });
 });
 
+describe('求租创建户型 / 旧格式预算 / 编辑联系方式（第 9 批复审）', () => {
+  const LEGACY_BASE = {
+    storeId: QFT_CREATE_BASE.storeId,
+    clientSurname: '测试',
+    phone: '13900000001',
+    minMoney: '200.00',
+    maxMoney: '100.00',
+    publicOrPrivate: 1 as const,
+  };
+
+  it.each([' ', '\u200b', '2室1厅', '8室9厅'])('求租创建户型 %j 不在已采七个档位内时被 schema 拒绝', (layoutRooms) => {
+    const parsed = CreateReserveCustomerRequestSchema.safeParse({ ...QFT_CREATE_BASE, layoutRooms });
+    expect(parsed.success).toBe(false);
+  });
+
+  it.each(['1室', '2室', '3室', '4室', '5室', '6室', '7室以上'])(
+    '求租创建户型 %s 属于已采七个档位，可通过 schema',
+    (layoutRooms) => {
+      const parsed = CreateReserveCustomerRequestSchema.safeParse({ ...QFT_CREATE_BASE, layoutRooms });
+      expect(parsed.success).toBe(true);
+    },
+  );
+
+  it('旧格式创建下限大于上限时被 schema 拒绝', () => {
+    const parsed = CreateReserveCustomerRequestSchema.safeParse(LEGACY_BASE);
+    expect(parsed.success).toBe(false);
+  });
+
+  it('旧格式创建上下限相等、只提交一侧或未提交预算时仍可通过', () => {
+    expect(
+      CreateReserveCustomerRequestSchema.safeParse({ ...LEGACY_BASE, minMoney: '100.00', maxMoney: '100.00' }).success,
+    ).toBe(true);
+    const onlyMin = { ...LEGACY_BASE };
+    delete (onlyMin as { maxMoney?: string }).maxMoney;
+    expect(CreateReserveCustomerRequestSchema.safeParse(onlyMin).success).toBe(true);
+    expect(
+      CreateReserveCustomerRequestSchema.safeParse({
+        storeId: QFT_CREATE_BASE.storeId,
+        clientSurname: '测试',
+        phone: '13900000001',
+      }).success,
+    ).toBe(true);
+  });
+
+  it.each([
+    ['联系电话', { phone: ' ' }],
+    ['联系电话', { phone: '\u200b' }],
+    ['客户姓名', { clientSurname: ' ' }],
+    ['客户姓名', { clientSurname: '\u200b' }],
+  ])('编辑%s为纯空白 %j 时被 schema 拒绝', (_label, override) => {
+    expect(UpdateReserveCustomerRequestSchema.safeParse(override).success).toBe(false);
+  });
+
+  it('编辑省略联系方式或只改备注时仍可通过，未提交字段不要求补值', () => {
+    expect(UpdateReserveCustomerRequestSchema.safeParse({}).success).toBe(true);
+    expect(UpdateReserveCustomerRequestSchema.safeParse({ remark: '测试-勿用 只改备注' }).success).toBe(true);
+  });
+});
+
+describe('防撞单规则读写顺序（第 9 批复审）', () => {
+  it('创建先取规则共享锁再读开关；关闭时仍写空去重键', async () => {
+    const order: string[] = [];
+    const tx = {
+      $executeRaw: vi.fn(async (strings: TemplateStringsArray) => {
+        const sql = String(strings?.raw?.join('') ?? '');
+        order.push(sql.includes('pg_advisory_xact_lock_shared') ? 'policy-lock' : 'unexpected-lock');
+        return 1;
+      }),
+      storeFront: { findFirst: vi.fn().mockResolvedValue({ id: QFT_CREATE_BASE.storeId }) },
+      storeGroup: { findFirst: vi.fn() },
+      companyMember: { findFirst: vi.fn() },
+      businessRuleConfig: {
+        findUnique: vi.fn(async () => {
+          order.push('policy-read');
+          return { rulePayload: { preventDuplicatePhone: false, maxPrivateCustomersPerStaff: 0 } };
+        }),
+      },
+      reserveCustomer: {
+        count: vi.fn().mockResolvedValue(0),
+        create: vi.fn(async ({ data }: { data: Record<string, unknown> }) => {
+          order.push('create');
+          return { ...data, store: { storeName: '测试-勿用 门店' } };
+        }),
+      },
+    };
+    const withTenant = vi.fn((_companyId: string, run: (transaction: typeof tx) => Promise<unknown>) => run(tx));
+    const service: CrmService = Object.assign(Object.create(CrmService.prototype), { prisma: { withTenant } });
+
+    await service.createReserveCustomer(TENANT, { ...QFT_CREATE_BASE });
+
+    expect(order).toEqual(['policy-lock', 'policy-read', 'create']);
+    expect(tx.reserveCustomer.create).toHaveBeenCalledOnce();
+    expect(tx.reserveCustomer.create.mock.calls[0][0].data.phoneDedupeKey).toBeNull();
+  });
+
+  it('改号先取规则共享锁再读开关，再按新号码取号码锁', async () => {
+    const order: string[] = [];
+    const existing = {
+      id: '测试储备客源',
+      demandKind: 'RENT',
+      businessType: 'WHOLE',
+      publicOrPrivate: 1,
+      salesmanMemberId: null,
+      followerMemberId: null,
+      clientSurname: '测试',
+      salutation: null,
+      phoneMasked: '139****0000',
+      clientState: 'FOLLOWING',
+      urgencyLevel: 'MEDIUM',
+      followUpAt: null,
+      followUpLogs: [],
+      minArea: null,
+      maxArea: null,
+      minMoney: null,
+      maxMoney: null,
+    };
+    const tx = {
+      $executeRaw: vi.fn(async (strings: TemplateStringsArray) => {
+        const sql = String(strings?.raw?.join('') ?? '');
+        order.push(
+          sql.includes('pg_advisory_xact_lock_shared')
+            ? 'policy-lock'
+            : sql.includes('pg_advisory_xact_lock(')
+              ? 'phone-lock'
+              : 'row-lock',
+        );
+        return 1;
+      }),
+      reserveCustomer: {
+        findFirst: vi.fn()
+          .mockResolvedValueOnce(existing)
+          .mockResolvedValue(null),
+        update: vi.fn(async ({ data }: { data: Record<string, unknown> }) => {
+          order.push('update');
+          return { ...existing, ...data };
+        }),
+      },
+      businessRuleConfig: {
+        findUnique: vi.fn(async () => {
+          order.push('policy-read');
+          return { rulePayload: { preventDuplicatePhone: true, maxPrivateCustomersPerStaff: 0 } };
+        }),
+      },
+    };
+    const withTenant = vi.fn((_companyId: string, run: (transaction: typeof tx) => Promise<unknown>) => run(tx));
+    const service: CrmService = Object.assign(Object.create(CrmService.prototype), { prisma: { withTenant } });
+
+    await service.updateReserveCustomer(TENANT, existing.id, { phone: '13900000002' });
+
+    expect(order).toEqual(['row-lock', 'policy-lock', 'policy-read', 'phone-lock', 'update']);
+    expect(tx.reserveCustomer.update).toHaveBeenCalledOnce();
+  });
+
+  it('修改防撞单规则先取排他锁再写配置', async () => {
+    const order: string[] = [];
+    const payload = {
+      privateProtectDays: 15,
+      autoReleasePublicDays: 30,
+      maxPrivateCustomersPerStaff: 50,
+      reserveHousingRequireAudit: true,
+      preventDuplicatePhone: true,
+    };
+    const tx = {
+      $executeRaw: vi.fn(async (strings: TemplateStringsArray) => {
+        const sql = String(strings?.raw?.join('') ?? '');
+        order.push(
+          sql.includes('pg_advisory_xact_lock_shared')
+            ? 'unexpected-shared-lock'
+            : sql.includes('pg_advisory_xact_lock(')
+              ? 'policy-lock'
+              : 'unexpected-lock',
+        );
+        return 1;
+      }),
+      businessRuleConfig: {
+        upsert: vi.fn(async ({ create }: { create: { rulePayload: unknown } }) => {
+          order.push('upsert');
+          return { rulePayload: create.rulePayload };
+        }),
+      },
+    };
+    const withTenant = vi.fn((_companyId: string, run: (transaction: typeof tx) => Promise<unknown>) => run(tx));
+    const service: CrmService = Object.assign(Object.create(CrmService.prototype), { prisma: { withTenant } });
+
+    await service.upsertProtectRuleConfig(TENANT, payload);
+
+    expect(order).toEqual(['policy-lock', 'upsert']);
+  });
+});
+
 describe('占位文案 trim / 零宽（N22）', () => {
   const zwsp = `待采集\u200b`;
   const variants = [' 待采集', '待采集 ', zwsp];

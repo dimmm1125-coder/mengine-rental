@@ -285,6 +285,10 @@ const legacyCreateReserveCustomerSchema = z.object({
       ],
       ctx,
     );
+    // 旧格式创建同样只校验本次提交的上下限；未提交一侧或有空值时放行。
+    if (data.minMoney != null && data.maxMoney != null && Number(data.minMoney) > Number(data.maxMoney)) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, message: '价格下限不能大于上限', path: ['minMoney'] });
+    }
   });
 
 const qftCreateReserveCustomerSchema = z
@@ -320,6 +324,13 @@ const qftCreateReserveCustomerSchema = z
     const maxM = Number(data.maxMoney);
     if (minM > maxM) {
       ctx.addIssue({ code: z.ZodIssueCode.custom, message: '价格下限不能大于上限', path: ['minMoney'] });
+    }
+    if ((RESERVE_CUSTOMER_LAYOUT_ROOM_OPTIONS as readonly string[]).includes(data.layoutRooms) === false) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: '求租需求户型不在已采档位内',
+        path: ['layoutRooms'],
+      });
     }
     rejectForbiddenReserveCustomerStorage(
       [
@@ -401,9 +412,9 @@ export type CreateReserveCustomerRequest = z.infer<typeof CreateReserveCustomerR
 
 export const UpdateReserveCustomerRequestSchema = z
   .object({
-    clientSurname: z.string().min(1).max(64).optional(),
+    clientSurname: requiredReserveCustomerText(64, '客户姓名不能只包含空白字符').optional(),
     salutation: z.string().max(24).nullable().optional(),
-    phone: z.string().min(1).max(64).optional(),
+    phone: requiredReserveCustomerText(64, '联系电话不能只包含空白字符').optional(),
     seekRentAddress: z.string().max(255).nullable().optional(),
     contactType: ReserveCustomerContactTypeSchema.optional(),
     dataSource: z.string().max(64).nullable().optional(),

@@ -6,6 +6,7 @@ import {
   RESERVE_CUSTOMER_BUY_HOUSE_TYPE_OPTIONS,
   RESERVE_CUSTOMER_DEFAULT_DATA_SOURCE,
   RESERVE_CUSTOMER_EXPORT_HEADERS,
+  RESERVE_CUSTOMER_LAYOUT_ROOM_OPTIONS,
   RESERVE_CUSTOMER_MIXED_EXPORT_HEADERS,
   RESERVE_CUSTOMER_PAYMENT_METHOD_OPTIONS,
   RESERVE_CUSTOMER_STATE_LABELS,
@@ -17,6 +18,7 @@ import {
   formatReserveCustomerShanghaiDate,
   formatReserveCustomerSourceLabel,
   isReserveCustomerStateAllowedForDemandKind,
+  normalizeReserveCustomerStorageCompareValue,
   reserveCustomerCreateHasForbiddenStorage,
   reserveCustomerUpdateForbidsCentralizedTransition,
   reserveCustomerUpdateHasForbiddenStorage,
@@ -1092,6 +1094,29 @@ export class CrmService {
     });
   }
 
+  /**
+   * 防撞单规则的读写顺序：创建 / 改号先取共享锁再读规则；管理员修改规则先取排他锁再写配置。
+   * 这样同一号码的写入与开关切换不会交错：读旧配置的写入一定在开关提交前完成，
+   * 开关提交后的写入才会读到新配置，避免关闭期间的空去重键与开启后的去重键同时落库。
+   */
+  private async lockReserveProtectPolicyShared(
+    tx: Prisma.TransactionClient,
+    companyId: string,
+  ): Promise<void> {
+    await tx.$executeRaw`
+      SELECT pg_advisory_xact_lock_shared(hashtextextended(${`${companyId}:crm:reserve_protect_policy`}, 0))
+    `;
+  }
+
+  private async lockReserveProtectPolicyExclusive(
+    tx: Prisma.TransactionClient,
+    companyId: string,
+  ): Promise<void> {
+    await tx.$executeRaw`
+      SELECT pg_advisory_xact_lock(hashtextextended(${`${companyId}:crm:reserve_protect_policy`}, 0))
+    `;
+  }
+
   private async loadProtectPolicyInTx(tx: Prisma.TransactionClient, companyId: string) {
     const cfg = await tx.businessRuleConfig.findUnique({
       where: {
@@ -1147,6 +1172,54 @@ export class CrmService {
           `${label}不能为负数`,
         );
       }
+    }
+  }
+
+  /** 本次提交的预算两侧都有值时比较上下限；历史行未提交的倒置区间不回扫。 */
+  private assertReserveCustomerMoneyRange(input: {
+    minMoney?: string | null;
+    maxMoney?: string | null;
+  }): void {
+    if (
+      input.minMoney != null &&
+      input.maxMoney != null &&
+      Number(input.minMoney) > Number(input.maxMoney)
+    ) {
+      throw new DomainHttpException(
+        HttpStatus.BAD_REQUEST,
+        ERROR_CODES.VALIDATION_ERROR,
+        '价格下限不能大于上限',
+      );
+    }
+  }
+
+  /** 编辑只校验本次实际提交的姓名 / 电话，省略字段继续保留旧值。 */
+  private assertReserveCustomerSubmittedTextNotBlank(input: {
+    clientSurname?: string;
+    phone?: string;
+  }): void {
+    for (const [label, value] of [
+      ['客户姓名', input.clientSurname],
+      ['联系电话', input.phone],
+    ] as const) {
+      if (value !== undefined && normalizeReserveCustomerStorageCompareValue(value) === '') {
+        throw new DomainHttpException(
+          HttpStatus.BAD_REQUEST,
+          ERROR_CODES.VALIDATION_ERROR,
+          `${label}不能只包含空白字符`,
+        );
+      }
+    }
+  }
+
+  /** 新式求租创建的户型必须是已采七个档位；旧格式创建继续走兼容分支。 */
+  private assertReserveCustomerRentLayoutRooms(layoutRooms: string): void {
+    if ((RESERVE_CUSTOMER_LAYOUT_ROOM_OPTIONS as readonly string[]).includes(layoutRooms) === false) {
+      throw new DomainHttpException(
+        HttpStatus.BAD_REQUEST,
+        ERROR_CODES.VALIDATION_ERROR,
+        '求租需求户型不在已采档位内',
+      );
     }
   }
 
@@ -1282,7 +1355,9 @@ export class CrmService {
           : null;
     this.assertReserveCustomerCreateStorage(input);
     this.assertReserveCustomerMoneyNonNegative(input);
+    this.assertReserveCustomerMoneyRange(input);
     if (qftBuy) this.assertReserveCustomerBuyFieldEnums(qftBuy);
+    if (qftRent) this.assertReserveCustomerRentLayoutRooms(qftRent.layoutRooms);
 
     return this.prisma.withTenant(tenant.companyId, async (tx) => {
       const storeId = input.storeId ?? defaultWorkStoreId(tenant);
@@ -1318,6 +1393,7 @@ export class CrmService {
         salesmanMemberId = salesman.id;
       }
 
+      await this.lockReserveProtectPolicyShared(tx, tenant.companyId);
       const policy = await this.loadProtectPolicyInTx(tx, tenant.companyId);
       const pHash = hmacBlindIndex(input.phone);
 
@@ -1413,6 +1489,7 @@ export class CrmService {
 
   async updateReserveCustomer(tenant: TenantContext, id: string, input: UpdateReserveCustomerRequest) {
     this.assertNoReserveCustomerMaskedWriteBack(input);
+    this.assertReserveCustomerSubmittedTextNotBlank(input);
     return this.prisma.withTenant(tenant.companyId, async (tx) => {
       // 同一行串行化：并发 PATCH 若分别只改下限/上限，后到的事务必须先看到前一笔提交后的区间再做校验，
       // 否则两边都基于旧区间通过校验，最终写出下限大于上限。只改备注不触发区间校验，但仍复用同一把行锁。
@@ -1486,11 +1563,12 @@ export class CrmService {
         }
       }
 
+      await this.lockReserveProtectPolicyShared(tx, tenant.companyId);
       const policy = await this.loadProtectPolicyInTx(tx, tenant.companyId);
-      if (input.phone !== undefined && policy.preventDuplicatePhone) {
-        const pHash = hmacBlindIndex(input.phone);
-        await this.lockReserveCustomerPhone(tx, tenant.companyId, pHash);
-        await this.assertReserveCustomerPhoneNotDuplicated(tx, tenant, pHash, id);
+      const nextPhoneHash = input.phone !== undefined ? hmacBlindIndex(input.phone) : null;
+      if (nextPhoneHash !== null && policy.preventDuplicatePhone) {
+        await this.lockReserveCustomerPhone(tx, tenant.companyId, nextPhoneHash);
+        await this.assertReserveCustomerPhoneNotDuplicated(tx, tenant, nextPhoneHash, id);
       }
 
       if (
@@ -1541,8 +1619,8 @@ export class CrmService {
           ...(input.phone !== undefined
             ? {
                 phoneEncrypted: encryptPii(input.phone),
-                phoneHash: hmacBlindIndex(input.phone),
-                phoneDedupeKey: policy.preventDuplicatePhone ? hmacBlindIndex(input.phone) : null,
+                phoneHash: nextPhoneHash as string,
+                phoneDedupeKey: policy.preventDuplicatePhone ? nextPhoneHash : null,
                 phoneMasked: maskPhone(input.phone),
               }
             : {}),
@@ -1748,6 +1826,8 @@ export class CrmService {
       );
     }
     return this.prisma.withTenant(tenant.companyId, async (tx) => {
+      // 与创建 / 改号共用同一把规则锁，保证开关切换与同号写入有确定的先后顺序。
+      await this.lockReserveProtectPolicyExclusive(tx, tenant.companyId);
       const saved = await tx.businessRuleConfig.upsert({
         where: {
           companyId_scopeType_scopeId_ruleDomain_ruleKey: {

@@ -1383,6 +1383,51 @@ describe('储备客源对齐全房通（第3批 PR17）', () => {
     expect(raw.buyHouseType).toBe('洋房');
   });
 
+  it('9.2 求租创建需求户型只接受七个已采档位，旧格式仍走兼容分支', async () => {
+    for (const layoutRooms of [' ', '\u200b', '2室1厅', '8室9厅']) {
+      const rejected = await req('POST', '/api/v1/crm/reserve-customers', {
+        token: adminToken,
+        body: qftBody({ layoutRooms }),
+      });
+      expect(rejected.status, `${layoutRooms} -> ${JSON.stringify(rejected.json)}`).toBe(400);
+    }
+
+    const valid = await req('POST', '/api/v1/crm/reserve-customers', {
+      token: adminToken,
+      body: qftBody({
+        clientSurname: `测试-勿用 求租户型${tag}`,
+        layoutRooms: '7室以上',
+      }),
+    });
+    expect(valid.status, JSON.stringify(valid.json)).toBe(201);
+    createdCustomerIds.push(valid.json.data.id as string);
+    const raw = await rawRow(valid.json.data.id as string);
+    expect(raw.demandTypeCode).toBe('7室以上');
+    const listed = (await listCustomers(adminToken, `clientSurname=${encodeURIComponent(`求租户型${tag}`)}`)).find(
+      (row) => row.id === valid.json.data.id,
+    )!;
+    expect(listed.layoutRooms).toBe('7室以上');
+
+    // 旧格式不走新式 RENT 合约，仍按兼容分支保留旧口径户型码。
+    const legacy = await req('POST', '/api/v1/crm/reserve-customers', {
+      token: adminToken,
+      body: {
+        storeId: DEMO_IDS.storePudong,
+        clientSurname: `测试-勿用 旧体户型${tag}`,
+        phone: newPhone(),
+        businessType: 'WHOLE',
+        demandTypeCode: '2室1厅',
+        minMoney: '100.00',
+        maxMoney: '200.00',
+        urgencyLevel: 'MEDIUM',
+        publicOrPrivate: 1,
+      },
+    });
+    expect(legacy.status, JSON.stringify(legacy.json)).toBe(201);
+    createdCustomerIds.push(legacy.json.data.id as string);
+    expect((await rawRow(legacy.json.data.id as string)).demandTypeCode).toBe('2室1厅');
+  });
+
   it('9.2 求购 PATCH 按 demandKind 拒绝求租字段与已签约状态；已购可保存', async () => {
     const created = await req('POST', '/api/v1/crm/reserve-customers', { token: adminToken, body: buyBody() });
     expect(created.status, JSON.stringify(created.json)).toBe(201);
@@ -1471,6 +1516,45 @@ describe('储备客源对齐全房通（第3批 PR17）', () => {
     expect(blankHouseType.status, JSON.stringify(blankHouseType.json)).toBe(400);
   });
 
+  it('9.2 编辑拒绝用纯空白覆盖真实联系方式，省略字段继续保留旧值', async () => {
+    const phone = newPhone();
+    const clientSurname = `测试-勿用 编辑联系方式${tag}`;
+    const created = await createCustomer(adminToken, { phone, clientSurname });
+    const before = await rawRow(created.id);
+
+    for (const body of [
+      { phone: ' ' },
+      { phone: '\u200b' },
+      { clientSurname: ' ' },
+      { clientSurname: '\u200b' },
+    ]) {
+      const rejected = await req('PATCH', `/api/v1/crm/reserve-customers/${created.id}`, {
+        token: adminToken,
+        body,
+      });
+      expect(rejected.status, `${JSON.stringify(body)} -> ${JSON.stringify(rejected.json)}`).toBe(400);
+    }
+
+    const afterInvalid = await rawRow(created.id);
+    expect(afterInvalid.clientSurname).toBe(clientSurname);
+    expect(afterInvalid.phoneEncrypted).toBe(before.phoneEncrypted);
+    expect(afterInvalid.phoneHash).toBe(before.phoneHash);
+    expect(afterInvalid.phoneDedupeKey).toBe(before.phoneDedupeKey);
+    expect(afterInvalid.phoneMasked).toBe(before.phoneMasked);
+
+    const remarkOnly = await req('PATCH', `/api/v1/crm/reserve-customers/${created.id}`, {
+      token: adminToken,
+      body: { remark: '测试-勿用 编辑省略联系方式' },
+    });
+    expect(remarkOnly.status, JSON.stringify(remarkOnly.json)).toBe(200);
+    const afterRemark = await rawRow(created.id);
+    expect(afterRemark.clientSurname).toBe(clientSurname);
+    expect(afterRemark.phoneEncrypted).toBe(before.phoneEncrypted);
+    expect(afterRemark.phoneHash).toBe(before.phoneHash);
+    expect(afterRemark.phoneDedupeKey).toBe(before.phoneDedupeKey);
+    expect(afterRemark.phoneMasked).toBe(before.phoneMasked);
+  });
+
   it('9.2 求购 PATCH 拒绝与 demandKind 不符的户型 / 状态', async () => {
     const created = await req('POST', '/api/v1/crm/reserve-customers', { token: adminToken, body: buyBody() });
     expect(created.status, JSON.stringify(created.json)).toBe(201);
@@ -1542,6 +1626,44 @@ describe('储备客源对齐全房通（第3批 PR17）', () => {
     });
     expect(remarkOnly.status, JSON.stringify(remarkOnly.json)).toBe(200);
     expect((await rawRow(legacyId)).remark).toBe('测试-勿用 旧行仅改备注');
+  });
+
+  it('9.2 旧格式创建拒绝倒置预算，合法旧格式仍可正常写入', async () => {
+    const inverted = await req('POST', '/api/v1/crm/reserve-customers', {
+      token: adminToken,
+      body: {
+        storeId: DEMO_IDS.storePudong,
+        clientSurname: `测试-勿用 旧体倒置预算${tag}`,
+        phone: newPhone(),
+        businessType: 'WHOLE',
+        demandTypeCode: '2室',
+        minMoney: '200.00',
+        maxMoney: '100.00',
+        urgencyLevel: 'MEDIUM',
+        publicOrPrivate: 1,
+      },
+    });
+    expect(inverted.status, JSON.stringify(inverted.json)).toBe(400);
+
+    const legacy = await req('POST', '/api/v1/crm/reserve-customers', {
+      token: adminToken,
+      body: {
+        storeId: DEMO_IDS.storePudong,
+        clientSurname: `测试-勿用 旧体正常预算${tag}`,
+        phone: newPhone(),
+        businessType: 'WHOLE',
+        demandTypeCode: '2室',
+        minMoney: '100.00',
+        maxMoney: '200.00',
+        urgencyLevel: 'MEDIUM',
+        publicOrPrivate: 1,
+      },
+    });
+    expect(legacy.status, JSON.stringify(legacy.json)).toBe(201);
+    createdCustomerIds.push(legacy.json.data.id as string);
+    const raw = await rawRow(legacy.json.data.id as string);
+    expect(raw.minMoney?.toString()).toBe('100');
+    expect(raw.maxMoney?.toString()).toBe('200');
   });
 
   it('9.2 并发 PATCH 分别只改价格一端时串行校验，最终不留下倒置区间', async () => {
@@ -1945,8 +2067,8 @@ describe('储备客源对齐全房通（第3批 PR17）', () => {
       body: { ...policy, maxPrivateCustomersPerStaff: 1000, preventDuplicatePhone: false },
     });
     expect(disable.status, JSON.stringify(disable.json)).toBe(200);
+    const duplicatePhone = newPhone();
     try {
-      const duplicatePhone = newPhone();
       const first = await req('POST', '/api/v1/crm/reserve-customers', {
         token: adminToken,
         body: qftBody({ clientSurname: `测试-勿用 关闭撞单甲${tag}`, phone: duplicatePhone }),
@@ -1965,5 +2087,12 @@ describe('储备客源对齐全房通（第3批 PR17）', () => {
       });
       expect(restore.status, JSON.stringify(restore.json)).toBe(200);
     }
+
+    // 关闭期间写入的空去重键行，在重新开启后仍按号码哈希参与查重。
+    const afterRestore = await req('POST', '/api/v1/crm/reserve-customers', {
+      token: adminToken,
+      body: qftBody({ clientSurname: `测试-勿用 重开撞单${tag}`, phone: duplicatePhone }),
+    });
+    expect(afterRestore.status, JSON.stringify(afterRestore.json)).toBe(409);
   });
 });
