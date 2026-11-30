@@ -2582,21 +2582,23 @@ export class PropertyService {
        * 带版本的条件更新：读取后若已有更新落库（例如同一视图的另一次保存），
        * 本次过期载荷返回 409，不得用旧配置整份覆盖最新配置。
        */
-      if (input.expectedVersion !== undefined) {
-        const applied = await tx.userViewPreference.updateMany({
-          where: { id: viewId, version: input.expectedVersion },
-          data,
-        });
-        if (applied.count === 0) {
-          throw new DomainHttpException(
-            HttpStatus.CONFLICT,
-            ERROR_CODES.CONFLICT,
-            '视图配置已被更新，请刷新后重试',
-          );
-        }
-        return tx.userViewPreference.findUniqueOrThrow({ where: { id: viewId } });
+      const applied = await tx.userViewPreference.updateMany({
+        where: {
+          id: viewId,
+          scope: existing.scope,
+          memberId: existing.memberId,
+          version: input.expectedVersion ?? existing.version,
+        },
+        data,
+      });
+      if (applied.count !== 1) {
+        throw new DomainHttpException(
+          HttpStatus.CONFLICT,
+          ERROR_CODES.CONFLICT,
+          '视图配置已被更新，请刷新后重试',
+        );
       }
-      return tx.userViewPreference.update({ where: { id: viewId }, data });
+      return tx.userViewPreference.findUniqueOrThrow({ where: { id: viewId } });
     });
   }
 

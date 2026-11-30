@@ -33,7 +33,8 @@ import { MwSelect } from '@/components/mw-select';
 import { QftDetailModal } from '@/components/qft-detail-modal';
 import { QftPagination } from '@/components/qft-pagination';
 import { QFT_FINANCE_PAGE_SIZE_OPTIONS } from '@/lib/finance-paging';
-import { apiDownloadFile, apiRequest } from '@/lib/api';
+import { useSessionRequest } from '@/lib/use-session-request';
+import { apiDownloadFile } from '@/lib/api';
 import { isMoneyRedacted, normalizeMoneyInput } from '@/lib/format';
 import {
   BILL_STATUS_BADGES,
@@ -300,6 +301,7 @@ function signedBalanceAmount(value: string, negative = false): string {
 }
 
 function FinanceContent() {
+  const apiRequest = useSessionRequest();
   const { profile, hasPermission } = useAuth();
   const router = useRouter();
   const searchParams = useSearchParams();

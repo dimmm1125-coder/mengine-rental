@@ -491,6 +491,7 @@ describe('财务账单行与流水行「更多」菜单对齐全房通', () => {
     expect(apiCallsTo('/api/v1/finance/bills/bill-1')).toHaveLength(1);
     expect(apiRequest.mock.calls.find((call) => String(call[0]) === '/api/v1/finance/bills/bill-1')?.[1]).toEqual({
       method: 'PATCH',
+      sessionEpoch: 0,
       body: {
         receivableAmount: '100.00',
         tradeDate: '2026-11-01',
@@ -514,6 +515,7 @@ describe('财务账单行与流水行「更多」菜单对齐全房通', () => {
     const patch = apiRequest.mock.calls.find((call) => String(call[0]) === '/api/v1/finance/bills/bill-1');
     expect(patch?.[1]).toEqual({
       method: 'PATCH',
+      sessionEpoch: 0,
       body: {
         tradeDate: '2026-11-01',
         remark: '测试-勿用 备注',
@@ -592,6 +594,7 @@ describe('财务账单行与流水行「更多」菜单对齐全房通', () => {
     const reverseCall = apiRequest.mock.calls.find((call) => String(call[0]) === '/api/v1/finance/flows/flow-1/reverse');
     expect(reverseCall?.[1]).toEqual({
       method: 'POST',
+      sessionEpoch: 0,
       withIdempotency: true,
       body: { reverseReason: '收付方式录入错误，需红冲重核', version: 2 },
     });
@@ -708,7 +711,7 @@ describe('财务账单行与流水行「更多」菜单对齐全房通', () => {
     const post = apiCallsTo('/api/v1/finance/bills/bill-1/collection-records').find(
       (call) => String(call[0]) === '/api/v1/finance/bills/bill-1/collection-records',
     );
-    expect(post?.[1]).toEqual({ method: 'POST', body: { remark } });
+    expect(post?.[1]).toEqual({ method: 'POST', sessionEpoch: 0, body: { remark } });
     expect(host.querySelector('[role="dialog"][aria-label="催收记录"]')).toBeNull();
   });
 

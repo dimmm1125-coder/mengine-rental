@@ -53,7 +53,7 @@ interface AuditAlertItem {
 }
 
 function AppShellInner({ children }: { children: React.ReactNode }) {
-  const { profile, loading, switchCompany, logout, hasPermission } = useAuth();
+  const { profile, loading, switchingCompany, switchCompany, logout, hasPermission } = useAuth();
   const {
     tabs,
     activeKey,
@@ -881,6 +881,7 @@ function AppShellInner({ children }: { children: React.ReactNode }) {
             {/* Compact Company Switcher */}
             <MwSelect
               aria-label="切换企业"
+              disabled={switchingCompany}
               size="xs"
               leadingIcon={<Building2 className="h-3.5 w-3.5 text-[#245ce5]" />}
               value={profile.companyId}

@@ -3,6 +3,7 @@
 import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { installTestWebLocks } from '../lib/test-web-locks';
 import {
   AuthProvider,
   useAuth,
@@ -65,6 +66,7 @@ describe('切企时令牌与页面身份必须原子提交（9.6 复审 #1）', 
   let root: Root;
 
   beforeEach(() => {
+    installTestWebLocks();
     window.localStorage.clear();
     nextSwitchCompany = 'company-b';
     host = document.createElement('div');
@@ -175,8 +177,11 @@ describe('切企时令牌与页面身份必须原子提交（9.6 复审 #1）', 
     vi.stubGlobal('fetch', fetchMock);
     await act(async () => { root.render(<AuthProvider><Probe /></AuthProvider>); });
     const old = apiRequest('/old');
-    const switching = runSwitchCompany!();
-    await profileStarted;
+    let switching!: Promise<void>;
+    await act(async () => {
+      switching = runSwitchCompany!();
+      await profileStarted;
+    });
     finishOld(response(401, {}));
     await expect(old).rejects.toMatchObject({ code: 'SESSION_CHANGED' });
     expect(fetchMock.mock.calls.some(([url]) => url === '/api/v1/auth/refresh')).toBe(false);
@@ -195,7 +200,7 @@ describe('切企时令牌与页面身份必须原子提交（9.6 复审 #1）', 
     })));
     await act(async () => { root.render(<AuthProvider><Probe /></AuthProvider>); });
     window.localStorage.setItem('mengine_access_token', 'access-b');
-    window.localStorage.setItem('mengine_refresh_token', 'refresh-b');
+    window.localStorage.setItem('mengine_refresh_token', JSON.stringify({ accessToken: 'access-b', refreshToken: 'refresh-b' }));
     await act(async () => { fail(); });
     expect(getStoredTokens()).toEqual({ accessToken: 'access-b', refreshToken: 'refresh-b' });
     expect(host.textContent).toBe('none');
@@ -281,7 +286,7 @@ describe('切企时令牌与页面身份必须原子提交（9.6 复审 #1）', 
     await act(async () => {
       // 另一标签页切企：本页 localStorage 被改写并收到 storage 事件。
       window.localStorage.setItem('mengine_access_token', 'access-b');
-      window.localStorage.setItem('mengine_refresh_token', 'refresh-b');
+      window.localStorage.setItem('mengine_refresh_token', JSON.stringify({ accessToken: 'access-b', refreshToken: 'refresh-b' }));
       window.dispatchEvent(
         new StorageEvent('storage', {
           key: 'mengine_access_token',
@@ -343,7 +348,7 @@ describe('切企时令牌与页面身份必须原子提交（9.6 复审 #1）', 
 
     await act(async () => {
       window.localStorage.setItem('mengine_access_token', 'access-b');
-      window.localStorage.setItem('mengine_refresh_token', 'refresh-b');
+      window.localStorage.setItem('mengine_refresh_token', JSON.stringify({ accessToken: 'access-b', refreshToken: 'refresh-b' }));
       window.dispatchEvent(
         new StorageEvent('storage', {
           key: 'mengine_refresh_token',
@@ -367,7 +372,7 @@ describe('切企时令牌与页面身份必须原子提交（9.6 复审 #1）', 
     expect(getStoredTokens()).toEqual({ accessToken: 'access-b', refreshToken: 'refresh-b' });
   });
 
-  it('连续切企：先发起的 /auth/me 晚到不得覆盖后发起的会话', async () => {
+  it('连续切企串行提交，第二次必须使用第一次提交的凭据，晚到的第一笔不能覆盖最终会话', async () => {
     let resolveFirstSwitch!: (value: Response) => void;
     const firstSwitchMe = new Promise<Response>((resolve) => {
       resolveFirstSwitch = resolve;
@@ -414,15 +419,19 @@ describe('切企时令牌与页面身份必须原子提交（9.6 复审 #1）', 
       await Promise.resolve();
       nextSwitchCompany = 'company-c';
       secondSwitch = runSwitchCompany!();
+      expect(fetchMock.mock.calls.filter(([url]) => String(url).endsWith('/auth/switch-company'))).toHaveLength(1);
+      resolveFirstSwitch(response(200, success(profile('company-b', 'member-b'))));
       await secondSwitch;
       await Promise.resolve();
     });
-    // 第二次切企先完成，页面是 C；第一次的 B 响应随后才回来。
+    const switches = fetchMock.mock.calls.filter(([url]) => String(url).endsWith('/auth/switch-company'));
+    expect(switches).toHaveLength(2);
+    expect(switches[1]?.[1]?.headers).toMatchObject({ Authorization: 'Bearer access-b' });
     expect(host.querySelector('[data-testid="profile"]')?.textContent).toBe('company-c');
     expect(getStoredTokens()).toEqual({ accessToken: 'access-c', refreshToken: 'refresh-c' });
 
     await act(async () => {
-      resolveFirstSwitch(response(200, success(profile('company-b', 'member-b'))));
+      await firstSwitch;
       await Promise.resolve();
       await Promise.resolve();
     });

@@ -1,4 +1,5 @@
 import 'reflect-metadata';
+import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import dotenv from 'dotenv';
 import { NestFactory } from '@nestjs/core';
@@ -63,7 +64,7 @@ describe('个人视图版本、幂等创建与筛选合并语义', () => {
   });
 
   it('整数版本号：最新版本再次保存成功，旧版本 409；个人筛选默认合并且可显式清空', async () => {
-    const viewCode = 'ROOM_TEST_PERSONAL_VERSION';
+    const viewCode = `ROOM_TEST_PERSONAL_VERSION_${randomUUID()}`;
     const created = await req('POST', `/api/v1/views/${viewCode}`, {
       token: adminToken,
       body: {
@@ -77,6 +78,7 @@ describe('个人视图版本、幂等创建与筛选合并语义', () => {
     });
     expect([200, 201]).toContain(created.status);
     const viewId = created.json.data.id as string;
+    expect(created.json.data.createdNow).toBe(true);
     createdIds.push({ id: viewId, viewCode });
     // 新建记录是整数版本 0，不是 TIMESTAMPTZ 的毫秒/微秒字符串。
     expect(created.json.data.version).toBe(0);
@@ -179,13 +181,14 @@ describe('个人视图版本、幂等创建与筛选合并语义', () => {
   });
 
   it('个人视图拒绝漏传版本，单改列时保留省略的筛选', async () => {
-    const viewCode = 'ROOM_TEST_COLUMNS_ONLY';
+    const viewCode = `ROOM_TEST_COLUMNS_ONLY_${randomUUID()}`;
     const url = `/api/v1/views/${viewCode}`;
     const body = { scope: 'PERSONAL', viewName: '列设置' };
     const filters = { state: 'VACANT' };
     const created = await req('POST', url, { token: adminToken, body: { ...body, filterConfig: filters } });
     expect(created.status).toBe(201);
     const { id, version } = created.json.data;
+    expect(created.json.data.createdNow).toBe(true);
     createdIds.push({ id, viewCode });
     const update = { ...body, columnConfig: [{ key: 'storeName', visible: true }] };
     const missing = await req('PUT', `${url}/${id}`, { token: adminToken, body: update });
@@ -200,7 +203,7 @@ describe('个人视图版本、幂等创建与筛选合并语义', () => {
   });
 
   it('公司视图仍按提交对象替换：PUT {} 能清空筛选，不回填旧键', async () => {
-    const viewCode = 'ROOM_TEST_COMPANY_FILTER';
+    const viewCode = `ROOM_TEST_COMPANY_FILTER_${randomUUID()}`;
     const created = await req('POST', `/api/v1/views/${viewCode}`, {
       token: adminToken,
       body: {
@@ -214,6 +217,7 @@ describe('个人视图版本、幂等创建与筛选合并语义', () => {
     });
     expect([200, 201]).toContain(created.status);
     const viewId = created.json.data.id as string;
+    expect(created.json.data.createdNow).toBe(true);
     createdIds.push({ id: viewId, viewCode });
     expect(created.json.data.version).toBe(0);
 
@@ -253,7 +257,7 @@ describe('个人视图版本、幂等创建与筛选合并语义', () => {
   });
 
   it('首次创建已落库但响应丢失：重复 POST 返回同一条个人视图，不插入第二条', async () => {
-    const viewCode = 'ROOM_TEST_IDEMPOTENT_CREATE';
+    const viewCode = `ROOM_TEST_IDEMPOTENT_CREATE_${randomUUID()}`;
     const first = await req('POST', `/api/v1/views/${viewCode}`, {
       token: adminToken,
       body: {
@@ -267,6 +271,7 @@ describe('个人视图版本、幂等创建与筛选合并语义', () => {
     });
     expect([200, 201]).toContain(first.status);
     const firstId = first.json.data.id as string;
+    expect(first.json.data.createdNow).toBe(true);
     createdIds.push({ id: firstId, viewCode });
 
     // 模拟客户端没收到第一次响应，按缓存的空列表再次 POST。
@@ -282,7 +287,6 @@ describe('个人视图版本、幂等创建与筛选合并语义', () => {
       },
     });
     expect([200, 201]).toContain(retry.status);
-    expect(first.json.data.createdNow).toBe(true);
     expect(retry.json.data.createdNow).toBe(false);
     expect(retry.json.data.id).toBe(firstId);
     // 返回已落库那条，而不是再插一条并改掉它的默认标记。

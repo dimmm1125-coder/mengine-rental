@@ -132,7 +132,8 @@ import { type DetailTabKey } from '@/components/property/room-detail-modal';
 import { RoomImportModal } from '@/components/property/room-import-modal';
 import { SearchableMemberSelect, type SearchableOption } from '@/components/property/searchable-member-select';
 import { TransferStoreModal } from '@/components/property/transfer-store-modal';
-import { apiDownloadFile, apiRequest, getAuthSessionEpoch, isStoredAuthSessionCurrent } from '@/lib/api';
+import { useSessionRequest } from '@/lib/use-session-request';
+import { apiDownloadFile, getAuthSessionEpoch, isStoredAuthSessionCurrent } from '@/lib/api';
 import { normalizeMoneyInput } from '@/lib/format';
 import {
   appendRoomListPaging,
@@ -334,6 +335,7 @@ export function PropertyRentListContent() {
 }
 
 export function PropertyContent() {
+  const apiRequest = useSessionRequest();
   const { profile, sessionEpoch: profileSessionEpoch, hasPermission } = useAuth();
   const router = useRouter();
   const pathname = usePathname();
@@ -416,8 +418,8 @@ export function PropertyContent() {
     }
     window.history.replaceState(null, '', url);
     if (!isStoredAuthSessionCurrent() || profileSessionEpoch !== getAuthSessionEpoch() ||
-      (params.has('sourceCompanyId') && params.get('sourceCompanyId') !== profile.companyId) ||
-      (params.has('sourceMemberId') && params.get('sourceMemberId') !== profile.memberId)) return;
+      params.get('sourceCompanyId') !== profile.companyId ||
+      params.get('sourceMemberId') !== profile.memberId) return;
 
     const prefill: CrmTenantPrefill = {
       reserveCustomerId: params.get('reserveCustomerId') || undefined,

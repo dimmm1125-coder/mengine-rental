@@ -33,7 +33,7 @@ import {
   type OrgTreeNode,
 } from '@/components/property/property-labels';
 import { SearchableMemberSelect, type SearchableOption } from '@/components/property/searchable-member-select';
-import { apiRequest } from '@/lib/api';
+import { useSessionRequest } from '@/lib/use-session-request';
 import { normalizeMoneyInput } from '@/lib/format';
 
 export interface CrmTenantPrefill {
@@ -298,6 +298,7 @@ export function RegisterTenantModal({
   onUnfreezeSuccess,
   onSuccess,
 }: RegisterTenantModalProps) {
+  const apiRequest = useSessionRequest();
   const queryClient = useQueryClient();
   const isEditOrPerfect = mode === 'edit' || mode === 'perfect';
   const isPerfect = mode === 'perfect';

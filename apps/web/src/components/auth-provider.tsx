@@ -12,6 +12,7 @@ import {
   isStoredAuthSessionCurrent,
   isCompanySwitchPending,
   withCompanySwitch,
+  withRotationLock,
   startAuthSession,
   subscribeAuthSessionChange,
 } from '@/lib/api';
@@ -46,6 +47,7 @@ interface AuthContextValue {
   /** 当前 profile 对应的登录会话代号；与全局代号不一致时身份已过期。 */
   sessionEpoch: number;
   loading: boolean;
+  switchingCompany: boolean;
   login: (account: string, password: string, companyId?: string | null) => Promise<void>;
   switchCompany: (companyId: string) => Promise<void>;
   logout: () => Promise<void>;
@@ -60,6 +62,8 @@ function AuthStateProvider({ children }: { children: React.ReactNode }) {
   const [sessionEpoch, setSessionEpoch] = useState(() => getAuthSessionEpoch());
   const [loading, setLoading] = useState(true);
   const queryClient = useQueryClient();
+  const [switchingCompany, setSwitchingCompany] = useState(false);
+  const switchTail = useRef<Promise<number> | null>(null);
   /**
    * 鉴权请求代号：登录 / 切企 / 刷新身份 / 其他标签页换令牌都会递增。
    * 晚到的 /auth/me 响应只能写回自己那一代请求，不能覆盖新会话。
@@ -96,12 +100,14 @@ function AuthStateProvider({ children }: { children: React.ReactNode }) {
     } catch (error) {
       if (!isOwnAuthRequest(requestId, epoch)) return;
       if (error instanceof ApiClientError && error.status === 401 && error.code !== 'SESSION_CHANGED') {
-        clearAuthSession();
+        // 刷新端点在持有跨页锁时处理过期凭据。晚到的 /me 只作废本页身份。
+        setProfile(null);
+        queryClient.clear();
       }
     } finally {
       if (authRequestRef.current === requestId) setLoading(false);
     }
-  }, [beginAuthRequest, isOwnAuthRequest]);
+  }, [beginAuthRequest, isOwnAuthRequest, queryClient]);
 
   /**
    * 登录 / 切企时先用新令牌读回身份，确认成功后再一次性提交令牌与 profile。
@@ -118,17 +124,22 @@ function AuthStateProvider({ children }: { children: React.ReactNode }) {
       tokens: { accessToken: string; refreshToken: string },
       requestId: number,
       epoch: number,
+      switchOwner?: () => void,
     ): Promise<boolean> => {
       const res = await apiRequest<SessionProfile>('/api/v1/auth/me', {
         accessToken: tokens.accessToken,
       });
-      if (!isOwnAuthRequest(requestId, epoch)) return false;
-      startAuthSession(tokens.accessToken, tokens.refreshToken);
-      setProfile(res.data);
-      setSessionEpoch(getAuthSessionEpoch());
-      setLoading(false);
-      queryClient.clear();
-      return true;
+      const commit = (checkOwner: () => void) => {
+        checkOwner();
+        if (!isOwnAuthRequest(requestId, epoch)) return false;
+        startAuthSession(tokens.accessToken, tokens.refreshToken);
+        setProfile(res.data);
+        setSessionEpoch(getAuthSessionEpoch());
+        setLoading(false);
+        queryClient.clear();
+        return true;
+      };
+      return switchOwner ? commit(switchOwner) : withRotationLock(commit, true);
     },
     [isOwnAuthRequest, queryClient],
   );
@@ -177,27 +188,53 @@ function AuthStateProvider({ children }: { children: React.ReactNode }) {
     await applyTokensWithProfile(res.data.tokens, requestId, epoch);
   };
 
-  const switchCompany = (companyId: string) => withCompanySwitch(async (switchOwner) => {
-    const requestId = beginAuthRequest();
-    const epoch = getAuthSessionEpoch();
-    const { data: tokens } = await apiRequest<{ accessToken: string; refreshToken: string }>(
-      '/api/v1/auth/switch-company',
-      { method: 'POST', body: { companyId }, switchOwner },
-    );
-    if (!isOwnAuthRequest(requestId, epoch)) return;
+  const switchCompany = async (companyId: string) => {
+    const previous = switchTail.current;
+    if (sessionEpoch !== getAuthSessionEpoch() || !isStoredAuthSessionCurrent()) return;
+    const switchAfterPrevious = async () => {
+      const epoch = previous ? await previous : sessionEpoch;
+      if (epoch !== getAuthSessionEpoch() || !isStoredAuthSessionCurrent()) {
+        throw new ApiClientError(401, 'SESSION_CHANGED', '登录身份已切换，已取消切企');
+      }
+      let committedEpoch = epoch;
+      await withCompanySwitch(async (switchOwner) => {
+        const requestId = beginAuthRequest();
+        const { data: tokens } = await apiRequest<{ accessToken: string; refreshToken: string }>(
+          '/api/v1/auth/switch-company',
+          { method: 'POST', body: { companyId }, switchOwner, sessionEpoch: epoch },
+        );
+        if (!isOwnAuthRequest(requestId, epoch)) return;
+        try {
+          if (await applyTokensWithProfile(tokens, requestId, epoch, switchOwner)) {
+            committedEpoch = getAuthSessionEpoch();
+          }
+        } catch (error) {
+          switchOwner();
+          if (isOwnAuthRequest(requestId, epoch)) {
+            startAuthSession(tokens.accessToken, tokens.refreshToken);
+            setProfile(null);
+            setSessionEpoch(getAuthSessionEpoch());
+            setLoading(false);
+            queryClient.clear();
+          }
+          throw error;
+        }
+      });
+      return committedEpoch;
+    };
+
+    setSwitchingCompany(true);
+    const pending = switchAfterPrevious();
+    switchTail.current = pending;
     try {
-      await applyTokensWithProfile(tokens, requestId, epoch);
-    } catch (error) {
-      if (!isOwnAuthRequest(requestId, epoch)) throw error;
-      // 服务端已经轮换令牌。保留新凭据供下次读取身份，同时卸载旧页面。
-      startAuthSession(tokens.accessToken, tokens.refreshToken);
-      setProfile(null);
-      setSessionEpoch(getAuthSessionEpoch());
-      setLoading(false);
-      queryClient.clear();
-      throw error;
+      await pending;
+    } finally {
+      if (switchTail.current === pending) {
+        switchTail.current = null;
+        setSwitchingCompany(false);
+      }
     }
-  });
+  };
 
   const logout = async () => {
     const requestId = beginAuthRequest();
@@ -207,11 +244,13 @@ function AuthStateProvider({ children }: { children: React.ReactNode }) {
     } catch {
       // ignore session already expired
     }
-    if (!isOwnAuthRequest(requestId, epoch)) return;
-    clearAuthSession();
-    setProfile(null);
-    setSessionEpoch(getAuthSessionEpoch());
-    queryClient.clear();
+    await withRotationLock(() => {
+      if (!isOwnAuthRequest(requestId, epoch)) return;
+      clearAuthSession();
+      setProfile(null);
+      setSessionEpoch(getAuthSessionEpoch());
+      queryClient.clear();
+    }, true);
   };
 
   const hasPermission = (authCode: string) => {
@@ -226,6 +265,7 @@ function AuthStateProvider({ children }: { children: React.ReactNode }) {
         profile,
         sessionEpoch,
         loading,
+        switchingCompany,
         login,
         switchCompany,
         logout,

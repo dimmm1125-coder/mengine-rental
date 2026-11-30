@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { installTestWebLocks } from './test-web-locks';
 import {
   ApiClientError,
   apiDownloadFile,
@@ -36,6 +37,7 @@ function failure(code: string, message = '未授权') {
 
 describe('apiRequest 401 自动重发必须复核登录会话（9.6 复审 #1）', () => {
   beforeEach(() => {
+    installTestWebLocks();
     window.localStorage.clear();
     clearAuthSession();
   });
@@ -176,12 +178,12 @@ describe('apiRequest 401 自动重发必须复核登录会话（9.6 复审 #1）
     const epochBefore = getAuthSessionEpoch();
 
     window.localStorage.setItem('mengine_access_token', 'access-b');
-    window.localStorage.setItem('mengine_refresh_token', 'refresh-b');
+    window.localStorage.setItem('mengine_refresh_token', JSON.stringify({ accessToken: 'access-b', refreshToken: 'refresh-b' }));
     // storage 事件尚未到达前，页面也不能把新令牌当作本页会话。
     expect(isStoredAuthSessionCurrent()).toBe(false);
     window.dispatchEvent(
       new StorageEvent('storage', {
-        key: 'mengine_access_token',
+        key: 'mengine_refresh_token',
         newValue: 'access-b',
         storageArea: window.localStorage,
       }),
@@ -207,7 +209,7 @@ describe('apiRequest 401 自动重发必须复核登录会话（9.6 复审 #1）
 
     // 另一标签页写入 B 的令牌并广播 storage 事件，本页尚未重渲染 profile。
     window.localStorage.setItem('mengine_access_token', 'access-b');
-    window.localStorage.setItem('mengine_refresh_token', 'refresh-b');
+    window.localStorage.setItem('mengine_refresh_token', JSON.stringify({ accessToken: 'access-b', refreshToken: 'refresh-b' }));
     window.dispatchEvent(
       new StorageEvent('storage', {
         key: 'mengine_refresh_token',
@@ -267,7 +269,7 @@ describe('apiRequest 401 自动重发必须复核登录会话（9.6 复审 #1）
       const pending = apiRequest('/api/v1/views/ROOM_JOINT');
       await inFlight;
       window.localStorage.setItem('mengine_access_token', 'access-b');
-      window.localStorage.setItem('mengine_refresh_token', 'refresh-b');
+      window.localStorage.setItem('mengine_refresh_token', JSON.stringify({ accessToken: 'access-b', refreshToken: 'refresh-b' }));
       finish(response(401, failure('UNAUTHORIZED')));
       await expect(pending).rejects.toMatchObject({ code: 'SESSION_CHANGED' });
       expect(fetchMock).toHaveBeenCalledTimes(phase === 'request' ? 1 : 2);
@@ -278,7 +280,7 @@ describe('apiRequest 401 自动重发必须复核登录会话（9.6 复审 #1）
   it('下载成功也检查身份，在读取文件之前和读取期间均可作废', async () => {
     for (const phase of ['headers', 'blob']) {
       startAuthSession('access-a', 'refresh-a');
-      const switchStorage = () => window.localStorage.setItem('mengine_access_token', 'access-b');
+      const switchStorage = () => window.localStorage.setItem('mengine_refresh_token', JSON.stringify({ accessToken: 'access-b', refreshToken: 'refresh-b' }));
       const blob = vi.fn(async () => { switchStorage(); return new Blob(); });
       vi.stubGlobal('fetch', vi.fn(async () => {
         if (phase === 'headers') switchStorage();
@@ -293,14 +295,14 @@ describe('apiRequest 401 自动重发必须复核登录会话（9.6 复审 #1）
 
   it('已有登录冷启动后、首次比较之前外部换令牌，以及 clear 的空键事件均能识别', async () => {
     window.localStorage.setItem('mengine_access_token', 'cold-a');
-    window.localStorage.setItem('mengine_refresh_token', 'refresh-a');
+    window.localStorage.setItem('mengine_refresh_token', JSON.stringify({ accessToken: 'cold-a', refreshToken: 'refresh-a' }));
     vi.resetModules();
     const cold = await import('./api');
     const changed = vi.fn();
     const unsubscribe = cold.subscribeAuthSessionChange(changed);
-    window.localStorage.setItem('mengine_access_token', 'cold-b');
+    window.localStorage.setItem('mengine_refresh_token', JSON.stringify({ accessToken: 'cold-b', refreshToken: 'refresh-b' }));
     expect(cold.isStoredAuthSessionCurrent()).toBe(false);
-    window.dispatchEvent(new StorageEvent('storage', { key: 'mengine_access_token' }));
+    window.dispatchEvent(new StorageEvent('storage', { key: 'mengine_refresh_token' }));
     window.localStorage.clear();
     window.dispatchEvent(new StorageEvent('storage', { key: null }));
     expect(changed).toHaveBeenCalledTimes(2);
@@ -308,5 +310,49 @@ describe('apiRequest 401 自动重发必须复核登录会话（9.6 复审 #1）
       source: 'external', tokens: { accessToken: null, refreshToken: null },
     });
     unsubscribe();
+  });
+
+  it('用户操作绑定发起页，文件读取完成或校验返回后均不能用新会话继续写', async () => {
+    startAuthSession('access-a', 'refresh-a');
+    const sessionEpoch = getAuthSessionEpoch();
+    let complete!: (res: Response) => void;
+    const send = vi.fn<typeof fetch>(() => new Promise<Response>((resolve) => { complete = resolve; }));
+    vi.stubGlobal('fetch', send);
+    const check = apiRequest('/api/v1/contracts/register-tenant/check', { method: 'POST', sessionEpoch });
+    startAuthSession('access-b', 'refresh-b');
+    complete(response(200, success({})));
+    await expect(check).rejects.toMatchObject({ code: 'SESSION_CHANGED' });
+    for (const path of ['/api/v1/finance/bills/import', '/api/v1/contracts/preview-bills', '/api/v1/contracts/register-tenant']) {
+      await expect(apiRequest(path, { method: 'POST', sessionEpoch })).rejects.toMatchObject({ code: 'SESSION_CHANGED' });
+    }
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+
+  it('两个独立页面共用切企锁，B 身份尚未提交时另一页的旧 401 不得刷新', async () => {
+    startAuthSession('access-a', 'refresh-a');
+    const firstTab = await import('./api');
+    firstTab.startAuthSession('access-a', 'refresh-a');
+    vi.resetModules();
+    const otherTab = await import('./api');
+    let complete!: (res: Response) => void;
+    const send = vi.fn<typeof fetch>(() => new Promise<Response>((resolve) => { complete = resolve; }));
+    vi.stubGlobal('fetch', send);
+    const old = otherTab.apiRequest('/old');
+    await firstTab.withCompanySwitch(async () => {
+      complete(response(401, failure('UNAUTHORIZED')));
+      await expect(old).rejects.toMatchObject({ code: 'SESSION_CHANGED' });
+      expect(send).toHaveBeenCalledTimes(1);
+      expect(firstTab.getStoredTokens()).toEqual({ accessToken: 'access-a', refreshToken: 'refresh-a' });
+      firstTab.startAuthSession('access-b', 'refresh-b');
+    });
+    expect(otherTab.getStoredTokens()).toEqual({ accessToken: 'access-b', refreshToken: 'refresh-b' });
+  });
+
+  it('完整凭据来自一次提交，旧 bearer 的并发写不改变当前令牌对', () => {
+    startAuthSession('access-b', 'refresh-b');
+    window.localStorage.setItem('mengine_access_token', 'access-a');
+    expect(getStoredTokens()).toEqual({ accessToken: 'access-b', refreshToken: 'refresh-b' });
+    window.localStorage.setItem('mengine_refresh_token', 'unverified-old-refresh');
+    expect(getStoredTokens()).toEqual({ accessToken: 'access-a', refreshToken: null });
   });
 });
