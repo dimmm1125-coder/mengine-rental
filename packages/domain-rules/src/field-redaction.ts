@@ -95,7 +95,7 @@ const PURE_STARS = /^\*+$/;
 const BANK_MASK = /^\*{4} \*{4} \*{4} .{4}$/;
 /** maskPhone：原文不少于 11 位时，产出 3 位 + 四星 + 末 4 位。 */
 const PHONE_LONG_MASK = /^.{3}\*{4}.{4}$/;
-/** maskPhone：原文 4 到 10 位时，产出 2 位 + 四星 + 末 2 位。 */
+/** maskPhone：原文 5 到 10 位（及历史 4 位短号）产出 2 位 + 四星 + 末 2 位。 */
 const PHONE_SHORT_MASK = /^.{2}\*{4}.{2}$/;
 /** 旧 maskPhone 先截取前 3 后 4（短号前 2 后 2），规范化可能删去两端任意数量的格式字符。 */
 const NORMALIZED_PHONE_MASK = /^.{0,3}\*{4}.{0,4}$/s;

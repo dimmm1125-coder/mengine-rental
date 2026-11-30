@@ -103,12 +103,12 @@ export function sha256Hex(value: string): string {
 }
 
 export function maskPhone(phone: string): string {
-  const clean = phone.trim();
-  if (clean.length >= 11) {
-    return `${clean.slice(0, 3)}****${clean.slice(-4)}`;
+  const chars = Array.from(phone.trim());
+  if (chars.length >= 11) {
+    return `${chars.slice(0, 3).join('')}****${chars.slice(-4).join('')}`;
   }
-  if (clean.length >= 4) {
-    return `${clean.slice(0, 2)}****${clean.slice(-2)}`;
+  if (chars.length >= 5) {
+    return `${chars.slice(0, 2).join('')}****${chars.slice(-2).join('')}`;
   }
   return '****';
 }

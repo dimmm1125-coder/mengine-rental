@@ -48,6 +48,9 @@ describe('@mengine/domain-rules', () => {
     expect(decryptPii(enc)).toBe('13800001234');
     expect(hmacBlindIndex(' 13800001234 ')).toBe(hmacBlindIndex('13800001234'));
     expect(maskPhone('13800001234')).toBe('138****1234');
+    expect(maskPhone('1234')).toBe('****');
+    expect(maskPhone('12345')).toBe('12****45');
+    expect(maskPhone('123')).toBe('****');
     expect(maskBankAccount('6222021001112223334')).toBe('**** **** **** 3334');
   });
 

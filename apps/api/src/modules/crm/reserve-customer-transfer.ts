@@ -10,42 +10,47 @@ import { buildWorkContextOptions } from '../../common/work-context';
 export const eligibleReserveCustomerAssignee = {
   employmentStatus: { in: ['ACTIVE', 'PROBATION'] },
   isDisabled: false,
+  user: { status: 'ACTIVE' },
+  position: {
+    OR: [
+      { isSuperManager: true },
+      { permissions: { some: { authCode: AUTH_CODES.LEASE_HOUSING_VIEW } } },
+    ],
+  },
 } satisfies Prisma.CompanyMemberWhereInput;
 
 function policyIds(value: Prisma.JsonValue | undefined): string[] {
   return Array.isArray(value) ? value.filter((id): id is string => typeof id === 'string') : [];
 }
 
-/** 先固定线索的门店、分组和归属，再固定接手资格；原业务员无需在职。 */
-export async function lockReserveCustomerTransfer(
+async function lockAssigneeEntities(
   tx: Prisma.TransactionClient,
   companyId: string,
-  targetIds: string[],
-  recipientIds: string[],
+  memberIds: string[],
+  targetRows: ReadonlyArray<{ storeId: string; groupId: string | null }> = [],
+  lockGroups = false,
 ) {
-  const targets = await tx.$queryRaw<{ storeId: string; groupId: string | null }[]>`
-    SELECT store_id AS "storeId", group_id AS "groupId" FROM reserve_customers
-    WHERE company_id = ${companyId}::uuid AND deleted_at IS NULL
-      AND id IN (${Prisma.join(targetIds.map((id) => Prisma.sql`${id}::uuid`))})
-    ORDER BY id FOR UPDATE
-  `;
-  const keys = Prisma.join(recipientIds.map((id) => Prisma.sql`${id}::uuid`));
+  const uniqueMembers = Array.from(new Set(memberIds));
+  if (uniqueMembers.length === 0) return;
+  const keys = Prisma.join(uniqueMembers.map((id) => Prisma.sql`${id}::uuid`));
   const recipients = await tx.$queryRaw<{ storeId: string }[]>`
     SELECT store_id AS "storeId" FROM company_members
     WHERE company_id = ${companyId}::uuid AND id IN (${keys})
     ORDER BY id FOR SHARE
   `;
-  // 目标归属及成员所属门店已锁定。按固定顺序锁住对应实体，直至改派提交。
-  const storeIds = [...new Set([...targets, ...recipients].map((row) => row.storeId))];
-  const groupIds = targets.flatMap((row) => row.groupId ? [row.groupId] : []);
+  // 目标归属及成员所属门店已锁定。按固定顺序锁住对应实体，直至事务提交。
+  const storeIds = [...new Set([...targetRows, ...recipients].map((row) => row.storeId))];
+  const groupIds = targetRows.flatMap((row) => (row.groupId ? [row.groupId] : []));
   await tx.$queryRaw`
     SELECT id FROM store_fronts WHERE company_id = ${companyId}::uuid AND id = ANY(${storeIds}::uuid[])
     ORDER BY id FOR SHARE
   `;
-  await tx.$queryRaw`
-    SELECT id FROM store_groups WHERE company_id = ${companyId}::uuid AND id = ANY(${groupIds}::uuid[])
-    ORDER BY id FOR SHARE
-  `;
+  if (lockGroups) {
+    await tx.$queryRaw`
+      SELECT id FROM store_groups WHERE company_id = ${companyId}::uuid AND id = ANY(${groupIds}::uuid[])
+      ORDER BY id FOR SHARE
+    `;
+  }
   // 成员的岗位和账号已固定，锁住本次资格判断依赖的账号、岗位、读权限及可见范围。
   await tx.$queryRaw`
     SELECT p.id, u.id AS user_id, grants.id AS grant_id, policy.id AS policy_id
@@ -64,6 +69,31 @@ export async function lockReserveCustomerTransfer(
   `;
 }
 
+/** 创建客源显式指定接手人时锁定成员、门店、账号、岗位、读权限及可见范围。 */
+export async function lockReserveCustomerAssignees(
+  tx: Prisma.TransactionClient,
+  companyId: string,
+  memberIds: string[],
+) {
+  await lockAssigneeEntities(tx, companyId, memberIds);
+}
+
+/** 先固定线索的门店、分组和归属，再固定接手资格；原业务员无需在职。 */
+export async function lockReserveCustomerTransfer(
+  tx: Prisma.TransactionClient,
+  companyId: string,
+  targetIds: string[],
+  recipientIds: string[],
+) {
+  const targets = await tx.$queryRaw<{ storeId: string; groupId: string | null }[]>`
+    SELECT store_id AS "storeId", group_id AS "groupId" FROM reserve_customers
+    WHERE company_id = ${companyId}::uuid AND deleted_at IS NULL
+      AND id IN (${Prisma.join(targetIds.map((id) => Prisma.sql`${id}::uuid`))})
+    ORDER BY id FOR UPDATE
+  `;
+  await lockAssigneeEntities(tx, companyId, recipientIds, targets, true);
+}
+
 /** 弹窗与提交共用；按接手后本人是业务员或跟进人计算，不受其当前登录时选择的门店限制。 */
 export async function reserveCustomerTransferOptions(
   tx: Prisma.TransactionClient,
@@ -80,6 +110,9 @@ export async function reserveCustomerTransferOptions(
     throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, '部分或全部目标线索不存在或超出数据权限范围');
   }
   const selected = targets.filter((row) => !oldSalesmanMemberId || row.salesmanMemberId === oldSalesmanMemberId);
+  if (selected.length === 0) {
+    return { eligibleIds: [], targetIds: [] };
+  }
   const groupIds = selected.flatMap((row) => row.groupId ? [row.groupId] : []);
   const stores = await tx.storeFront.findMany({
     where: { id: { in: [...new Set(selected.map((row) => row.storeId))] }, deletedAt: null },
@@ -96,8 +129,6 @@ export async function reserveCustomerTransferOptions(
       companyId: tenant.companyId,
       ...(recipientIds && { id: { in: recipientIds } }),
       ...eligibleReserveCustomerAssignee,
-      user: { status: 'ACTIVE' },
-      position: { OR: [{ isSuperManager: true }, { permissions: { some: { authCode: AUTH_CODES.LEASE_HOUSING_VIEW } } }] },
     },
     select: {
       id: true,

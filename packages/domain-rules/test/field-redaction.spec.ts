@@ -764,6 +764,13 @@ describe('共用脱敏函数', () => {
       expect(redactText('测试-勿用张三', true, 'name')).toBe('测试-勿用张三');
       expect(redactText('测试-勿用张三', false, 'name')).toBe('测******');
       expect(redactText('13800000000', false, 'phone')).toBe('138****0000');
+      expect(redactText('1234', false, 'phone')).toBe('****');
+      expect(redactText('12345', false, 'phone')).toBe('12****45');
+      expect(isMaskedPlaceholder('****', { normalizedPhone: true })).toBe(true);
+      expect(isMaskedPlaceholder('12****34', { normalizedPhone: true })).toBe(true);
+      expect(isMaskedPlaceholder('12****45', { normalizedPhone: true })).toBe(true);
+      expect(isMaskedPlaceholder('1234', { normalizedPhone: true })).toBe(false);
+      expect(isMaskedPlaceholder('12345', { normalizedPhone: true })).toBe(false);
       expect(redactText('622200000000001234', false, 'bankAccount')).toBe('**** **** **** 1234');
       expect(redactText('110101199001011234', false, 'idCard')).toBe('1101****1234');
       expect(redactText('1234567', false, 'idCard')).toBe('****');

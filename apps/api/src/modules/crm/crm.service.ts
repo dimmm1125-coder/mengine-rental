@@ -61,6 +61,7 @@ import {
 } from '../property/property-registration.service';
 import {
   eligibleReserveCustomerAssignee,
+  lockReserveCustomerAssignees,
   lockReserveCustomerTransfer,
   reserveCustomerTransferOptions,
 } from './reserve-customer-transfer';
@@ -1402,6 +1403,7 @@ export class CrmService {
         if (tenant.dataRange === 'SELF') {
           throw new DomainHttpException(HttpStatus.FORBIDDEN, ERROR_CODES.FORBIDDEN, '无权指定其他业务员');
         }
+        await lockReserveCustomerAssignees(tx, tenant.companyId, [qft.salesmanMemberId]);
         const salesman = await tx.companyMember.findFirst({
           where: {
             id: qft.salesmanMemberId,
@@ -1412,7 +1414,11 @@ export class CrmService {
           select: { id: true },
         });
         if (!salesman) {
-          throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, '所选业务员不存在或不在该门店');
+          throw new DomainHttpException(
+            HttpStatus.NOT_FOUND,
+            ERROR_CODES.NOT_FOUND,
+            '所选业务员不存在、不可用或无权查看该门店客源',
+          );
         }
         salesmanMemberId = salesman.id;
       }
@@ -1708,15 +1714,26 @@ export class CrmService {
 
   async deleteReserveCustomer(tenant: TenantContext, id: string): Promise<void> {
     await this.prisma.withTenant(tenant.companyId, async (tx) => {
-      const existing = await tx.reserveCustomer.findFirst({ where: { id, deletedAt: null } });
-      if (!existing) {
-        throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, 'Reserve customer not found');
-      }
-      await this.assertReserveCustomerInScope(tx, tenant, existing.id);
-      await tx.reserveCustomer.update({
-        where: { id },
+      // 先锁行再原子校验可见范围，避免改派事务持锁期间按旧归属通过检查后误删已转走的私客。
+      await tx.$executeRaw`
+        SELECT id FROM "reserve_customers"
+        WHERE id = ${id}::uuid
+          AND company_id = ${tenant.companyId}::uuid
+          AND deleted_at IS NULL
+        FOR UPDATE
+      `;
+      const res = await tx.reserveCustomer.updateMany({
+        where: {
+          AND: [
+            buildReserveCustomerScopeWhere(tenant),
+            { id, companyId: tenant.companyId, deletedAt: null },
+          ],
+        },
         data: { deletedAt: new Date() },
       });
+      if (res.count === 0) {
+        throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, 'Reserve customer not found');
+      }
     });
   }
 

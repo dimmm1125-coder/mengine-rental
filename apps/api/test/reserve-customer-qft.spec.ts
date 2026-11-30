@@ -2606,4 +2606,304 @@ describe('储备客源对齐全房通（第3批 PR17）', () => {
     }
   });
 
+  it('发起人不能凭已软删除或跨店错配的授权分组访问客源列表、导出或改派目标集', async () => {
+    const [groupA, groupB] = await prisma.withTenant(DEMO_IDS.companyAlpha, (tx) => Promise.all([
+      tx.storeGroup.create({
+        data: { companyId: DEMO_IDS.companyAlpha, storeId: DEMO_IDS.storeXuhui, groupName: `测试-勿用 甲组${tag}` },
+      }),
+      tx.storeGroup.create({
+        data: { companyId: DEMO_IDS.companyAlpha, storeId: DEMO_IDS.storeXuhui, groupName: `测试-勿用 乙组${tag}` },
+      }),
+    ]));
+    const createdIds: string[] = [];
+
+    try {
+      const storeToken = await createRole({
+        label: '跨店组受限',
+        account: `test.rc.crossgrp.${tag}@demo.local`,
+        storeId: DEMO_IDS.storePudong,
+        departmentId: DEMO_IDS.deptAlphaPudong,
+        dataRange: 'STORE',
+        authCodes: ['lease:housing:view', 'reserve_bacth_editsalesman'],
+        visibleRangePolicy: { canSeeStoreGroupIds: [groupA.id, groupB.id, DEMO_IDS.groupPudongA] },
+      });
+      const groupScopeToken = await createRole({
+        label: '组权限跨店受限',
+        account: `test.rc.grpmin.${tag}@demo.local`,
+        storeId: DEMO_IDS.storePudong,
+        departmentId: DEMO_IDS.deptAlphaPudong,
+        dataRange: 'STORE',
+        authCodes: ['lease:housing:view', 'reserve_bacth_editsalesman'],
+        visibleRangePolicy: { canSeeStoreGroupIds: [groupA.id, groupB.id] },
+      });
+      const groupRoleTenant = (await resolveTenantFromBearer(prisma, `Bearer ${groupScopeToken}`, 'crm-grp-role'))!;
+      await prisma.withTenant(DEMO_IDS.companyAlpha, (tx) => tx.positionRole.update({
+        where: { id: groupRoleTenant.positionId },
+        data: { dataRange: 'GROUP' },
+      }));
+
+      const deletedGroupCustomer = await createCustomer(adminToken, {
+        storeId: DEMO_IDS.storeXuhui,
+        groupId: groupA.id,
+        clientSurname: `测试-勿用 甲组私客${tag}`,
+      });
+      const activeGroupCustomer = await createCustomer(adminToken, {
+        storeId: DEMO_IDS.storeXuhui,
+        groupId: groupB.id,
+        clientSurname: `测试-勿用 乙组私客${tag}`,
+      });
+      const mismatchedGroupCustomer = await createCustomer(adminToken, {
+        storeId: DEMO_IDS.storeXuhui,
+        clientSurname: `测试-勿用 错店组私客${tag}`,
+      });
+      createdIds.push(deletedGroupCustomer.id, activeGroupCustomer.id, mismatchedGroupCustomer.id);
+      await prisma.withTenant(DEMO_IDS.companyAlpha, (tx) => tx.reserveCustomer.update({
+        where: { id: mismatchedGroupCustomer.id },
+        data: { groupId: DEMO_IDS.groupPudongA },
+      }));
+
+      await prisma.withTenant(DEMO_IDS.companyAlpha, (tx) => tx.storeGroup.update({
+        where: { id: groupA.id },
+        data: { deletedAt: new Date() },
+      }));
+
+      for (const token of [storeToken, groupScopeToken]) {
+        const switched = await req('PUT', '/api/v1/auth/work-context', {
+          token,
+          body: { mode: 'STORE', storeId: DEMO_IDS.storeXuhui },
+        });
+        expect(switched.status).toBe(200);
+
+        const rows = await listCustomers(token);
+        expect(rows.some((r) => r.id === activeGroupCustomer.id)).toBe(true);
+        expect(rows.some((r) => r.id === deletedGroupCustomer.id)).toBe(false);
+        expect(rows.some((r) => r.id === mismatchedGroupCustomer.id)).toBe(false);
+
+        const surnames = await exportSurnames(token);
+        expect(surnames.includes(String(activeGroupCustomer.sent.clientSurname))).toBe(true);
+        expect(surnames.includes(String(deletedGroupCustomer.sent.clientSurname))).toBe(false);
+        expect(surnames.includes(String(mismatchedGroupCustomer.sent.clientSurname))).toBe(false);
+
+        const activeCandidates = await req('POST', '/api/v1/crm/reserve-customers/transfer-candidates', {
+          token,
+          body: { ids: [activeGroupCustomer.id] },
+        });
+        expect(activeCandidates.status).toBe(200);
+
+        for (const forbiddenId of [deletedGroupCustomer.id, mismatchedGroupCustomer.id]) {
+          const candidates = await req('POST', '/api/v1/crm/reserve-customers/transfer-candidates', {
+            token,
+            body: { ids: [forbiddenId] },
+          });
+          expect(candidates.status).toBe(404);
+          const transfer = await req('POST', '/api/v1/crm/reserve-customers/batch-salesman', {
+            token,
+            body: {
+              ids: [forbiddenId],
+              targetType: 'RESERVE_CUSTOMER',
+              newSalesmanMemberId: DEMO_IDS.memberAlphaAdmin,
+            },
+          });
+          expect(transfer.status).toBe(404);
+          expect((await rawRow(forbiddenId)).salesmanMemberId).toBe(DEMO_IDS.memberAlphaAdmin);
+        }
+      }
+    } finally {
+      await prisma.withTenant(DEMO_IDS.companyAlpha, async (tx) => {
+        if (createdIds.length) {
+          await tx.reserveCustomer.deleteMany({ where: { id: { in: createdIds } } });
+        }
+        await tx.storeGroup.deleteMany({ where: { id: { in: [groupA.id, groupB.id] } } });
+      });
+    }
+  });
+
+  it('改派事务持锁期间原 SELF 业务员并发删除，改派提交后删除返回 404 且新归属客源未被删', async () => {
+    const actor = (await resolveTenantFromBearer(prisma, `Bearer ${adminToken}`, 'crm-delete-race'))!;
+    const customer = await createCustomer(r4SelfToken, { publicOrPrivate: 1 });
+    let waitedOnRowLock = false;
+    let deletePromise!: ReturnType<typeof req>;
+
+    await prisma.withTenant(actor.companyId, async (tx) => {
+      const transactionalPrisma: TenantPrismaService = Object.create(prisma);
+      transactionalPrisma.withTenant = (_companyId, fn) => fn(tx);
+      const result = await new CrmService(transactionalPrisma).batchTransferReserveSalesman(actor, 'CUSTOMER', {
+        ids: [customer.id],
+        newSalesmanMemberId: DEMO_IDS.memberAlphaAdmin,
+      });
+      expect(result.updatedCount).toBe(1);
+
+      deletePromise = req('DELETE', `/api/v1/crm/reserve-customers/${customer.id}`, { token: r4SelfToken });
+      for (let step = 0; step < 60; step += 1) {
+        const waiting = await tx.$queryRaw<{ cnt: number }[]>`
+          SELECT COUNT(*)::int AS cnt FROM pg_locks
+          WHERE NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid))
+        `;
+        if ((waiting[0]?.cnt ?? 0) > 0) {
+          waitedOnRowLock = true;
+          break;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+    });
+
+    expect(waitedOnRowLock).toBe(true);
+    const delRes = await deletePromise;
+    expect(delRes.status).toBe(404);
+    const row = await rawRow(customer.id);
+    expect(row.deletedAt).toBeNull();
+    expect([row.salesmanMemberId, row.followerMemberId]).toEqual([
+      DEMO_IDS.memberAlphaAdmin,
+      DEMO_IDS.memberAlphaAdmin,
+    ]);
+  });
+
+  it('录入求购指定他人时必须校验账号启用与客源查看权限，不合格人员 404', async () => {
+    const r7Tenant = (await resolveTenantFromBearer(prisma, `Bearer ${r7NoLeaseToken}`, 'crm-buy-r7'))!;
+    const r6Tenant = (await resolveTenantFromBearer(prisma, `Bearer ${r6NoAmountToken}`, 'crm-buy-r6'))!;
+    const r4Tenant = (await resolveTenantFromBearer(prisma, `Bearer ${r4SelfToken}`, 'crm-buy-r4'))!;
+
+    const noViewSurname = `测试-勿用 无权限接手${tag}`;
+    const noViewRes = await req('POST', '/api/v1/crm/reserve-customers', {
+      token: adminToken,
+      body: buyBody({
+        storeId: DEMO_IDS.storePudong,
+        clientSurname: noViewSurname,
+        salesmanMemberId: r7Tenant.memberId,
+      }),
+    });
+    expect(noViewRes.status).toBe(404);
+    expect(await listCustomers(adminToken, `clientSurname=${encodeURIComponent(noViewSurname)}`)).toEqual([]);
+
+    const disabledUserSurname = `测试-勿用 停用账号接手${tag}`;
+    await prisma.runtime.userAccount.update({ where: { id: r6Tenant.userId }, data: { status: 'DISABLED' } });
+    try {
+      const disabledRes = await req('POST', '/api/v1/crm/reserve-customers', {
+        token: adminToken,
+        body: buyBody({
+          storeId: DEMO_IDS.storePudong,
+          clientSurname: disabledUserSurname,
+          salesmanMemberId: r6Tenant.memberId,
+        }),
+      });
+      expect(disabledRes.status).toBe(404);
+      expect(await listCustomers(adminToken, `clientSurname=${encodeURIComponent(disabledUserSurname)}`)).toEqual([]);
+    } finally {
+      await prisma.runtime.userAccount.update({ where: { id: r6Tenant.userId }, data: { status: 'ACTIVE' } });
+    }
+
+    const okRes = await req('POST', '/api/v1/crm/reserve-customers', {
+      token: adminToken,
+      body: buyBody({
+        storeId: DEMO_IDS.storePudong,
+        clientSurname: `测试-勿用 合格接手${tag}`,
+        salesmanMemberId: r4Tenant.memberId,
+        publicOrPrivate: 1,
+      }),
+    });
+    expect(okRes.status, JSON.stringify(okRes.json)).toBe(201);
+    const createdId = okRes.json.data.id as string;
+    createdCustomerIds.push(createdId);
+    expect([okRes.json.data.salesmanMemberId, okRes.json.data.followerMemberId]).toEqual([
+      r4Tenant.memberId,
+      r4Tenant.memberId,
+    ]);
+    const row = await rawRow(createdId);
+    expect([row.salesmanMemberId, row.followerMemberId]).toEqual([r4Tenant.memberId, r4Tenant.memberId]);
+    expect((await listCustomers(r4SelfToken)).some((item) => item.id === createdId)).toBe(true);
+  });
+
+  it('四位联系方式创建、改号后的列表响应完全遮蔽原字符，新旧短号掩码均禁止写回', async () => {
+    const surname = `测试-勿用 四位短号${tag}`;
+    const created = await req('POST', '/api/v1/crm/reserve-customers', {
+      token: adminToken,
+      body: buyBody({ clientSurname: surname, phone: '1234' }),
+    });
+    expect(created.status, JSON.stringify(created.json)).toBe(201);
+    const id = created.json.data.id as string;
+    createdCustomerIds.push(id);
+    expect(created.json.data.phoneMasked).toBe('****');
+
+    const listedAfterCreate = await listCustomers(adminToken, `clientSurname=${encodeURIComponent(surname)}`);
+    expect(listedAfterCreate).toHaveLength(1);
+    expect(listedAfterCreate[0].phoneMasked).toBe('****');
+
+    const patched = await req('PATCH', `/api/v1/crm/reserve-customers/${id}`, {
+      token: adminToken,
+      body: { phone: '5678' },
+    });
+    expect(patched.status, JSON.stringify(patched.json)).toBe(200);
+    expect(patched.json.data.phoneMasked).toBe('****');
+
+    const listedAfterPatch = await listCustomers(adminToken, `clientSurname=${encodeURIComponent(surname)}`);
+    expect(listedAfterPatch).toHaveLength(1);
+    expect(listedAfterPatch[0].phoneMasked).toBe('****');
+    const storedBeforeMaskAttempt = await rawRow(id);
+    expect(decryptPii(storedBeforeMaskAttempt.phoneEncrypted!)).toBe('5678');
+
+    for (const maskedPhone of ['****', '12****34']) {
+      const createBuyMasked = await req('POST', '/api/v1/crm/reserve-customers', {
+        token: adminToken,
+        body: buyBody({ phone: maskedPhone }),
+      });
+      const createRentMasked = await req('POST', '/api/v1/crm/reserve-customers', {
+        token: adminToken,
+        body: qftBody({ phone: maskedPhone }),
+      });
+      const patchMasked = await req('PATCH', `/api/v1/crm/reserve-customers/${id}`, {
+        token: adminToken,
+        body: { phone: maskedPhone },
+      });
+      expect([createBuyMasked.status, createRentMasked.status, patchMasked.status]).toEqual([400, 400, 400]);
+      const storedAfterMaskAttempt = await rawRow(id);
+      expect([
+        storedAfterMaskAttempt.phoneEncrypted,
+        storedAfterMaskAttempt.phoneHash,
+        storedAfterMaskAttempt.phoneDedupeKey,
+        storedAfterMaskAttempt.phoneMasked,
+      ]).toEqual([
+        storedBeforeMaskAttempt.phoneEncrypted,
+        storedBeforeMaskAttempt.phoneHash,
+        storedBeforeMaskAttempt.phoneDedupeKey,
+        storedBeforeMaskAttempt.phoneMasked,
+      ]);
+    }
+
+    const fiveDigitPatch = await req('PATCH', `/api/v1/crm/reserve-customers/${id}`, {
+      token: adminToken,
+      body: { phone: '12345' },
+    });
+    expect(fiveDigitPatch.status, JSON.stringify(fiveDigitPatch.json)).toBe(200);
+    expect(fiveDigitPatch.json.data.phoneMasked).toBe('12****45');
+    const listedFive = await listCustomers(adminToken, `clientSurname=${encodeURIComponent(surname)}`);
+    expect(listedFive[0].phoneMasked).toBe('12****45');
+    const writeBackFive = await req('PATCH', `/api/v1/crm/reserve-customers/${id}`, {
+      token: adminToken,
+      body: { phone: '12****45' },
+    });
+    expect(writeBackFive.status).toBe(400);
+  });
+
+  it('原业务员筛选零命中时候选接口返回空数组且改派返回 404，不泄露全公司查看资格', async () => {
+    const customer = await createCustomer(adminToken, { publicOrPrivate: 1 });
+    const candidates = await req('POST', '/api/v1/crm/reserve-customers/transfer-candidates', {
+      token: adminToken,
+      body: { ids: [customer.id], oldSalesmanMemberId: DEMO_IDS.memberAlphaAgent },
+    });
+    expect(candidates.status).toBe(200);
+    expect(candidates.json.data).toEqual([]);
+
+    const assign = await req('POST', '/api/v1/crm/reserve-customers/batch-salesman', {
+      token: adminToken,
+      body: {
+        ids: [customer.id],
+        targetType: 'RESERVE_CUSTOMER',
+        oldSalesmanMemberId: DEMO_IDS.memberAlphaAgent,
+        newSalesmanMemberId: DEMO_IDS.memberAlphaMgr,
+      },
+    });
+    expect(assign.status).toBe(404);
+    expect((await rawRow(customer.id)).salesmanMemberId).toBe(DEMO_IDS.memberAlphaAdmin);
+  });
+
 });
