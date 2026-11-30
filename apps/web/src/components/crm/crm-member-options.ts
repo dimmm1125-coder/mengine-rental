@@ -4,6 +4,8 @@ export interface CrmMemberOption {
   id: string;
   displayName: string;
   positionName?: string;
+  storeId?: string;
+  storeName?: string;
 }
 
 /**
@@ -13,19 +15,27 @@ export interface CrmMemberOption {
  */
 export function buildCrmMemberOptions(
   tree: OrgTreeNode[] | undefined,
-  currentMember?: { id?: string | null; displayName?: string | null },
+  currentMember?: { id?: string | null; displayName?: string | null; storeId?: string },
 ): CrmMemberOption[] {
-  const options: CrmMemberOption[] = flattenOrgTree(tree).members.map((member) => ({
+  const { members, stores } = flattenOrgTree(tree);
+  const options: CrmMemberOption[] = members.map((member) => ({
     id: member.id,
     displayName: member.displayName,
     positionName: member.roleName || undefined,
+    storeId: member.storeId,
+    storeName: member.storeName,
   }));
   if (
     currentMember?.id &&
     currentMember.displayName &&
     !options.some((member) => member.id === currentMember.id)
   ) {
-    options.push({ id: currentMember.id, displayName: currentMember.displayName });
+    options.push({
+      id: currentMember.id,
+      displayName: currentMember.displayName,
+      storeId: currentMember.storeId,
+      storeName: stores.find((store) => store.id === currentMember.storeId)?.storeName,
+    });
   }
   return options;
 }

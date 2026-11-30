@@ -35,6 +35,7 @@ import { QftPagination } from '@/components/qft-pagination';
 import { apiDownloadFile, apiRequest } from '@/lib/api';
 import { flattenOrgTree, type OrgTreeNode } from '@/components/property/property-labels';
 import { useWorkStores } from '@/lib/work-stores';
+import type { CrmMemberOption } from './crm-member-options';
 import type { FollowUpLogEntry, ReserveCustomerRow } from './crm-types';
 import {
   BUSINESS_TYPE_LABELS,
@@ -117,7 +118,7 @@ export interface ReserveCustomerTabProps {
   errorMessage?: string | null;
   statusNotice?: string | null;
   memberMap: Map<string, string>;
-  members: Array<{ id: string; displayName: string; positionName?: string }>;
+  members: CrmMemberOption[];
   profileCompanyId: string | undefined;
   profileDisplayName: string | undefined;
   profileMemberId: string | undefined;
@@ -167,7 +168,7 @@ export function ReserveCustomerTab({
   const [batchSalesmanSaving, setBatchSalesmanSaving] = useState(false);
   const [batchSalesmanForm, setBatchSalesmanForm] = useState({
     oldSalesmanMemberId: '',
-    newSalesmanMemberId: '',
+    newSalesmanMemberId: undefined as string | undefined,
     newFollowerMemberId: '',
   });
   const [followCustomerTarget, setFollowCustomerTarget] = useState<ReserveCustomerRow | null>(null);
@@ -385,6 +386,24 @@ export function ReserveCustomerTab({
     }
   };
 
+  const batchIds = selectedCustomerIds.length ? selectedCustomerIds : filteredCustomers
+    .filter((row) => row.salesmanMemberId === batchSalesmanForm.oldSalesmanMemberId)
+    .map((row) => row.id);
+  const { data: eligibleIds, error: candidatesError } = useQuery({
+    queryKey: ['reserve-customer-transfer-candidates', profileCompanyId, profileMemberId, batchIds, batchSalesmanForm.oldSalesmanMemberId],
+    enabled: batchSalesmanOpen && batchIds.length > 0,
+    queryFn: async () => (await apiRequest<string[]>('/api/v1/crm/reserve-customers/transfer-candidates', {
+      method: 'POST',
+      body: { ids: batchIds, oldSalesmanMemberId: batchSalesmanForm.oldSalesmanMemberId || undefined },
+    })).data,
+  });
+  const recipients = members.filter((member) => eligibleIds?.includes(member.id));
+  const newSalesmanId = batchSalesmanForm.newSalesmanMemberId ??
+    recipients.find((member) => member.id !== batchSalesmanForm.oldSalesmanMemberId)?.id ?? '';
+  const validSalesman = recipients.some((member) => member.id === newSalesmanId);
+  const validFollower = !batchSalesmanForm.newFollowerMemberId ||
+    recipients.some((member) => member.id === batchSalesmanForm.newFollowerMemberId);
+
   const openBatchSalesmanModal = () => {
     setModalError(null);
     const selectedRows = filteredCustomers.filter((r) => selectedCustomerIds.includes(r.id));
@@ -392,10 +411,9 @@ export function ReserveCustomerTab({
       new Set(selectedRows.map((r) => r.salesmanMemberId).filter((id): id is string => Boolean(id))),
     );
     const defaultOld = uniqueOldIds.length === 1 ? uniqueOldIds[0] : '';
-    const defaultNew = members?.find((m) => m.id !== defaultOld)?.id || members?.[0]?.id || '';
     setBatchSalesmanForm({
       oldSalesmanMemberId: defaultOld,
-      newSalesmanMemberId: defaultNew,
+      newSalesmanMemberId: undefined,
       newFollowerMemberId: '',
     });
     setBatchSalesmanOpen(true);
@@ -405,8 +423,8 @@ export function ReserveCustomerTab({
     e.preventDefault();
     setModalError(null);
     const selectedIds = selectedCustomerIds;
-    if (!batchSalesmanForm.newSalesmanMemberId) {
-      setModalError('请选择目标新业务员');
+    if (!validSalesman || !validFollower) {
+      setModalError('请选择可接手当前客源的业务员和跟进人');
       return;
     }
     if (selectedIds.length === 0 && !batchSalesmanForm.oldSalesmanMemberId) {
@@ -415,17 +433,12 @@ export function ReserveCustomerTab({
     }
     if (
       batchSalesmanForm.oldSalesmanMemberId &&
-      batchSalesmanForm.oldSalesmanMemberId === batchSalesmanForm.newSalesmanMemberId
+      batchSalesmanForm.oldSalesmanMemberId === newSalesmanId
     ) {
       setModalError('新业务员不可与原业务员相同');
       return;
     }
-    const ids =
-      selectedIds.length > 0
-        ? selectedIds
-        : filteredCustomers
-            .filter((row) => row.salesmanMemberId === batchSalesmanForm.oldSalesmanMemberId)
-            .map((row) => row.id);
+    const ids = batchIds;
     if (ids.length === 0) {
       setModalError('当前列表下未找到该原业务员的可转移线索，请先勾选目标记录或切换筛选条件');
       return;
@@ -440,7 +453,7 @@ export function ReserveCustomerTab({
           ...(batchSalesmanForm.oldSalesmanMemberId
             ? { oldSalesmanMemberId: batchSalesmanForm.oldSalesmanMemberId }
             : {}),
-          newSalesmanMemberId: batchSalesmanForm.newSalesmanMemberId,
+          newSalesmanMemberId: newSalesmanId,
           ...(batchSalesmanForm.newFollowerMemberId
             ? { newFollowerMemberId: batchSalesmanForm.newFollowerMemberId }
             : {}),
@@ -1587,9 +1600,9 @@ export function ReserveCustomerTab({
               </button>
             </div>
 
-            {modalError && (
+            {(modalError || candidatesError) && (
               <div className="rounded-[10px] border border-[#f3c9cb] bg-[#fff6f5] px-3 py-2 text-[12px] text-[#a43e42]">
-                {modalError}
+                {modalError || candidatesError?.message}
               </div>
             )}
 
@@ -1603,7 +1616,7 @@ export function ReserveCustomerTab({
               <MwSelect
                 size="sm"
                 value={batchSalesmanForm.oldSalesmanMemberId}
-                onChange={(e) => setBatchSalesmanForm({ ...batchSalesmanForm, oldSalesmanMemberId: e.target.value })}
+                onChange={(e) => setBatchSalesmanForm({ oldSalesmanMemberId: e.target.value, newSalesmanMemberId: undefined, newFollowerMemberId: '' })}
                 className="w-full"
               >
                 <option value="">不限原业务员（按勾选 ID 转移）</option>
@@ -1619,14 +1632,14 @@ export function ReserveCustomerTab({
               <span className="text-[11.5px] text-[#526077]">目标新业务员 *</span>
               <MwSelect
                 size="sm"
-                value={batchSalesmanForm.newSalesmanMemberId}
+                value={validSalesman ? newSalesmanId : ''}
                 onChange={(e) => setBatchSalesmanForm({ ...batchSalesmanForm, newSalesmanMemberId: e.target.value })}
                 className="w-full"
               >
                 <option value="">请选择新业务员</option>
-                {(members ?? []).map((m) => (
+                {recipients.map((m) => (
                   <option key={m.id} value={m.id}>
-                    {m.displayName} {m.positionName ? `(${m.positionName})` : ''}
+                    {m.displayName}{m.storeName ? ` · ${m.storeName}` : ''} {m.positionName ? `(${m.positionName})` : ''}
                   </option>
                 ))}
               </MwSelect>
@@ -1636,14 +1649,14 @@ export function ReserveCustomerTab({
               <span className="text-[11.5px] text-[#526077]">目标跟进人（选填，留空跟随新业务员）</span>
               <MwSelect
                 size="sm"
-                value={batchSalesmanForm.newFollowerMemberId}
+                value={validFollower ? batchSalesmanForm.newFollowerMemberId : ''}
                 onChange={(e) => setBatchSalesmanForm({ ...batchSalesmanForm, newFollowerMemberId: e.target.value })}
                 className="w-full"
               >
                 <option value="">跟随新业务员</option>
-                {(members ?? []).map((m) => (
+                {recipients.map((m) => (
                   <option key={m.id} value={m.id}>
-                    {m.displayName}
+                    {m.displayName}{m.storeName ? ` · ${m.storeName}` : ''}
                   </option>
                 ))}
               </MwSelect>
@@ -1653,7 +1666,7 @@ export function ReserveCustomerTab({
               <button type="button" onClick={() => setBatchSalesmanOpen(false)} className="mw-btn mw-btn-outline">
                 取消
               </button>
-              <button type="submit" disabled={batchSalesmanSaving} className="mw-btn mw-btn-primary">
+              <button type="submit" disabled={batchSalesmanSaving || !validSalesman || !validFollower} className="mw-btn mw-btn-primary">
                 {batchSalesmanSaving ? '转移中...' : '确认批量修改'}
               </button>
             </div>

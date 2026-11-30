@@ -96,9 +96,9 @@ function CrmContent() {
     queryFn: async () => (await apiRequest<OrgTreeNode[]>('/api/v1/org/tree')).data,
   });
 
-  const members = useMemo<Array<{ id: string; displayName: string; positionName?: string }>>(
-    () => buildCrmMemberOptions(orgTree, { id: profile?.memberId, displayName: profile?.displayName }),
-    [orgTree, profile?.memberId, profile?.displayName],
+  const members = useMemo(
+    () => buildCrmMemberOptions(orgTree, { id: profile?.memberId, displayName: profile?.displayName, storeId: profile?.storeId }),
+    [orgTree, profile?.memberId, profile?.displayName, profile?.storeId],
   );
 
   const memberMap = useMemo(() => {

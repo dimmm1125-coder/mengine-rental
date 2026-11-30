@@ -22,6 +22,8 @@ const BatchCrmSalesmanBodySchema = BatchTransferCrmSalesmanSchema.extend({
   oldSalesmanMemberId: uuidSchema.optional(),
 });
 
+const TransferCandidatesSchema = BatchCrmSalesmanBodySchema.pick({ ids: true, oldSalesmanMemberId: true });
+
 interface ReserveCustomerQuery {
   demandKind?: string;
   purposeCode?: string;
@@ -38,7 +40,7 @@ interface ReserveCustomerQuery {
 }
 
 function requireScalarQueryString(field: string, value: unknown): string | undefined {
-  if (value === undefined || value === null || value === '') return undefined;
+  if (value === undefined || value === null) return undefined;
   if (Array.isArray(value)) {
     throw new DomainHttpException(
       HttpStatus.BAD_REQUEST,
@@ -83,7 +85,7 @@ function parseReserveCustomerFilters(query: ReserveCustomerQuery, groupId?: stri
     groupId,
     storeId,
     clientSurname: requireScalarQueryString('clientSurname', query.clientSurname) || undefined,
-    phone: requireScalarQueryString('phone', query.phone) || undefined,
+    phone: requireScalarQueryString('phone', query.phone),
     onlyMine: requireScalarQueryString('onlyMine', query.onlyMine) === 'true',
     publicOrPrivate,
     clientState: requireScalarQueryString('clientState', query.clientState) || undefined,
@@ -298,6 +300,16 @@ export class CrmController {
     body: ReturnType<typeof UpsertCrmProtectRuleSchema.parse>,
   ) {
     return this.crmService.upsertProtectRuleConfig(tenant, body);
+  }
+
+  @Post('reserve-customers/transfer-candidates')
+  @HttpCode(HttpStatus.OK)
+  @RequirePermission(AUTH_CODES.RESERVE_BACTH_EDITSALESMAN)
+  reserveCustomerTransferCandidates(
+    @CurrentTenant() tenant: TenantContext,
+    @Body(new ZodValidationPipe(TransferCandidatesSchema)) body: ReturnType<typeof TransferCandidatesSchema.parse>,
+  ) {
+    return this.crmService.listReserveCustomerTransferCandidates(tenant, body.ids, body.oldSalesmanMemberId);
   }
 
   @Post('reserve-customers/batch-salesman')

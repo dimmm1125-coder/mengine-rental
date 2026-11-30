@@ -19,6 +19,7 @@ import {
   formatReserveCustomerShanghaiDate,
   formatReserveCustomerShanghaiDateTime,
 } from '@mengine/contracts';
+import type { CrmMemberOption } from './crm-member-options';
 import type { ReserveCustomerRow } from './crm-types';
 
 const MEMBER_ID = '11111111-0004-4000-8000-000000000001';
@@ -33,7 +34,8 @@ const apiMock = vi.hoisted(() => ({
 // 静态渲染不需要真实请求：react-query 与工作门店 hook 打桩，按 queryKey 区分客源列表与分组。
 vi.mock('@tanstack/react-query', () => ({
   useQuery: ({ queryKey }: { queryKey: unknown[] }) => ({
-    data: queryKey[0] === 'reserve-customers' ? mockState.customers : undefined,
+    data: queryKey[0] === 'reserve-customer-transfer-candidates' ? ['cross-store-agent']
+      : queryKey[0] === 'reserve-customers' ? mockState.customers : undefined,
   }),
 }));
 vi.mock('@/lib/work-stores', () => ({
@@ -100,7 +102,7 @@ import { ReserveCustomerTab } from './reserve-customer-tab';
 
 const MEMBERS = [{ id: MEMBER_ID, displayName: '测试-勿用 张三' }];
 
-function customerTab() {
+function customerTab(members: CrmMemberOption[] = MEMBERS) {
   return (
     <ReserveCustomerTab
       orgTree={[{
@@ -120,8 +122,8 @@ function customerTab() {
       onRefresh={async () => undefined}
       onNotice={vi.fn()}
       onError={vi.fn()}
-      memberMap={new Map(MEMBERS.map((m) => [m.id, m.displayName]))}
-      members={MEMBERS}
+      memberMap={new Map(members.map((m) => [m.id, m.displayName]))}
+      members={members}
       profileCompanyId="11111111-1111-4111-8111-111111111111"
       profileDisplayName="测试-勿用 张三"
       profileMemberId={MEMBER_ID}
@@ -1085,6 +1087,35 @@ describe('储备客源筛选与更多筛选选项', () => {
     expect(html).toContain('title="' + RESERVE_CUSTOMER_DATA_SOURCE_PENDING + '"');
     expect(RESERVE_CUSTOMER_DATA_SOURCE_PENDING).toBe('数据来源仅列表列名，筛选与录入表单均无该下拉，取值待采集');
   });
+});
+
+it('批量改派只展示通过范围校验的接手人，跨店接手人保留所属店面', () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  const previousCustomers = mockState.customers;
+  mockState.customers = [SAMPLE_ROW];
+  const container = document.body.appendChild(document.createElement('div'));
+  const root = createRoot(container);
+  try {
+    act(() => root.render(customerTab([...MEMBERS, {
+      id: 'cross-store-agent', displayName: '李四', storeId: 'other-store', storeName: '乙店',
+    }])));
+    act(() => container.querySelector<HTMLInputElement>('tbody input[type="checkbox"]')!.click());
+    const open = [...container.querySelectorAll('button')].find((button) => button.textContent?.trim() === '批量修改业务员 (1)')!;
+    act(() => open.click());
+    const modal = [...container.querySelectorAll('h3')].find((title) => title.textContent === '批量修改储备客源业务员')!.closest('form')!;
+    const [, salesman, follower] = modal.querySelectorAll<HTMLButtonElement>('[role="combobox"]');
+    for (const select of [salesman, follower]) {
+      act(() => select.click());
+      const rows = [...document.querySelectorAll('[role="listbox"] [role="option"]')];
+      expect(rows.slice(1).map((option) => option.textContent?.trim())).toEqual(['李四 · 乙店']);
+      act(() => select.click());
+    }
+  } finally {
+    act(() => root.unmount());
+    mockState.customers = previousCustomers;
+    container.remove();
+    vi.unstubAllGlobals();
+  }
 });
 
 describe('求购 tab 交互', () => {

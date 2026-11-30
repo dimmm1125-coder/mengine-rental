@@ -43,7 +43,7 @@ export function buildReserveCustomerQftListQuery(input: ReserveCustomerQftListQu
   if (input.purposeCode) p.set('purposeCode', input.purposeCode);
   if (input.clientState) p.set('clientState', input.clientState);
   if (input.clientSurname.trim()) p.set('clientSurname', input.clientSurname.trim());
-  if (input.phone?.trim()) p.set('phone', input.phone.trim());
+  if (input.phone) p.set('phone', input.phone);
   return p.toString();
 }
 

@@ -97,6 +97,8 @@ const BANK_MASK = /^\*{4} \*{4} \*{4} .{4}$/;
 const PHONE_LONG_MASK = /^.{3}\*{4}.{4}$/;
 /** maskPhone：原文 4 到 10 位时，产出 2 位 + 四星 + 末 2 位。 */
 const PHONE_SHORT_MASK = /^.{2}\*{4}.{2}$/;
+/** 旧 maskPhone 先截取前 3 后 4（短号前 2 后 2），规范化可能删去两端任意数量的格式字符。 */
+const NORMALIZED_PHONE_MASK = /^.{0,3}\*{4}.{0,4}$/s;
 /** 与合同 / 登记服务里的证件掩码同形：不少于 8 位时为前 4 + 四星 + 末 4。 */
 const ID_CARD_MASK = /^.{4}\*{4}.{4}$/;
 /** maskPersonName：多于 1 个字时为首字加若干星。单字姓名的产出是单独一颗星，已由纯星规则覆盖。 */
@@ -106,11 +108,12 @@ const NAME_MASK = /^[^*\s]\*+$/;
  * 更新接口用来拒绝把掩码写回去。
  * 空串视为「没填」，不是掩码，返回 false。非字符串同样返回 false。
  */
-export function isMaskedPlaceholder(value: unknown): boolean {
+export function isMaskedPlaceholder(value: unknown, options?: { normalizedPhone?: boolean }): boolean {
   if (typeof value !== 'string' || value.length === 0) return false;
   return (
     PURE_STARS.test(value) ||
     BANK_MASK.test(value) ||
+    (options?.normalizedPhone === true && NORMALIZED_PHONE_MASK.test(value)) ||
     PHONE_LONG_MASK.test(value) ||
     PHONE_SHORT_MASK.test(value) ||
     ID_CARD_MASK.test(value) ||

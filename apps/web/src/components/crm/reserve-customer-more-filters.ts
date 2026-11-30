@@ -145,7 +145,7 @@ export function applyReserveCustomerMoreFilters(
     if (filters.contactType) {
       const rowContact = row.contactType ?? '';
       // 旧行 contactType 可空；超管按完整号码精确命中后，选电话/微信/QQ 不应再被前端滤空。
-      const phoneExactHit = Boolean(filters.phone.trim()) && row.contactType == null;
+      const phoneExactHit = Boolean(filters.phone) && row.contactType == null;
       if (rowContact !== filters.contactType && !phoneExactHit) return false;
     }
     if (filters.salesmanMemberId && (row.salesmanMemberId ?? '') !== filters.salesmanMemberId) return false;

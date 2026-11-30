@@ -29,6 +29,7 @@ import {
 } from '@mengine/contracts';
 import { Prisma } from '@mengine/database';
 import {
+  decryptPii,
   encryptPii,
   evaluateFieldPermissions,
   hmacBlindIndex,
@@ -58,19 +59,20 @@ import {
   canAccessCoreField,
   loadCoreFieldAccessContext,
 } from '../property/property-registration.service';
-
-const eligibleReserveCustomerAssignee = {
-  employmentStatus: { in: ['ACTIVE', 'PROBATION'] },
-  isDisabled: false,
-} satisfies Prisma.CompanyMemberWhereInput;
+import {
+  eligibleReserveCustomerAssignee,
+  lockReserveCustomerTransfer,
+  reserveCustomerTransferOptions,
+} from './reserve-customer-transfer';
 
 function reserveCustomerPhone(raw: string) {
   const value = normalizeReserveCustomerStorageCompareValue(raw);
   const hash = hmacBlindIndex(value);
   // 旧版只 trim：保留原输入的哈希仅供查询，锁和写入始终使用规范化哈希。
   const legacyValue = raw.trim();
-  const lookupHashes = value === legacyValue ? [hash] : [hash, hmacBlindIndex(legacyValue)];
-  return { value, hash, lookupHashes };
+  const lookupHashes = value ? [hash] : [];
+  if (!value || value !== legacyValue) lookupHashes.push(hmacBlindIndex(legacyValue));
+  return { value, hash, lookupHashes, legacyValue };
 }
 
 /** 近 N 个月（含本月）的 YYYY-MM 键，按时间升序。 */
@@ -915,19 +917,13 @@ export class CrmService {
     tenant: TenantContext,
     filters: ReserveCustomerListFilters,
   ): Prisma.ReserveCustomerWhereInput[] {
-    const phone = filters.phone ? reserveCustomerPhone(filters.phone) : undefined;
-    const clientSurname = filters.clientSurname
-      ? normalizeReserveCustomerStorageCompareValue(filters.clientSurname)
-      : '';
+    const phone = filters.phone !== undefined ? reserveCustomerPhone(filters.phone) : undefined;
     return [
       workStoreWhere(tenant, filters.storeId),
       ...(filters.demandKind ? [{ demandKind: filters.demandKind }] : []),
       ...(filters.purposeCode ? [{ purposeCode: filters.purposeCode }] : []),
       ...(filters.groupId ? [{ groupId: filters.groupId }] : []),
-      ...(clientSurname
-        ? [{ clientSurname: { contains: clientSurname, mode: Prisma.QueryMode.insensitive } }]
-        : []),
-      ...(phone?.value
+      ...(phone
         ? [tenant.isSuperManager ? { phoneHash: { in: phone.lookupHashes } } : { id: { in: [] as string[] } }]
         : []),
       ...(filters.publicOrPrivate ? [{ publicOrPrivate: filters.publicOrPrivate }] : []),
@@ -1008,15 +1004,38 @@ export class CrmService {
     };
   }
 
-  private buildReserveCustomerWhere(tenant: TenantContext, filters: ReserveCustomerListFilters) {
-    return {
-      AND: [buildReserveCustomerScopeWhere(tenant), ...this.buildReserveCustomerFilterConditions(tenant, filters)],
-    } satisfies Prisma.ReserveCustomerWhereInput;
+  private async buildReserveCustomerWhere(tx: Prisma.TransactionClient, tenant: TenantContext, filters: ReserveCustomerListFilters) {
+    const conditions = [buildReserveCustomerScopeWhere(tenant), ...this.buildReserveCustomerFilterConditions(tenant, filters)];
+    const surname = normalizeReserveCustomerStorageCompareValue(filters.clientSurname ?? '');
+    if (surname) {
+      // contains 使用 SQL LIKE。先按有序字面字符缩小范围，再用与写入相同的规范化精确核对旧姓氏。
+      const letters = Array.from(surname, (letter) => letter.replace(/[\\%_]/g, '\\$&'));
+      const direct = { contains: letters.join(''), mode: Prisma.QueryMode.insensitive };
+      const matches: Prisma.ReserveCustomerWhereInput[] = [{ clientSurname: direct }];
+      if (letters.length > 1) {
+        const candidates = await tx.reserveCustomer.groupBy({
+          by: ['clientSurname'],
+          where: {
+            AND: [
+              ...conditions,
+              { NOT: { clientSurname: direct } },
+              { clientSurname: { contains: letters.join('%'), mode: Prisma.QueryMode.insensitive } },
+            ],
+          },
+        });
+        const needle = surname.toLowerCase();
+        const historical = candidates.map((row) => row.clientSurname).filter((raw) =>
+          normalizeReserveCustomerStorageCompareValue(raw).toLowerCase().includes(needle));
+        if (historical.length) matches.push({ clientSurname: { in: historical } });
+      }
+      conditions.push({ OR: matches });
+    }
+    return { AND: conditions };
   }
 
   async listReserveCustomers(tenant: TenantContext, filters: ReserveCustomerListFilters, page = 1, pageSize = 20) {
     return this.prisma.withTenant(tenant.companyId, async (tx) => {
-      const where = this.buildReserveCustomerWhere(tenant, filters);
+      const where = await this.buildReserveCustomerWhere(tx, tenant, filters);
 
       const [items, total] = await Promise.all([
         tx.reserveCustomer.findMany({
@@ -1041,7 +1060,7 @@ export class CrmService {
   async exportReserveCustomersXlsx(tenant: TenantContext, filters: ReserveCustomerListFilters): Promise<Buffer> {
     return this.prisma.withTenant(tenant.companyId, async (tx) => {
       const rows = await tx.reserveCustomer.findMany({
-        where: this.buildReserveCustomerWhere(tenant, filters),
+        where: await this.buildReserveCustomerWhere(tx, tenant, filters),
         include: { store: { select: { storeName: true } } },
         orderBy: { createdAt: 'desc' },
         take: 5000,
@@ -1203,7 +1222,7 @@ export class CrmService {
           `${label}不能只包含空白字符`,
         );
       }
-      if (isMaskedPlaceholder(value)) {
+      if (isMaskedPlaceholder(value, { normalizedPhone: label === '联系电话' })) {
         throw new DomainHttpException(
           HttpStatus.BAD_REQUEST,
           ERROR_CODES.VALIDATION_ERROR,
@@ -1572,11 +1591,16 @@ export class CrmService {
 
       await lockReserveProtectPolicyShared(tx, tenant.companyId);
       const policy = await this.loadProtectPolicyInTx(tx, tenant.companyId);
-      // 原样重提历史号码不是改号：保留空去重键，也不把历史重复误判为本次新增。
-      const unchangedHistoricalPhone = existing.phoneDedupeKey === null && existing.phoneHash != null &&
+      // 旧索引不区分大小写；只有原文也相同才可以跳过写入。
+      const sameHistoricalIndex = existing.phoneDedupeKey === null && existing.phoneHash != null &&
         submittedPhone?.lookupHashes.includes(existing.phoneHash);
-      const phone = unchangedHistoricalPhone ? undefined : submittedPhone;
-      if (phone && policy.preventDuplicatePhone) {
+      let phone = submittedPhone;
+      if (sameHistoricalIndex && submittedPhone && existing.phoneEncrypted != null) {
+        const stored = decryptPii(existing.phoneEncrypted);
+        if (stored === input.phone || stored === submittedPhone.legacyValue) phone = undefined;
+      }
+      const protectNewNumber = policy.preventDuplicatePhone && !sameHistoricalIndex;
+      if (phone && protectNewNumber) {
         await this.lockReserveCustomerPhone(tx, tenant.companyId, phone.hash);
         await this.assertReserveCustomerPhoneNotDuplicated(tx, tenant, phone.lookupHashes, id);
       }
@@ -1630,7 +1654,7 @@ export class CrmService {
             ? {
                 phoneEncrypted: encryptPii(phone.value),
                 phoneHash: phone.hash,
-                phoneDedupeKey: policy.preventDuplicatePhone ? phone.hash : null,
+                phoneDedupeKey: protectNewNumber ? phone.hash : null,
                 phoneMasked: maskPhone(phone.value),
               }
             : {}),
@@ -1866,6 +1890,13 @@ export class CrmService {
     });
   }
 
+  async listReserveCustomerTransferCandidates(tenant: TenantContext, ids: string[], oldSalesmanMemberId?: string) {
+    return this.prisma.withTenant(tenant.companyId, async (tx) => {
+      const { eligibleIds } = await reserveCustomerTransferOptions(tx, tenant, ids, oldSalesmanMemberId);
+      return eligibleIds;
+    });
+  }
+
   async batchTransferReserveSalesman(
     tenant: TenantContext,
     target: 'HOUSING' | 'CUSTOMER',
@@ -1895,49 +1926,33 @@ export class CrmService {
     }
 
     return this.prisma.withTenant(tenant.companyId, async (tx) => {
-      const recipientIds = [input.newSalesmanMemberId];
-      if (input.newFollowerMemberId) recipientIds.push(input.newFollowerMemberId);
-      const memberIdsToCheck = new Set(recipientIds);
-      if (input.oldSalesmanMemberId) memberIdsToCheck.add(input.oldSalesmanMemberId);
-      const members = await tx.companyMember.findMany({
-        where: {
-          companyId: tenant.companyId,
-          id: { in: [...memberIdsToCheck] },
-          // 原业务员即使已经停用，仍可把名下的客源转出去。
-          ...(target === 'CUSTOMER' && {
-            OR: [eligibleReserveCustomerAssignee, { id: { notIn: recipientIds } }],
-          }),
-        },
-        select: { id: true },
-      });
-      if (members.length !== memberIdsToCheck.size) {
-        throw new DomainHttpException(
-          HttpStatus.NOT_FOUND,
-          ERROR_CODES.NOT_FOUND,
-          target === 'CUSTOMER' ? '指定人员不存在或接手人不在职、已停用' : '指定业务员或跟进人不存在或不属于当前企业',
-        );
+      const recipientIds = new Set([input.newSalesmanMemberId]);
+      if (input.newFollowerMemberId) recipientIds.add(input.newFollowerMemberId);
+      let targetIds = uniqueIds;
+      if (target === 'CUSTOMER') {
+        await lockReserveCustomerTransfer(tx, tenant.companyId, uniqueIds, [...recipientIds]);
+        const options = await reserveCustomerTransferOptions(tx, tenant, uniqueIds, input.oldSalesmanMemberId, [...recipientIds]);
+        if (options.eligibleIds.length !== recipientIds.size) {
+          throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, '所选接手人不可用或无权查看目标客源');
+        }
+        targetIds = options.targetIds;
       }
 
-      const housingScope = this.buildReserveHousingScopeWhere(tenant);
-      const customerScope = buildReserveCustomerScopeWhere(tenant);
-      const foundCount =
-        target === 'HOUSING'
-          ? await tx.reserveHousing.count({
-              where: {
-                AND: [housingScope, { companyId: tenant.companyId, id: { in: uniqueIds } }],
-              },
-            })
-          : await tx.reserveCustomer.count({
-              where: {
-                AND: [customerScope, { companyId: tenant.companyId, id: { in: uniqueIds } }],
-              },
-            });
-      if (foundCount !== uniqueIds.length) {
-        throw new DomainHttpException(
-          HttpStatus.NOT_FOUND,
-          ERROR_CODES.NOT_FOUND,
-          '部分或全部目标线索不存在或超出数据权限范围',
-        );
+      // 原业务员只须属于本公司，即使已停用也可以转出。房源沿用原先的公司成员校验。
+      const membershipIds = target === 'HOUSING' ? new Set(recipientIds) : new Set<string>();
+      if (input.oldSalesmanMemberId) membershipIds.add(input.oldSalesmanMemberId);
+      if (membershipIds.size && await tx.companyMember.count({
+        where: { companyId: tenant.companyId, id: { in: [...membershipIds] } },
+      }) !== membershipIds.size) {
+        throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, '指定业务员或跟进人不存在或不属于当前企业');
+      }
+      if (target === 'HOUSING') {
+        const count = await tx.reserveHousing.count({
+          where: { AND: [this.buildReserveHousingScopeWhere(tenant), { companyId: tenant.companyId, id: { in: uniqueIds } }] },
+        });
+        if (count !== uniqueIds.length) {
+          throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, '部分或全部目标线索不存在或超出数据权限范围');
+        }
       }
 
       const resolvedFollowerId =
@@ -1963,7 +1978,8 @@ export class CrmService {
           where: {
             companyId: tenant.companyId,
             deletedAt: null,
-            id: { in: uniqueIds },
+            AND: [buildReserveCustomerScopeWhere(tenant)],
+            id: { in: targetIds },
             ...(input.oldSalesmanMemberId ? { salesmanMemberId: input.oldSalesmanMemberId } : {}),
           },
           data: {
