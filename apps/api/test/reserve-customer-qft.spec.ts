@@ -2114,9 +2114,11 @@ describe('储备客源对齐全房通（第3批 PR17）', () => {
     const onlyBuy = await req('GET', `/api/v1/crm/reserve-customers/export?ids=${buyId}`, { token: adminToken });
     expect(onlyBuy.status).toBe(200);
     const onlyBuyRows = sheetRows(onlyBuy.raw);
-    expect(onlyBuyRows[0].map((c) => String(c))).toContain('价格区间');
-    expect(onlyBuyRows[0].map((c) => String(c))).not.toContain('价格区间（元）');
-    expect(onlyBuyRows[0].map((c) => String(c))).not.toContain('价格区间（万元）');
+    const onlyBuyHeaders = onlyBuyRows[0].map((c) => String(c));
+    expect(onlyBuyHeaders).toEqual([...RESERVE_CUSTOMER_MIXED_EXPORT_HEADERS]);
+    expect(onlyBuyHeaders[6]).toBe('价格区间');
+    expect(onlyBuyHeaders.includes('价格区间（元）')).toBe(false);
+    expect(onlyBuyHeaders.includes('价格区间（万元）')).toBe(false);
     expect(String(onlyBuyRows[1][6])).toBe('100.00-150.00 万元');
 
     const mixed = await req(
@@ -2139,7 +2141,7 @@ describe('储备客源对齐全房通（第3批 PR17）', () => {
 
     const subset = await exportSurnames(adminToken, `ids=${first.id}`);
     expect(subset).toEqual([first.sent.clientSurname]);
-    expect(subset).not.toContain(second.sent.clientSurname);
+    expect(subset.includes(String(second.sent.clientSurname))).toBe(false);
 
     const none = await exportSurnames(adminToken, 'ids=');
     expect(none).toEqual([]);
