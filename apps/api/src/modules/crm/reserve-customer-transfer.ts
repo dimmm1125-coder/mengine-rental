@@ -109,7 +109,11 @@ export async function reserveCustomerTransferOptions(
   if (targets.length !== new Set(ids).size) {
     throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, '部分或全部目标线索不存在或超出数据权限范围');
   }
-  const selected = targets.filter((row) => !oldSalesmanMemberId || row.salesmanMemberId === oldSalesmanMemberId);
+  // PostgreSQL 返回小写 UUID，筛选时按相同格式比较。
+  const originalSalesmanId = oldSalesmanMemberId?.toLowerCase();
+  const selected = originalSalesmanId
+    ? targets.filter((row) => row.salesmanMemberId === originalSalesmanId)
+    : targets;
   if (selected.length === 0) {
     return { eligibleIds: [], targetIds: [] };
   }

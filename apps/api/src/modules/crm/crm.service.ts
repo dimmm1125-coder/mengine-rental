@@ -1926,7 +1926,10 @@ export class CrmService {
       oldSalesmanMemberId?: string;
     },
   ) {
-    if (input.oldSalesmanMemberId && input.oldSalesmanMemberId === input.newSalesmanMemberId) {
+    const isSameSalesman = target === 'CUSTOMER'
+      ? input.oldSalesmanMemberId?.toLowerCase() === input.newSalesmanMemberId.toLowerCase()
+      : input.oldSalesmanMemberId === input.newSalesmanMemberId;
+    if (isSameSalesman) {
       throw new DomainHttpException(
         HttpStatus.BAD_REQUEST,
         ERROR_CODES.VALIDATION_ERROR,

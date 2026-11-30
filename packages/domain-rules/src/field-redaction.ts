@@ -93,12 +93,11 @@ export interface BillAmountVisibilityInput {
 
 const PURE_STARS = /^\*+$/;
 const BANK_MASK = /^\*{4} \*{4} \*{4} .{4}$/;
-/** maskPhone：原文不少于 11 位时，产出 3 位 + 四星 + 末 4 位。 */
-const PHONE_LONG_MASK = /^.{3}\*{4}.{4}$/;
-/** maskPhone：原文 5 到 10 位（及历史 4 位短号）产出 2 位 + 四星 + 末 2 位。 */
-const PHONE_SHORT_MASK = /^.{2}\*{4}.{2}$/;
-/** 旧 maskPhone 先截取前 3 后 4（短号前 2 后 2），规范化可能删去两端任意数量的格式字符。 */
-const NORMALIZED_PHONE_MASK = /^.{0,3}\*{4}.{0,4}$/s;
+/** 长号前 3 后 4，短号前 2 后 2。旧掩码按 UTF-16 码元截取，新掩码按 Unicode 码点截取。 */
+const LEGACY_PHONE_MASK = /^(?:.{3}\*{4}.{4}|.{2}\*{4}.{2})$/;
+const PHONE_MASK = new RegExp(LEGACY_PHONE_MASK.source, 'u');
+/** 规范化可能删去旧掩码两端的格式字符，按码点计数也能覆盖剩余的旧掩码。 */
+const NORMALIZED_PHONE_MASK = /^.{0,3}\*{4}.{0,4}$/su;
 /** 与合同 / 登记服务里的证件掩码同形：不少于 8 位时为前 4 + 四星 + 末 4。 */
 const ID_CARD_MASK = /^.{4}\*{4}.{4}$/;
 /** maskPersonName：多于 1 个字时为首字加若干星。单字姓名的产出是单独一颗星，已由纯星规则覆盖。 */
@@ -114,8 +113,8 @@ export function isMaskedPlaceholder(value: unknown, options?: { normalizedPhone?
     PURE_STARS.test(value) ||
     BANK_MASK.test(value) ||
     (options?.normalizedPhone === true && NORMALIZED_PHONE_MASK.test(value)) ||
-    PHONE_LONG_MASK.test(value) ||
-    PHONE_SHORT_MASK.test(value) ||
+    LEGACY_PHONE_MASK.test(value) ||
+    PHONE_MASK.test(value) ||
     ID_CARD_MASK.test(value) ||
     NAME_MASK.test(value)
   );

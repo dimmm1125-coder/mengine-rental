@@ -134,7 +134,7 @@ describe('储备客源对齐全房通（第3批 PR17）', () => {
   }
 
   /** 按 PR 清单造临时职位 + 成员账号，afterAll 清理。 */
-  async function createRole(spec: RoleSpec): Promise<string> {
+  async function createRole(spec: RoleSpec, memberId: string = randomUUID()): Promise<string> {
     const posRes = await req('POST', '/api/v1/rbac/positions', {
       token: adminToken,
       body: {
@@ -157,7 +157,6 @@ describe('储备客源对齐全房通（第3批 PR17）', () => {
     createdPositionIds.push(positionId);
 
     const userId = randomUUID();
-    const memberId = randomUUID();
     createdUserIds.push(userId);
     createdMemberIds.push(memberId);
     await prisma.runtime.userAccount.create({
@@ -2394,6 +2393,24 @@ describe('储备客源对齐全房通（第3批 PR17）', () => {
     }
   });
 
+  it('含补充平面字符的联系方式掩码不能覆盖原号码', async () => {
+    const phone = '1234567890𝟙';
+    const customer = await createCustomer(adminToken, { phone });
+    const before = await rawRow(customer.id);
+    expect(customer.body.phoneMasked).toBe('123****890𝟙');
+    expect(decryptPii(before.phoneEncrypted!)).toBe(phone);
+
+    const patch = await req('PATCH', `/api/v1/crm/reserve-customers/${customer.id}`, {
+      token: adminToken,
+      body: { phone: customer.body.phoneMasked },
+    });
+    expect(patch.status).toBe(400);
+    const after = await rawRow(customer.id);
+    expect([after.phoneEncrypted, after.phoneHash, after.phoneMasked, after.phoneDedupeKey]).toEqual([
+      before.phoneEncrypted, before.phoneHash, before.phoneMasked, before.phoneDedupeKey,
+    ]);
+  });
+
   it('纯格式字符的历史原串仍是精确电话条件，列表与导出只匹配对应的旧哈希', async () => {
     const rawPhone = '\u2060\u200b'.repeat(4);
     const historic = await createCustomer(adminToken, { publicOrPrivate: 2 });
@@ -2905,6 +2922,39 @@ describe('储备客源对齐全房通（第3批 PR17）', () => {
       },
     });
     expect(assign.status).toBe(404);
+    expect((await rawRow(customer.id)).salesmanMemberId).toBe(DEMO_IDS.memberAlphaAdmin);
+  });
+
+  it('原业务员 UUID 的大小写不影响候选查询和正式改派', async () => {
+    const oldSalesmanMemberId = `ab${randomUUID().slice(2)}`;
+    const oldSalesmanToken = await createRole({
+      label: '改派原归属',
+      account: `test.rc.transfer-uuid.${tag}@demo.local`,
+      departmentId: DEMO_IDS.deptAlphaPudong,
+      storeId: DEMO_IDS.storePudong,
+      dataRange: 'SELF',
+      authCodes: ['lease:housing:view', 'lease:housing:write'],
+    }, oldSalesmanMemberId);
+    const customer = await createCustomer(oldSalesmanToken);
+    const ids = [customer.id];
+    const uppercaseId = oldSalesmanMemberId.toUpperCase();
+    for (const originalId of [oldSalesmanMemberId, uppercaseId]) {
+      const candidates = await req('POST', '/api/v1/crm/reserve-customers/transfer-candidates', {
+        token: adminToken,
+        body: { ids, oldSalesmanMemberId: originalId },
+      });
+      expect(candidates.status).toBe(200);
+      expect(candidates.json.data).toContain(DEMO_IDS.memberAlphaAdmin);
+    }
+
+    const assign = (newSalesmanMemberId: string) => req('POST', '/api/v1/crm/reserve-customers/batch-salesman', {
+      token: adminToken,
+      body: { ids, targetType: 'RESERVE_CUSTOMER', oldSalesmanMemberId: uppercaseId, newSalesmanMemberId },
+    });
+    expect((await assign(oldSalesmanMemberId)).status).toBe(400);
+    const transferred = await assign(DEMO_IDS.memberAlphaAdmin);
+    expect(transferred.status).toBe(200);
+    expect(transferred.json.data.updatedCount).toBe(1);
     expect((await rawRow(customer.id)).salesmanMemberId).toBe(DEMO_IDS.memberAlphaAdmin);
   });
 
