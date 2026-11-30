@@ -125,7 +125,11 @@ export function resolveQftColumnViewsForSave(
   if (views === undefined) return undefined;
   if (!createdPersonalView) return views;
   if (resolvePersonalSavedView(views)) return views;
-  return [...views, createdPersonalView];
+  // 临时个人视图 id 只用于衔接「首次创建后仍缓存的空数组」。
+  // 非空列表（尤其只有公司共享视图时）不得追加临时 id，否则会向它发 PUT，
+  // 绕过「仅有公司视图零写请求」的产品口径。
+  if (views.length > 0) return views;
+  return [createdPersonalView];
 }
 
 /** 带身份校验的新建记录引用；身份不匹配时视同没有临时记录。 */
@@ -155,6 +159,11 @@ export function resolveQftColumnViewsForIdentity(
 
 /** 页面保存会话：记录当前身份下新建的个人视图 id，以及尚未返回的创建请求。 */
 export interface QftPersonalViewSaveSession {
+  /**
+   * 会话代号：切换企业 / 成员 / viewCode 时清空会话并递增。
+   * 在途响应和等待者都凭它失效，不能把旧身份的新建 id 写回已清空的会话。
+   */
+  epoch: number;
   created?: QftCreatedPersonalViewRef;
   pendingCreation?: {
     identityKey: string;
@@ -163,12 +172,30 @@ export interface QftPersonalViewSaveSession {
 }
 
 export function createQftPersonalViewSaveSession(): QftPersonalViewSaveSession {
-  return {};
+  return { epoch: 0 };
 }
 
 export function clearQftPersonalViewSaveSession(session: QftPersonalViewSaveSession): void {
+  // 先递增代号：晚到的成功回调与等待中的保存都会因此放弃写回 / 发送。
+  session.epoch += 1;
   delete session.created;
   delete session.pendingCreation;
+}
+
+/** 等待期间身份已切换：本次保存必须放弃，不能带新凭据去写旧视图 id。 */
+export class QftColumnViewIdentityChangedError extends Error {
+  constructor() {
+    super('身份已切换，已取消本次列设置保存');
+    this.name = 'QftColumnViewIdentityChangedError';
+  }
+}
+
+export interface QftPersonalViewSaveOptions {
+  /**
+   * 真正发送写请求前的身份复核。调用方传入「当前企业 + 成员 + viewCode」，
+   * 与本次保存身份不一致时直接放弃，避免用切换后的凭据向旧视图发 PUT。
+   */
+  getCurrentIdentityKey?: () => string;
 }
 
 /**
@@ -188,17 +215,33 @@ export async function savePersonalColumnViewForIdentity(
     rowDensity: 'COMPACT' | 'DEFAULT' | 'RELAXED';
   },
   send: QftColumnViewSend,
+  options?: QftPersonalViewSaveOptions,
 ): Promise<QftColumnViewSaveOutcome | null> {
   const identityKey = qftColumnViewIdentityKey(identity);
-  const pending = session.pendingCreation;
-  if (pending?.identityKey === identityKey) {
-    // 首次创建失败时让本次重试重新 POST，不把上一次的失败转嫁给用户。
+  const epoch = session.epoch;
+  const isCurrent = () =>
+    session.epoch === epoch &&
+    (options?.getCurrentIdentityKey
+      ? options.getCurrentIdentityKey() === identityKey
+      : true);
+
+  // 等待同身份在途创建。首次请求失败后，如果另一个等待者已经发起重试，
+  // 继续等待那次重试，保证失败后的重试也走同一条串行链，不会各自 POST。
+  while (isCurrent()) {
+    const pending = session.pendingCreation;
+    if (!pending || pending.identityKey !== identityKey) break;
     try {
       await pending.promise;
     } catch {
-      // pending.promise 的 rejected 状态已由首次调用方处理；这里继续走新请求。
+      // 失败由发起方处理；这里只负责继续排队。
     }
+    if (!isCurrent()) throw new QftColumnViewIdentityChangedError();
+    // 发起方在 finally 里清理 pendingCreation；若仍指向同一 promise，
+    // 说明它已 settle 但没有新的在途请求，防御性跳出避免死循环。
+    if (session.pendingCreation?.promise === pending.promise) break;
   }
+  if (!isCurrent()) throw new QftColumnViewIdentityChangedError();
+
   const viewsForSave = resolveQftColumnViewsForIdentity(
     views,
     session.created,
@@ -206,16 +249,25 @@ export async function savePersonalColumnViewForIdentity(
   );
   const target = resolveQftColumnViewSaveTarget(viewsForSave);
   if (!target) return null;
+  // 真正调用 send 前再复核一次身份：等待期间可能已经切换企业，
+  // 此时 apiRequest 会读取新凭据，绝不能拿它去写旧身份的视图 id。
+  const guardedSend: QftColumnViewSend = (url, init) => {
+    if (!isCurrent()) {
+      return Promise.reject(new QftColumnViewIdentityChangedError());
+    }
+    return send(url, init);
+  };
   const savePromise = savePersonalColumnView(
     viewsForSave,
     identity.viewCode,
     draft,
-    send,
+    guardedSend,
   );
   if (target.method !== 'POST') return savePromise;
 
   const tracked = savePromise.then((outcome) => {
-    if (outcome?.savedView) {
+    // 会话已清空（身份切换）时不得把晚到的 id 写回，否则新身份会拿它 PUT。
+    if (outcome?.savedView && isCurrent()) {
       session.created = { identityKey, view: outcome.savedView };
     }
     return outcome;

@@ -531,6 +531,13 @@ export function PropertyContent() {
     viewCode,
   };
   const personalViewIdentityKey = qftColumnViewIdentityKey(personalViewIdentity);
+  /**
+   * 在渲染阶段同步更新的「当前身份」引用。
+   * 保存请求等待期间切换企业时，旧的 await 续体可能先于 effect 执行；
+   * 发送前复核这里而不是闭包里的旧身份，才能挡住用新凭据写旧视图 id。
+   */
+  const personalViewIdentityRef = useRef(personalViewIdentity);
+  personalViewIdentityRef.current = personalViewIdentity;
 
   const { data: savedViews } = useQuery({
     queryKey: ['views', profile?.companyId, viewCode],
@@ -1187,6 +1194,12 @@ export function PropertyContent() {
       draft,
       (url, init) =>
         apiRequest<QftSavedViewLike>(url, init).then((response) => response.data),
+      {
+        // 等待首次创建期间可能已切换企业；apiRequest 发送时读取的是当前凭据，
+        // 因此必须在真正发送前复核身份，发现不一致就放弃本次保存。
+        getCurrentIdentityKey: () =>
+          qftColumnViewIdentityKey(personalViewIdentityRef.current),
+      },
     );
     if (!outcome) {
       throw new Error(
