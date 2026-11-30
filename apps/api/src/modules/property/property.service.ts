@@ -2487,6 +2487,7 @@ export class PropertyService {
       rowHeight: string;
       filterConfig: Record<string, unknown>;
       columnConfig: Record<string, unknown>[];
+      expectedUpdatedAt?: string;
     },
   ) {
     return this.prisma.withTenant(tenant.companyId, async (tx) => {
@@ -2511,18 +2512,43 @@ export class PropertyService {
           data: { isDefault: false },
         });
       }
-      return tx.userViewPreference.update({
-        where: { id: viewId },
-        data: {
-          scope: input.scope,
-          memberId: targetMemberId,
-          viewName: input.viewName,
-          isDefault: input.isDefault,
-          rowHeight: input.rowHeight,
-          filterConfig: input.filterConfig as Prisma.InputJsonValue,
-          columnConfig: input.columnConfig as Prisma.InputJsonValue,
-        },
-      });
+      const data = {
+        scope: input.scope,
+        memberId: targetMemberId,
+        viewName: input.viewName,
+        isDefault: input.isDefault,
+        rowHeight: input.rowHeight,
+        // 只改列 / 行高时保留个人视图原有的筛选条件（如隐藏页签、其它筛选键），
+        // 仅覆写本次真正改动的字段，不再用「仅含 frozenColCount」的对象整份替换。
+        filterConfig: {
+          ...((existing.filterConfig ?? {}) as Record<string, unknown>),
+          ...input.filterConfig,
+        } as Prisma.InputJsonValue,
+        columnConfig: input.columnConfig as Prisma.InputJsonValue,
+      };
+      /**
+       * 带版本的条件更新：读取后若已有更新落库（例如同一视图的另一次保存），
+       * 本次过期载荷返回 409，不得用旧配置整份覆盖最新配置。
+       */
+      if (input.expectedUpdatedAt) {
+        const expected = new Date(input.expectedUpdatedAt);
+        if (Number.isNaN(expected.getTime())) {
+          throw new DomainHttpException(HttpStatus.BAD_REQUEST, ERROR_CODES.VALIDATION_ERROR, '视图版本无效');
+        }
+        const applied = await tx.userViewPreference.updateMany({
+          where: { id: viewId, updatedAt: expected },
+          data,
+        });
+        if (applied.count === 0) {
+          throw new DomainHttpException(
+            HttpStatus.CONFLICT,
+            ERROR_CODES.CONFLICT,
+            '视图配置已被更新，请刷新后重试',
+          );
+        }
+        return tx.userViewPreference.findUniqueOrThrow({ where: { id: viewId } });
+      }
+      return tx.userViewPreference.update({ where: { id: viewId }, data });
     });
   }
 

@@ -128,7 +128,7 @@ import { type DetailTabKey } from '@/components/property/room-detail-modal';
 import { RoomImportModal } from '@/components/property/room-import-modal';
 import { SearchableMemberSelect, type SearchableOption } from '@/components/property/searchable-member-select';
 import { TransferStoreModal } from '@/components/property/transfer-store-modal';
-import { apiDownloadFile, apiRequest } from '@/lib/api';
+import { apiDownloadFile, apiRequest, getAuthSessionEpoch } from '@/lib/api';
 import { normalizeMoneyInput } from '@/lib/format';
 import {
   appendRoomListPaging,
@@ -548,10 +548,12 @@ export function PropertyContent() {
           Array<{
             id: string;
             scope?: 'PERSONAL' | 'COMPANY';
+            viewName?: string;
             isDefault: boolean;
             rowHeight?: 'COMPACT' | 'DEFAULT' | 'RELAXED';
-            filterConfig?: { frozenColCount?: number };
+            filterConfig?: QftSavedViewLike['filterConfig'];
             columnConfig: QftRentColumnDef[];
+            updatedAt?: string;
           }>
         >(`/api/v1/views/${viewCode}`)
       ).data,
@@ -559,8 +561,12 @@ export function PropertyContent() {
   const savedViewsReady = canOpenQftColumnSettings(savedViews);
 
   // 企业、成员或视图类型任一变化，都丢弃上一身份临时记住的新建记录与在途创建。
+  // 弹层若仍开着，其草稿属于旧身份，必须立即作废并关闭；同时递增界面会话号，
+  // 让旧保存晚到的成功回调无法把 A 的列 / 冻结数 / 行高应用到 B 的页面。
   useEffect(() => {
     clearQftPersonalViewSaveSession(personalViewSaveSessionRef.current);
+    columnSettingsSessionRef.current += 1;
+    setColumnModalOpen(false);
   }, [personalViewIdentityKey]);
   useEffect(() => {
     if (savedViews?.some((view) => view.scope === 'PERSONAL')) {
@@ -1187,6 +1193,9 @@ export function PropertyContent() {
     // savedViews 仍是 undefined（读取中 / 读取失败）时不做任何请求。
     // 首次 POST 未返回就取消、重开再保存时，等待同一身份的创建请求并改 PUT。
     const session = columnSettingsSessionRef.current;
+    // 本次保存属于哪个身份 / 哪个登录会话，成功回调必须与当前值一致才写回页面。
+    const identityKey = personalViewIdentityKey;
+    const sessionEpoch = getAuthSessionEpoch();
     const outcome = await savePersonalColumnViewForIdentity(
       personalViewSaveSessionRef.current,
       personalViewIdentity,
@@ -1199,6 +1208,9 @@ export function PropertyContent() {
         // 因此必须在真正发送前复核身份，发现不一致就放弃本次保存。
         getCurrentIdentityKey: () =>
           qftColumnViewIdentityKey(personalViewIdentityRef.current),
+        // 切企时 localStorage 立即换成新令牌，但页面 profile 要等下一次渲染；
+        // 会话代号在换令牌时同步递增，能挡住「旧身份 + 新凭据」的窗口。
+        getCurrentSessionEpoch: () => getAuthSessionEpoch(),
       },
     );
     if (!outcome) {
@@ -1217,6 +1229,13 @@ export function PropertyContent() {
         setRowDensity(draft.rowDensity);
         setColumnModalOpen(false);
         setStatusNotice(buildPersonalColumnViewSavedNotice(draft));
+      },
+      {
+        identityKey,
+        getCurrentIdentityKey: () =>
+          qftColumnViewIdentityKey(personalViewIdentityRef.current),
+        sessionEpoch,
+        getCurrentSessionEpoch: () => getAuthSessionEpoch(),
       },
     );
     // 保存期间已取消：成功回调不再写回草稿，也不触发视图刷新把草稿带回页面。
@@ -3963,6 +3982,7 @@ export function PropertyContent() {
             frozenColCount={frozenColCount}
             rowDensity={rowDensity}
             businessType={(businessType as 'WHOLE' | 'JOINT' | 'CENTRALIZED') || 'JOINT'}
+            identityKey={personalViewIdentityKey}
             onCancel={cancelColumnSettings}
             onSave={saveColumnsPreference}
           />

@@ -3,7 +3,7 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
 import { QueryClient, QueryClientProvider, useQueryClient } from '@tanstack/react-query';
 import type { VisibleRangePolicyDto, WorkContextDto } from '@mengine/contracts';
-import { apiRequest, clearStoredTokens, getStoredTokens, setStoredTokens } from '@/lib/api';
+import { apiRequest, clearAuthSession, getStoredTokens, startAuthSession } from '@/lib/api';
 
 export interface CompanyChoice {
   companyId: string;
@@ -58,12 +58,32 @@ function AuthStateProvider({ children }: { children: React.ReactNode }) {
       const res = await apiRequest<SessionProfile>('/api/v1/auth/me');
       setProfile(res.data);
     } catch {
-      clearStoredTokens();
+      clearAuthSession();
       setProfile(null);
     } finally {
       setLoading(false);
     }
   }, []);
+
+  /**
+   * 登录 / 切企时先用新令牌读回身份，确认成功后再一次性提交令牌与 profile。
+   *
+   * 绝不能先写 B 企业的令牌、再等 `/auth/me` 返回：这段窗口里 localStorage
+   * 已是 B 的凭据，页面 profile 仍是 A，保存请求的身份核对会误判为 A 而
+   * 放行，实际却用 B 的凭据写入。原子提交让「身份」与「凭据」始终同一会话。
+   */
+  const applyTokensWithProfile = useCallback(
+    async (tokens: { accessToken: string; refreshToken: string }) => {
+      const res = await apiRequest<SessionProfile>('/api/v1/auth/me', {
+        accessToken: tokens.accessToken,
+      });
+      startAuthSession(tokens.accessToken, tokens.refreshToken);
+      setProfile(res.data);
+      setLoading(false);
+      queryClient.clear();
+    },
+    [queryClient],
+  );
 
   useEffect(() => {
     void loadMe();
@@ -77,9 +97,8 @@ function AuthStateProvider({ children }: { children: React.ReactNode }) {
       skipAuth: true,
       body: { account, password, companyId: companyId ?? null, terminalMode: 'PC' },
     });
-    setStoredTokens(res.data.tokens.accessToken, res.data.tokens.refreshToken);
-    queryClient.clear();
-    await loadMe();
+    // 先用新令牌读回身份，再原子提交令牌与 profile（见 applyTokensWithProfile）。
+    await applyTokensWithProfile(res.data.tokens);
   };
 
   const switchCompany = async (companyId: string) => {
@@ -87,9 +106,9 @@ function AuthStateProvider({ children }: { children: React.ReactNode }) {
       method: 'POST',
       body: { companyId },
     });
-    setStoredTokens(res.data.accessToken, res.data.refreshToken);
-    queryClient.clear();
-    await loadMe();
+    // 新令牌只用于读身份；身份返回成功前 localStorage 仍是旧会话，
+    // 在途保存看到的身份与凭据仍一致，不会被误放行。
+    await applyTokensWithProfile(res.data);
   };
 
   const logout = async () => {
@@ -98,7 +117,7 @@ function AuthStateProvider({ children }: { children: React.ReactNode }) {
     } catch {
       // ignore session already expired
     }
-    clearStoredTokens();
+    clearAuthSession();
     setProfile(null);
     queryClient.clear();
   };

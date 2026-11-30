@@ -267,4 +267,56 @@ describe('列设置弹层（9.6 复审 #1/#2/#3/#5）', () => {
     expect(draft.columns.find((column) => column.key === 'doorNumber')?.visible).toBe(true);
     expect(source.visible).toBe(true);
   });
+
+  it('切企后弹层草稿按新身份重建，保存不会带旧身份草稿', async () => {
+    const onSave = vi.fn();
+    function IdentityHarness() {
+      const [identity, setIdentity] = useState<'A' | 'B'>('A');
+      const columns =
+        identity === 'A'
+          ? resolveQftRentColumns('WHOLE')
+          : resolveQftRentColumns('WHOLE').map((column) =>
+              column.key === 'houseCode' ? { ...column, visible: true } : column,
+            );
+      return (
+        <div>
+          <button type="button" aria-label="切换企业" onClick={() => setIdentity('B')}>
+            切换企业
+          </button>
+          <QftColumnSettingsModal
+            identityKey={identity === 'A' ? 'company-a::member-1::ROOM_WHOLE' : 'company-b::member-1::ROOM_WHOLE'}
+            columns={columns}
+            frozenColCount={identity === 'A' ? 2 : 4}
+            rowDensity={identity === 'A' ? 'COMPACT' : 'RELAXED'}
+            businessType="WHOLE"
+            onCancel={vi.fn()}
+            onSave={onSave}
+          />
+        </div>
+      );
+    }
+    await act(async () => {
+      root.render(<IdentityHarness />);
+    });
+    const before = host.querySelector<HTMLInputElement>('input[aria-label="显示 房源编号"]');
+    expect(before?.checked).toBe(false);
+
+    // 先改一次草稿，再切企：旧草稿必须被丢弃，改为按新身份数据起稿。
+    act(() => {
+      host.querySelector<HTMLInputElement>('input[aria-label="显示 房源编号"]')?.click();
+    });
+    await clickAsync(host.querySelector('[aria-label="切换企业"]'));
+
+    const after = host.querySelector<HTMLInputElement>('input[aria-label="显示 房源编号"]');
+    expect(after?.checked).toBe(true);
+    expect(
+      host.querySelector<HTMLButtonElement>('button[aria-label="左侧列冻结数量"]')?.textContent,
+    ).toContain('冻结前 4 列');
+
+    await clickAsync(modalButton('保存', host));
+    const draft = onSave.mock.calls[0]?.[0] as QftColumnSettingsDraft;
+    expect(draft.frozenColCount).toBe(4);
+    expect(draft.rowDensity).toBe('RELAXED');
+    expect(draft.columns.find((column) => column.key === 'houseCode')?.visible).toBe(true);
+  });
 });

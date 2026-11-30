@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Lock } from 'lucide-react';
 import { MwSelect } from '@/components/mw-select';
 import {
@@ -59,6 +59,7 @@ export function QftColumnSettingsModal({
   frozenColCount,
   rowDensity,
   businessType,
+  identityKey,
   onCancel,
   onSave,
 }: {
@@ -66,6 +67,12 @@ export function QftColumnSettingsModal({
   frozenColCount: number;
   rowDensity: QftRowDensity;
   businessType: QftRentBusinessType;
+  /**
+   * 当前企业 + 成员 + 视图类型。切换身份后即使弹层没有立刻卸载，
+   * 也必须丢掉旧身份草稿，改为以新身份传入的列 / 冻结数 / 行高重新起稿，
+   * 避免用旧草稿配新凭据写入。
+   */
+  identityKey?: string;
   onCancel: () => void;
   onSave: (draft: QftColumnSettingsDraft) => void | Promise<void>;
 }) {
@@ -74,6 +81,18 @@ export function QftColumnSettingsModal({
   );
   const [saveError, setSaveError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+
+  // 身份切换：丢弃旧草稿与错误提示，按新身份的数据重新起稿。
+  // 只在 identityKey 变化时重置；列 / 冻结数 / 行高的普通父级刷新不能打断编辑。
+  const latestInitialDraftRef = useRef({ columns, frozenColCount, rowDensity });
+  latestInitialDraftRef.current = { columns, frozenColCount, rowDensity };
+  useEffect(() => {
+    const latest = latestInitialDraftRef.current;
+    setDraft(
+      createQftColumnSettingsDraft(latest.columns, latest.frozenColCount, latest.rowDensity),
+    );
+    setSaveError(null);
+  }, [identityKey]);
 
   const { collected, pending } = useMemo(
     () => partitionQftRentColumnsForSettings(draft.columns, businessType),

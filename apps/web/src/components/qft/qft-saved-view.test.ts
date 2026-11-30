@@ -37,11 +37,17 @@ describe('列设置保存目标（9.6 复审 #1）', () => {
     expect(resolvePersonalSavedView([companyView])).toBeUndefined();
   });
 
-  it('页面初始展示优先个人默认视图，其次公司默认视图', () => {
-    expect(resolveDefaultSavedView([companyView, personalView])).toBe(companyView);
+  it('页面初始展示与保存目标一致：优先个人视图（个人默认优先），其次公司默认', () => {
+    expect(resolveDefaultSavedView([companyView, personalView])).toBe(personalView);
+    expect(resolveDefaultSavedView([companyView])).toBe(companyView);
     expect(
       resolveDefaultSavedView([companyView, { ...personalView, isDefault: true }])?.id,
     ).toBe('view-personal');
+    // 多个个人视图时优先个人默认，和保存目标选中同一条。
+    const personalDefault = { ...personalView, id: 'view-personal-default', isDefault: true };
+    expect(resolveDefaultSavedView([companyView, personalView, personalDefault])).toBe(
+      personalDefault,
+    );
   });
 
   it('个人保存载荷固定 scope=PERSONAL，并丢弃默认隐藏的未采旧列', () => {
@@ -576,5 +582,204 @@ describe('列设置保存目标（9.6 复审 #1）', () => {
     session = 2;
     expect(applyPersonalColumnViewIfCurrent(1, () => session, apply)).toBe(false);
     expect(apply).toHaveBeenCalledTimes(1);
+  });
+
+  it('切企后旧保存成功结果：身份键或登录会话代号变化都不写回页面', () => {
+    const apply = vi.fn();
+    let identityKey = 'company-a::member-1::ROOM_JOINT';
+    let sessionEpoch = 3;
+    const guard = {
+      identityKey: 'company-a::member-1::ROOM_JOINT',
+      getCurrentIdentityKey: () => identityKey,
+      sessionEpoch: 3,
+      getCurrentSessionEpoch: () => sessionEpoch,
+    };
+
+    expect(applyPersonalColumnViewIfCurrent(1, () => 1, apply, guard)).toBe(true);
+    expect(apply).toHaveBeenCalledTimes(1);
+
+    // 身份键先切到 B：旧结果不得应用。
+    identityKey = 'company-b::member-1::ROOM_JOINT';
+    expect(applyPersonalColumnViewIfCurrent(1, () => 1, apply, guard)).toBe(false);
+
+    // 即使身份键尚未渲染更新（仍是 A），受理换令牌后的会话代号变化也必须拦住。
+    identityKey = 'company-a::member-1::ROOM_JOINT';
+    sessionEpoch = 4;
+    expect(applyPersonalColumnViewIfCurrent(1, () => 1, apply, guard)).toBe(false);
+    expect(apply).toHaveBeenCalledTimes(1);
+  });
+
+  it('只改列设置时保留个人视图原名称、默认标记与筛选条件，并携带读取到的版本号', () => {
+    const existing = {
+      id: 'view-personal',
+      scope: 'PERSONAL' as const,
+      viewName: '我的房态',
+      isDefault: false,
+      rowHeight: 'DEFAULT' as const,
+      filterConfig: { frozenColCount: 1, filters: { leaseState: 'VACANT' }, hiddenTabs: ['bill'] },
+      updatedAt: '2026-11-30T01:02:03.000Z',
+    };
+    const payload = buildPersonalColumnViewPayload(
+      {
+        columns: [{ key: 'storeName', label: '店面', visible: true }],
+        frozenColCount: 2,
+        rowDensity: 'RELAXED',
+      },
+      existing,
+    );
+    expect(payload.viewName).toBe('我的房态');
+    expect(payload.isDefault).toBe(false);
+    expect(payload.rowHeight).toBe('RELAXED');
+    expect(payload.filterConfig).toEqual({
+      frozenColCount: 2,
+      filters: { leaseState: 'VACANT' },
+      hiddenTabs: ['bill'],
+    });
+    expect(payload.expectedUpdatedAt).toBe('2026-11-30T01:02:03.000Z');
+  });
+
+  it('PUT 已有非默认个人视图时自动沿用原名称、筛选与非默认标记', async () => {
+    const existing = {
+      id: 'view-personal',
+      scope: 'PERSONAL' as const,
+      viewName: '合租自定义',
+      isDefault: false,
+      filterConfig: { frozenColCount: 1, leaseState: 'VACANT' },
+      columnConfig: [],
+      updatedAt: '2026-11-30T01:02:03.000Z',
+    };
+    const send = vi.fn<QftColumnViewSend>(async () => existing);
+    await savePersonalColumnView(
+      [companyView, existing],
+      'ROOM_JOINT',
+      {
+        columns: [{ key: 'storeName', label: '店面', visible: true }],
+        frozenColCount: 2,
+        rowDensity: 'COMPACT',
+      },
+      send,
+    );
+    const body = send.mock.calls[0]?.[1].body;
+    expect(body.viewName).toBe('合租自定义');
+    expect(body.isDefault).toBe(false);
+    expect(body.filterConfig).toEqual({ frozenColCount: 2, leaseState: 'VACANT' });
+    expect(body.expectedUpdatedAt).toBe('2026-11-30T01:02:03.000Z');
+  });
+
+  it('同一视图的并发保存串行落库：后发起的保存等待前一笔，并用最新版本号更新', async () => {
+    const existing = {
+      id: 'view-personal',
+      scope: 'PERSONAL' as const,
+      viewName: '我的房态',
+      isDefault: false,
+      filterConfig: { frozenColCount: 1 },
+      columnConfig: [],
+      updatedAt: '2026-11-30T01:00:00.000Z',
+    };
+    const identity = {
+      companyId: 'company-a',
+      memberId: 'member-1',
+      viewCode: 'ROOM_JOINT',
+    };
+    const session = createQftPersonalViewSaveSession();
+    let resolveFirst: ((value: QftSavedViewLike) => void) | undefined;
+    const send = vi.fn<QftColumnViewSend>((_url, init) => {
+      if (init.body.filterConfig.frozenColCount === 1) {
+        return new Promise<QftSavedViewLike>((resolve) => {
+          resolveFirst = resolve;
+        });
+      }
+      return Promise.resolve({
+        ...existing,
+        filterConfig: init.body.filterConfig,
+        updatedAt: '2026-11-30T01:00:02.000Z',
+      });
+    });
+    const draftA = {
+      columns: [{ key: 'storeName', label: '店面', visible: true }],
+      frozenColCount: 1,
+      rowDensity: 'COMPACT' as const,
+    };
+    const draftB = {
+      columns: [{ key: 'storeName', label: '店面', visible: true }],
+      frozenColCount: 2,
+      rowDensity: 'RELAXED' as const,
+    };
+
+    const first = savePersonalColumnViewForIdentity(
+      session,
+      identity,
+      [companyView, existing],
+      draftA,
+      send,
+    );
+    const second = savePersonalColumnViewForIdentity(
+      session,
+      identity,
+      [companyView, existing],
+      draftB,
+      send,
+    );
+    await Promise.resolve();
+    // 第一笔保存未完成前，第二笔不得抢先 PUT。
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(send.mock.calls[0]?.[1].body.filterConfig.frozenColCount).toBe(1);
+
+    resolveFirst?.({
+      ...existing,
+      filterConfig: { frozenColCount: 1 },
+      updatedAt: '2026-11-30T01:00:01.000Z',
+    });
+    const [firstOutcome, secondOutcome] = await Promise.all([first, second]);
+    expect(firstOutcome?.target).toEqual({ method: 'PUT', viewId: 'view-personal' });
+    expect(secondOutcome?.target).toEqual({ method: 'PUT', viewId: 'view-personal' });
+    expect(send).toHaveBeenCalledTimes(2);
+    // 后发起的保存最后落库，并带上第一笔返回的最新版本号，避免被服务端判为过期。
+    expect(send.mock.calls[1]?.[1].body.filterConfig.frozenColCount).toBe(2);
+    expect(send.mock.calls[1]?.[1].body.rowHeight).toBe('RELAXED');
+    expect(send.mock.calls[1]?.[1].body.expectedUpdatedAt).toBe('2026-11-30T01:00:01.000Z');
+  });
+
+  it('首次创建失败后若切企换了令牌，等待者不再按旧空列表重试 POST', async () => {
+    const identity = {
+      companyId: 'company-a',
+      memberId: 'member-1',
+      viewCode: 'ROOM_JOINT',
+    };
+    const session = createQftPersonalViewSaveSession();
+    let sessionEpoch = 0;
+    let rejectFirst: ((error: Error) => void) | undefined;
+    const send = vi.fn<QftColumnViewSend>((_url, init) => {
+      if (init.method === 'POST') {
+        return new Promise<QftSavedViewLike>((_resolve, reject) => {
+          rejectFirst = reject;
+        });
+      }
+      return Promise.resolve(undefined);
+    });
+    const draft = {
+      columns: [{ key: 'storeName', label: '店面', visible: true }],
+      frozenColCount: 1,
+      rowDensity: 'COMPACT' as const,
+    };
+
+    const first = savePersonalColumnViewForIdentity(session, identity, [], draft, send, {
+      getCurrentSessionEpoch: () => sessionEpoch,
+    });
+    const second = savePersonalColumnViewForIdentity(session, identity, [], draft, send, {
+      getCurrentSessionEpoch: () => sessionEpoch,
+    });
+    const firstSettled = first.catch((error) => error);
+    const secondSettled = second.catch((error) => error);
+    await Promise.resolve();
+
+    // 首次 POST 期间切企换令牌（profile 尚未重渲染，身份键仍是 A）。
+    sessionEpoch = 1;
+    rejectFirst?.(new Error('first failed'));
+    const [firstResult, secondResult] = await Promise.all([firstSettled, secondSettled]);
+    expect(firstResult).toBeInstanceOf(Error);
+    expect(secondResult).toBeInstanceOf(QftColumnViewIdentityChangedError);
+    // 只有最初的 POST，没有按旧空列表续发第二次 POST。
+    expect(send.mock.calls.filter(([, init]) => init.method === 'POST')).toHaveLength(1);
   });
 });

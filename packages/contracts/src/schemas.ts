@@ -301,6 +301,11 @@ export const UpsertViewPreferenceRequestSchema = z.object({
   rowHeight: z.enum(['COMPACT', 'DEFAULT', 'RELAXED']).default('DEFAULT'),
   filterConfig: z.record(z.unknown()).default({}),
   columnConfig: z.array(z.record(z.unknown())).default([]),
+  /**
+   * 更新已有视图时携带读取到的 updatedAt。服务端只在该版本未变化时落库，
+   * 防止较早的保存晚到后覆盖已经成功保存的最新配置。
+   */
+  expectedUpdatedAt: z.string().datetime().optional(),
 });
 
 // Contract DTOs
