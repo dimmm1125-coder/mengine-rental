@@ -5,7 +5,14 @@ import type { CreateReserveCustomerRequest, UpdateReserveCustomerRequest } from 
 export function reserveCustomerCreateHasForbiddenStorage(input: CreateReserveCustomerRequest): boolean {
   const qft = 'rentScope' in input || ('demandKind' in input && input.demandKind === 'BUY') ? input : null;
   const legacy = qft ? null : input;
+  const qftBuy = qft && 'buyHouseType' in qft ? qft : null;
+  /** 求购必填字段不得只有空白字符（schema 已拦截，服务层单元测试入口保持一致）。 */
+  const blankBuyRequired =
+    qftBuy != null &&
+    ((typeof qftBuy.sourceChannelCode === 'string' && qftBuy.sourceChannelCode.trim() === '') ||
+      (typeof qftBuy.buyHouseType === 'string' && qftBuy.buyHouseType.trim() === ''));
   return (
+    blankBuyRequired ||
     findForbiddenReserveCustomerStorageFields([
       { path: 'purposeCode', value: input.purposeCode },
       { path: 'sourceChannelCode', value: input.sourceChannelCode },

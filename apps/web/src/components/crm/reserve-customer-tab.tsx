@@ -48,6 +48,7 @@ import {
   RESERVE_CUSTOMER_EMPTY_TEXT,
   RESERVE_CUSTOMER_FOLLOW_UP_CYCLE_OPTIONS,
   RESERVE_CUSTOMER_LIST_CUSTOMIZE_PENDING,
+  RESERVE_CUSTOMER_MINE_PRICE_FILTER_OPTIONS,
   RESERVE_CUSTOMER_PREF_PENDING,
   RESERVE_CUSTOMER_RENT_AREA_FILTER_OPTIONS,
   RESERVE_CUSTOMER_RENT_DECORATION_FILTER_OPTIONS,
@@ -205,9 +206,11 @@ export function ReserveCustomerTab({
     queryFn: async () =>
       (await apiRequest<ReserveCustomerRow[]>(`/api/v1/crm/reserve-customers?${listQuery}`)).data,
   });
+  /** undefined = 列表查询尚未完成；[] = 查询成功且确定零行，两者不能混用于导出。 */
+  const customersReady = customers !== undefined;
 
   const filteredCustomers = useMemo(
-    () => applyReserveCustomerMoreFilters(customers || [], moreFilters),
+    () => applyReserveCustomerMoreFilters(customers ?? [], moreFilters),
     [customers, moreFilters],
   );
 
@@ -322,6 +325,10 @@ export function ReserveCustomerTab({
 
   const handleExport = async () => {
     setToolNotice(null);
+    if (!customersReady) {
+      setToolNotice('列表数据尚未加载完成，暂不能导出；请等待查询完成后再试');
+      return;
+    }
     try {
       const exportQuery = buildReserveCustomerExportQuery(
         listQuery,
@@ -689,7 +696,9 @@ export function ReserveCustomerTab({
           <button
             type="button"
             onClick={() => void handleExport()}
-            className="inline-flex h-[28px] items-center gap-1 rounded-[6px] bg-[#1f9d6b] px-2.5 text-[12px] font-medium text-white hover:bg-[#188257]"
+            disabled={!customersReady}
+            title={customersReady ? undefined : '列表数据尚未加载完成，暂不能导出'}
+            className="inline-flex h-[28px] items-center gap-1 rounded-[6px] bg-[#1f9d6b] px-2.5 text-[12px] font-medium text-white hover:bg-[#188257] disabled:cursor-not-allowed disabled:opacity-55"
           >
             <Download className="h-3 w-3" />
             导出客源
@@ -797,13 +806,16 @@ export function ReserveCustomerTab({
                 className="min-w-0 flex-1"
               >
                 <option value="">请选择</option>
-                {(buyTab ? RESERVE_CUSTOMER_BUY_PRICE_FILTER_OPTIONS : RESERVE_CUSTOMER_RENT_PRICE_FILTER_OPTIONS).map(
-                  (o) => (
-                    <option key={o} value={o}>
-                      {o}
-                    </option>
-                  ),
-                )}
+                {(buyTab
+                  ? RESERVE_CUSTOMER_BUY_PRICE_FILTER_OPTIONS
+                  : scopeTab === 'MINE'
+                    ? RESERVE_CUSTOMER_MINE_PRICE_FILTER_OPTIONS
+                    : RESERVE_CUSTOMER_RENT_PRICE_FILTER_OPTIONS
+                ).map((o) => (
+                  <option key={o} value={o}>
+                    {o}
+                  </option>
+                ))}
               </MwSelect>
             </label>
 

@@ -89,6 +89,37 @@ describe('储备客源占位与集中校验分层（N21）', () => {
   });
 });
 
+describe('求购必填字段纯空白（B12）', () => {
+  const BUY_BASE = {
+    ...QFT_CREATE_BASE,
+    demandKind: 'BUY' as const,
+    sourceChannelCode: '闲鱼',
+    buyHouseType: '高层',
+    layoutRooms: '2室1厅',
+    purposeCode: '投资',
+    paymentMethod: '按揭',
+  };
+
+  it.each([
+    ['客户来源', { sourceChannelCode: ' ' }],
+    ['求购房型', { buyHouseType: ' ' }],
+  ])('%s 纯空白与缺省 / 空串一样被 schema 拒绝', (_label, override) => {
+    const parsed = CreateReserveCustomerRequestSchema.safeParse({ ...BUY_BASE, ...override });
+    expect(parsed.success).toBe(false);
+  });
+
+  it.each([
+    ['客户来源', { sourceChannelCode: ' ' }],
+    ['求购房型', { buyHouseType: ' ' }],
+  ])('%s 纯空白时存储守卫同样为 true', (_label, override) => {
+    expect(
+      reserveCustomerCreateHasForbiddenStorage(
+        { ...BUY_BASE, ...override } as Parameters<typeof reserveCustomerCreateHasForbiddenStorage>[0],
+      ),
+    ).toBe(true);
+  });
+});
+
 describe('CrmService 储备客源占位写入守卫（B11）', () => {
   it('录入 purposeCode 为待采集时直接拒绝且不访问数据库', async () => {
     const withTenant = vi.fn(() => {

@@ -24,6 +24,7 @@ import {
   type TenantBillPreviewInput,
 } from '@mengine/domain-rules';
 import { DomainHttpException } from '../../common/http-envelope';
+import { buildReserveCustomerScopeWhere } from '../../common/reserve-customer-scope';
 import type { TenantContext } from '../../common/tenant.context';
 import { assertOptionalUuid, assertRequiredUuid } from '../../common/zod-validation.pipe';
 
@@ -642,6 +643,41 @@ export function normalizeTenantCreateInput(raw: Record<string, unknown>): Normal
   };
 }
 
+export interface SignableReserveCustomer {
+  id: string;
+  demandKind: string;
+  salesmanMemberId: string | null;
+  sourceChannelCode: string | null;
+}
+
+/**
+ * 签约预检 / 登记共用的关联客源查询：先按 CRM 客源可见范围查找，
+ * 不可见行与不存在行统一 404，避免用「求购客源」错误透露隐藏行的类型。
+ */
+export async function loadSignableReserveCustomerInTx(
+  tx: TenantTxClient,
+  tenant: TenantContext,
+  reservedCustomerId: string,
+): Promise<SignableReserveCustomer> {
+  const rc = await tx.reserveCustomer.findFirst({
+    where: {
+      AND: [buildReserveCustomerScopeWhere(tenant), { id: reservedCustomerId, companyId: tenant.companyId }],
+    },
+    select: { id: true, demandKind: true, salesmanMemberId: true, sourceChannelCode: true },
+  });
+  if (!rc) {
+    throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, '关联预定客户不存在');
+  }
+  if (rc.demandKind === 'BUY') {
+    throw new DomainHttpException(
+      HttpStatus.BAD_REQUEST,
+      ERROR_CODES.VALIDATION_ERROR,
+      '求购客源签约流程待采集，暂不支持走租赁签约',
+    );
+  }
+  return rc;
+}
+
 export async function validateAndEnrichTenantPreSignInTx(
   tx: TenantTxClient,
   tenant: TenantContext,
@@ -693,20 +729,7 @@ export async function validateAndEnrichTenantPreSignInTx(
     input.housekeeperMemberId !== undefined ? input.housekeeperMemberId : tenant.memberId;
 
   if (input.reservedCustomerId) {
-    const rc = await tx.reserveCustomer.findFirst({
-      where: { id: input.reservedCustomerId, companyId: tenant.companyId, deletedAt: null },
-      select: { id: true, demandKind: true, salesmanMemberId: true, sourceChannelCode: true },
-    });
-    if (!rc) {
-      throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, '关联预定客户不存在');
-    }
-    if (rc.demandKind === 'BUY') {
-      throw new DomainHttpException(
-        HttpStatus.BAD_REQUEST,
-        ERROR_CODES.VALIDATION_ERROR,
-        '求购客源签约流程待采集，暂不支持走租赁签约',
-      );
-    }
+    const rc = await loadSignableReserveCustomerInTx(tx, tenant, input.reservedCustomerId);
     if (!resolvedChannelDicId && rc.sourceChannelCode) {
       resolvedChannelDicId = rc.sourceChannelCode;
     }

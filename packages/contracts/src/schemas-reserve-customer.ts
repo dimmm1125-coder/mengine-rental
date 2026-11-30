@@ -140,6 +140,41 @@ export const RESERVE_CUSTOMER_BUY_STATE_OPTIONS = [
   { value: 'CALL_UNANSWERED', label: '电话未接听' },
 ] as const;
 
+/** 求租 / 求购共用的通用状态：新客户、已约、已租/无效等存量口径。 */
+export const RESERVE_CUSTOMER_COMMON_STATE_VALUES = ['FOLLOWING', 'BOOKED', 'LOST'] as const;
+
+/** 求购专属状态（不含 SIGNED；求购签约流程待采集）。 */
+const RESERVE_CUSTOMER_BUY_ONLY_STATE_VALUES = ['NOT_BOUGHT', 'BOUGHT', 'NOT_BUYING'] as const;
+
+/** 求租专属状态：BUY 行不得写已租 / 未租 / 转租等求租状态。 */
+const RESERVE_CUSTOMER_RENT_ONLY_STATE_VALUES = [
+  'NOT_RENTED',
+  'RENTED',
+  'NOT_RENTING',
+  'MOVED_JOINT',
+  'MOVED_WHOLE',
+  'MOVED_CENTRALIZED',
+] as const;
+
+const RESERVE_CUSTOMER_COMMON_STATE_VALUE_SET = new Set<string>(RESERVE_CUSTOMER_COMMON_STATE_VALUES);
+const RESERVE_CUSTOMER_BUY_ONLY_STATE_VALUE_SET = new Set<string>(RESERVE_CUSTOMER_BUY_ONLY_STATE_VALUES);
+const RESERVE_CUSTOMER_RENT_ONLY_STATE_VALUE_SET = new Set<string>(RESERVE_CUSTOMER_RENT_ONLY_STATE_VALUES);
+
+/**
+ * PATCH 客户状态只能写与当前 demandKind 相符的档位。
+ * 通用状态两边都可用；SIGNED 只属于求租（求购签约未采集），CALL_UNANSWERED 两边共用。
+ */
+export function isReserveCustomerStateAllowedForDemandKind(
+  value: string | null | undefined,
+  demandKind: string | null | undefined,
+): boolean {
+  if (value == null || value === '') return false;
+  if (RESERVE_CUSTOMER_COMMON_STATE_VALUE_SET.has(value)) return true;
+  if (value === 'CALL_UNANSWERED') return true;
+  if (demandKind === 'BUY') return RESERVE_CUSTOMER_BUY_ONLY_STATE_VALUE_SET.has(value);
+  return value === 'SIGNED' || RESERVE_CUSTOMER_RENT_ONLY_STATE_VALUE_SET.has(value);
+}
+
 /** 新客户状态码 + 旧数据状态码，编辑 / 跟进 PATCH 共用。 */
 export const RESERVE_CUSTOMER_STATE_VALUES = [
   'FOLLOWING',
@@ -297,7 +332,11 @@ const qftBuyCreateReserveCustomerSchema = z
     phone: z.string().min(1).max(64),
     seekRentAddress: z.string().min(1).max(255),
     layoutRooms: z.string().min(1).max(24),
-    buyHouseType: z.string().min(1).max(32),
+    buyHouseType: z
+      .string()
+      .min(1)
+      .max(32)
+      .refine((value) => value.trim().length > 0, '求购房型不能只包含空白字符'),
     purposeCode: z.string().max(64).nullable().optional(),
     paymentMethod: z.string().max(32).nullable().optional(),
     decorationDemand: z.string().max(32).nullable().optional(),
@@ -307,8 +346,12 @@ const qftBuyCreateReserveCustomerSchema = z
     minMoney: decimalMoneySchema,
     maxMoney: decimalMoneySchema,
     urgencyLevel: z.enum(['HIGH', 'MEDIUM', 'LOW']).default('MEDIUM'),
-    /** 原文客户来源必填：缺省 / 空串不得通过。 */
-    sourceChannelCode: z.string().min(1).max(64),
+    /** 原文客户来源必填：缺省 / 空串 / 纯空白不得通过。 */
+    sourceChannelCode: z
+      .string()
+      .min(1)
+      .max(64)
+      .refine((value) => value.trim().length > 0, '客户来源不能只包含空白字符'),
     publicOrPrivate: z.union([z.literal(1), z.literal(2)]).default(1),
   })
   .superRefine((data, ctx) => {

@@ -330,11 +330,11 @@ export function ReserveCustomerFormModal({
               </div>
             )}
             <div className={buy ? 'col-span-2' : undefined}>
-              <FieldLabel required>需求户型</FieldLabel>
+              <FieldLabel required={create}>需求户型</FieldLabel>
               <MwSelect
                 aria-label="需求户型"
                 size="sm"
-                required
+                required={create}
                 value={form.layoutRooms}
                 onChange={(e) => patch({ layoutRooms: e.target.value })}
                 className="w-full"

@@ -13,6 +13,7 @@ import {
   formatReserveCustomerPurposeLabel,
   formatReserveCustomerRentTypeLabel,
   formatReserveCustomerSourceLabel,
+  isReserveCustomerStateAllowedForDemandKind,
   reserveCustomerCreateHasForbiddenStorage,
   reserveCustomerUpdateForbidsCentralizedTransition,
   reserveCustomerUpdateHasForbiddenStorage,
@@ -36,6 +37,7 @@ import {
   resolveAllowedGroupIds,
   resolveAllowedStoreIds,
 } from '../../common/data-scope.helper';
+import { buildReserveCustomerScopeWhere } from '../../common/reserve-customer-scope';
 import { appendAuditLog, appendOutboxEvent } from '../../common/outbox.service';
 import type { TenantContext } from '../../common/tenant.context';
 import { assertWorkStoreWritable, defaultWorkStoreId, workStoreWhere } from '../../common/work-context';
@@ -156,40 +158,6 @@ export class CrmService {
     return { deletedAt: null, ...storeScope };
   }
 
-  private buildReserveCustomerScopeWhere(tenant: TenantContext): Prisma.ReserveCustomerWhereInput {
-    return { AND: [workStoreWhere(tenant), this.buildReserveCustomerScopeConditions(tenant)] };
-  }
-
-  private buildReserveCustomerScopeConditions(tenant: TenantContext): Prisma.ReserveCustomerWhereInput {
-    if (isUnrestrictedScope(tenant)) return { deletedAt: null };
-    const allowedStores = tenant.primaryVisibleStoreIds ?? resolveAllowedStoreIds(tenant)!;
-    const storeFilter: Prisma.StringFilter<'ReserveCustomer'> =
-      allowedStores.length === 1 ? { equals: allowedStores[0] } : { in: allowedStores };
-    const visibleGroups = tenant.primaryVisibleStoreIds ? tenant.visibleRangePolicy.canSeeStoreGroupIds : [];
-    const storeScope = visibleGroups.length > 0
-      ? { OR: [{ storeId: storeFilter }, { groupId: { in: visibleGroups } }] }
-      : { storeId: storeFilter };
-    const selfOr: Prisma.ReserveCustomerWhereInput[] = [
-      { publicOrPrivate: 2 },
-      { salesmanMemberId: tenant.memberId },
-      { followerMemberId: tenant.memberId },
-    ];
-    if (tenant.dataRange === 'SELF') {
-      return { deletedAt: null, AND: [storeScope, { OR: selfOr }] };
-    }
-    if (tenant.dataRange === 'GROUP') {
-      const allowedGroups = resolveAllowedGroupIds(tenant);
-      return {
-        deletedAt: null,
-        AND: [storeScope, { OR: [...(allowedGroups.length > 0 ? [{ groupId: { in: allowedGroups } }] : []), ...selfOr] }],
-      };
-    }
-    if (tenant.visibleRangePolicy?.primaryScopeMode === 'SELF_RELATED') {
-      return { deletedAt: null, AND: [storeScope, { OR: selfOr }] };
-    }
-    return { deletedAt: null, ...storeScope };
-  }
-
   private async assertReserveHousingInScope(
     tx: Prisma.TransactionClient,
     tenant: TenantContext,
@@ -212,7 +180,7 @@ export class CrmService {
     id: string,
   ): Promise<void> {
     if (isUnrestrictedScope(tenant) && !tenant.workContextOptions) return;
-    const scopeWhere = this.buildReserveCustomerScopeWhere(tenant);
+    const scopeWhere = buildReserveCustomerScopeWhere(tenant);
     const found = await tx.reserveCustomer.findFirst({
       where: { AND: [scopeWhere, { id }] },
       select: { id: true },
@@ -1015,7 +983,7 @@ export class CrmService {
 
   private buildReserveCustomerWhere(tenant: TenantContext, filters: ReserveCustomerListFilters) {
     return {
-      AND: [this.buildReserveCustomerScopeWhere(tenant), ...this.buildReserveCustomerFilterConditions(tenant, filters)],
+      AND: [buildReserveCustomerScopeWhere(tenant), ...this.buildReserveCustomerFilterConditions(tenant, filters)],
     } satisfies Prisma.ReserveCustomerWhereInput;
   }
 
@@ -1057,8 +1025,8 @@ export class CrmService {
       );
 
       const buyExport = filters.demandKind === 'BUY';
-      /** 「我的客源」同时含求租 / 求购：列头不带单位，单元格按行标注元 / 万元。 */
-      const mixedExport = !filters.demandKind && filters.onlyMine === true;
+      /** 凡未指定 demandKind，结果集可能含求购行：列头不带单位，单元格按行标注元 / 万元。 */
+      const mixedExport = !filters.demandKind;
       const matrix: Array<Array<string | number>> = rows.map((c) => {
         const row = this.serializeReserveCustomerRow(c, memberName);
         const urgencyLabel = row.urgencyLevel
@@ -1353,13 +1321,6 @@ export class CrmService {
             '求购客源不得写入求租专用字段（rentScope / businessType）',
           );
         }
-        if (input.clientState === 'SIGNED') {
-          throw new DomainHttpException(
-            HttpStatus.BAD_REQUEST,
-            ERROR_CODES.VALIDATION_ERROR,
-            '求购签约流程待采集，求购客源不得写成已签约',
-          );
-        }
       } else if (input.buyHouseType !== undefined || input.paymentMethod !== undefined) {
         throw new DomainHttpException(
           HttpStatus.BAD_REQUEST,
@@ -1367,12 +1328,45 @@ export class CrmService {
           '求租客源不得写入求购专用字段（buyHouseType / paymentMethod）',
         );
       }
+      if (
+        input.clientState !== undefined &&
+        !isReserveCustomerStateAllowedForDemandKind(input.clientState, existing.demandKind)
+      ) {
+        throw new DomainHttpException(
+          HttpStatus.BAD_REQUEST,
+          ERROR_CODES.VALIDATION_ERROR,
+          '客户状态与客源类型不符，不得写入求租 / 求购另一侧的状态',
+        );
+      }
+      if (input.layoutRooms !== undefined && input.layoutRooms !== null && input.layoutRooms !== '') {
+        const layoutMatchesDemandKind =
+          existing.demandKind === 'BUY'
+            ? asReserveCustomerBuyLayoutRooms(input.layoutRooms) != null
+            : asReserveCustomerLayoutRooms(input.layoutRooms) != null;
+        if (!layoutMatchesDemandKind) {
+          throw new DomainHttpException(
+            HttpStatus.BAD_REQUEST,
+            ERROR_CODES.VALIDATION_ERROR,
+            '需求户型与客源类型不符，不得写入另一侧档位',
+          );
+        }
+      }
       this.assertReserveCustomerUpdateStorage(input, existing.businessType);
 
-      const nextMinArea = input.minArea !== undefined ? input.minArea : existing.minArea?.toString() ?? null;
-      const nextMaxArea = input.maxArea !== undefined ? input.maxArea : existing.maxArea?.toString() ?? null;
-      if (nextMinArea && nextMaxArea && Number(nextMinArea) > Number(nextMaxArea)) {
-        throw new DomainHttpException(HttpStatus.BAD_REQUEST, ERROR_CODES.VALIDATION_ERROR, '面积下限不能大于上限');
+      // 只校验本次实际提交的区间字段；旧行只改备注时不因历史倒置区间被误伤。
+      if (input.minArea !== undefined || input.maxArea !== undefined) {
+        const nextMinArea = input.minArea !== undefined ? input.minArea : existing.minArea?.toString() ?? null;
+        const nextMaxArea = input.maxArea !== undefined ? input.maxArea : existing.maxArea?.toString() ?? null;
+        if (nextMinArea && nextMaxArea && Number(nextMinArea) > Number(nextMaxArea)) {
+          throw new DomainHttpException(HttpStatus.BAD_REQUEST, ERROR_CODES.VALIDATION_ERROR, '面积下限不能大于上限');
+        }
+      }
+      if (input.minMoney !== undefined || input.maxMoney !== undefined) {
+        const nextMinMoney = input.minMoney !== undefined ? input.minMoney : existing.minMoney?.toString() ?? null;
+        const nextMaxMoney = input.maxMoney !== undefined ? input.maxMoney : existing.maxMoney?.toString() ?? null;
+        if (nextMinMoney && nextMaxMoney && Number(nextMinMoney) > Number(nextMaxMoney)) {
+          throw new DomainHttpException(HttpStatus.BAD_REQUEST, ERROR_CODES.VALIDATION_ERROR, '价格下限不能大于上限');
+        }
       }
 
       const policy = await this.loadProtectPolicyInTx(tx, tenant.companyId);
@@ -1718,7 +1712,7 @@ export class CrmService {
       }
 
       const housingScope = this.buildReserveHousingScopeWhere(tenant);
-      const customerScope = this.buildReserveCustomerScopeWhere(tenant);
+      const customerScope = buildReserveCustomerScopeWhere(tenant);
       const foundCount =
         target === 'HOUSING'
           ? await tx.reserveHousing.count({

@@ -159,8 +159,18 @@ export const RESERVE_CUSTOMER_BUY_STATE_FILTER_OPTIONS = RESERVE_CUSTOMER_BUY_ST
 export function reserveCustomerStateOptionsFor(
   scopeTab: ReserveCustomerScopeTab,
 ): ReadonlyArray<{ value: string; label: string }> {
-  return scopeTab === 'BUY' ? RESERVE_CUSTOMER_BUY_STATE_OPTIONS : RESERVE_CUSTOMER_RENT_STATE_OPTIONS;
+  if (scopeTab === 'BUY') return RESERVE_CUSTOMER_BUY_STATE_OPTIONS;
+  if (scopeTab === 'MINE') return RESERVE_CUSTOMER_MINE_STATE_OPTIONS;
+  return RESERVE_CUSTOMER_RENT_STATE_OPTIONS;
 }
+
+/** 「我的客源」混合页：求租 / 求购状态合并去重，保证「已购」等求购状态可选。 */
+export const RESERVE_CUSTOMER_MINE_STATE_OPTIONS = [
+  ...RESERVE_CUSTOMER_RENT_STATE_OPTIONS,
+  ...RESERVE_CUSTOMER_BUY_STATE_OPTIONS.filter(
+    (buy) => !RESERVE_CUSTOMER_RENT_STATE_OPTIONS.some((rent) => rent.value === buy.value),
+  ),
+] as const;
 
 /** 求租更多筛选：装修需求（请选择、精装、简装、毛坯）。 */
 export const RESERVE_CUSTOMER_RENT_DECORATION_FILTER_OPTIONS = RESERVE_CUSTOMER_RENT_DECORATION_DEMAND_OPTIONS;
@@ -209,6 +219,21 @@ export const RESERVE_CUSTOMER_BUY_PRICE_FILTER_OPTIONS = [
   '200-300',
   '300以上',
 ] as const;
+
+/** 「我的客源」混合页价格档位：求租用元档、求购用万元档，按行只匹配对应单位。 */
+export const RESERVE_CUSTOMER_MINE_PRICE_FILTER_OPTIONS = [
+  ...RESERVE_CUSTOMER_RENT_PRICE_FILTER_OPTIONS,
+  ...RESERVE_CUSTOMER_BUY_PRICE_FILTER_OPTIONS,
+] as const;
+
+/** 根据所选价格档位判断它属于求租（元）还是求购（万元），未知档位返回 null。 */
+export function reserveCustomerPriceBandKind(label: string): 'RENT' | 'BUY' | null {
+  const text = label.trim();
+  if (!text) return null;
+  if ((RESERVE_CUSTOMER_BUY_PRICE_FILTER_OPTIONS as readonly string[]).includes(text)) return 'BUY';
+  if ((RESERVE_CUSTOMER_RENT_PRICE_FILTER_OPTIONS as readonly string[]).includes(text)) return 'RENT';
+  return null;
+}
 
 /** 求购更多筛选：需求户型，原文「1室1厅」重复出现，按采集保留。 */
 export const RESERVE_CUSTOMER_BUY_LAYOUT_FILTER_OPTIONS = RESERVE_CUSTOMER_BUY_DEMAND_LAYOUT_FILTER_OPTIONS;

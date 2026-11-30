@@ -8,7 +8,7 @@ import { FastifyAdapter, type NestFastifyApplication } from '@nestjs/platform-fa
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { DEMO_IDS } from '@mengine/database/scripts/seed-demo';
 import {
-  RESERVE_CUSTOMER_EXPORT_HEADERS,
+  RESERVE_CUSTOMER_MIXED_EXPORT_HEADERS,
   RESERVE_CUSTOMER_PENDING_COLLECT_LABEL,
   RESERVE_CUSTOMER_SOURCE_ALL_LABEL,
   buildReserveCustomerEditPatch,
@@ -472,13 +472,13 @@ describe('储备客源对齐全房通（第3批 PR17）', () => {
     const exportRes = await req('GET', '/api/v1/crm/reserve-customers/export', { token: adminToken });
     expect(exportRes.status).toBe(200);
     const rows = sheetRows(exportRes.raw);
-    expect(rows[0]).toEqual([...RESERVE_CUSTOMER_EXPORT_HEADERS]);
+    expect(rows[0]).toEqual([...RESERVE_CUSTOMER_MIXED_EXPORT_HEADERS]);
     const line = rows.slice(1).find((r) => r[1] === created.sent.clientSurname)!;
     expect(line[2]).toBe(created.sent.seekRentAddress);
     expect(line[3]).toBe('整租');
     expect(line[4]).toBe('2室');
     expect(line[5]).toBe('30.00-60.00');
-    expect(line[6]).toBe('1000.00-2000.00');
+    expect(line[6]).toBe('1000.00-2000.00 元');
     expect(line[7]).toBe('58同城');
     expect(line[8]).toBe('自住');
     expect(line[10]).toBe('着急');
@@ -1354,6 +1354,93 @@ describe('储备客源对齐全房通（第3批 PR17）', () => {
     expect(rentBuyFieldPatch.status).toBe(400);
   });
 
+  it('9.2 求购创建拒绝纯空白客户来源 / 求购房型', async () => {
+    const blankSource = await req('POST', '/api/v1/crm/reserve-customers', {
+      token: adminToken,
+      body: buyBody({ sourceChannelCode: ' ' }),
+    });
+    expect(blankSource.status, JSON.stringify(blankSource.json)).toBe(400);
+
+    const blankHouseType = await req('POST', '/api/v1/crm/reserve-customers', {
+      token: adminToken,
+      body: buyBody({ buyHouseType: ' ' }),
+    });
+    expect(blankHouseType.status, JSON.stringify(blankHouseType.json)).toBe(400);
+  });
+
+  it('9.2 求购 PATCH 拒绝与 demandKind 不符的户型 / 状态', async () => {
+    const created = await req('POST', '/api/v1/crm/reserve-customers', { token: adminToken, body: buyBody() });
+    expect(created.status, JSON.stringify(created.json)).toBe(201);
+    const id = created.json.data.id as string;
+    createdCustomerIds.push(id);
+
+    const rentLayout = await req('PATCH', `/api/v1/crm/reserve-customers/${id}`, {
+      token: adminToken,
+      body: { layoutRooms: '2室' },
+    });
+    expect(rentLayout.status, JSON.stringify(rentLayout.json)).toBe(400);
+    const afterLayout = await rawRow(id);
+    expect(afterLayout.demandTypeCode).toBe('2室1厅');
+    const listedBuy = (await listCustomers(adminToken, `clientSurname=${encodeURIComponent(String(created.json.data.clientSurname))}`)).find(
+      (row) => row.id === id,
+    )!;
+    expect(listedBuy.layoutRooms).toBe('2室1厅');
+
+    const rentedState = await req('PATCH', `/api/v1/crm/reserve-customers/${id}`, {
+      token: adminToken,
+      body: { clientState: 'RENTED' },
+    });
+    expect(rentedState.status, JSON.stringify(rentedState.json)).toBe(400);
+    expect((await rawRow(id)).clientState).toBe('FOLLOWING');
+
+    const rent = await createCustomer(adminToken, { clientSurname: `测试-勿用 求租拒已购${tag}` });
+    const boughtOnRent = await req('PATCH', `/api/v1/crm/reserve-customers/${rent.id}`, {
+      token: adminToken,
+      body: { clientState: 'BOUGHT' },
+    });
+    expect(boughtOnRent.status, JSON.stringify(boughtOnRent.json)).toBe(400);
+    expect((await rawRow(rent.id)).clientState).toBe('FOLLOWING');
+  });
+
+  it('9.2 编辑价格沿用创建校验：仅改下限造成 200–150 时 400；旧行只改备注不校验历史倒置', async () => {
+    const created = await req('POST', '/api/v1/crm/reserve-customers', { token: adminToken, body: buyBody() });
+    expect(created.status, JSON.stringify(created.json)).toBe(201);
+    const id = created.json.data.id as string;
+    createdCustomerIds.push(id);
+
+    const inverted = await req('PATCH', `/api/v1/crm/reserve-customers/${id}`, {
+      token: adminToken,
+      body: { minMoney: '200.00' },
+    });
+    expect(inverted.status, JSON.stringify(inverted.json)).toBe(400);
+    const unchanged = await rawRow(id);
+    expect(String(unchanged.minMoney)).toBe('100');
+    expect(String(unchanged.maxMoney)).toBe('150');
+
+    const legacyId = randomUUID();
+    createdCustomerIds.push(legacyId);
+    await prisma.withTenant(DEMO_IDS.companyAlpha, async (tx) => {
+      await tx.reserveCustomer.create({
+        data: {
+          id: legacyId,
+          companyId: DEMO_IDS.companyAlpha,
+          storeId: DEMO_IDS.storePudong,
+          demandKind: 'BUY',
+          clientSurname: `测试-勿用 旧行倒置价格${tag}`,
+          minMoney: '200.00',
+          maxMoney: '150.00',
+          publicOrPrivate: 2,
+        },
+      });
+    });
+    const remarkOnly = await req('PATCH', `/api/v1/crm/reserve-customers/${legacyId}`, {
+      token: adminToken,
+      body: { remark: '测试-勿用 旧行仅改备注' },
+    });
+    expect(remarkOnly.status, JSON.stringify(remarkOnly.json)).toBe(200);
+    expect((await rawRow(legacyId)).remark).toBe('测试-勿用 旧行仅改备注');
+  });
+
   it('9.2 迁移后 buy_house_type 为 NULL 的旧求购行只改备注可保存，户型仍为空', async () => {
     const id = randomUUID();
     createdCustomerIds.push(id);
@@ -1417,6 +1504,76 @@ describe('储备客源对齐全房通（第3批 PR17）', () => {
     const buyLine = rows.find((r) => String(r[1]) === buySent.clientSurname)!;
     expect(String(rentLine[6])).toBe('1000.00-2000.00 元');
     expect(String(buyLine[6])).toBe('100.00-150.00 万元');
+  });
+
+  it('9.2 未指定 demandKind 的通用导出使用中性列头并按行标注单位', async () => {
+    const base = `测试-勿用 通用导出${tag}`;
+    const rent = await createCustomer(adminToken, { clientSurname: `${base}租` });
+    const buySent = buyBody({ clientSurname: `${base}购` });
+    const buy = await req('POST', '/api/v1/crm/reserve-customers', { token: adminToken, body: buySent });
+    expect(buy.status, JSON.stringify(buy.json)).toBe(201);
+    createdCustomerIds.push(buy.json.data.id);
+
+    const exportRes = await req(
+      'GET',
+      `/api/v1/crm/reserve-customers/export?clientSurname=${encodeURIComponent(base)}`,
+      { token: adminToken },
+    );
+    expect(exportRes.status).toBe(200);
+    const rows = sheetRows(exportRes.raw);
+    expect(rows[0].map((c) => String(c))).toEqual([
+      '店面',
+      '客户姓氏',
+      '求租位置',
+      '求租类型',
+      '需求户型',
+      '面积区间（㎡）',
+      '价格区间',
+      '客户来源',
+      '用途',
+      '业务员',
+      '着急程度',
+      '跟进',
+      '客户状态',
+      '数据来源',
+      '录入人员',
+      '登记时间',
+    ]);
+    expect(String(rows[0][rows[0].length - 1])).toBe('登记时间');
+    const rentLine = rows.find((r) => String(r[1]) === rent.sent.clientSurname)!;
+    const buyLine = rows.find((r) => String(r[1]) === buySent.clientSurname)!;
+    expect(String(rentLine[6])).toBe('1000.00-2000.00 元');
+    expect(String(buyLine[6])).toBe('100.00-150.00 万元');
+  });
+
+  it('9.2 只带 ids 的导出不依赖 onlyMine：单求购与混合均为中性列头并标注万元 / 元', async () => {
+    const base = `测试-勿用 按ID导出${tag}`;
+    const rent = await createCustomer(adminToken, { clientSurname: `${base}租` });
+    const buySent = buyBody({ clientSurname: `${base}购` });
+    const buy = await req('POST', '/api/v1/crm/reserve-customers', { token: adminToken, body: buySent });
+    expect(buy.status, JSON.stringify(buy.json)).toBe(201);
+    const buyId = buy.json.data.id as string;
+    createdCustomerIds.push(buyId);
+
+    const onlyBuy = await req('GET', `/api/v1/crm/reserve-customers/export?ids=${buyId}`, { token: adminToken });
+    expect(onlyBuy.status).toBe(200);
+    const onlyBuyRows = sheetRows(onlyBuy.raw);
+    expect(onlyBuyRows[0].map((c) => String(c))).toContain('价格区间');
+    expect(onlyBuyRows[0].map((c) => String(c))).not.toContain('价格区间（元）');
+    expect(onlyBuyRows[0].map((c) => String(c))).not.toContain('价格区间（万元）');
+    expect(String(onlyBuyRows[1][6])).toBe('100.00-150.00 万元');
+
+    const mixed = await req(
+      'GET',
+      `/api/v1/crm/reserve-customers/export?ids=${buyId},${rent.id}`,
+      { token: adminToken },
+    );
+    expect(mixed.status).toBe(200);
+    const mixedRows = sheetRows(mixed.raw);
+    const mixedBuyLine = mixedRows.find((r) => String(r[1]) === buySent.clientSurname)!;
+    const mixedRentLine = mixedRows.find((r) => String(r[1]) === rent.sent.clientSurname)!;
+    expect(String(mixedBuyLine[6])).toBe('100.00-150.00 万元');
+    expect(String(mixedRentLine[6])).toBe('1000.00-2000.00 元');
   });
 
   it('9.2 导出只导出当前列表可见行：ids 限制不超子集，空 ids 导出零行', async () => {

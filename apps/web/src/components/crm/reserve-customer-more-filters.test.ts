@@ -14,6 +14,7 @@ function row(overrides: Partial<ReserveCustomerRow> = {}): ReserveCustomerRow {
     id: overrides.id ?? 'r-1',
     storeId: 's-1',
     storeName: '测试-勿用 门店',
+    demandKind: 'RENT',
     clientSurname: '测试-勿用 王',
     salutation: '先生',
     phoneMasked: '138****0000',
@@ -94,6 +95,23 @@ describe('更多筛选纯函数', () => {
         (r) => r.id,
       ),
     ).toEqual(['r-1']);
+  });
+
+  it('混合列表价格筛选按行单位：求租元档不命中求购万元行，求购万元档不命中求租元行', () => {
+    const rows = [
+      row({ id: 'rent-cheap', demandKind: 'RENT', minMoney: '800.00', maxMoney: '900.00' }),
+      row({ id: 'buy-100-150', demandKind: 'BUY', minMoney: '100.00', maxMoney: '150.00' }),
+    ];
+    const ids = (priceBand: string) =>
+      applyReserveCustomerMoreFilters(rows, { ...EMPTY_RESERVE_CUSTOMER_MORE_FILTERS, priceBand }, NOW).map(
+        (r) => r.id,
+      );
+    // 求租「1000以下」只命中 800-900 元的求租行，不能把 100–150 万元的求购行当成 100 元。
+    expect(ids('1000以下')).toEqual(['rent-cheap']);
+    // 求购「100-150」万元档只命中求购行，不拿求租行的 800-900 元去比较。
+    expect(ids('100-150')).toEqual(['buy-100-150']);
+    // 求购「50以下」万元档不会命中百万元级的行，也不会命中数百元的求租行。
+    expect(ids('50以下')).toEqual([]);
   });
 
   it('登记时间按天闭区间；跟进周期按未跟进与天数档位', () => {

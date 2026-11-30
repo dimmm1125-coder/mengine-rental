@@ -1,4 +1,5 @@
 import type { ReserveCustomerRow } from './crm-types';
+import { reserveCustomerPriceBandKind } from './reserve-customer-columns';
 
 /**
  * 储备客源「更多筛选」状态。字段与 batch-E 9.2 已采项一一对应；
@@ -110,6 +111,7 @@ export function applyReserveCustomerMoreFilters(
 ): ReserveCustomerRow[] {
   const areaBand = parseReserveCustomerBand(filters.areaBand);
   const priceBand = parseReserveCustomerBand(filters.priceBand);
+  const priceBandKind = reserveCustomerPriceBandKind(filters.priceBand);
   return rows.filter((row) => {
     if (filters.decorationDemand && (row.decorationDemand ?? '') !== filters.decorationDemand) return false;
     if (filters.rentScope) {
@@ -118,6 +120,11 @@ export function applyReserveCustomerMoreFilters(
     }
     if (filters.layoutRooms && (row.layoutRooms ?? row.layoutLabel ?? '') !== filters.layoutRooms) return false;
     if (!rangeHitsBand(row.minArea, row.maxArea, areaBand)) return false;
+    // 混合列表的价格档位带单位：求购万元档只打求购行，求租元档只打求租行，不跨单位比较原始数值。
+    if (priceBandKind) {
+      const rowKind = row.demandKind === 'BUY' ? 'BUY' : 'RENT';
+      if (rowKind !== priceBandKind) return false;
+    }
     if (!rangeHitsBand(row.minMoney, row.maxMoney, priceBand)) return false;
     if (filters.urgencyLevel && (row.urgencyLevel ?? '') !== filters.urgencyLevel) return false;
     if (filters.contactType) {
