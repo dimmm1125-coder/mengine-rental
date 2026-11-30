@@ -8,7 +8,7 @@ import { FastifyAdapter, type NestFastifyApplication } from '@nestjs/platform-fa
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { UpdateHousingLandlordSchema, UpdateTenantSchema } from '@mengine/contracts';
 import { hashPassword, toMoneyStr } from '@mengine/domain-rules';
-import type { PrismaClient } from '@mengine/database';
+import { Prisma, type BusinessRuleConfig, type PrismaClient } from '@mengine/database';
 import { DEMO_IDS } from '@mengine/database/scripts/seed-demo';
 import { AppModule } from '../src/app.module';
 import { TenantPrismaService } from '../src/common/tenant-prisma.service';
@@ -26,7 +26,7 @@ describe('M2 Backend Leasing Core (F1-F9 + M3 Sync)', () => {
   let financeUserId = '';
   let financeMemberId = '';
   let origContractGates: unknown = null;
-  let origReservePolicy: unknown = null;
+  let origReservePolicy: BusinessRuleConfig | null | undefined;
   let origRentalWhole: unknown = null;
   let origCoreFieldsConfig: unknown = null;
 
@@ -49,6 +49,13 @@ describe('M2 Backend Leasing Core (F1-F9 + M3 Sync)', () => {
   const createdMemberIds: string[] = [];
   const createdPositionIds: string[] = [];
   const createdUserIds: string[] = [];
+  const reservePolicyScope = {
+    companyId: DEMO_IDS.companyAlpha,
+    scopeType: 'COMPANY',
+    scopeId: DEMO_IDS.companyAlpha,
+    ruleDomain: 'CRM_PROTECT',
+    ruleKey: 'reserve_protect_policy',
+  } as const;
 
   async function req(
     method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE',
@@ -93,18 +100,11 @@ describe('M2 Backend Leasing Core (F1-F9 + M3 Sync)', () => {
         },
       });
       origContractGates = gates?.rulePayload ?? null;
-      const crm = await tx.businessRuleConfig.findUnique({
+      origReservePolicy = await tx.businessRuleConfig.findUnique({
         where: {
-          companyId_scopeType_scopeId_ruleDomain_ruleKey: {
-            companyId: DEMO_IDS.companyAlpha,
-            scopeType: 'COMPANY',
-            scopeId: DEMO_IDS.companyAlpha,
-            ruleDomain: 'CRM_PROTECT',
-            ruleKey: 'reserve_protect_policy',
-          },
+          companyId_scopeType_scopeId_ruleDomain_ruleKey: reservePolicyScope,
         },
       });
-      origReservePolicy = crm?.rulePayload ?? null;
       const rentalWhole = await tx.businessRuleConfig.findUnique({
         where: {
           companyId_scopeType_scopeId_ruleDomain_ruleKey: {
@@ -231,14 +231,17 @@ describe('M2 Backend Leasing Core (F1-F9 + M3 Sync)', () => {
           data: { rulePayload: origContractGates as never },
         });
       }
-      if (origReservePolicy) {
+      if (origReservePolicy === null) {
+        // The demo seed can have no CRM policy row. Remove the row created by F9.
+        await tx.businessRuleConfig.deleteMany({ where: reservePolicyScope });
+      } else if (origReservePolicy) {
         await tx.businessRuleConfig.updateMany({
-          where: {
-            companyId: DEMO_IDS.companyAlpha,
-            ruleDomain: 'CRM_PROTECT',
-            ruleKey: 'reserve_protect_policy',
+          where: reservePolicyScope,
+          data: {
+            rulePayload: origReservePolicy.rulePayload ?? Prisma.JsonNull,
+            updatedById: origReservePolicy.updatedById,
+            updatedAt: origReservePolicy.updatedAt,
           },
-          data: { rulePayload: origReservePolicy as never },
         });
       }
       if (origRentalWhole) {
