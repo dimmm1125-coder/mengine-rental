@@ -312,6 +312,19 @@ export class GovernanceService {
       const nextStatus =
         input.decision === 'APPROVE' ? 'APPROVED' : input.decision === 'REJECT' || input.decision === 'RETURN_FOR_REVISION' ? 'REJECTED' : 'IN_REVIEW';
 
+      const updated = await tx.approvalInstance.updateMany({
+        where: { id: a.id, version: input.version, auditStatus: { in: ['PENDING', 'IN_REVIEW'] } },
+        data: {
+          auditStatus: nextStatus,
+          currentStepNo: { increment: 1 },
+          ...(nextStatus === 'APPROVED' || nextStatus === 'REJECTED' ? { decidedAt: new Date() } : {}),
+          version: { increment: 1 },
+        },
+      });
+      if (updated.count !== 1) {
+        throw new DomainHttpException(HttpStatus.CONFLICT, ERROR_CODES.VERSION_CONFLICT, 'Approval version mismatch');
+      }
+
       await tx.approvalStepRecord.create({
         data: {
           companyId: tenant.companyId,
@@ -320,16 +333,6 @@ export class GovernanceService {
           actorMemberId: tenant.memberId,
           decision: input.decision,
           comment: input.comment ?? null,
-        },
-      });
-
-      await tx.approvalInstance.update({
-        where: { id: a.id },
-        data: {
-          auditStatus: nextStatus,
-          currentStepNo: { increment: 1 },
-          ...(nextStatus === 'APPROVED' || nextStatus === 'REJECTED' ? { decidedAt: new Date() } : {}),
-          version: { increment: 1 },
         },
       });
 

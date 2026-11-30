@@ -4,6 +4,7 @@ import path from 'node:path';
 import dotenv from 'dotenv';
 import * as XLSX from 'xlsx';
 import { AUTH_CODES, type SwitchWorkContextRequest, type WorkContextOptionsDto } from '@mengine/contracts';
+import type { Prisma } from '@mengine/database';
 import { DEMO_IDS } from '@mengine/database/scripts/seed-demo';
 import { encryptPii, hashPassword, hmacBlindIndex } from '@mengine/domain-rules';
 import { NestFactory } from '@nestjs/core';
@@ -81,6 +82,72 @@ describe('审核 6110377534 后端根因修复集成验证（#1 #3 #4）', () =>
     const res = await request('PUT', '/auth/work-context', selection, token);
     expect(res.status).toBe(200);
     return res.body.data as WorkContextOptionsDto;
+  }
+
+  async function expectConcurrentApprovalDecision(approvalId: string, competingDecision: 'APPROVE' | 'REJECT') {
+    const route = `/approvals/${approvalId}`;
+    const decide = (decision: 'APPROVE' | 'REJECT') => request('POST', `${route}/decision`, { decision, version: 1 });
+    const withTenant = prisma.withTenant.bind(prisma);
+    let notifyFirstRead!: () => void;
+    let releaseFirstDecision!: () => void;
+    const firstRead = new Promise<void>((resolve) => { notifyFirstRead = resolve; });
+    const secondRead = new Promise<void>((resolve) => { releaseFirstDecision = resolve; });
+    let reads = 0;
+
+    // 两笔事务都从 PostgreSQL 读到旧版本，再让通过请求先提交。
+    const observer = vi.spyOn(prisma, 'withTenant').mockImplementation((id, work) =>
+      withTenant(id, (tx) => {
+        const approvals = new Proxy(tx.approvalInstance, {
+          get(delegate, method, receiver) {
+            if (method !== 'findUnique') return Reflect.get(delegate, method, receiver);
+            return async (args: Prisma.ApprovalInstanceFindUniqueArgs) => {
+              const approval = await delegate.findUnique(args);
+              if (args.where.id === approvalId && !args.include && approval?.version === 1) {
+                reads += 1;
+                if (reads === 1) {
+                  notifyFirstRead();
+                  await secondRead;
+                } else {
+                  releaseFirstDecision();
+                  await firstDecision;
+                }
+              }
+              return approval;
+            };
+          },
+        });
+        return work(new Proxy(tx, {
+          get(target, key, receiver) {
+            return key === 'approvalInstance' ? approvals : Reflect.get(target, key, receiver);
+          },
+        }));
+      }),
+    );
+
+    const firstDecision = decide('APPROVE');
+    try {
+      await Promise.race([firstRead, firstDecision]);
+      expect(reads).toBe(1);
+      const secondDecision = decide(competingDecision).finally(releaseFirstDecision);
+      const [approved, conflicted] = await Promise.all([firstDecision, secondDecision]);
+      expect(reads).toBe(2);
+      expect(approved.status).toBe(200);
+      expect(conflicted.status).toBe(409);
+      expect(conflicted.body.error.code).toBe('VERSION_CONFLICT');
+    } finally {
+      observer.mockRestore();
+    }
+
+    const detail = await request('GET', route);
+    expect(detail.status).toBe(200);
+    expect(detail.body.data).toMatchObject({
+      auditStatus: 'APPROVED', currentStepNo: 2, version: 2,
+      steps: [{ stepNo: 1, decision: 'APPROVE' }],
+    });
+    const events = await prisma.withTenant(companyId, (tx) => tx.domainOutboxEvent.count({
+      where: { aggregateType: 'ApprovalInstance', aggregateId: approvalId, eventType: 'approval.decided' },
+    }));
+    expect(events).toBe(1);
   }
 
   function buildRegisterTenantPayload(params: {
@@ -664,6 +731,63 @@ describe('审核 6110377534 后端根因修复集成验证（#1 #3 #4）', () =>
       { ...original, quantity: 2, isVerified: false },
       { ...added, isVerified: false },
     ]);
+  });
+
+  it('同版本并发通过退定金审批只生成一张 100 元应付账单', async () => {
+    await selectWorkContext({ mode: 'STORE', storeId: storeA });
+    const approval = await prisma.withTenant(companyId, async (tx) => {
+      const room = await tx.room.create({
+        data: {
+          companyId, storeId: storeA, housingId: housingA, businessType: 'WHOLE',
+          houseCode: `${tag}-REFUND`, roomNumber: '104A', pricingAmount: '2800.00', leaseState: 'RESERVED',
+        },
+      });
+      return tx.approvalInstance.create({
+        data: {
+          companyId, storeId: storeA, approvalNo: `${tag}-REFUND`, bizScene: 'EARNEST_REFUND',
+          bizEntityType: 'Room', bizEntityId: room.id, requiredAuthCode: AUTH_CODES.APPROVAL_BUSINESS_DECIDE,
+          applicantMemberId: DEMO_IDS.memberAlphaAdmin,
+          payloadSnapshot: { refundAmount: '100.00', reason: '测试-勿用退定金' },
+        },
+      });
+    });
+
+    await expectConcurrentApprovalDecision(approval.id, 'APPROVE');
+
+    const bills = await prisma.withTenant(companyId, (tx) => tx.financeBill.findMany({
+      where: { roomId: approval.bizEntityId, sourceType: 'DEPOSIT_EARNEST' },
+      include: { items: true },
+    }));
+    expect(bills).toHaveLength(1);
+    const [bill] = bills;
+    expect(bill.tradeDirection).toBe('PAYABLE');
+    expect(bill.receivableAmount.toFixed(2)).toBe('100.00');
+    expect(bill.debtAmount.toFixed(2)).toBe('100.00');
+    expect(bill.items).toHaveLength(1);
+    expect(bill.items[0].amount.toFixed(2)).toBe('100.00');
+  });
+
+  it('交割单通过提交后，已读到同一旧版本的驳回返回 409，原物品保持已核验', async () => {
+    await selectWorkContext({ mode: 'STORE', storeId: storeA });
+    const route = `/rooms/${roomADelivery}`;
+    const read = () => request('GET', `${route}/delivery-assets`);
+    const initial = await read();
+    expect(initial.status).toBe(200);
+    const submitted = await request('POST', `${route}/submit-delivery-approval`, {
+      expectedVersion: initial.body.data.version,
+      items: [{ itemCode: 'DESK', itemName: '测试-勿用书桌', quantity: 1 }],
+    });
+    expect(submitted.status).toBe(200);
+    const before = await read();
+    expect(before.status).toBe(200);
+    expect(before.body.data.items).toMatchObject([{ itemCode: 'DESK', isVerified: false }]);
+    const [asset] = before.body.data.items;
+
+    await expectConcurrentApprovalDecision(submitted.body.data.approvalId, 'REJECT');
+
+    const after = await read();
+    expect(after.status).toBe(200);
+    expect(after.body.data.items).toMatchObject([{ id: asset.id, itemCode: 'DESK', isVerified: true }]);
   });
 
 });
