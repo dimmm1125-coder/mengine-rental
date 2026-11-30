@@ -6,6 +6,8 @@ import type { VisibleRangePolicyDto, WorkContextDto } from '@mengine/contracts';
 import {
   ApiClientError,
   apiRequest,
+  adoptExternalTokenChange,
+  getBoundSessionId,
   clearAuthSession,
   getAuthSessionEpoch,
   getStoredTokens,
@@ -240,32 +242,22 @@ function AuthStateProvider({ children }: { children: React.ReactNode }) {
   };
 
   const logout = async (): Promise<boolean> => {
+    if (sessionEpoch !== getAuthSessionEpoch()) return false;
+    const originalSessionId = getBoundSessionId();
     const startAuthReq = authRequestRef.current;
-    const epoch = getAuthSessionEpoch();
+
     return withRotationLock(async (rotationOwner) => {
-      if (
-        authRequestRef.current !== startAuthReq ||
-        getAuthSessionEpoch() !== epoch ||
-        !isStoredAuthSessionCurrent()
-      ) {
-        if (!getStoredTokens().accessToken) {
-          setProfile(null);
-          setSessionEpoch(getAuthSessionEpoch());
-          queryClient.clear();
-          return true;
-        }
+      // storage 事件可能晚于锁交接。先像其他页面一样作废旧身份，再只为退出跟随同一会话。
+      adoptExternalTokenChange();
+      const epoch = getAuthSessionEpoch();
+      if (sessionEpoch !== epoch) {
+        if (!originalSessionId || originalSessionId !== getBoundSessionId()) return false;
+      } else if (authRequestRef.current !== startAuthReq) {
         return false;
       }
+      if (!getStoredTokens().accessToken) return false;
 
       const requestId = beginAuthRequest();
-      if (!getStoredTokens().accessToken) {
-        clearAuthSession();
-        setProfile(null);
-        setSessionEpoch(getAuthSessionEpoch());
-        queryClient.clear();
-        return true;
-      }
-
       try {
         await apiRequest('/api/v1/auth/logout', {
           method: 'POST',
@@ -274,29 +266,14 @@ function AuthStateProvider({ children }: { children: React.ReactNode }) {
         });
       } catch (error) {
         if (error instanceof ApiClientError && error.status === 401) {
-          if (error.code === 'SESSION_CHANGED') {
-            return false;
-          }
-          // 服务端确认当前访问与刷新凭据均已失效，允许清理本地会话并退出。
-        } else {
-          throw error;
+          if (error.code === 'SESSION_CHANGED') return false;
+          throw new Error('未能确认服务器会话已退出，请重新验证登录身份');
         }
+        throw error;
       }
 
-      if (!isOwnAuthRequest(requestId, epoch)) {
-        if (!getStoredTokens().accessToken) {
-          setProfile(null);
-          setSessionEpoch(getAuthSessionEpoch());
-          queryClient.clear();
-          return true;
-        }
-        return false;
-      }
-
+      if (!isOwnAuthRequest(requestId, epoch)) return false;
       clearAuthSession();
-      setProfile(null);
-      setSessionEpoch(getAuthSessionEpoch());
-      queryClient.clear();
       return true;
     }, true);
   };

@@ -12,6 +12,7 @@ import {
 import { appendAuditLog, appendOutboxEvent } from '../../common/outbox.service';
 import type { TenantContext } from '../../common/tenant.context';
 import { TenantPrismaService } from '../../common/tenant-prisma.service';
+import { lockRoomDeliveryAssets } from '../property/room-delivery-assets';
 import { finalizeCheckoutInTx, type FinalizeCheckoutParams } from '../contract/checkout-finalizer';
 
 export interface SmsTemplateItem {
@@ -492,10 +493,18 @@ export class GovernanceService {
           });
         }
       } else if (a.bizScene === 'DELIVERY_ORDER' && nextStatus === 'APPROVED') {
-        await tx.roomDeliveryAsset.updateMany({
-          where: { roomId: a.bizEntityId },
+        const assetIds = snap.assetIds;
+        if (!Array.isArray(assetIds) || !assetIds.length || !assetIds.every((id): id is string => typeof id === 'string')) {
+          throw new DomainHttpException(HttpStatus.CONFLICT, ERROR_CODES.VERSION_CONFLICT, '缺少提交时的交割清单，请重新提交审批');
+        }
+        await lockRoomDeliveryAssets(tx, tenant.companyId, a.bizEntityId);
+        const verified = await tx.roomDeliveryAsset.updateMany({
+          where: { roomId: a.bizEntityId, id: { in: assetIds } },
           data: { isVerified: true },
         });
+        if (verified.count !== assetIds.length) {
+          throw new DomainHttpException(HttpStatus.CONFLICT, ERROR_CODES.VERSION_CONFLICT, '交割清单已被替换，请核对当前清单');
+        }
       } else if (a.bizScene === 'COUPON_GRANT' && nextStatus === 'APPROVED') {
         const billId = snap.billId ? String(snap.billId) : null;
         const snapRoomId = snap.roomId ? String(snap.roomId) : null;

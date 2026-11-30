@@ -472,6 +472,9 @@ describe('审核 6110377534 修复验证（#3 CRM签约可见性 & #4 单步原�
       version: 1,
     };
 
+    const secondRoom = { ...leasedRoom, id: 'room-deliv-2', roomNumber: '202' };
+    let finishRead!: () => void;
+    const reading = new Promise<void>((resolve) => { finishRead = resolve; });
     mockState.apiRequest.mockImplementation(async (path: string, init?: { method?: string }) => {
       if (path.startsWith('/api/v1/rooms/statistics?')) {
         return {
@@ -491,16 +494,18 @@ describe('审核 6110377534 修复验证（#3 CRM签约可见性 & #4 单步原�
       if (path.startsWith('/api/v1/rooms?')) {
         return {
           success: true,
-          data: [leasedRoom],
-          meta: { requestId: 'req-4', timestamp: '', pagination: { total: 1 } },
+          data: [leasedRoom, secondRoom],
+          meta: { requestId: 'req-4', timestamp: '', pagination: { total: 2 } },
         };
       }
       if (path === '/api/v1/rooms/room-deliv-1/delivery-assets' && (!init?.method || init.method === 'GET')) {
+        await reading;
         return {
           success: true,
           data: [
             {
               itemCode: 'AC_1',
+              remark: '保留原交割备注',
               itemName: '格力空调',
               quantity: 1,
               unitValue: '2200.00',
@@ -510,6 +515,9 @@ describe('审核 6110377534 修复验证（#3 CRM签约可见性 & #4 单步原�
           ],
           meta: { requestId: 'req-4', timestamp: '' },
         };
+      }
+      if (path === '/api/v1/rooms/room-deliv-2/delivery-assets' && !init?.method) {
+        throw new Error('乙房清单读取失败');
       }
       if (path === '/api/v1/rooms/room-deliv-1/submit-delivery-approval' && init?.method === 'POST') {
         return { success: true, data: { approvalId: 'app-1' }, meta: { requestId: 'req-4', timestamp: '' } };
@@ -538,6 +546,9 @@ describe('审核 6110377534 修复验证（#3 CRM签约可见性 & #4 单步原�
     await act(async () => {
       buttonByText(host, '创建交割单').click();
     });
+    expect(buttonByText(host, '仅保存交割单').disabled).toBe(true);
+    expect(buttonByText(host, '保存并提交交割单审批').disabled).toBe(true);
+    await act(async () => finishRead());
     await act(async () => {
       await new Promise((resolve) => setTimeout(resolve, 25));
     });
@@ -563,6 +574,7 @@ describe('审核 6110377534 修复验证（#3 CRM签约可见性 & #4 单步原�
       items: [
         {
           itemCode: 'AC_1',
+          remark: '保留原交割备注',
           itemName: '格力空调',
           quantity: 1,
           unitValue: '2200.00',
@@ -600,6 +612,23 @@ describe('审核 6110377534 修复验证（#3 CRM签约可见性 & #4 单步原�
       (call) => call[0] === '/api/v1/rooms/room-deliv-1/submit-delivery-approval' && call[1]?.method === 'POST',
     );
     expect(putCallsAfterSaveOnly).toHaveLength(1);
+    expect(putCallsAfterSaveOnly[0]?.[1]?.body).toMatchObject({ items: [{ remark: '保留原交割备注' }] });
     expect(submitCallsAfterSaveOnly).toHaveLength(0);
+
+    const secondRow = Array.from(host.querySelectorAll('tr')).find((row) =>
+      Array.from(row.cells).some((cell) => cell.textContent === secondRoom.roomNumber),
+    );
+    expect(secondRow).toBeDefined();
+    await act(async () => { buttonByText(secondRow!, '更多').click(); });
+    await act(async () => { buttonByText(host, '创建交割单').click(); });
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+    expect(host.textContent).toContain('交割清单读取失败');
+    expect(buttonByText(host, '仅保存交割单').disabled).toBe(true);
+    expect(buttonByText(host, '保存并提交交割单审批').disabled).toBe(true);
+    const form = buttonByText(host, '仅保存交割单').form!;
+    await act(async () => { form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })); });
+    expect(mockState.apiRequest.mock.calls.filter(([path, init]) =>
+      path.includes('/room-deliv-2/') && (init?.method === 'PUT' || init?.method === 'POST'),
+    )).toHaveLength(0);
   });
 });

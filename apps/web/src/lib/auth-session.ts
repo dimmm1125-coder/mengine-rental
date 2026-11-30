@@ -93,14 +93,8 @@ function sessionStateEqual(a: StoredAuthSessionState, b: StoredAuthSessionState)
   return a.accessToken === b.accessToken && a.refreshToken === b.refreshToken && a.sessionId === b.sessionId;
 }
 
-function isSameSessionRefresh(current: StoredAuthSessionState, next: StoredAuthSessionState): boolean {
-  return Boolean(
-    current.sessionId &&
-      next.sessionId &&
-      current.sessionId === next.sessionId &&
-      next.accessToken &&
-      next.refreshToken,
-  );
+export function getBoundSessionId(): string | null {
+  return boundSession.sessionId;
 }
 
 function writeSessionState(accessToken: string, refreshToken: string, sessionId: string | null): void {
@@ -127,7 +121,7 @@ export function clearStoredTokens(): void {
 }
 
 /**
- * 登录会话代号：登录 / 切企 / 登出 / 其他标签页换会话时同步递增，同会话令牌刷新不递增。
+ * 登录会话代号：登录 / 切企 / 登出 / 其他标签页换会话时同步递增，仅本页发起的普通令牌刷新不递增。
  *
  * 切企时页面 profile 要等下一次渲染才更新，但令牌已经换新；只凭 profile
  * 组成的身份键会留下「旧身份 + 新凭据」的窗口。保存请求在发送前和写回前
@@ -140,15 +134,9 @@ export function getAuthSessionEpoch(): number {
   return authSessionEpoch;
 }
 
-/** localStorage 当前令牌是否仍是本页绑定的会话；同会话跨标签页普通刷新时静默同步新令牌。 */
+/** storage 事件到达前也要挡住旧请求，不能用其他标签页的新凭据继续操作。 */
 export function isStoredAuthSessionCurrent(): boolean {
-  const next = readStoredSessionState();
-  if (sessionStateEqual(next, boundSession)) return true;
-  if (isSameSessionRefresh(boundSession, next)) {
-    setBoundState(next);
-    return true;
-  }
-  return false;
+  return sessionStateEqual(readStoredSessionState(), boundSession);
 }
 
 /** 订阅令牌会话变化；返回取消订阅函数。 */
@@ -170,22 +158,13 @@ function notifyAuthSessionChange(source: AuthSessionChangeSource): void {
   for (const listener of authSessionListeners) listener(change);
 }
 
-/**
- * 其他标签页改写 localStorage 令牌时，本页内存里的会话代号不会自动变化。
- * - 若 sessionId 与本页相同，说明是同一会话内的普通令牌刷新，静默采纳新令牌，不重置页面；
- * - 若 sessionId 不同或会话清空，则视为身份已变，立即递增会话代号并通知页面丢弃草稿与缓存。
- */
-function adoptExternalTokenChange(): boolean {
+/** 另一标签页的任意令牌变化均作废本页身份，并触发重新读取 /auth/me。 */
+export function adoptExternalTokenChange(): void {
   const next = readStoredSessionState();
-  if (sessionStateEqual(next, boundSession)) return false;
-  if (isSameSessionRefresh(boundSession, next)) {
-    setBoundState(next);
-    return false;
-  }
+  if (sessionStateEqual(next, boundSession)) return;
   setBoundState(next);
   authSessionEpoch += 1;
   notifyAuthSessionChange('external');
-  return true;
 }
 
 if (typeof window !== 'undefined') {

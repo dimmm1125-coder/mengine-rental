@@ -89,7 +89,7 @@ export class IamController {
   @Post('auth/logout')
   @HttpCode(HttpStatus.NO_CONTENT)
   async logout(@CurrentTenant() tenant: TenantContext) {
-    await this.iamService.logout(tenant.sessionId);
+    await this.iamService.logout(tenant);
   }
 
   @Get('auth/me')

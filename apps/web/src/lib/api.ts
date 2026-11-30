@@ -5,7 +5,7 @@ import {
 } from './auth-session';
 
 export {
-  AUTH_SESSION_STORAGE_KEY,
+  AUTH_SESSION_STORAGE_KEY, adoptExternalTokenChange, getBoundSessionId,
   clearAuthSession, getAuthSessionEpoch, getStoredTokens, isStoredAuthSessionCurrent,
   startAuthSession, subscribeAuthSessionChange,
 } from './auth-session';
@@ -134,6 +134,7 @@ async function fetchWithSession(
   send: (token: string | null) => Promise<Response>,
   epoch: number,
   rotationOwner?: CheckRotationOwner,
+  clearOnRefreshRejection = true,
 ): Promise<Response> {
   requireCurrentSession(epoch);
   const tokens = getBoundTokens();
@@ -155,7 +156,7 @@ async function fetchWithSession(
       });
       check();
       if (!refreshed.ok) {
-        if (refreshed.status === 401) clearAuthSession();
+        if (refreshed.status === 401 && clearOnRefreshRejection) clearAuthSession();
         throw new ApiClientError(refreshed.status, 'REFRESH_FAILED', '登录凭据刷新失败');
       }
       const payload = (await refreshed.json()) as ApiSuccessEnvelope<{ accessToken: string; refreshToken: string }>;
@@ -218,7 +219,8 @@ export async function apiRequest<T>(
   const owner = options.rotationOwner ?? options.switchOwner;
   const res = options.skipAuth || pinnedToken
     ? await sendFetch(pinnedToken ?? null)
-    : await fetchWithSession(sendFetch, sessionEpoch, owner);
+    // 刷新被拒也可能是令牌已轮换。退出须保留现场，直到服务端确认原会话撤销。
+    : await fetchWithSession(sendFetch, sessionEpoch, owner, path !== '/api/v1/auth/logout');
 
   if (options.sessionEpoch !== undefined) requireCurrentSession(sessionEpoch);
   if (res.status === 204) {

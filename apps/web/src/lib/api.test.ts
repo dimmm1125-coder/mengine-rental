@@ -399,7 +399,7 @@ describe('apiRequest 401 自动重发必须复核登录会话（9.6 复审 #1）
     unsubscribe();
   });
 
-  it('同会话另一标签页完成普通令牌刷新：静默采纳新令牌而不触发切企失效', async () => {
+  it('同会话另一标签页完成普通令牌刷新：事件前阻止旧请求，事件到达后作废旧身份', async () => {
     startAuthSession('access-a1', 'refresh-a1');
     const tab1 = await import('./api');
     tab1.startAuthSession('access-a1', 'refresh-a1');
@@ -410,8 +410,14 @@ describe('apiRequest 401 自动重发必须复核登录会话（9.6 复审 #1）
     const tab2Session = await import('./auth-session');
     tab2Session.setStoredTokens('access-a2', 'refresh-a2');
 
+    expect(tab1.isStoredAuthSessionCurrent()).toBe(false);
+    const changed = vi.fn();
+    const unsubscribe = tab1.subscribeAuthSessionChange(changed);
+    window.dispatchEvent(new StorageEvent('storage', { key: AUTH_SESSION_STORAGE_KEY }));
+    expect(tab1.getAuthSessionEpoch()).toBe(epochBefore + 1);
+    expect(changed).toHaveBeenCalledWith(expect.objectContaining({ source: 'external', epoch: epochBefore + 1 }));
     expect(tab1.isStoredAuthSessionCurrent()).toBe(true);
-    expect(tab1.getAuthSessionEpoch()).toBe(epochBefore);
+    unsubscribe();
     expect(tab1.getStoredTokens()).toEqual({ accessToken: 'access-a2', refreshToken: 'refresh-a2' });
     expect(tab2.getStoredTokens()).toEqual({ accessToken: 'access-a2', refreshToken: 'refresh-a2' });
 

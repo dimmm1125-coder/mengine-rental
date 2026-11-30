@@ -10,6 +10,8 @@ import { NestFactory } from '@nestjs/core';
 import { FastifyAdapter, type NestFastifyApplication } from '@nestjs/platform-fastify';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { AppModule } from '../src/app.module';
+import { resolveTenantFromBearer } from '../src/common/resolve-tenant-bearer';
+import { IamService } from '../src/modules/iam/iam.service';
 import { TenantPrismaService } from '../src/common/tenant-prisma.service';
 
 dotenv.config({ path: path.resolve(__dirname, '../../../.env') });
@@ -519,4 +521,72 @@ describe('审核 6110377534 后端根因修复集成验证（#1 #3 #4）', () =>
     expect(remainingAssets).toHaveLength(1);
     expect(remainingAssets[0]?.itemName).toBe('测试空调');
   });
+  it('仅有合同创建权限的员工不能通过两个签约入口修改客源', async () => {
+    const permission = await prisma.withTenant(companyId, async (tx) => {
+      const member = await tx.companyMember.findUniqueOrThrow({ where: { id: staffAMemberId } });
+      const view = await tx.positionPermission.findFirstOrThrow({
+        where: { positionId: member.positionId, authCode: AUTH_CODES.LEASE_HOUSING_VIEW },
+      });
+      await tx.positionPermission.delete({ where: { id: view.id } });
+      return view;
+    });
+    try {
+      const payload = buildRegisterTenantPayload({
+        housingId: housingA, roomId: roomA, reservedCustomerId: randomUUID(), name: '客源权限验证',
+      });
+      for (const route of ['/contracts', '/contracts/register-tenant']) {
+        const denied = await request('POST', route, payload, staffAToken);
+        expect(denied.status).toBe(403);
+        expect(denied.body.error.message).toBe('缺少客源查看权限');
+      }
+    } finally {
+      await prisma.withTenant(companyId, (tx) => tx.positionPermission.create({ data: permission }));
+    }
+  });
+
+  it('旧企业已鉴权的退出晚于切企到达时，新企业仍可刷新并退出', async () => {
+    const login = await request('POST', '/auth/login', { account: 'admin@demo.local', password: 'DemoPass123!', companyId }, '');
+    expect(login.status).toBe(200);
+    const token = login.body.data.tokens.accessToken;
+    const originalTenant = await resolveTenantFromBearer(prisma, `Bearer ${token}`, randomUUID());
+    expect(originalTenant?.companyId).toBe(companyId);
+    const switched = await request('POST', '/auth/switch-company', { companyId: DEMO_IDS.companyBeta }, token);
+    expect(switched.status).toBe(200);
+    await app.get(IamService).logout(originalTenant!);
+    const refreshed = await request('POST', '/auth/refresh', { refreshToken: switched.body.data.refreshToken }, '');
+    expect(refreshed.status).toBe(200);
+    expect(refreshed.body.data.activeCompanyId).toBe(DEMO_IDS.companyBeta);
+    expect((await request('POST', '/auth/logout', undefined, refreshed.body.data.accessToken)).status).toBe(204);
+    expect((await request('POST', '/auth/refresh', { refreshToken: refreshed.body.data.refreshToken }, '')).status).toBe(401);
+  });
+
+  it('同房间并发提交只保留最后的整单，旧审批不能核验新物品，估值保留到分', async () => {
+    await selectWorkContext({ mode: 'STORE', storeId: storeA });
+    const route = `/rooms/${roomADelivery}`;
+    expect((await request('PUT', `${route}/delivery-assets`, { items: [] })).status).toBe(200);
+    const submissions = await Promise.all(['A', 'B'].map((code) => request('POST', `${route}/submit-delivery-approval`, {
+      items: [{ itemCode: code, itemName: code, unitValue: '999999999999.99', quantity: 999 }],
+    })));
+    expect(submissions.map((result) => result.status)).toEqual([200, 200]);
+    const assets = await request('GET', `${route}/delivery-assets`);
+    expect(assets.body.data).toHaveLength(1);
+    const [current] = assets.body.data;
+    const approvals = await prisma.withTenant(companyId, (tx) => tx.approvalInstance.findMany({
+      where: { id: { in: submissions.map((result) => result.body.data.approvalId) } },
+    }));
+    expect(approvals).toHaveLength(2);
+    for (const approval of approvals) {
+      expect(approval.payloadSnapshot).toMatchObject({ totalValue: '998999999999990.01' });
+    }
+    const currentIndex = current.itemCode === 'A' ? 0 : 1;
+    const supersededId = submissions[1 - currentIndex]!.body.data.approvalId;
+    const decide = (id: string) => request('POST', `/approvals/${id}/decision`, { version: 1, decision: 'APPROVE' });
+    expect((await decide(supersededId)).status).toBe(409);
+    const stale = await prisma.withTenant(companyId, (tx) => tx.approvalInstance.findUniqueOrThrow({ where: { id: supersededId } }));
+    expect(stale.auditStatus).toBe('PENDING');
+    expect((await request('GET', `${route}/delivery-assets`)).body.data[0].isVerified).toBe(false);
+    expect((await decide(submissions[currentIndex]!.body.data.approvalId)).status).toBe(200);
+    expect((await request('GET', `${route}/delivery-assets`)).body.data[0].isVerified).toBe(true);
+  });
+
 });

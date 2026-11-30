@@ -231,6 +231,21 @@ interface RoomRow {
   version: number;
 }
 
+interface DeliveryDraftItem {
+  itemCode: string;
+  itemName: string;
+  quantity: number;
+  unitValue: string;
+  condition: string;
+  isVerified: boolean;
+  remark?: string | null;
+}
+
+interface RoomDeliveryDraft {
+  roomId: string;
+  items: DeliveryDraftItem[];
+}
+
 interface RoomStats {
   totalRooms: number;
   vacantRooms: number;
@@ -792,9 +807,7 @@ export function PropertyContent() {
   });
 
   const [deliveryModalRoom, setDeliveryModalRoom] = useState<RoomRow | null>(null);
-  const [deliveryDraft, setDeliveryDraft] = useState<
-    Array<{ itemCode: string; itemName: string; quantity: number; unitValue: string; condition: string; isVerified: boolean }>
-  >([]);
+  const [deliveryEdits, setDeliveryEdits] = useState<{ source: RoomDeliveryDraft; items: DeliveryDraftItem[] } | null>(null);
 
   const [workOrderModal, setWorkOrderModal] = useState<{ room: RoomRow; kind: 'REPAIR' | 'CLEANING' } | null>(null);
   const [woForm, setWoForm] = useState({
@@ -1170,31 +1183,36 @@ export function PropertyContent() {
     setExtendForm(buildExtendFormFromContract(matchedContract));
   }, [extendModalRoom, matchedContract]);
 
-  const { data: deliveryAssetsData } = useQuery({
+  const deliveryQuery = useQuery({
     queryKey: ['room-delivery-assets', personalViewIdentityKey, deliveryModalRoom?.id],
     enabled: Boolean(profile && deliveryModalRoom),
-    queryFn: async () =>
-      (
-        await apiRequest<
-          Array<{ itemCode: string; itemName: string; quantity: number; unitValue: string | null; condition: string; isVerified: boolean }>
-        >(`/api/v1/rooms/${deliveryModalRoom!.id}/delivery-assets`)
-      ).data,
-  });
-
-  useEffect(() => {
-    if (deliveryModalRoom && deliveryAssetsData) {
-      setDeliveryDraft(
-        deliveryAssetsData.map((d) => ({
-          itemCode: d.itemCode,
-          itemName: d.itemName,
-          quantity: d.quantity,
-          unitValue: d.unitValue || '0.00',
-          condition: d.condition,
-          isVerified: d.isVerified,
-        })),
+    staleTime: 0,
+    queryFn: async (): Promise<RoomDeliveryDraft> => {
+      const roomId = deliveryModalRoom!.id;
+      const { data } = await apiRequest<Array<Omit<DeliveryDraftItem, 'unitValue'> & { unitValue: string | null }>>(
+        `/api/v1/rooms/${roomId}/delivery-assets`,
       );
-    }
-  }, [deliveryModalRoom, deliveryAssetsData]);
+      return {
+        roomId,
+        items: data.map((item) => ({
+          itemCode: item.itemCode,
+          itemName: item.itemName,
+          quantity: item.quantity,
+          unitValue: item.unitValue ?? '0.00',
+          condition: item.condition,
+          isVerified: item.isVerified,
+          remark: item.remark,
+        })),
+      };
+    },
+  });
+  const deliverySource = deliveryQuery.isSuccess && deliveryQuery.fetchStatus === 'idle' && deliveryModalRoom &&
+    deliveryQuery.data.roomId === deliveryModalRoom.id ? deliveryQuery.data : null;
+  const deliveryDraft = deliverySource && deliveryEdits?.source === deliverySource
+    ? deliveryEdits.items : deliverySource?.items ?? [];
+  const setDeliveryDraft = (items: DeliveryDraftItem[]) => {
+    if (deliverySource) setDeliveryEdits({ source: deliverySource, items });
+  };
 
   const { data: checkoutPreview } = useQuery({
     queryKey: ['room-checkout-preview', personalViewIdentityKey, matchedContract?.id, checkoutDate],
@@ -1466,7 +1484,7 @@ export function PropertyContent() {
 
   const handleSaveDeliveryAssets = async (e: React.FormEvent, submitApproval = false) => {
     e.preventDefault();
-    if (!deliveryModalRoom) return;
+    if (!deliveryModalRoom || !deliverySource || !isProfileIdentityCurrent()) return;
     setModalError(null);
     const items = deliveryDraft.map((item) => ({
       ...item,
@@ -1840,9 +1858,6 @@ export function PropertyContent() {
         setModalError(null);
         setDeleteRoomTarget(targetRoom);
         break;
-      case 'create_delivery_order':
-        setDeliveryModalRoom(targetRoom);
-        break;
       case 'edit_room':
         setEditRoomForm({
           pricingAmount: targetRoom.pricingAmount,
@@ -1850,7 +1865,9 @@ export function PropertyContent() {
         });
         setEditRoomTarget(targetRoom);
         break;
+      case 'create_delivery_order':
       case 'delivery_assets':
+        setDeliveryEdits(null);
         setDeliveryModalRoom(targetRoom);
         break;
       case 'repair':
@@ -4538,10 +4555,11 @@ export function PropertyContent() {
                 </h3>
                 <button
                   type="button"
+                  disabled={!deliverySource}
                   onClick={() =>
-                    setDeliveryDraft((prev) => [
-                      ...prev,
-                      { itemCode: `ITEM_${prev.length + 1}`, itemName: '新增交割物品', quantity: 1, unitValue: '500.00', condition: 'GOOD', isVerified: true },
+                    setDeliveryDraft([
+                      ...deliveryDraft,
+                      { itemCode: `ITEM_${deliveryDraft.length + 1}`, itemName: '新增交割物品', quantity: 1, unitValue: '500.00', condition: 'GOOD', isVerified: true },
                     ])
                   }
                   className="mw-btn-secondary px-2.5 py-1 text-[12px]"
@@ -4551,7 +4569,8 @@ export function PropertyContent() {
               </div>
               {renderModalError()}
               <div className="max-h-64 space-y-2 overflow-y-auto pr-1">
-                {deliveryDraft.length === 0 && (
+                {!deliverySource && <p role="status">{deliveryQuery.isError ? '交割清单读取失败，请重新打开' : '正在读取交割清单…'}</p>}
+                {deliverySource && deliveryDraft.length === 0 && (
                   <div className="rounded-lg border border-dashed border-[#dce4ec] p-6 text-center text-[12px] text-[#8b8fa3]">
                     暂无已核验物品，点击右上角“+ 添加配置项”录入清单
                   </div>
@@ -4604,10 +4623,11 @@ export function PropertyContent() {
               </div>
               <div className="flex justify-end gap-2">
                 <button type="button" onClick={() => setDeliveryModalRoom(null)} className="mw-btn-secondary px-3.5 py-2 text-[13px]">取消</button>
-                <button type="submit" className="mw-btn-secondary px-3.5 py-2 text-[13px] font-medium">仅保存交割单</button>
+                <button type="submit" disabled={!deliverySource} className="mw-btn-secondary px-3.5 py-2 text-[13px] font-medium">仅保存交割单</button>
                 <button
                   type="button"
-                  onClick={(e) => void handleSaveDeliveryAssets(e as unknown as React.FormEvent, true)}
+                  disabled={!deliverySource || deliveryDraft.length === 0}
+                  onClick={(e) => void handleSaveDeliveryAssets(e, true)}
                   className="mw-btn-primary px-4 py-2 text-[13px] font-medium"
                 >
                   保存并提交交割单审批

@@ -56,6 +56,7 @@ import {
   PropertyRegistrationService,
   stripUntrustedRegistrationBodyFlags,
 } from './property-registration.service';
+import { lockRoomDeliveryAssets } from './room-delivery-assets';
 import { RoomMediaService } from './room-media.service';
 import { FinanceService } from '../finance/finance.service';
 import {
@@ -3285,6 +3286,7 @@ export class PropertyService {
     }>,
   ) {
     return this.prisma.withTenant(tenant.companyId, async (tx) => {
+      await lockRoomDeliveryAssets(tx, tenant.companyId, roomId);
       const room = await tx.room.findFirst({
         where: { id: roomId, deletedAt: null },
         include: { housing: { include: { community: true } } },
@@ -3303,8 +3305,13 @@ export class PropertyService {
         }
         await this.replaceRoomDeliveryAssetsInTx(tx, tenant.companyId, roomId, items, false);
       }
-      const assets = await tx.roomDeliveryAsset.findMany({ where: { roomId } });
-      if (assets.length === 0) {
+      const [snapshot] = await tx.$queryRaw<Array<{ assetIds: string[]; totalValue: string }>>`
+        SELECT COALESCE(array_agg(id), '{}'::uuid[]) AS "assetIds",
+               COALESCE(SUM(unit_value * quantity), 0)::text AS "totalValue"
+        FROM room_delivery_assets
+        WHERE room_id = ${roomId}::uuid AND company_id = ${tenant.companyId}::uuid
+      `;
+      if (!snapshot || snapshot.assetIds.length === 0) {
         throw new DomainHttpException(
           HttpStatus.BAD_REQUEST,
           ERROR_CODES.VALIDATION_ERROR,
@@ -3315,12 +3322,8 @@ export class PropertyService {
       if (items === undefined) {
         await tx.roomDeliveryAsset.updateMany({ where: { roomId }, data: { isVerified: false } });
       }
-      let totalVal = '0.00';
-      for (const a of assets) {
-        if (a.unitValue) {
-          totalVal = addMoney(totalVal, (Number(a.unitValue.toString()) * a.quantity).toFixed(2));
-        }
-      }
+      const { assetIds } = snapshot;
+      const totalVal = toMoneyStr(snapshot.totalValue);
 
       const addressSnapshot = `${room.housing.community.communityName} ${room.housing.doorNumber} ${room.roomNumber}`;
       const approvalNo = `SP-JG-${Date.now().toString().slice(-6)}-${randomUUID().slice(0, 3).toUpperCase()}`;
@@ -3337,13 +3340,14 @@ export class PropertyService {
           auditStatus: 'PENDING',
           payloadSnapshot: {
             address: addressSnapshot,
-            assetCount: `${assets.length} 项物品（估值 ¥${totalVal}）`,
+            assetCount: `${assetIds.length} 项物品（估值 ¥${totalVal}）`,
+            assetIds,
             totalValue: totalVal,
           },
         },
       });
 
-      return { approvalId: approval.id, approvalNo: approval.approvalNo, assetCount: assets.length };
+      return { approvalId: approval.id, approvalNo: approval.approvalNo, assetCount: assetIds.length };
     });
   }
 
@@ -3451,6 +3455,7 @@ export class PropertyService {
     }>,
   ) {
     return this.prisma.withTenant(tenant.companyId, async (tx) => {
+      await lockRoomDeliveryAssets(tx, tenant.companyId, roomId);
       const room = await tx.room.findFirst({ where: { id: roomId, deletedAt: null } });
       if (!room) {
         throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, 'Room not found');

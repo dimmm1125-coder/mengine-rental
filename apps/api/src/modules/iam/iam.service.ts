@@ -205,8 +205,11 @@ export class IamService {
     }
 
     const nextRefresh = randomBytes(48).toString('hex');
-    await this.prisma.runtime.refreshSession.update({
-      where: { id: tenant.sessionId },
+    const switched = await this.prisma.runtime.refreshSession.updateMany({
+      where: {
+        id: tenant.sessionId, userId: tenant.userId, currentCompanyId: tenant.companyId,
+        revokedAt: null, expiresAt: { gt: new Date() },
+      },
       data: {
         currentCompanyId: target.company_id,
         ...(target.company_id !== tenant.companyId ? {
@@ -218,6 +221,10 @@ export class IamService {
         expiresAt: new Date(Date.now() + 7 * 24 * 3600 * 1000),
       },
     });
+
+    if (switched.count !== 1) {
+      throw new DomainHttpException(HttpStatus.UNAUTHORIZED, ERROR_CODES.UNAUTHORIZED, '当前企业会话已失效');
+    }
 
     const { accessToken, expiresInSeconds } = this.signAccessToken({
       userId: tenant.userId,
@@ -273,9 +280,9 @@ export class IamService {
     };
   }
 
-  async logout(sessionId: string): Promise<void> {
-    await this.prisma.runtime.refreshSession.update({
-      where: { id: sessionId },
+  async logout(tenant: TenantContext): Promise<void> {
+    await this.prisma.runtime.refreshSession.updateMany({
+      where: { id: tenant.sessionId, userId: tenant.userId, currentCompanyId: tenant.companyId, revokedAt: null },
       data: { revokedAt: new Date() },
     });
   }
