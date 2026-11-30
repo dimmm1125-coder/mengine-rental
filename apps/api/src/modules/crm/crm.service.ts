@@ -379,7 +379,7 @@ export class CrmService {
 
   /**
    * 拒绝把掩码写回真值字段：底价 '***'、电话掩码（如 138****0000）都返回 400。
-   * 空串是「没填」，不是掩码，交给后续校验。
+   * 房源电话显式传空串或 null 表示清空，省略则保留原号。
    */
   private assertNoMaskedWriteBack(input: { expectedPrice?: string | null; ownerPhone?: string | null }): void {
     if (input.expectedPrice != null && isMaskedPlaceholder(input.expectedPrice)) {
@@ -389,7 +389,7 @@ export class CrmService {
         '业主底价为脱敏占位，不能写回；如需修改请联系有权限的人员',
       );
     }
-    assertWritablePhone(input.ownerPhone);
+    if (input.ownerPhone) assertWritablePhone(input.ownerPhone);
   }
 
   async listReserveHousings(

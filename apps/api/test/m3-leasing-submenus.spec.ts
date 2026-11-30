@@ -11,6 +11,7 @@ import { EXT_IDS } from '@mengine/database/scripts/seed-qft-extensions';
 import { decryptPii, hmacBlindIndex } from '@mengine/domain-rules';
 import { AppModule } from '../src/app.module';
 import { TenantPrismaService } from '../src/common/tenant-prisma.service';
+import { invalidPhoneWritebacks } from './phone-writeback-cases';
 
 dotenv.config({ path: path.resolve(__dirname, '../../../.env') });
 
@@ -324,7 +325,7 @@ describe('M3 Leasing Submenus Backend Parity (F10 + F11 + FORCE RLS + RBAC + PII
   // F11.2 供应商 & 工人 (/api/v1/suppliers)
   // ==========================================================================
   describe('F11.2 供应商与工人 (/api/v1/suppliers)', () => {
-    it('联系人和工人更新拒绝原样及带空格的电话掩码，保留各自的密文与哈希', async () => {
+    it('联系人和工人更新拒绝电话掩码和纯空白，保留各自的密文与哈希', async () => {
       const contactPhone = '13812340000';
       const workerPhone = '13856780000';
       const supplier = await req('POST', '/api/v1/suppliers', {
@@ -356,16 +357,19 @@ describe('M3 Leasing Submenus Backend Parity (F10 + F11 + FORCE RLS + RBAC + PII
       expect(decryptPii(before.workers[0].phoneEncrypted)).toBe(workerPhone);
       expect(before.workers[0].phoneHash).toBe(hmacBlindIndex(workerPhone));
 
-      for (const [method, mask] of [['PATCH', '138****0000'], ['PUT', ' 138****0000 ']] as const) {
-        const contactUpdate = await req(method, supplierUrl, {
-          token: adminAlphaToken, body: { contactPhone: mask },
-        });
-        expect(contactUpdate.status).toBe(400);
-        const workerUpdate = await req(method, `${supplierUrl}/workers/${workerId}`, {
-          token: adminAlphaToken, body: { workerPhone: mask },
-        });
-        expect(workerUpdate.status).toBe(400);
-        expect(await readPhones()).toEqual(before);
+      for (const method of ['PATCH', 'PUT'] as const) {
+        for (const phone of invalidPhoneWritebacks('138****0000')) {
+          const contactUpdate = await req(method, supplierUrl, {
+            token: adminAlphaToken, body: { contactPhone: phone },
+          });
+          expect(contactUpdate.status).toBe(400);
+          expect(await readPhones()).toEqual(before);
+          const workerUpdate = await req(method, `${supplierUrl}/workers/${workerId}`, {
+            token: adminAlphaToken, body: { workerPhone: phone },
+          });
+          expect(workerUpdate.status).toBe(400);
+          expect(await readPhones()).toEqual(before);
+        }
       }
     });
 

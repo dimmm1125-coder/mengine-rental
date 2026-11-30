@@ -7,7 +7,7 @@ import { FastifyAdapter, type NestFastifyApplication } from '@nestjs/platform-fa
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import * as XLSX from 'xlsx';
 import { DEMO_IDS } from '@mengine/database/scripts/seed-demo';
-import { hmacBlindIndex } from '@mengine/domain-rules';
+import { decryptPii, hmacBlindIndex } from '@mengine/domain-rules';
 import { AppModule } from '../src/app.module';
 import { TenantPrismaService } from '../src/common/tenant-prisma.service';
 import {
@@ -16,6 +16,7 @@ import {
   QFT_FLOWS_ITEMS_HEADERS,
   QFT_FLOWS_SUMMARY_HEADERS,
 } from '../src/modules/finance/finance-excel.service';
+import { invalidPhoneWritebacks } from './phone-writeback-cases';
 
 dotenv.config({ path: path.resolve(__dirname, '../../../.env') });
 
@@ -2329,14 +2330,17 @@ describe('mengine-rental Core 5-Domain NestJS Fastify E2E (Live PostgreSQL 16 FO
     );
     const before = await readEmployee();
     const mask: string = empDetailRes.json.data.phoneMasked;
+    expect(decryptPii(before.user.phoneEncrypted)).toBe(`139${suffix}001`);
     expect(before.user.phoneHash).toBe(hmacBlindIndex(`139${suffix}001`));
     expect(await prisma.runtime.userAccount.findUnique({ where: { phoneHash: hmacBlindIndex(mask) } })).toBeNull();
-    const maskedUpdate = await req('PATCH', `/api/v1/rbac/employees/${empId}`, {
-      token: adminAlphaToken,
-      body: { phone: ` ${mask} `, realName: '测试-勿用 拒绝改名' },
-    });
-    expect(maskedUpdate.status).toBe(400);
-    expect(await readEmployee()).toEqual(before);
+    for (const phone of invalidPhoneWritebacks(mask)) {
+      const rejected = await req('PATCH', `/api/v1/rbac/employees/${empId}`, {
+        token: adminAlphaToken,
+        body: { phone, realName: '测试-勿用 拒绝改名' },
+      });
+      expect(rejected.status).toBe(400);
+      expect(await readEmployee()).toEqual(before);
+    }
 
     const lookupRes = await req('GET', '/api/v1/rbac/permission-lookup?authCode=finance:bill:view', {
       token: adminAlphaToken,
