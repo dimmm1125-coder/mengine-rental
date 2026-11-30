@@ -12,6 +12,7 @@ import {
   formatReserveCustomerLayoutLabel,
   formatReserveCustomerPurposeLabel,
   formatReserveCustomerRentTypeLabel,
+  formatReserveCustomerShanghaiDate,
   formatReserveCustomerSourceLabel,
   isReserveCustomerStateAllowedForDemandKind,
   reserveCustomerCreateHasForbiddenStorage,
@@ -1054,7 +1055,7 @@ export class CrmService {
             row.followUpCount,
             stateLabel,
             row.createdByName ?? '',
-            row.createdAt.slice(0, 10),
+            formatReserveCustomerShanghaiDate(row.createdAt),
           ];
         }
         return [
@@ -1073,7 +1074,7 @@ export class CrmService {
           stateLabel,
           row.dataSource,
           row.createdByName ?? '',
-          row.createdAt.slice(0, 10),
+          formatReserveCustomerShanghaiDate(row.createdAt),
         ];
       });
       return buildQftExcelBuffer(

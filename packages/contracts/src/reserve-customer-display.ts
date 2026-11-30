@@ -69,6 +69,41 @@ export function formatReserveCustomerRentTypeLabel(businessType: string | null |
   return '不限';
 }
 
+const RESERVE_CUSTOMER_SHANGHAI_DATE_TIME_FORMATTER = new Intl.DateTimeFormat('en-CA', {
+  timeZone: 'Asia/Shanghai',
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+  hour: '2-digit',
+  minute: '2-digit',
+  hourCycle: 'h23',
+});
+
+function reserveCustomerDateParts(value: string | Date | null | undefined): Record<string, string> | null {
+  if (value == null || value === '') return null;
+  const date = value instanceof Date ? value : new Date(value);
+  if (!Number.isFinite(date.getTime())) return null;
+  const parts = RESERVE_CUSTOMER_SHANGHAI_DATE_TIME_FORMATTER.formatToParts(date);
+  return Object.fromEntries(parts.map((part) => [part.type, part.value]));
+}
+
+/**
+ * 登记时间 / 导出日期统一按北京时间（Asia/Shanghai）取自然日。
+ * 不得直接对 UTC ISO 字符串截取前十位，否则凌晨登记会写成前一天。
+ */
+export function formatReserveCustomerShanghaiDate(value: string | Date | null | undefined): string {
+  const parts = reserveCustomerDateParts(value);
+  if (!parts) return '';
+  return `${parts.year}-${parts.month}-${parts.day}`;
+}
+
+/** 列表「登记时间」按北京时间显示到分钟（YYYY-MM-DD HH:mm）。 */
+export function formatReserveCustomerShanghaiDateTime(value: string | Date | null | undefined): string {
+  const parts = reserveCustomerDateParts(value);
+  if (!parts) return '';
+  return `${parts.year}-${parts.month}-${parts.day} ${parts.hour}:${parts.minute}`;
+}
+
 const RESERVE_CUSTOMER_ZERO_WIDTH_CHARS = /[\u200B-\u200D\uFEFF]/g;
 
 /** 占位校验前先 trim 并去掉零宽字符（N22）。 */

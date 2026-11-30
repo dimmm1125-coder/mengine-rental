@@ -1,5 +1,6 @@
 import {
   buildReserveCustomerEditPatch,
+  normalizeReserveCustomerStorageCompareValue,
   reserveCustomerRowToEditFormSnapshot,
   RESERVE_CUSTOMER_SOURCE_ALL_LABEL,
   type ReserveCustomerQftFormSnapshot,
@@ -142,6 +143,11 @@ export function reserveCustomerRowToQftEditForm(row: ReserveCustomerRow): Reserv
   return captureReserveCustomerEditBaseline(row);
 }
 
+/** 与服务端 schema 同一口径：去零宽字符并 trim 后仍有实际内容才算已填。 */
+function hasReserveCustomerText(value: string | null | undefined): boolean {
+  return typeof value === 'string' && normalizeReserveCustomerStorageCompareValue(value) !== '';
+}
+
 /** 录入弹窗的星号字段（验收表第 7 行）。 */
 export const RESERVE_CUSTOMER_REQUIRED_FIELDS: Array<{
   label: string;
@@ -149,12 +155,12 @@ export const RESERVE_CUSTOMER_REQUIRED_FIELDS: Array<{
 }> = [
   { label: '店面', isFilled: (f) => Boolean(f.storeId) },
   { label: '业务员', isFilled: (f) => Boolean(f.salesmanMemberId) },
-  { label: '客户姓氏', isFilled: (f) => Boolean(f.clientSurname.trim()) },
-  { label: '电话号码', isFilled: (f) => Boolean(f.phone.trim()) },
+  { label: '客户姓氏', isFilled: (f) => hasReserveCustomerText(f.clientSurname) },
+  { label: '电话号码', isFilled: (f) => hasReserveCustomerText(f.phone) },
   { label: '求租类型', isFilled: (f) => Boolean(f.rentScope) },
   { label: '需求户型', isFilled: (f) => Boolean(f.layoutRooms) },
   { label: '价格', isFilled: (f) => Boolean(f.minMoney.trim() && f.maxMoney.trim()) },
-  { label: '求租位置', isFilled: (f) => Boolean(f.seekRentAddress.trim()) },
+  { label: '求租位置', isFilled: (f) => hasReserveCustomerText(f.seekRentAddress) },
 ];
 
 export function validateReserveCustomerQftCreateForm(form: ReserveCustomerQftFormValues): string | null {
@@ -169,12 +175,12 @@ export const RESERVE_CUSTOMER_BUY_REQUIRED_FIELDS: Array<{
 }> = [
   { label: '店面', isFilled: (f) => Boolean(f.storeId) },
   { label: '业务员', isFilled: (f) => Boolean(f.salesmanMemberId) },
-  { label: '客户姓氏', isFilled: (f) => Boolean(f.clientSurname.trim()) },
-  { label: '联系电话', isFilled: (f) => Boolean(f.phone.trim()) },
-  { label: '客户来源', isFilled: (f) => Boolean(f.sourceChannelCode && f.sourceChannelCode !== RESERVE_CUSTOMER_SOURCE_FORM_DEFAULT) },
-  { label: '求购房型', isFilled: (f) => Boolean(f.buyHouseType) },
+  { label: '客户姓氏', isFilled: (f) => hasReserveCustomerText(f.clientSurname) },
+  { label: '联系电话', isFilled: (f) => hasReserveCustomerText(f.phone) },
+  { label: '客户来源', isFilled: (f) => Boolean(f.sourceChannelCode && f.sourceChannelCode !== RESERVE_CUSTOMER_SOURCE_FORM_DEFAULT && hasReserveCustomerText(f.sourceChannelCode)) },
+  { label: '求购房型', isFilled: (f) => hasReserveCustomerText(f.buyHouseType) },
   { label: '需求户型', isFilled: (f) => Boolean(f.layoutRooms) },
-  { label: '求购位置', isFilled: (f) => Boolean(f.seekRentAddress.trim()) },
+  { label: '求购位置', isFilled: (f) => hasReserveCustomerText(f.seekRentAddress) },
   { label: '价格', isFilled: (f) => Boolean(f.minMoney.trim() && f.maxMoney.trim()) },
 ];
 
@@ -255,23 +261,25 @@ export function buildReserveCustomerQftEditBody(
   return buildReserveCustomerEditPatch(form, baseline);
 }
 
+/**
+ * 跟进弹窗：只有用户实际改变状态时才提交 clientState；
+ * 仅记录跟进时省略该键，由服务端保留原状态，避免旧快照把并发修改改回去。
+ */
 export function buildReserveCustomerFollowUpBody(
-  followNextState: string,
+  followNextState: string | null | undefined,
   followNote: string,
 ): Record<string, unknown> {
-  return {
-    clientState: followNextState,
+  const body: Record<string, unknown> = {
     followUpNow: true,
     followUpNote: followNote.trim(),
   };
+  if (followNextState) body.clientState = followNextState;
+  return body;
 }
 
-export function buildReserveCustomerInlineFollowUpBody(
-  clientState: string,
-  followUpNote: string,
-): Record<string, unknown> {
+/** 详情页「跟进记录」只追加跟进，不得提交打开详情时的 clientState。 */
+export function buildReserveCustomerInlineFollowUpBody(followUpNote: string): Record<string, unknown> {
   return {
-    clientState,
     followUpNow: true,
     followUpNote: followUpNote.trim(),
   };

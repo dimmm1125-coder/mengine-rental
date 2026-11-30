@@ -22,7 +22,12 @@ import {
   UserCheck,
   X,
 } from 'lucide-react';
-import { RESERVE_CUSTOMER_PURPOSE_OPTIONS, RESERVE_CUSTOMER_SOURCE_OPTIONS } from '@mengine/contracts';
+import {
+  RESERVE_CUSTOMER_PURPOSE_OPTIONS,
+  RESERVE_CUSTOMER_SOURCE_OPTIONS,
+  formatReserveCustomerShanghaiDate,
+  formatReserveCustomerShanghaiDateTime,
+} from '@mengine/contracts';
 import { MwConfirmDialog } from '@/components/mw-confirm-dialog';
 import { MwSelect } from '@/components/mw-select';
 import { QftDetailModal } from '@/components/qft-detail-modal';
@@ -346,7 +351,7 @@ export function ReserveCustomerTab({
     if (!followCustomerTarget || !followNote.trim()) return;
     setModalError(null);
     try {
-      await apiRequest(`/api/v1/crm/reserve-customers/${followCustomerTarget.id}`, { method: 'PATCH', body: buildReserveCustomerFollowUpBody(followNextState, followNote) });
+      await apiRequest(`/api/v1/crm/reserve-customers/${followCustomerTarget.id}`, { method: 'PATCH', body: buildReserveCustomerFollowUpBody(followNextState !== followCustomerTarget.clientState ? followNextState : null, followNote) });
       setFollowCustomerTarget(null);
       setFollowNote('');
       onNotice(`已记录客源 ${followCustomerTarget.clientSurname}${followCustomerTarget.salutation || ''} 跟进记录`);
@@ -466,9 +471,18 @@ export function ReserveCustomerTab({
               : scopeTab,
         )
       : activeStateOptions;
-    if (base.some((o) => o.value === followNextState)) return base;
+    // 依据打开时的行状态与当前草稿补入选项：临时改选其它状态后，原状态仍可在同一弹窗改回。
+    const extraValues = Array.from(
+      new Set(
+        [followCustomerTarget?.clientState, followNextState].filter((value): value is string => Boolean(value)),
+      ),
+    );
+    const missing = extraValues.filter((value) => !base.some((o) => o.value === value));
     return [
-      { value: followNextState, label: CLIENT_STATE_BADGES[followNextState]?.label ?? followNextState },
+      ...missing.map((value) => ({
+        value,
+        label: CLIENT_STATE_BADGES[value]?.label ?? value,
+      })),
       ...base,
     ];
   })();
@@ -1117,7 +1131,7 @@ export function ReserveCustomerTab({
                                 title={rc.followUpLogs?.[0]?.content || ''}
                               >
                                 {followCount} 次
-                                {rc.followUpAt ? ` · ${rc.followUpAt.slice(0, 10)}` : ''}
+                                {rc.followUpAt ? ` · ${formatReserveCustomerShanghaiDate(rc.followUpAt)}` : ''}
                               </td>
                             );
                           case 'clientState':
@@ -1145,7 +1159,7 @@ export function ReserveCustomerTab({
                           case 'createdAt':
                             return (
                               <td key={col.key} className="whitespace-nowrap px-3 py-2 font-mono text-[#647189] tabular-nums">
-                                {rc.createdAt ? rc.createdAt.slice(0, 16).replace('T', ' ') : '—'}
+                                {rc.createdAt ? formatReserveCustomerShanghaiDateTime(rc.createdAt) : '—'}
                               </td>
                             );
                           case 'actions':
@@ -1495,7 +1509,7 @@ export function ReserveCustomerTab({
             <div>
               <span className="text-[#647189]">最近跟进时间：</span>
               <span className="font-mono text-[#191b2e]">
-                {detailCustomer.followUpAt ? detailCustomer.followUpAt.slice(0, 16).replace('T', ' ') : '—'}
+                {detailCustomer.followUpAt ? formatReserveCustomerShanghaiDateTime(detailCustomer.followUpAt) : '—'}
               </span>
             </div>
           </div>
@@ -1510,7 +1524,7 @@ export function ReserveCustomerTab({
                 try {
                   await apiRequest(`/api/v1/crm/reserve-customers/${detailCustomer.id}`, {
                     method: 'PATCH',
-                    body: buildReserveCustomerInlineFollowUpBody(detailCustomer.clientState, inlineFollowText),
+                    body: buildReserveCustomerInlineFollowUpBody(inlineFollowText),
                   });
                   const newEntry: FollowUpLogEntry = {
                     id: String(Date.now()),
@@ -1553,7 +1567,7 @@ export function ReserveCustomerTab({
                   <div key={log.id} className="rounded-lg border border-[#e2e8f0] bg-[#f8fafc] px-3.5 py-2.5 text-[12px]">
                     <div className="flex justify-between text-[#647189]">
                       <strong className="text-[#191b2e]">{log.actorName}</strong>
-                      <span className="font-mono">{log.createdAt.slice(0, 16).replace('T', ' ')}</span>
+                      <span className="font-mono">{formatReserveCustomerShanghaiDateTime(log.createdAt)}</span>
                     </div>
                     <div className="mt-1 text-[#334155]">{log.content}</div>
                   </div>

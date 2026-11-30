@@ -16,6 +16,8 @@ import {
   RESERVE_CUSTOMER_SALUTATION_OPTIONS,
   RESERVE_CUSTOMER_SOURCE_ALL_LABEL,
   RESERVE_CUSTOMER_SOURCE_OPTIONS,
+  formatReserveCustomerShanghaiDate,
+  formatReserveCustomerShanghaiDateTime,
 } from '@mengine/contracts';
 import type { ReserveCustomerRow } from './crm-types';
 
@@ -357,6 +359,15 @@ describe('储备客源 tab 静态渲染', () => {
     expect(html).not.toContain('列表中无数据存在！');
   });
 
+  it('登记时间按北京时间显示：UTC 16:30 显示为次日 00:30，不写成前一天', () => {
+    expect(formatReserveCustomerShanghaiDate('2026-11-29T16:30:00.000Z')).toBe('2026-11-30');
+    expect(formatReserveCustomerShanghaiDateTime('2026-11-29T16:30:00.000Z')).toBe('2026-11-30 00:30');
+    mockState.customers = [{ ...SAMPLE_ROW, createdAt: '2026-11-29T16:30:00.000Z' }];
+    const html = renderTab();
+    expect(html).toContain('2026-11-30 00:30');
+    expect(html).not.toContain('2026-11-29 16:30');
+  });
+
   it('历史行无录入人员时显示「-」，无数据来源时显示「手动录入」', () => {
     mockState.customers = [{ ...SAMPLE_ROW, createdByName: null, createdByMemberId: null, dataSource: null }];
     const html = renderTab();
@@ -515,6 +526,28 @@ describe('储备客源请求', () => {
     expect(validateReserveCustomerBuyCreateForm({ ...filled, buyHouseType: '' })).toBe('请填写求购房型');
     expect(validateReserveCustomerBuyCreateForm({ ...filled, sourceChannelCode: '' })).toBe('请填写客户来源');
     expect(validateReserveCustomerBuyCreateForm({ ...filled, layoutRooms: '' })).toBe('请填写需求户型');
+  });
+
+  it('求购必填与服务端同一空白口径：单个零宽空格逐项提示且不通过', () => {
+    const empty = createEmptyReserveCustomerBuyQftForm({ storeId: STORE_ID, salesmanMemberId: MEMBER_ID });
+    const filled = {
+      ...empty,
+      clientSurname: '李',
+      phone: '13900000002',
+      sourceChannelCode: '闲鱼',
+      buyHouseType: '高层',
+      layoutRooms: '2室1厅',
+      seekRentAddress: '求购商圈',
+      minMoney: '100',
+      maxMoney: '150',
+    };
+    expect(validateReserveCustomerBuyCreateForm(filled)).toBeNull();
+    expect(validateReserveCustomerBuyCreateForm({ ...filled, clientSurname: '\u200B' })).toBe('请填写客户姓氏');
+    expect(validateReserveCustomerBuyCreateForm({ ...filled, phone: '\u200B' })).toBe('请填写联系电话');
+    expect(validateReserveCustomerBuyCreateForm({ ...filled, sourceChannelCode: '\u200B' })).toBe('请填写客户来源');
+    expect(validateReserveCustomerBuyCreateForm({ ...filled, buyHouseType: '\u200B' })).toBe('请填写求购房型');
+    expect(validateReserveCustomerBuyCreateForm({ ...filled, seekRentAddress: '\u200B' })).toBe('请填写求购位置');
+    expect(validateReserveCustomerBuyCreateForm({ ...filled, clientSurname: ' \u200B ' })).toBe('请填写客户姓氏');
   });
 
   it('必填校验覆盖星号字段，缺哪项提示哪项', () => {
@@ -1314,6 +1347,12 @@ function setNativeTextAreaValue(el: HTMLTextAreaElement, value: string) {
   el.dispatchEvent(new Event('input', { bubbles: true }));
 }
 
+function setNativeInputValue(el: HTMLInputElement, value: string) {
+  const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')?.set;
+  setter?.call(el, value);
+  el.dispatchEvent(new Event('input', { bubbles: true }));
+}
+
 describe('求购跟进状态写入', () => {
   it('求购页跟进下拉含求购状态，可把未购设为已购并提交 PATCH', async () => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
@@ -1379,6 +1418,126 @@ describe('求购跟进状态写入', () => {
       act(() => followButton.click());
       const trigger = container.querySelector<HTMLButtonElement>('[role="combobox"][aria-label="客源跟进状态"]')!;
       expect(trigger.textContent?.trim()).toBe('已购');
+    } finally {
+      act(() => root.unmount());
+      container.remove();
+      mockState.customers = previousCustomers;
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('跟进弹窗未改变状态时只提交跟进字段，不提交打开时的 clientState', async () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    apiMock.requests.length = 0;
+    const previousCustomers = mockState.customers;
+    mockState.customers = [{ ...BUY_ROW, clientState: 'NOT_BOUGHT' }];
+    const container = document.body.appendChild(document.createElement('div'));
+    const root = createRoot(container);
+    try {
+      await act(async () => root.render(customerTab()));
+      const buyTab = [...container.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find(
+        (b) => b.textContent?.trim() === '求购',
+      )!;
+      await act(async () => buyTab.click());
+      const followButton = [...container.querySelectorAll<HTMLButtonElement>('tbody button')].find((b) =>
+        b.textContent?.includes('跟进'),
+      )!;
+      await act(async () => followButton.click());
+      const trigger = container.querySelector<HTMLButtonElement>('[role="combobox"][aria-label="客源跟进状态"]')!;
+      expect(trigger.textContent?.trim()).toBe('未购');
+      const textarea = container.querySelector<HTMLTextAreaElement>('textarea')!;
+      await act(async () => setNativeTextAreaValue(textarea, '测试-勿用 只写跟进不改状态'));
+      const submit = [...container.querySelectorAll<HTMLButtonElement>('button')].find(
+        (b) => b.textContent?.trim() === '保存跟进',
+      )!;
+      await act(async () => submit.click());
+      const patch = apiMock.requests.find((r) => r.method === 'PATCH');
+      expect(patch?.body).toEqual({
+        followUpNow: true,
+        followUpNote: '测试-勿用 只写跟进不改状态',
+      });
+      expect(patch?.body).not.toHaveProperty('clientState');
+    } finally {
+      act(() => root.unmount());
+      container.remove();
+      mockState.customers = previousCustomers;
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('跟进弹窗临时改选已购后，打开时的 FOLLOWING 仍可改回', async () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    apiMock.requests.length = 0;
+    const previousCustomers = mockState.customers;
+    mockState.customers = [{ ...BUY_ROW, clientState: 'FOLLOWING' }];
+    const container = document.body.appendChild(document.createElement('div'));
+    const root = createRoot(container);
+    try {
+      await act(async () => root.render(customerTab()));
+      const buyTab = [...container.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find(
+        (b) => b.textContent?.trim() === '求购',
+      )!;
+      await act(async () => buyTab.click());
+      const followButton = [...container.querySelectorAll<HTMLButtonElement>('tbody button')].find((b) =>
+        b.textContent?.includes('跟进'),
+      )!;
+      await act(async () => followButton.click());
+      const trigger = container.querySelector<HTMLButtonElement>('[role="combobox"][aria-label="客源跟进状态"]')!;
+      expect(trigger.textContent?.trim()).toBe('有效');
+      await act(async () => trigger.click());
+      const bought = [...document.querySelectorAll<HTMLButtonElement>('[role="option"]')].find(
+        (o) => o.textContent?.trim() === '已购',
+      )!;
+      await act(async () => bought.click());
+      expect(trigger.textContent?.trim()).toBe('已购');
+      await act(async () => trigger.click());
+      const optionLabels = [...document.querySelectorAll<HTMLButtonElement>('[role="option"]')].map(
+        (o) => o.textContent?.trim() ?? '',
+      );
+      expect(optionLabels).toContain('有效');
+      expect(optionLabels).toContain('已购');
+    } finally {
+      act(() => root.unmount());
+      container.remove();
+      mockState.customers = previousCustomers;
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('详情页仅追加跟进记录不提交 clientState，历史 BUY/SIGNED 行保留原状态', async () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    apiMock.requests.length = 0;
+    const previousCustomers = mockState.customers;
+    mockState.customers = [{ ...BUY_ROW, clientState: 'SIGNED' }];
+    const container = document.body.appendChild(document.createElement('div'));
+    const root = createRoot(container);
+    try {
+      await act(async () => root.render(customerTab()));
+      const buyTab = [...container.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find(
+        (b) => b.textContent?.trim() === '求购',
+      )!;
+      await act(async () => buyTab.click());
+      const view = [...container.querySelectorAll<HTMLButtonElement>('button')].find(
+        (b) => b.textContent?.trim() === '查看',
+      )!;
+      await act(async () => view.click());
+      const followTab = [...container.querySelectorAll<HTMLButtonElement>('button')].find((b) =>
+        b.textContent?.includes('跟进记录'),
+      )!;
+      await act(async () => followTab.click());
+      const input = container.querySelector<HTMLInputElement>('input[placeholder="输入带看/意向跟进纪要..."]')!;
+      await act(async () => setNativeInputValue(input, '测试-勿用 历史签约行只追加跟进'));
+      const submit = [...container.querySelectorAll<HTMLButtonElement>('button')].find(
+        (b) => b.textContent?.trim() === '新增跟进',
+      )!;
+      await act(async () => submit.click());
+      const patch = apiMock.requests.find((r) => r.method === 'PATCH');
+      expect(patch?.path).toBe(`/api/v1/crm/reserve-customers/${BUY_ROW.id}`);
+      expect(patch?.body).toEqual({
+        followUpNow: true,
+        followUpNote: '测试-勿用 历史签约行只追加跟进',
+      });
+      expect(patch?.body).not.toHaveProperty('clientState');
     } finally {
       act(() => root.unmount());
       container.remove();

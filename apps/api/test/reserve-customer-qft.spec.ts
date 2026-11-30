@@ -1258,6 +1258,51 @@ describe('储备客源对齐全房通（第3批 PR17）', () => {
     expect(line[13]).toBe('跟进中');
   });
 
+  it('9.2 求购 / 求租 / 混合导出的登记时间按北京时间取自然日，凌晨不写成前一天', async () => {
+    const base = `测试-勿用 登记日期${tag}`;
+    const rent = await createCustomer(adminToken, { clientSurname: `${base}租` });
+    const buySent = buyBody({ clientSurname: `${base}购` });
+    const buy = await req('POST', '/api/v1/crm/reserve-customers', { token: adminToken, body: buySent });
+    expect(buy.status, JSON.stringify(buy.json)).toBe(201);
+    const buyId = buy.json.data.id as string;
+    createdCustomerIds.push(buyId);
+
+    // API 无法指定登记时间，直接改库模拟北京时间 2026-11-30 00:30 登记的客源。
+    const stamp = new Date('2026-11-29T16:30:00.000Z');
+    await prisma.withTenant(DEMO_IDS.companyAlpha, async (tx) => {
+      await tx.reserveCustomer.update({ where: { id: rent.id }, data: { createdAt: stamp } });
+      await tx.reserveCustomer.update({ where: { id: buyId }, data: { createdAt: stamp } });
+    });
+
+    const rentExport = await req(
+      'GET',
+      `/api/v1/crm/reserve-customers/export?demandKind=RENT&clientSurname=${encodeURIComponent(`${base}租`)}`,
+      { token: adminToken },
+    );
+    expect(rentExport.status).toBe(200);
+    const rentRows = sheetRows(rentExport.raw);
+    expect(String(rentRows[1][rentRows[0].length - 1])).toBe('2026-11-30');
+
+    const buyExport = await req(
+      'GET',
+      `/api/v1/crm/reserve-customers/export?demandKind=BUY&clientSurname=${encodeURIComponent(`${base}购`)}`,
+      { token: adminToken },
+    );
+    expect(buyExport.status).toBe(200);
+    const buyRows = sheetRows(buyExport.raw);
+    expect(String(buyRows[1][buyRows[0].length - 1])).toBe('2026-11-30');
+
+    const mixedExport = await req(
+      'GET',
+      `/api/v1/crm/reserve-customers/export?clientSurname=${encodeURIComponent(base)}`,
+      { token: adminToken },
+    );
+    expect(mixedExport.status).toBe(200);
+    const mixedRows = sheetRows(mixedExport.raw);
+    const dateColumn = mixedRows[0].length - 1;
+    expect(mixedRows.slice(1).map((row) => String(row[dateColumn]))).toEqual(['2026-11-30', '2026-11-30']);
+  });
+
   it('9.2 求购编辑：求购房型 / 付款方式 / 装修需求 / 备注 / 客户状态可保存', async () => {
     const created = await req('POST', '/api/v1/crm/reserve-customers', { token: adminToken, body: buyBody() });
     expect(created.status, JSON.stringify(created.json)).toBe(201);
@@ -1374,6 +1419,42 @@ describe('储备客源对齐全房通（第3批 PR17）', () => {
       body: { buyHouseType: '高层' },
     });
     expect(rentBuyFieldPatch.status).toBe(400);
+  });
+
+  it('9.2 历史求购 SIGNED 行只追加跟进不提交 clientState：成功并保留原状态', async () => {
+    const created = await req('POST', '/api/v1/crm/reserve-customers', { token: adminToken, body: buyBody() });
+    expect(created.status, JSON.stringify(created.json)).toBe(201);
+    const id = created.json.data.id as string;
+    createdCustomerIds.push(id);
+
+    await prisma.withTenant(DEMO_IDS.companyAlpha, async (tx) => {
+      await tx.reserveCustomer.update({ where: { id }, data: { clientState: 'SIGNED' } });
+    });
+
+    const followOnly = await req('PATCH', `/api/v1/crm/reserve-customers/${id}`, {
+      token: adminToken,
+      body: { followUpNow: true, followUpNote: '测试-勿用 历史签约行只追加跟进' },
+    });
+    expect(followOnly.status, JSON.stringify(followOnly.json)).toBe(200);
+    const raw = await rawRow(id);
+    expect(raw.clientState).toBe('SIGNED');
+    const logs = raw.followUpLogs as Array<{ content: string }>;
+    expect(logs).toHaveLength(1);
+    expect(logs[0].content).toBe('测试-勿用 历史签约行只追加跟进');
+
+    // 甲打开未购后乙改为已购，甲随后只写跟进：省略 clientState 必须保留已购，不得改回旧快照。
+    await prisma.withTenant(DEMO_IDS.companyAlpha, async (tx) => {
+      await tx.reserveCustomer.update({ where: { id }, data: { clientState: 'BOUGHT' } });
+    });
+    const followAfterConcurrent = await req('PATCH', `/api/v1/crm/reserve-customers/${id}`, {
+      token: adminToken,
+      body: { followUpNow: true, followUpNote: '测试-勿用 乙改已购后甲只写跟进' },
+    });
+    expect(followAfterConcurrent.status, JSON.stringify(followAfterConcurrent.json)).toBe(200);
+    const afterConcurrent = await rawRow(id);
+    expect(afterConcurrent.clientState).toBe('BOUGHT');
+    const concurrentLogs = afterConcurrent.followUpLogs as Array<{ content: string }>;
+    expect(concurrentLogs[0].content).toBe('测试-勿用 乙改已购后甲只写跟进');
   });
 
   it('9.2 求购创建拒绝纯空白客户来源 / 求购房型', async () => {
