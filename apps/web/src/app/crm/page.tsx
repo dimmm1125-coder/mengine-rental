@@ -151,7 +151,7 @@ function CrmContent() {
   const canBatchHousingSalesman =
     hasPermission(AUTH_CODES.RESERVE_HOUSING_BATCH_SALEMAN) || hasPermission(AUTH_CODES.LEASE_HOUSING_WRITE);
   const canBatchCustomerSalesman =
-    hasPermission(AUTH_CODES.RESERVE_BACTH_EDITSALESMAN) || hasPermission(AUTH_CODES.LEASE_HOUSING_VIEW);
+    hasPermission(AUTH_CODES.LEASE_HOUSING_VIEW) && hasPermission(AUTH_CODES.RESERVE_BACTH_EDITSALESMAN);
 
   const tabButtons = (
     <div className="flex items-center gap-6">

@@ -23,16 +23,27 @@ export async function lockReserveCustomerTransfer(
   targetIds: string[],
   recipientIds: string[],
 ) {
-  await tx.$queryRaw`
-    SELECT id FROM reserve_customers
+  const targets = await tx.$queryRaw<{ storeId: string; groupId: string | null }[]>`
+    SELECT store_id AS "storeId", group_id AS "groupId" FROM reserve_customers
     WHERE company_id = ${companyId}::uuid AND deleted_at IS NULL
       AND id IN (${Prisma.join(targetIds.map((id) => Prisma.sql`${id}::uuid`))})
     ORDER BY id FOR UPDATE
   `;
   const keys = Prisma.join(recipientIds.map((id) => Prisma.sql`${id}::uuid`));
-  await tx.$queryRaw`
-    SELECT id FROM company_members
+  const recipients = await tx.$queryRaw<{ storeId: string }[]>`
+    SELECT store_id AS "storeId" FROM company_members
     WHERE company_id = ${companyId}::uuid AND id IN (${keys})
+    ORDER BY id FOR SHARE
+  `;
+  // 目标归属及成员所属门店已锁定。按固定顺序锁住对应实体，直至改派提交。
+  const storeIds = [...new Set([...targets, ...recipients].map((row) => row.storeId))];
+  const groupIds = targets.flatMap((row) => row.groupId ? [row.groupId] : []);
+  await tx.$queryRaw`
+    SELECT id FROM store_fronts WHERE company_id = ${companyId}::uuid AND id = ANY(${storeIds}::uuid[])
+    ORDER BY id FOR SHARE
+  `;
+  await tx.$queryRaw`
+    SELECT id FROM store_groups WHERE company_id = ${companyId}::uuid AND id = ANY(${groupIds}::uuid[])
     ORDER BY id FOR SHARE
   `;
   // 成员的岗位和账号已固定，锁住本次资格判断依赖的账号、岗位、读权限及可见范围。
@@ -69,15 +80,17 @@ export async function reserveCustomerTransferOptions(
     throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, '部分或全部目标线索不存在或超出数据权限范围');
   }
   const selected = targets.filter((row) => !oldSalesmanMemberId || row.salesmanMemberId === oldSalesmanMemberId);
+  const groupIds = selected.flatMap((row) => row.groupId ? [row.groupId] : []);
   const stores = await tx.storeFront.findMany({
     where: { id: { in: [...new Set(selected.map((row) => row.storeId))] }, deletedAt: null },
     select: {
       id: true, storeName: true, cityId: true,
       city: { select: { cityName: true } },
-      groups: { where: { deletedAt: null }, select: { id: true } },
+      groups: { where: { id: { in: groupIds }, deletedAt: null }, select: { id: true } },
     },
   });
   const workStores = stores.map(({ city, ...store }) => ({ ...store, cityName: city.cityName }));
+  const storeByActiveGroup = new Map(stores.flatMap((store) => store.groups.map((group) => [group.id, store.id] as const)));
   const members = await tx.companyMember.findMany({
     where: {
       companyId: tenant.companyId,
@@ -108,14 +121,14 @@ export async function reserveCustomerTransferOptions(
       canSeeStoreIds: policyIds(policy?.canSeeStoreIds),
       canSeeStoreGroupIds: policyIds(policy?.canSeeStoreGroupIds),
     };
-    const { options, primaryVisibleStoreIds } = buildWorkContextOptions(
+    const { primaryVisibleStoreIds } = buildWorkContextOptions(
       { ...member.position, visibleRangePolicy, storeId: member.storeId, cityId: member.store.cityId },
       workStores,
       { workScopeMode: null, currentWorkCityId: null, currentWorkStoreId: null },
     );
     return selected.every((row) => primaryVisibleStoreIds.includes(row.storeId) || (
-      options.stores.some((store) => store.id === row.storeId) &&
-      row.groupId != null && visibleRangePolicy.canSeeStoreGroupIds.includes(row.groupId)
+      row.groupId != null && storeByActiveGroup.get(row.groupId) === row.storeId &&
+      visibleRangePolicy.canSeeStoreGroupIds.includes(row.groupId)
     ));
   }).map((member) => member.id);
   return { eligibleIds, targetIds: selected.map((row) => row.id) };

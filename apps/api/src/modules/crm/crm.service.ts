@@ -1591,15 +1591,16 @@ export class CrmService {
 
       await lockReserveProtectPolicyShared(tx, tenant.companyId);
       const policy = await this.loadProtectPolicyInTx(tx, tenant.companyId);
-      // 旧索引不区分大小写；只有原文也相同才可以跳过写入。
-      const sameHistoricalIndex = existing.phoneDedupeKey === null && existing.phoneHash != null &&
-        submittedPhone?.lookupHashes.includes(existing.phoneHash);
       let phone = submittedPhone;
-      if (sameHistoricalIndex && submittedPhone && existing.phoneEncrypted != null) {
+      // 查询哈希仅用于定位可能的原号。按旧录入规则核对明文，原样重提时保留整组旧字段。
+      if (phone && existing.phoneDedupeKey === null && existing.phoneEncrypted != null &&
+          existing.phoneHash != null && phone.lookupHashes.includes(existing.phoneHash)) {
         const stored = decryptPii(existing.phoneEncrypted);
-        if (stored === input.phone || stored === submittedPhone.legacyValue) phone = undefined;
+        if (stored === input.phone || stored === phone.legacyValue) phone = undefined;
       }
-      const protectNewNumber = policy.preventDuplicatePhone && !sameHistoricalIndex;
+      // 只有实际写入的哈希仍是旧哈希，才可在显式编辑（如仅改大小写）时沿用历史空键。
+      const keepHistoricalKeyEmpty = existing.phoneDedupeKey === null && phone?.hash === existing.phoneHash;
+      const protectNewNumber = policy.preventDuplicatePhone && !keepHistoricalKeyEmpty;
       if (phone && protectNewNumber) {
         await this.lockReserveCustomerPhone(tx, tenant.companyId, phone.hash);
         await this.assertReserveCustomerPhoneNotDuplicated(tx, tenant, phone.lookupHashes, id);

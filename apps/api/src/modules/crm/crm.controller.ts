@@ -304,7 +304,7 @@ export class CrmController {
 
   @Post('reserve-customers/transfer-candidates')
   @HttpCode(HttpStatus.OK)
-  @RequirePermission(AUTH_CODES.RESERVE_BACTH_EDITSALESMAN)
+  @RequirePermission(AUTH_CODES.LEASE_HOUSING_VIEW, AUTH_CODES.RESERVE_BACTH_EDITSALESMAN)
   reserveCustomerTransferCandidates(
     @CurrentTenant() tenant: TenantContext,
     @Body(new ZodValidationPipe(TransferCandidatesSchema)) body: ReturnType<typeof TransferCandidatesSchema.parse>,
@@ -314,7 +314,7 @@ export class CrmController {
 
   @Post('reserve-customers/batch-salesman')
   @HttpCode(HttpStatus.OK)
-  @RequirePermission(AUTH_CODES.RESERVE_BACTH_EDITSALESMAN)
+  @RequirePermission(AUTH_CODES.LEASE_HOUSING_VIEW, AUTH_CODES.RESERVE_BACTH_EDITSALESMAN)
   batchTransferReserveCustomerSalesman(
     @CurrentTenant() tenant: TenantContext,
     @Body(new ZodValidationPipe(BatchCrmSalesmanBodySchema))
