@@ -28,22 +28,30 @@ export interface WorkspaceContextSwitcherSlotProps {
  *
  * 现有工作上下文接口一次只能落在「公司 / 城市 / 单个门店」三种范围，
  * 不支持一次提交多个门店。这里按可表达的最宽范围落：
- * - 全部门店且允许公司范围 → COMPANY；
+ * - 显式点「全部」且允许公司范围 → COMPANY；
  * - 只有一个门店 → STORE；
  * - 所选门店同属一个城市 → CITY；
  * - 跨城多选 → 取第一个所选门店（界面仍保留多选，提交粒度受接口限制）。
+ *
+ * 逐店勾选恰好覆盖全部门店时不能命中 COMPANY：只有用户显式选择「全部」
+ * 才提交公司范围，否则一律按跨城/同城规则降级并提示。
  */
 export function resolveWorkspaceContextSwitch(
   selectedStoreIds: ReadonlyArray<string>,
   stores: ReadonlyArray<{ id: string; cityId: string }>,
   canSelectCompany: boolean,
   canSelectCity = true,
+  options?: { explicitAll?: boolean },
 ): WorkspaceContextSelection | null {
   if (selectedStoreIds.length === 0) return null;
   const selected = new Set(selectedStoreIds);
   const selectedStores = stores.filter((store) => selected.has(store.id));
   if (selectedStores.length === 0) return null;
-  if (canSelectCompany && selectedStores.length === stores.length) {
+  if (
+    options?.explicitAll &&
+    canSelectCompany &&
+    selectedStores.length === stores.length
+  ) {
     return { scopeMode: 'COMPANY', cityId: null, storeId: null };
   }
   if (selectedStores.length === 1) {
@@ -86,6 +94,10 @@ export function WorkspaceContextSwitcherSlot({
 }: WorkspaceContextSwitcherSlotProps) {
   const [open, setOpen] = useState(false);
   const [selectedStoreIds, setSelectedStoreIds] = useState<string[]>(() => initialSelectedStoreIds(current, stores));
+  /** 只有显式点「全部」才允许提交 COMPANY；逐店勾满不能静默升级。 */
+  const [allSelectionExplicit, setAllSelectionExplicit] = useState(
+    () => current.scopeMode === 'COMPANY',
+  );
   const [restrictionNotice, setRestrictionNotice] = useState<string | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
 
@@ -103,8 +115,9 @@ export function WorkspaceContextSwitcherSlot({
   useEffect(() => {
     if (!open) return;
     setSelectedStoreIds(initialSelection);
+    setAllSelectionExplicit(scopeMode === 'COMPANY');
     setRestrictionNotice(null);
-  }, [open, initialSelection]);
+  }, [open, initialSelection, scopeMode]);
 
   const selectedSet = useMemo(() => new Set(selectedStoreIds), [selectedStoreIds]);
   const selectedStores = useMemo(
@@ -112,8 +125,11 @@ export function WorkspaceContextSwitcherSlot({
     [stores, selectedSet],
   );
   const pendingSwitch = useMemo(
-    () => resolveWorkspaceContextSwitch(selectedStoreIds, stores, canSelectCompany, canSelectCity),
-    [selectedStoreIds, stores, canSelectCompany, canSelectCity],
+    () =>
+      resolveWorkspaceContextSwitch(selectedStoreIds, stores, canSelectCompany, canSelectCity, {
+        explicitAll: allSelectionExplicit,
+      }),
+    [selectedStoreIds, stores, canSelectCompany, canSelectCity, allSelectionExplicit],
   );
   /**
    * 多店勾选但现有接口无法表达（跨城，或无城市权限）时，确定后会降级成单店。
@@ -147,12 +163,15 @@ export function WorkspaceContextSwitcherSlot({
   }, [open]);
 
   const toggleAll = () => {
-    setSelectedStoreIds(allChecked ? [] : allStoreIds);
+    const nextAll = !allChecked;
+    setSelectedStoreIds(nextAll ? allStoreIds : []);
+    setAllSelectionExplicit(nextAll);
   };
 
   const toggleCity = (cityId: string) => {
     const cityStoreIds = stores.filter((store) => store.cityId === cityId).map((store) => store.id);
     const cityAllChecked = cityStoreIds.length > 0 && cityStoreIds.every((id) => selectedSet.has(id));
+    setAllSelectionExplicit(false);
     setSelectedStoreIds((prev) => {
       const next = new Set(prev);
       for (const id of cityStoreIds) {
@@ -164,6 +183,7 @@ export function WorkspaceContextSwitcherSlot({
   };
 
   const toggleStore = (storeId: string) => {
+    setAllSelectionExplicit(false);
     setSelectedStoreIds((prev) =>
       prev.includes(storeId) ? prev.filter((id) => id !== storeId) : [...prev, storeId],
     );
@@ -171,7 +191,9 @@ export function WorkspaceContextSwitcherSlot({
 
   const confirm = () => {
     if (disabled || selectedStoreIds.length === 0) return;
-    const next = resolveWorkspaceContextSwitch(selectedStoreIds, stores, canSelectCompany, canSelectCity);
+    const next = resolveWorkspaceContextSwitch(selectedStoreIds, stores, canSelectCompany, canSelectCity, {
+      explicitAll: allSelectionExplicit,
+    });
     if (!next) return;
     if (next.scopeMode === 'STORE' && selectedStores.length > 1) {
       const target = stores.find((store) => store.id === next.storeId) ?? selectedStores[0];

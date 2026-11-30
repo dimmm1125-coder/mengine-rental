@@ -217,6 +217,53 @@ describe('顶栏城市树（9.6 D14）', () => {
     );
   });
 
+  it('逐店跨城勾选恰好覆盖全部门店时不得静默切 COMPANY，显式点「全部」才提交公司范围', async () => {
+    const onSwitch = vi.fn();
+    await openTree(onSwitch, {
+      current: { cityId: 'city-a', storeId: 'store-a1', scopeMode: 'STORE' },
+    });
+
+    // 逐店勾选其余两家，最终恰好覆盖全部门店（3/3）。
+    await act(async () => checkbox('云关新城店').click());
+    await act(async () => checkbox('遵义店').click());
+    expect(checkbox('总部').checked).toBe(true);
+    expect(checkbox('云关新城店').checked).toBe(true);
+    expect(checkbox('遵义店').checked).toBe(true);
+    expect(host.querySelector('[data-testid="workspace-downgrade-target"]')?.textContent).toBe(
+      '当前选择 3 家门店，跨城多选无法同时生效，确定后将按「总部」单店范围生效，不会提交城市范围。',
+    );
+
+    const confirmButton = () =>
+      Array.from(host.querySelectorAll('button')).find((button) => button.textContent?.trim() === '确定')!;
+    await act(async () => confirmButton().click());
+    expect(onSwitch).toHaveBeenLastCalledWith({ scopeMode: 'STORE', cityId: 'city-a', storeId: 'store-a1' });
+    expect(onSwitch).not.toHaveBeenCalledWith({ scopeMode: 'COMPANY', cityId: null, storeId: null });
+
+    // 重新打开后显式点「全部」才允许提交公司范围。
+    await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="城市树多选"]')?.click());
+    await act(async () => checkbox('全部').click());
+    await act(async () => confirmButton().click());
+    expect(onSwitch).toHaveBeenLastCalledWith({ scopeMode: 'COMPANY', cityId: null, storeId: null });
+  });
+
+  it('解析函数区分「精确全选」与显式「全部」；逐店全选不返回 COMPANY', () => {
+    const allStoreIds = ['store-a1', 'store-a2', 'store-b1'];
+    expect(resolveWorkspaceContextSwitch(allStoreIds, stores, true, true)).toEqual({
+      scopeMode: 'STORE',
+      cityId: 'city-a',
+      storeId: 'store-a1',
+    });
+    expect(
+      resolveWorkspaceContextSwitch(allStoreIds, stores, true, true, { explicitAll: true }),
+    ).toEqual({ scopeMode: 'COMPANY', cityId: null, storeId: null });
+    // 只覆盖同城全部门店时仍是城市范围，不会被误判成公司。
+    expect(resolveWorkspaceContextSwitch(['store-a1', 'store-a2'], stores, true, true)).toEqual({
+      scopeMode: 'CITY',
+      cityId: 'city-a',
+      storeId: null,
+    });
+  });
+
   it('受限解析函数不会在同城多选时返回 CITY', () => {
     expect(resolveWorkspaceContextSwitch(['store-a1', 'store-a2'], stores, false, false)).toEqual({
       scopeMode: 'STORE',

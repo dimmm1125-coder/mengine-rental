@@ -4,6 +4,8 @@
 
 import React from 'react';
 import { act } from 'react';
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -14,6 +16,7 @@ import {
   QftRoomMoreMenuGroups,
   resolveQftRoomDepositColumnTarget,
   resolveQftRoomMoreMenuHeight,
+  resolveQftRoomMoreMenuLayout,
   resolveQftRoomMoreMenuPosition,
 } from './qft-room-more-menu';
 
@@ -264,5 +267,31 @@ describe('房间「更多」菜单分组', () => {
     expect(position.y).toBeGreaterThanOrEqual(12);
     expect(position.y + leasedHeight).toBeLessThanOrEqual(768 - 12);
     expect(position.y).not.toBe(764);
+  });
+
+  it('平铺卡、合租/集中卡「操作」、简约列表「更多」等实际入口都用动态高度，768px 底部不超出视口', () => {
+    for (const leaseState of ['VACANT', 'LEASED']) {
+      const layout = resolveQftRoomMoreMenuLayout(
+        { leaseState },
+        OPTIONS,
+        { right: 700, bottom: 760 },
+        { width: 1024, height: 768 },
+      );
+      const menuHeight = resolveQftRoomMoreMenuHeight(
+        buildQftRoomMoreGroups({ leaseState }, OPTIONS),
+        768,
+      );
+      expect(layout.y).toBeGreaterThanOrEqual(12);
+      expect(layout.y + menuHeight).toBeLessThanOrEqual(768 - 12);
+    }
+
+    // 实际入口必须共用该布局函数，不能再传固定 320/420。
+    const source = readFileSync(
+      path.join(__dirname, '../../app/property/property-rent-list-inner.tsx'),
+      'utf8',
+    );
+    expect(source.match(/resolveQftRoomMoreMenuLayout\(/g)).toHaveLength(4);
+    expect(source).not.toMatch(/menuHeight: (?:320|420)/);
+    expect(source).not.toMatch(/resolveQftRoomMoreMenuPosition\(/);
   });
 });

@@ -124,6 +124,14 @@ describe('9.6 整租/合租/集中外壳已采配置', () => {
     expect(
       formatJointRoomListMeta({ totalRooms: 0, unleasedRooms: 0, leasedRooms: 0, totalSuites: 0 }),
     ).toBe('共0套|合计0间;未租0间,已租0间');
+    // 逐字段缺失显示「—」，不能出现 undefined。
+    expect(formatJointRoomListMeta({ totalSuites: 4, totalRooms: 9 })).toBe(
+      '共4套|合计9间;未租—间,已租—间',
+    );
+    expect(formatJointRoomListMeta({ unleasedRooms: 0, leasedRooms: 7 })).toBe(
+      '共—套|合计—间;未租0间,已租7间',
+    );
+    expect(formatJointRoomListMeta({})).toBe('共—套|合计—间;未租—间,已租—间');
     expect(formatJointAggregateMoney('0.00')).toBe('0.00元');
     expect(formatJointAggregateMoney('***')).toBe('***');
     expect(

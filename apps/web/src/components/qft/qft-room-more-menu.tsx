@@ -227,6 +227,27 @@ export function resolveQftRoomMoreMenuPosition(
   };
 }
 
+/**
+ * 所有房态卡入口（平铺卡「⋯」、合租/集中卡「操作」、简约列表「更多」）共用的定位：
+ * 宽度按房态取，高度按该房态实际分组项数 + `70vh` 封顶估算，不能再传固定 320/420。
+ */
+export function resolveQftRoomMoreMenuLayout(
+  room: Pick<QftRoomMoreRoom, 'leaseState'>,
+  options: QftRoomMoreOptions,
+  anchor: { right: number; bottom: number },
+  viewport: { width: number; height: number },
+): { x: number; y: number } {
+  return resolveQftRoomMoreMenuPosition(anchor, {
+    menuWidth: getQftRoomMoreMenuWidth(room.leaseState),
+    menuHeight: resolveQftRoomMoreMenuHeight(
+      buildQftRoomMoreGroups(room, options),
+      viewport.height,
+    ),
+    viewportWidth: viewport.width,
+    viewportHeight: viewport.height,
+  });
+}
+
 export type QftRoomDepositColumnTarget = 'view_records' | 'add_deposit';
 
 /**

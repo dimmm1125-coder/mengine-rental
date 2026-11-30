@@ -1,4 +1,7 @@
-import type { QftRentColumnDef } from './qft-rent-columns';
+import {
+  resolveQftFrozenVisibleColumnKeys,
+  type QftRentColumnDef,
+} from './qft-rent-columns';
 
 export interface QftSavedViewLike {
   id: string;
@@ -76,25 +79,54 @@ export type QftColumnViewSaveTarget =
   | { method: 'PUT'; viewId: string }
   | { method: 'POST' };
 
-/** 视图列表未就绪（undefined）时没有保存目标，调用方不得发请求。 */
+/**
+ * 视图列表未就绪（undefined）时没有保存目标，调用方不得发请求。
+ *
+ * 只有接口成功返回空数组（`[]`）才允许 POST 新建个人视图。若列表里已有
+ * 公司共享视图但没有个人视图，同样不发 POST/PUT：
+ * - 不能把公司共享视图改写成个人视图（PUT 到公司视图 id）；
+ * - 也不能在现有共享配置之上再叠一条个人视图，产品口径是「空数组才允许新建」。
+ */
 export function resolveQftColumnViewSaveTarget<T extends QftSavedViewLike>(
   views: ReadonlyArray<T> | undefined,
 ): QftColumnViewSaveTarget | null {
   if (views === undefined) return null;
   const personalView = resolvePersonalSavedView(views);
-  return personalView
-    ? { method: 'PUT', viewId: personalView.id }
-    : { method: 'POST' };
+  if (personalView) return { method: 'PUT', viewId: personalView.id };
+  // 只有空数组才允许新建；仅含公司共享视图时明确阻止请求。
+  return views.length === 0 ? { method: 'POST' } : null;
+}
+
+/**
+ * 首次保存可能在请求返回前被取消：此时不能把草稿写回页面，但必须记住
+ * 服务端新建记录的身份，否则下次保存会按缓存的 `[]` 再 POST 出第二条个人视图。
+ * 把新建记录并入保存用的视图列表（仅在确实没有个人视图时）。
+ */
+export function resolveQftColumnViewsForSave(
+  views: ReadonlyArray<QftSavedViewLike> | undefined,
+  createdPersonalView: QftSavedViewLike | undefined,
+): ReadonlyArray<QftSavedViewLike> | undefined {
+  if (views === undefined) return undefined;
+  if (!createdPersonalView) return views;
+  if (resolvePersonalSavedView(views)) return views;
+  return [...views, createdPersonalView];
 }
 
 export type QftColumnViewSend = (
   url: string,
   init: { method: 'PUT' | 'POST'; body: QftPersonalColumnViewPayload },
-) => Promise<unknown>;
+) => Promise<QftSavedViewLike | undefined>;
+
+export interface QftColumnViewSaveOutcome {
+  target: QftColumnViewSaveTarget;
+  /** 服务端保存后的记录；POST 时是新建的个人视图，用于同步当前个人视图 id。 */
+  savedView?: QftSavedViewLike;
+}
 
 /**
  * 读取完成后再决定 PUT 个人视图 / POST 新视图。
- * 未就绪时返回 null 且绝不调用 `send`，把「不得用默认草稿覆盖」锁在数据层。
+ * 未就绪或仅有公司共享视图时返回 null 且绝不调用 `send`，
+ * 把「不得用默认草稿覆盖、不得改写公司视图」锁在数据层。
  */
 export async function savePersonalColumnView(
   views: ReadonlyArray<QftSavedViewLike> | undefined,
@@ -105,7 +137,7 @@ export async function savePersonalColumnView(
     rowDensity: 'COMPACT' | 'DEFAULT' | 'RELAXED';
   },
   send: QftColumnViewSend,
-): Promise<QftColumnViewSaveTarget | null> {
+): Promise<QftColumnViewSaveOutcome | null> {
   const target = resolveQftColumnViewSaveTarget(views);
   if (!target) return null;
   const body = buildPersonalColumnViewPayload(draft);
@@ -113,8 +145,23 @@ export async function savePersonalColumnView(
     target.method === 'PUT'
       ? `/api/v1/views/${viewCode}/${target.viewId}`
       : `/api/v1/views/${viewCode}`;
-  await send(url, { method: target.method, body });
-  return target;
+  const savedView = await send(url, { method: target.method, body });
+  return { target, savedView };
+}
+
+/**
+ * 保存成功提示里的冻结列数必须和弹层「已冻结 N」同源：按表格实际的可见冻结集合
+ * 计算，而不是草稿里可能偏大的 frozenColCount（例如只勾了 1 列却填 5）。
+ */
+export function buildPersonalColumnViewSavedNotice(draft: {
+  columns: QftRentColumnDef[];
+  frozenColCount: number;
+}): string {
+  const frozenCount = resolveQftFrozenVisibleColumnKeys(
+    draft.columns,
+    draft.frozenColCount,
+  ).length;
+  return `已保存列显示、前 ${frozenCount} 列冻结及行高配置`;
 }
 
 /**

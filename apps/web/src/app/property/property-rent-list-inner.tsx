@@ -50,8 +50,7 @@ import {
   getQftRoomMoreMenuWidth,
   QftRoomMoreMenuGroups,
   resolveQftRoomDepositColumnTarget,
-  resolveQftRoomMoreMenuHeight,
-  resolveQftRoomMoreMenuPosition,
+  resolveQftRoomMoreMenuLayout,
 } from '@/components/qft/qft-room-more-menu';
 import { QftFrozenRegisterDialog } from '@/components/qft/qft-frozen-register-dialog';
 import { QftAddDepositDialog } from '@/components/qft/qft-add-deposit-dialog';
@@ -70,9 +69,12 @@ import {
 } from '@/components/qft/qft-column-settings-modal';
 import {
   applyPersonalColumnViewIfCurrent,
+  buildPersonalColumnViewSavedNotice,
   canOpenQftColumnSettings,
+  resolveQftColumnViewsForSave,
   savePersonalColumnView,
   resolveDefaultSavedView,
+  type QftSavedViewLike,
 } from '@/components/qft/qft-saved-view';
 import { useQftRentListRoute } from '@/components/qft/qft-rent-list-context';
 import { useQftRoomDetail } from '@/components/qft/qft-room-detail-provider';
@@ -513,6 +515,11 @@ export function PropertyContent() {
   const [columnModalOpen, setColumnModalOpen] = useState(false);
   /** 每次打开 / 取消列设置递增；保存请求返回后据此判断是否已被取消。 */
   const columnSettingsSessionRef = useRef(0);
+  /**
+   * 首次 POST 成功后即使用户取消，也要记住服务端新建的个人视图 id。
+   * 否则下次保存仍会按缓存的空数组再 POST 一条，服务端会把第一条取消默认。
+   */
+  const createdPersonalViewRef = useRef<QftSavedViewLike | null>(null);
 
   const { data: savedViews } = useQuery({
     queryKey: ['views', profile?.companyId, viewCode],
@@ -532,6 +539,16 @@ export function PropertyContent() {
       ).data,
   });
   const savedViewsReady = canOpenQftColumnSettings(savedViews);
+
+  // 切换视图类型或服务端已返回真正的个人视图后，丢弃临时记住的新建身份。
+  useEffect(() => {
+    createdPersonalViewRef.current = null;
+  }, [viewCode]);
+  useEffect(() => {
+    if (savedViews?.some((view) => view.scope === 'PERSONAL')) {
+      createdPersonalViewRef.current = null;
+    }
+  }, [savedViews]);
 
   const openColumnSettings = () => {
     if (!savedViewsReady) return;
@@ -1148,16 +1165,29 @@ export function PropertyContent() {
 
   const saveColumnsPreference = async (draft: QftColumnSettingsDraft) => {
     // 只更新真正的个人视图；绝不能把公司共享视图改成 PERSONAL。
-    // 没有个人视图时新建，管理员和普通员工都走同一条路径。
+    // 只有接口成功返回空数组才新建；仅有公司共享视图时阻止请求。
     // savedViews 仍是 undefined（读取中 / 读取失败）时不做任何请求。
     const session = columnSettingsSessionRef.current;
-    const target = await savePersonalColumnView(
+    const viewsForSave = resolveQftColumnViewsForSave(
       savedViews,
+      createdPersonalViewRef.current ?? undefined,
+    );
+    const outcome = await savePersonalColumnView(
+      viewsForSave,
       viewCode,
       draft,
-      (url, init) => apiRequest(url, init),
+      (url, init) =>
+        apiRequest<QftSavedViewLike>(url, init).then((response) => response.data),
     );
-    if (!target) throw new Error('个人视图尚未读取完成，请稍后再试');
+    if (!outcome) {
+      throw new Error(
+        savedViews === undefined
+          ? '个人视图尚未读取完成，请稍后再试'
+          : '当前只有公司共享视图，不能新建或改写公司共享视图',
+      );
+    }
+    // 无论会话是否仍有效，都同步新建记录的身份；后续保存改 PUT 这一条。
+    if (outcome.savedView) createdPersonalViewRef.current = outcome.savedView;
     const applied = applyPersonalColumnViewIfCurrent(
       session,
       () => columnSettingsSessionRef.current,
@@ -1166,10 +1196,11 @@ export function PropertyContent() {
         setFrozenColCount(draft.frozenColCount);
         setRowDensity(draft.rowDensity);
         setColumnModalOpen(false);
-        setStatusNotice(`已保存列显示、前 ${draft.frozenColCount} 列冻结及行高配置`);
+        setStatusNotice(buildPersonalColumnViewSavedNotice(draft));
       },
     );
     // 保存期间已取消：成功回调不再写回草稿，也不触发视图刷新把草稿带回页面。
+    // 但上面已记住新建记录身份，重开保存会 PUT 而不是再 POST。
     if (!applied) return;
     await queryClient.invalidateQueries({ queryKey: ['views'] });
   };
@@ -2698,13 +2729,16 @@ export function PropertyContent() {
                                               ? null
                                               : {
                                                   room: r,
-                                                  ...resolveQftRoomMoreMenuPosition(
+                                                  ...resolveQftRoomMoreMenuLayout(
+                                                    r,
+                                                    {
+                                                      canEditSalesman: canEditSalesmanForBiz(r.businessType),
+                                                      canDeleteRoom: hasPermission(AUTH_CODES.LEASE_HOUSING_WRITE),
+                                                    },
                                                     { right: rect.right, bottom: rect.bottom },
                                                     {
-                                                      menuWidth: getQftRoomMoreMenuWidth(r.leaseState),
-                                                      menuHeight: 320,
-                                                      viewportWidth: window.innerWidth,
-                                                      viewportHeight: window.innerHeight,
+                                                      width: window.innerWidth,
+                                                      height: window.innerHeight,
                                                     },
                                                   ),
                                                 },
@@ -2763,22 +2797,18 @@ export function PropertyContent() {
                                         onClick={(e) => {
                                           e.stopPropagation();
                                           const rect = e.currentTarget.getBoundingClientRect();
-                                          const menuGroups = buildQftRoomMoreGroups(r, {
-                                            canEditSalesman: canEditSalesmanForBiz(r.businessType),
-                                            canDeleteRoom: hasPermission(AUTH_CODES.LEASE_HOUSING_WRITE),
-                                          });
                                           setRoomActionMenu({
                                             room: r,
-                                            ...resolveQftRoomMoreMenuPosition(
+                                            ...resolveQftRoomMoreMenuLayout(
+                                              r,
+                                              {
+                                                canEditSalesman: canEditSalesmanForBiz(r.businessType),
+                                                canDeleteRoom: hasPermission(AUTH_CODES.LEASE_HOUSING_WRITE),
+                                              },
                                               { right: rect.right, bottom: rect.bottom },
                                               {
-                                                menuWidth: getQftRoomMoreMenuWidth(r.leaseState),
-                                                menuHeight: resolveQftRoomMoreMenuHeight(
-                                                  menuGroups,
-                                                  window.innerHeight,
-                                                ),
-                                                viewportWidth: window.innerWidth,
-                                                viewportHeight: window.innerHeight,
+                                                width: window.innerWidth,
+                                                height: window.innerHeight,
                                               },
                                             ),
                                           });
@@ -2875,13 +2905,16 @@ export function PropertyContent() {
                                 const rect = e.currentTarget.getBoundingClientRect();
                                 setRoomActionMenu({
                                   room: r,
-                                  ...resolveQftRoomMoreMenuPosition(
+                                  ...resolveQftRoomMoreMenuLayout(
+                                    r,
+                                    {
+                                      canEditSalesman: canEditSalesmanForBiz(r.businessType),
+                                      canDeleteRoom: hasPermission(AUTH_CODES.LEASE_HOUSING_WRITE),
+                                    },
                                     { right: rect.right, bottom: rect.bottom },
                                     {
-                                      menuWidth: getQftRoomMoreMenuWidth(r.leaseState),
-                                      menuHeight: 320,
-                                      viewportWidth: window.innerWidth,
-                                      viewportHeight: window.innerHeight,
+                                      width: window.innerWidth,
+                                      height: window.innerHeight,
                                     },
                                   ),
                                 });
@@ -3458,13 +3491,16 @@ export function PropertyContent() {
                                     ? null
                                     : {
                                         room: r,
-                                        ...resolveQftRoomMoreMenuPosition(
+                                        ...resolveQftRoomMoreMenuLayout(
+                                          r,
+                                          {
+                                            canEditSalesman: canEditSalesmanForBiz(r.businessType),
+                                            canDeleteRoom: hasPermission(AUTH_CODES.LEASE_HOUSING_WRITE),
+                                          },
                                           { right: rect.right, bottom: rect.bottom },
                                           {
-                                            menuWidth: getQftRoomMoreMenuWidth(r.leaseState),
-                                            menuHeight: 420,
-                                            viewportWidth: window.innerWidth,
-                                            viewportHeight: window.innerHeight,
+                                            width: window.innerWidth,
+                                            height: window.innerHeight,
                                           },
                                         ),
                                       },
