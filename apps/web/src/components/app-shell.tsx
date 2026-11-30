@@ -75,8 +75,28 @@ function AppShellInner({ children }: { children: React.ReactNode }) {
   const [helpMenuOpen, setHelpMenuOpen] = useState(false);
   const [tabActionsOpen, setTabActionsOpen] = useState(false);
   const [userMenuOpen, setUserMenuOpen] = useState(false);
+  const [loggingOut, setLoggingOut] = useState(false);
+  const [logoutError, setLogoutError] = useState<string | null>(null);
   const [contextMenu, setContextMenu] = useState<{ key: string; x: number; y: number } | null>(null);
   const tabStripRef = useRef<HTMLDivElement | null>(null);
+
+  const handleLogout = async () => {
+    if (loggingOut) return;
+    setLogoutError(null);
+    setLoggingOut(true);
+    try {
+      const loggedOut = await logout();
+      if (loggedOut) {
+        router.push('/login');
+      } else {
+        setUserMenuOpen(false);
+      }
+    } catch (err) {
+      setLogoutError((err as Error).message || '退出登录失败，请稍后重试');
+    } finally {
+      setLoggingOut(false);
+    }
+  };
 
   useEffect(() => {
     const strip = tabStripRef.current;
@@ -864,13 +884,19 @@ function AppShellInner({ children }: { children: React.ReactNode }) {
                     </div>
                   </div>
                   <div className="my-1.5 border-t border-[#e8eef5]" />
+                  {logoutError && (
+                    <div className="mb-1.5 rounded-lg border border-[#f3c9cb] bg-[#fff6f5] px-2.5 py-1.5 text-[11px] text-[#a43e42]">
+                      {logoutError}
+                    </div>
+                  )}
                   <button
                     type="button"
-                    onClick={() => void logout().then(() => router.push('/login'))}
-                    className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-[#a43e42] transition hover:bg-[#fff6f5]"
+                    disabled={loggingOut}
+                    onClick={() => void handleLogout()}
+                    className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-[#a43e42] transition hover:bg-[#fff6f5] disabled:opacity-50"
                   >
                     <LogOut className="h-3.5 w-3.5" />
-                    退出登录
+                    {loggingOut ? '正在退出...' : '退出登录'}
                   </button>
                 </div>
               )}

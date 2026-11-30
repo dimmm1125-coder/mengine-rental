@@ -33,6 +33,7 @@ import {
   RefundDepositRequestSchema,
   RegisterDepositRequestSchema,
   ReorderRoomMediaRequestSchema,
+  SubmitDeliveryApprovalRequestSchema,
   UpdateOperationalFlagsRequestSchema,
   UpdateRoomMediaRequestSchema,
   UpdateRoomMemoRequestSchema,
@@ -1241,8 +1242,13 @@ export class PropertyController {
   @Post('rooms/:roomId/submit-delivery-approval')
   @HttpCode(HttpStatus.OK)
   @RequirePermission(AUTH_CODES.LEASE_HOUSING_WRITE)
-  submitDeliveryApproval(@CurrentTenant() tenant: TenantContext, @Param('roomId', ParseUUIDPipe) roomId: string) {
-    return this.propertyService.submitDeliveryApproval(tenant, roomId);
+  submitDeliveryApproval(
+    @CurrentTenant() tenant: TenantContext,
+    @Param('roomId', ParseUUIDPipe) roomId: string,
+    @Body(new ZodValidationPipe(SubmitDeliveryApprovalRequestSchema))
+    body?: ReturnType<typeof SubmitDeliveryApprovalRequestSchema.parse>,
+  ) {
+    return this.propertyService.submitDeliveryApproval(tenant, roomId, body?.items);
   }
 
   @Post('rooms/:roomId/coupons')

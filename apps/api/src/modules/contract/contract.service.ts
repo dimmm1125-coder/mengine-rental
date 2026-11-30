@@ -2306,6 +2306,17 @@ export class ContractService {
         stageBillCount: stages.length,
       });
 
+      if (input.rentType === 'TENANT_RECEIVABLE' && input.reservedCustomerId) {
+        await tx.reserveCustomer.updateMany({
+          where: {
+            id: input.reservedCustomerId,
+            companyId: tenant.companyId,
+            deletedAt: null,
+          },
+          data: { clientState: 'SIGNED' },
+        });
+      }
+
       return contract.id;
     });
 

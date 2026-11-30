@@ -162,6 +162,14 @@ export const SwitchWorkContextRequestSchema = z.discriminatedUnion('mode', [
 
 export type SwitchWorkContextRequest = z.infer<typeof SwitchWorkContextRequestSchema>;
 
+export const WorkContextSchema = z
+  .object({
+    workScopeMode: z.enum(['STORE', 'CITY', 'COMPANY']),
+    currentWorkCityId: uuidSchema.nullable(),
+    currentWorkStoreId: uuidSchema.nullable(),
+  })
+  .strict();
+
 export interface WorkContextDto {
   workScopeMode: SwitchWorkContextRequest['mode'];
   currentWorkCityId: string | null;
@@ -583,6 +591,7 @@ export const CreateLedgerEntryRequestSchema = z.object({
 export const ExcelImportPayloadSchema = z.object({
   fileName: z.string().min(1).max(200),
   dataBase64: z.string().min(4),
+  expectedWorkContext: WorkContextSchema.optional(),
 });
 export const SettleBillRequestSchema = z.object({
   walletId: uuidSchema.nullable().optional(),
@@ -706,6 +715,11 @@ export const DeliveryAssetItemInputSchema = z.object({
 export const UpsertDeliveryAssetsRequestSchema = z.object({
   items: z.array(DeliveryAssetItemInputSchema),
 });
+export const SubmitDeliveryApprovalRequestSchema = z
+  .object({
+    items: z.array(DeliveryAssetItemInputSchema).optional(),
+  })
+  .nullish();
 
 // Contract exchange / sublease / blacklist / channels
 export const ExchangeContractRequestSchema = z.object({

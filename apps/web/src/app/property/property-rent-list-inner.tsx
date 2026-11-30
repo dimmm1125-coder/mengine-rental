@@ -406,6 +406,13 @@ export function PropertyContent() {
   const [crmPrefillState, setCrmPrefillState] = useState<CrmTenantPrefill | null>(null);
   const [crmRoomPickerOpen, setCrmRoomPickerOpen] = useState(false);
   const [crmSelectedRoomId, setCrmSelectedRoomId] = useState('');
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   useEffect(() => {
     if (!profile || searchParams.get('action') !== 'registerTenant') return;
     // 从实际地址同步取走一次参数。身份重建或路由仍持有旧 searchParams 时不能再次消费。
@@ -421,24 +428,46 @@ export function PropertyContent() {
       params.get('sourceCompanyId') !== profile.companyId ||
       params.get('sourceMemberId') !== profile.memberId) return;
 
-    const prefill: CrmTenantPrefill = {
-      reserveCustomerId: params.get('reserveCustomerId') || undefined,
-      prefillName: params.get('prefillName') || undefined,
-      prefillPhone: params.get('prefillPhone') || undefined,
-      channelDicId: params.get('channelDicId') || undefined,
-      salesmanMemberId: params.get('salesmanMemberId') || undefined,
-    };
-    setCrmPrefillState(prefill);
-    if (prefill.prefillName) {
-      setStatusNotice(`已从私海客源自动带入意向租客「${prefill.prefillName}」，点击任意空房即可一键签约或下定`);
-    }
+    const reserveCustomerId = params.get('reserveCustomerId');
+    if (!reserveCustomerId) return;
     const roomId = params.get('roomId');
-    if (roomId) {
-      setTenantModalState({ open: true, mode: 'create', roomId, crmPrefill: prefill });
-    } else {
-      setCrmRoomPickerOpen(true);
-    }
-  }, [profile, profileSessionEpoch, searchParams]);
+    const expectedEpoch = profileSessionEpoch;
+
+    void (async () => {
+      try {
+        const res = await apiRequest<{
+          id: string;
+          clientSurname: string;
+          salutation: string | null;
+          sourceChannelCode: string | null;
+          salesmanMemberId: string | null;
+        }>(`/api/v1/crm/reserve-customers/${encodeURIComponent(reserveCustomerId)}`);
+        if (!mountedRef.current || !isStoredAuthSessionCurrent() || getAuthSessionEpoch() !== expectedEpoch) return;
+        const customer = res.data;
+        const prefillName = `${customer.clientSurname || ''}${customer.salutation || ''}`.trim() || undefined;
+        const prefill: CrmTenantPrefill = {
+          reserveCustomerId: customer.id,
+          prefillName,
+          channelDicId: customer.sourceChannelCode || undefined,
+          salesmanMemberId: customer.salesmanMemberId || undefined,
+        };
+        setCrmPrefillState(prefill);
+        if (prefill.prefillName) {
+          setStatusNotice(`已从私海客源自动带入意向租客「${prefill.prefillName}」，点击任意空房即可一键签约或下定`);
+        }
+        if (roomId) {
+          setTenantModalState({ open: true, mode: 'create', roomId, crmPrefill: prefill });
+        } else {
+          setCrmRoomPickerOpen(true);
+        }
+      } catch (err) {
+        if (!mountedRef.current) return;
+        if ((err as { code?: unknown } | null)?.code === 'SESSION_CHANGED') return;
+        setCrmPrefillState(null);
+        setActionError('来源客源不在当前工作门店或已无权查看，已取消自动带入');
+      }
+    })();
+  }, [apiRequest, profile, profileSessionEpoch, searchParams]);
 
   const [leaseState, setLeaseState] = useState<string>('');
   const [opFilter, setOpFilter] = useState<
@@ -1439,20 +1468,22 @@ export function PropertyContent() {
     e.preventDefault();
     if (!deliveryModalRoom) return;
     setModalError(null);
+    const items = deliveryDraft.map((item) => ({
+      ...item,
+      unitValue: normalizeMoneyInput(item.unitValue, '0.00'),
+    }));
     try {
-      await apiRequest(`/api/v1/rooms/${deliveryModalRoom.id}/delivery-assets`, {
-        method: 'PUT',
-        body: {
-          items: deliveryDraft.map((item) => ({
-            ...item,
-            unitValue: normalizeMoneyInput(item.unitValue, '0.00'),
-          })),
-        },
-      });
       if (submitApproval) {
-        await apiRequest(`/api/v1/rooms/${deliveryModalRoom.id}/submit-delivery-approval`, { method: 'POST' });
+        await apiRequest(`/api/v1/rooms/${deliveryModalRoom.id}/submit-delivery-approval`, {
+          method: 'POST',
+          body: { items },
+        });
         setStatusNotice('已保存房屋交割清单并提交「交割单审批」');
       } else {
+        await apiRequest(`/api/v1/rooms/${deliveryModalRoom.id}/delivery-assets`, {
+          method: 'PUT',
+          body: { items },
+        });
         setStatusNotice('已保存房屋物品交割清单并实时留存核验记录');
       }
       setDeliveryModalRoom(null);

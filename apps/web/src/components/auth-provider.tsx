@@ -48,9 +48,9 @@ interface AuthContextValue {
   sessionEpoch: number;
   loading: boolean;
   switchingCompany: boolean;
-  login: (account: string, password: string, companyId?: string | null) => Promise<void>;
+  login: (account: string, password: string, companyId?: string | null) => Promise<boolean>;
   switchCompany: (companyId: string) => Promise<void>;
-  logout: () => Promise<void>;
+  logout: () => Promise<boolean>;
   refreshProfile: () => Promise<void>;
   hasPermission: (authCode: string) => boolean;
 }
@@ -174,7 +174,7 @@ function AuthStateProvider({ children }: { children: React.ReactNode }) {
     });
   }, [beginAuthRequest, loadMe, queryClient]);
 
-  const login = async (account: string, password: string, companyId?: string | null) => {
+  const login = async (account: string, password: string, companyId?: string | null): Promise<boolean> => {
     const requestId = beginAuthRequest();
     const epoch = getAuthSessionEpoch();
     const res = await apiRequest<{
@@ -184,8 +184,11 @@ function AuthStateProvider({ children }: { children: React.ReactNode }) {
       skipAuth: true,
       body: { account, password, companyId: companyId ?? null, terminalMode: 'PC' },
     });
+    if (!isOwnAuthRequest(requestId, epoch)) {
+      return false;
+    }
     // 先用新令牌读回身份，再原子提交令牌与 profile（见 applyTokensWithProfile）。
-    await applyTokensWithProfile(res.data.tokens, requestId, epoch);
+    return applyTokensWithProfile(res.data.tokens, requestId, epoch);
   };
 
   const switchCompany = async (companyId: string) => {
@@ -236,20 +239,65 @@ function AuthStateProvider({ children }: { children: React.ReactNode }) {
     }
   };
 
-  const logout = async () => {
-    const requestId = beginAuthRequest();
+  const logout = async (): Promise<boolean> => {
+    const startAuthReq = authRequestRef.current;
     const epoch = getAuthSessionEpoch();
-    try {
-      await apiRequest('/api/v1/auth/logout', { method: 'POST' });
-    } catch {
-      // ignore session already expired
-    }
-    await withRotationLock(() => {
-      if (!isOwnAuthRequest(requestId, epoch)) return;
+    return withRotationLock(async (rotationOwner) => {
+      if (
+        authRequestRef.current !== startAuthReq ||
+        getAuthSessionEpoch() !== epoch ||
+        !isStoredAuthSessionCurrent()
+      ) {
+        if (!getStoredTokens().accessToken) {
+          setProfile(null);
+          setSessionEpoch(getAuthSessionEpoch());
+          queryClient.clear();
+          return true;
+        }
+        return false;
+      }
+
+      const requestId = beginAuthRequest();
+      if (!getStoredTokens().accessToken) {
+        clearAuthSession();
+        setProfile(null);
+        setSessionEpoch(getAuthSessionEpoch());
+        queryClient.clear();
+        return true;
+      }
+
+      try {
+        await apiRequest('/api/v1/auth/logout', {
+          method: 'POST',
+          sessionEpoch: epoch,
+          rotationOwner,
+        });
+      } catch (error) {
+        if (error instanceof ApiClientError && error.status === 401) {
+          if (error.code === 'SESSION_CHANGED') {
+            return false;
+          }
+          // 服务端确认当前访问与刷新凭据均已失效，允许清理本地会话并退出。
+        } else {
+          throw error;
+        }
+      }
+
+      if (!isOwnAuthRequest(requestId, epoch)) {
+        if (!getStoredTokens().accessToken) {
+          setProfile(null);
+          setSessionEpoch(getAuthSessionEpoch());
+          queryClient.clear();
+          return true;
+        }
+        return false;
+      }
+
       clearAuthSession();
       setProfile(null);
       setSessionEpoch(getAuthSessionEpoch());
       queryClient.clear();
+      return true;
     }, true);
   };
 

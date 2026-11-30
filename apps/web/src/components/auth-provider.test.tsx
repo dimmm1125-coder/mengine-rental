@@ -9,7 +9,16 @@ import {
   useAuth,
   type SessionProfile,
 } from './auth-provider';
-import { apiRequest, ApiClientError, getAuthSessionEpoch, getStoredTokens, startAuthSession } from '@/lib/api';
+import {
+  AUTH_SESSION_STORAGE_KEY,
+  apiRequest,
+  ApiClientError,
+  getAuthSessionEpoch,
+  getStoredTokens,
+  startAuthSession,
+  withRotationLock,
+} from '@/lib/api';
+import { setStoredTokens } from '@/lib/auth-session';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -53,11 +62,15 @@ function response(status: number, body: unknown): Response {
 }
 
 let runSwitchCompany: (() => Promise<void>) | null = null;
+let runLogin: ((account: string, password: string) => Promise<boolean>) | null = null;
+let runLogout: (() => Promise<boolean>) | null = null;
 let nextSwitchCompany = 'company-b';
 
 function Probe() {
-  const { profile: current, switchCompany } = useAuth();
+  const { profile: current, switchCompany, login, logout } = useAuth();
   runSwitchCompany = () => switchCompany(nextSwitchCompany);
+  runLogin = (account, password) => login(account, password);
+  runLogout = () => logout();
   return <span data-testid="profile">{current?.companyId ?? 'none'}</span>;
 }
 
@@ -199,8 +212,10 @@ describe('切企时令牌与页面身份必须原子提交（9.6 复审 #1）', 
       fail = () => kind === 'network' ? reject(new Error('offline')) : resolve(response(503, {}));
     })));
     await act(async () => { root.render(<AuthProvider><Probe /></AuthProvider>); });
-    window.localStorage.setItem('mengine_access_token', 'access-b');
-    window.localStorage.setItem('mengine_refresh_token', JSON.stringify({ accessToken: 'access-b', refreshToken: 'refresh-b' }));
+    window.localStorage.setItem(
+      AUTH_SESSION_STORAGE_KEY,
+      JSON.stringify({ accessToken: 'access-b', refreshToken: 'refresh-b', sessionId: 'sid-b' }),
+    );
     await act(async () => { fail(); });
     expect(getStoredTokens()).toEqual({ accessToken: 'access-b', refreshToken: 'refresh-b' });
     expect(host.textContent).toBe('none');
@@ -285,11 +300,13 @@ describe('切企时令牌与页面身份必须原子提交（9.6 复审 #1）', 
 
     await act(async () => {
       // 另一标签页切企：本页 localStorage 被改写并收到 storage 事件。
-      window.localStorage.setItem('mengine_access_token', 'access-b');
-      window.localStorage.setItem('mengine_refresh_token', JSON.stringify({ accessToken: 'access-b', refreshToken: 'refresh-b' }));
+      window.localStorage.setItem(
+        AUTH_SESSION_STORAGE_KEY,
+        JSON.stringify({ accessToken: 'access-b', refreshToken: 'refresh-b', sessionId: 'sid-b' }),
+      );
       window.dispatchEvent(
         new StorageEvent('storage', {
-          key: 'mengine_access_token',
+          key: AUTH_SESSION_STORAGE_KEY,
           newValue: 'access-b',
           storageArea: window.localStorage,
         }),
@@ -347,11 +364,13 @@ describe('切企时令牌与页面身份必须原子提交（9.6 复审 #1）', 
     });
 
     await act(async () => {
-      window.localStorage.setItem('mengine_access_token', 'access-b');
-      window.localStorage.setItem('mengine_refresh_token', JSON.stringify({ accessToken: 'access-b', refreshToken: 'refresh-b' }));
+      window.localStorage.setItem(
+        AUTH_SESSION_STORAGE_KEY,
+        JSON.stringify({ accessToken: 'access-b', refreshToken: 'refresh-b', sessionId: 'sid-b' }),
+      );
       window.dispatchEvent(
         new StorageEvent('storage', {
-          key: 'mengine_refresh_token',
+          key: AUTH_SESSION_STORAGE_KEY,
           newValue: 'refresh-b',
           storageArea: window.localStorage,
         }),
@@ -438,5 +457,231 @@ describe('切企时令牌与页面身份必须原子提交（9.6 复审 #1）', 
     expect(host.querySelector('[data-testid="profile"]')?.textContent).toBe('company-c');
     expect(getStoredTokens()).toEqual({ accessToken: 'access-c', refreshToken: 'refresh-c' });
     await expect(firstSwitch).resolves.toBeUndefined();
+  });
+
+  it('普通令牌刷新持锁期间点击退出：等待刷新完成后用新凭据撤销服务端会话并返回 true（#5）', async () => {
+    const fetchMock = vi.fn<typeof fetch>(async (input, init) => {
+      const url = String(input);
+      const authorization = (init?.headers as Record<string, string> | undefined)?.Authorization;
+      if (url.endsWith('/auth/me')) {
+        return response(200, success(profile('company-a', 'member-a')));
+      }
+      if (url.endsWith('/auth/logout') && authorization === 'Bearer access-a2') {
+        return response(204, null);
+      }
+      if (url.endsWith('/auth/logout')) {
+        return response(401, { success: false, error: { code: 'UNAUTHORIZED', message: '旧令牌失效' } });
+      }
+      return response(500, { success: false, error: { code: 'UNEXPECTED', message: url } });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    await act(async () => {
+      root.render(
+        <AuthProvider>
+          <Probe />
+        </AuthProvider>,
+      );
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(host.querySelector('[data-testid="profile"]')?.textContent).toBe('company-a');
+
+    let releaseLock!: () => void;
+    const holdRefresh = withRotationLock(
+      () =>
+        new Promise<void>((resolve) => {
+          releaseLock = resolve;
+        }),
+    );
+    await Promise.resolve();
+
+    let logoutPromise!: Promise<boolean>;
+    await act(async () => {
+      logoutPromise = runLogout!();
+      await Promise.resolve();
+      // 刷新尚未释放锁时，退出请求尚未发送。
+      expect(fetchMock.mock.calls.filter(([url]) => String(url).endsWith('/auth/logout'))).toHaveLength(0);
+      setStoredTokens('access-a2', 'refresh-a2');
+      releaseLock();
+      await holdRefresh;
+    });
+
+    await expect(logoutPromise).resolves.toBe(true);
+    const logoutCalls = fetchMock.mock.calls.filter(([url]) => String(url).endsWith('/auth/logout'));
+    expect(logoutCalls).toHaveLength(1);
+    expect(logoutCalls[0]?.[1]?.headers).toMatchObject({ Authorization: 'Bearer access-a2' });
+    expect(getStoredTokens()).toEqual({ accessToken: null, refreshToken: null });
+    expect(host.querySelector('[data-testid="profile"]')?.textContent).toBe('none');
+  });
+
+  it('access token 已过期时点退出：持锁刷新后重发 /auth/logout 完成服务端撤销（#5）', async () => {
+    const fetchMock = vi.fn<typeof fetch>(async (input, init) => {
+      const url = String(input);
+      const authorization = (init?.headers as Record<string, string> | undefined)?.Authorization;
+      if (url.endsWith('/auth/me')) {
+        return response(200, success(profile('company-a', 'member-a')));
+      }
+      if (url.endsWith('/auth/refresh')) {
+        return response(200, success({ accessToken: 'access-a2', refreshToken: 'refresh-a2' }));
+      }
+      if (url.endsWith('/auth/logout') && authorization === 'Bearer access-a2') {
+        return response(204, null);
+      }
+      if (url.endsWith('/auth/logout')) {
+        return response(401, { success: false, error: { code: 'UNAUTHORIZED', message: '过期' } });
+      }
+      return response(500, { success: false, error: { code: 'UNEXPECTED', message: url } });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    await act(async () => {
+      root.render(
+        <AuthProvider>
+          <Probe />
+        </AuthProvider>,
+      );
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    let result = false;
+    await act(async () => {
+      result = await runLogout!();
+    });
+    expect(result).toBe(true);
+    expect(fetchMock.mock.calls.filter(([url]) => String(url).endsWith('/auth/refresh'))).toHaveLength(1);
+    expect(fetchMock.mock.calls.filter(([url]) => String(url).endsWith('/auth/logout'))).toHaveLength(2);
+    expect(getStoredTokens()).toEqual({ accessToken: null, refreshToken: null });
+  });
+
+  it('跨页切企持锁期间点退出：等待切企完成后返回 false，不撤销也不清掉 B 会话（#5）', async () => {
+    const fetchMock = vi.fn<typeof fetch>(async (input) => {
+      const url = String(input);
+      if (url.endsWith('/auth/me')) {
+        return response(200, success(profile('company-a', 'member-a')));
+      }
+      return response(500, { success: false, error: { code: 'UNEXPECTED', message: url } });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    await act(async () => {
+      root.render(
+        <AuthProvider>
+          <Probe />
+        </AuthProvider>,
+      );
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    let releaseSwitch!: () => void;
+    const holdSwitch = withRotationLock(
+      () =>
+        new Promise<void>((resolve) => {
+          releaseSwitch = resolve;
+        }),
+    );
+    await Promise.resolve();
+
+    let logoutPromise!: Promise<boolean>;
+    await act(async () => {
+      logoutPromise = runLogout!();
+      await Promise.resolve();
+      startAuthSession('access-b', 'refresh-b');
+      releaseSwitch();
+      await holdSwitch;
+    });
+
+    await expect(logoutPromise).resolves.toBe(false);
+    expect(fetchMock.mock.calls.filter(([url]) => String(url).endsWith('/auth/logout'))).toHaveLength(0);
+    expect(getStoredTokens()).toEqual({ accessToken: 'access-b', refreshToken: 'refresh-b' });
+  });
+
+  it('/auth/logout 返回 500 时不吞错也不清理本地凭据（#5）', async () => {
+    const fetchMock = vi.fn<typeof fetch>(async (input) => {
+      const url = String(input);
+      if (url.endsWith('/auth/me')) {
+        return response(200, success(profile('company-a', 'member-a')));
+      }
+      if (url.endsWith('/auth/logout')) {
+        return response(500, { success: false, error: { code: 'INTERNAL_ERROR', message: '退出服务异常' } });
+      }
+      return response(500, { success: false, error: { code: 'UNEXPECTED', message: url } });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    await act(async () => {
+      root.render(
+        <AuthProvider>
+          <Probe />
+        </AuthProvider>,
+      );
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    await act(async () => {
+      await expect(runLogout!()).rejects.toMatchObject({ status: 500, code: 'INTERNAL_ERROR' });
+    });
+    expect(getStoredTokens()).toEqual({ accessToken: 'access-a', refreshToken: 'refresh-a' });
+    expect(host.querySelector('[data-testid="profile"]')?.textContent).toBe('company-a');
+  });
+
+  it('并发登录被取代后返回 false，不覆盖后提交的新会话（#6）', async () => {
+    let resolveMeA!: (res: Response) => void;
+    let meAStarted!: () => void;
+    const meAInFlight = new Promise<void>((resolve) => {
+      meAStarted = resolve;
+    });
+    const fetchMock = vi.fn<typeof fetch>(async (input, init) => {
+      const url = String(input);
+      const authorization = (init?.headers as Record<string, string> | undefined)?.Authorization;
+      if (url.endsWith('/auth/login')) {
+        const body = JSON.parse(String(init?.body ?? '{}')) as { account?: string };
+        if (body.account === 'user-b') {
+          return response(200, success({ tokens: { accessToken: 'access-b', refreshToken: 'refresh-b' } }));
+        }
+        return response(200, success({ tokens: { accessToken: 'access-a-new', refreshToken: 'refresh-a-new' } }));
+      }
+      if (url.endsWith('/auth/me') && authorization === 'Bearer access-a-new') {
+        meAStarted();
+        return new Promise<Response>((resolve) => {
+          resolveMeA = resolve;
+        });
+      }
+      if (url.endsWith('/auth/me') && authorization === 'Bearer access-b') {
+        return response(200, success(profile('company-b', 'member-b')));
+      }
+      return response(200, success(profile('company-a', 'member-a')));
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    await act(async () => {
+      root.render(
+        <AuthProvider>
+          <Probe />
+        </AuthProvider>,
+      );
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    let loginAPromise!: Promise<boolean>;
+    let loginBResult = false;
+    await act(async () => {
+      loginAPromise = runLogin!('user-a', 'pass');
+      await meAInFlight;
+      loginBResult = await runLogin!('user-b', 'pass');
+    });
+    expect(loginBResult).toBe(true);
+    expect(host.querySelector('[data-testid="profile"]')?.textContent).toBe('company-b');
+
+    await act(async () => {
+      resolveMeA(response(200, success(profile('company-a', 'member-a'))));
+    });
+    await expect(loginAPromise).resolves.toBe(false);
+    expect(host.querySelector('[data-testid="profile"]')?.textContent).toBe('company-b');
+    expect(getStoredTokens()).toEqual({ accessToken: 'access-b', refreshToken: 'refresh-b' });
   });
 });

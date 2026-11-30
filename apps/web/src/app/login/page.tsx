@@ -23,8 +23,12 @@ export default function LoginPage() {
     setError(null);
     setSubmitting(true);
     try {
-      await login(account, password);
-      router.push('/dashboard');
+      const committed = await login(account, password);
+      if (committed) {
+        router.push('/dashboard');
+      } else {
+        setError('当前浏览器已在其他页面完成登录，本次登录未生效，请刷新后确认当前账号');
+      }
     } catch (err) {
       setError((err as Error).message || '用户名或密码不正确');
     } finally {

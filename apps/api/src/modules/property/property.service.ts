@@ -3238,7 +3238,52 @@ export class PropertyService {
     });
   }
 
-  async submitDeliveryApproval(tenant: TenantContext, roomId: string) {
+  private async replaceRoomDeliveryAssetsInTx(
+    tx: TenantTxClient,
+    companyId: string,
+    roomId: string,
+    items: Array<{
+      itemCode: string;
+      itemName: string;
+      quantity: number;
+      unitValue?: string | null;
+      condition: string;
+      isVerified: boolean;
+      remark?: string | null;
+    }>,
+    forceVerified?: boolean,
+  ): Promise<void> {
+    await tx.roomDeliveryAsset.deleteMany({ where: { roomId } });
+    if (items.length > 0) {
+      await tx.roomDeliveryAsset.createMany({
+        data: items.map((it) => ({
+          companyId,
+          roomId,
+          itemCode: it.itemCode,
+          itemName: it.itemName,
+          quantity: it.quantity,
+          unitValue: it.unitValue ?? null,
+          condition: it.condition,
+          isVerified: forceVerified !== undefined ? forceVerified : it.isVerified,
+          remark: it.remark ?? null,
+        })),
+      });
+    }
+  }
+
+  async submitDeliveryApproval(
+    tenant: TenantContext,
+    roomId: string,
+    items?: Array<{
+      itemCode: string;
+      itemName: string;
+      quantity: number;
+      unitValue?: string | null;
+      condition: string;
+      isVerified: boolean;
+      remark?: string | null;
+    }>,
+  ) {
     return this.prisma.withTenant(tenant.companyId, async (tx) => {
       const room = await tx.room.findFirst({
         where: { id: roomId, deletedAt: null },
@@ -3248,6 +3293,16 @@ export class PropertyService {
         throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, 'Room not found');
       }
       await this.assertRoomWriteInScope(tx, tenant, roomId);
+      if (items !== undefined) {
+        if (items.length === 0) {
+          throw new DomainHttpException(
+            HttpStatus.BAD_REQUEST,
+            ERROR_CODES.VALIDATION_ERROR,
+            '请先录入至少一条房间交割清单物品再提交审批',
+          );
+        }
+        await this.replaceRoomDeliveryAssetsInTx(tx, tenant.companyId, roomId, items, false);
+      }
       const assets = await tx.roomDeliveryAsset.findMany({ where: { roomId } });
       if (assets.length === 0) {
         throw new DomainHttpException(
@@ -3257,7 +3312,9 @@ export class PropertyService {
         );
       }
 
-      await tx.roomDeliveryAsset.updateMany({ where: { roomId }, data: { isVerified: false } });
+      if (items === undefined) {
+        await tx.roomDeliveryAsset.updateMany({ where: { roomId }, data: { isVerified: false } });
+      }
       let totalVal = '0.00';
       for (const a of assets) {
         if (a.unitValue) {
@@ -3399,23 +3456,7 @@ export class PropertyService {
         throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, 'Room not found');
       }
       await this.assertRoomWriteInScope(tx, tenant, roomId);
-
-      await tx.roomDeliveryAsset.deleteMany({ where: { roomId } });
-      if (items.length > 0) {
-        await tx.roomDeliveryAsset.createMany({
-          data: items.map((it) => ({
-            companyId: tenant.companyId,
-            roomId,
-            itemCode: it.itemCode,
-            itemName: it.itemName,
-            quantity: it.quantity,
-            unitValue: it.unitValue ?? null,
-            condition: it.condition,
-            isVerified: it.isVerified,
-            remark: it.remark ?? null,
-          })),
-        });
-      }
+      await this.replaceRoomDeliveryAssetsInTx(tx, tenant.companyId, roomId, items);
 
       const saved = await tx.roomDeliveryAsset.findMany({ where: { roomId }, orderBy: { itemCode: 'asc' } });
       return saved.map((a) => ({

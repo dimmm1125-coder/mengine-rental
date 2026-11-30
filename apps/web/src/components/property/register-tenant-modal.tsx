@@ -1507,16 +1507,6 @@ export function RegisterTenantModal({
           withIdempotency: true,
           body: buildPayload(true),
         });
-        if (crmPrefill?.reserveCustomerId) {
-          try {
-            await apiRequest(`/api/v1/crm/reserve-customers/${crmPrefill.reserveCustomerId}`, {
-              method: 'PATCH',
-              body: { clientState: 'SIGNED' },
-            });
-          } catch {
-            // Do not block contract completion if CRM status was already updated
-          }
-        }
       } else if (contractId) {
         await apiRequest(`/api/v1/contracts/${contractId}/tenant`, {
           method: 'PUT',
@@ -1533,6 +1523,7 @@ export function RegisterTenantModal({
         queryClient.invalidateQueries({ queryKey: ['contract-detail'] }),
         queryClient.invalidateQueries({ queryKey: ['contract-counts'] }),
         queryClient.invalidateQueries({ queryKey: ['housing-classic-bundle'] }),
+        queryClient.invalidateQueries({ queryKey: ['reserve-customers'] }),
       ]);
       onSuccess(
         mode === 'create'

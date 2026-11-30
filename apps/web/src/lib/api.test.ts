@@ -3,6 +3,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { installTestWebLocks } from './test-web-locks';
 import {
+  AUTH_SESSION_STORAGE_KEY,
   ApiClientError,
   apiDownloadFile,
   apiRequest,
@@ -11,7 +12,9 @@ import {
   getStoredTokens,
   isStoredAuthSessionCurrent,
   startAuthSession,
+  subscribeAuthSessionChange,
 } from './api';
+import { setStoredTokens } from './auth-session';
 
 function response(
   status: number,
@@ -177,13 +180,15 @@ describe('apiRequest 401 自动重发必须复核登录会话（9.6 复审 #1）
     startAuthSession('access-a', 'refresh-a');
     const epochBefore = getAuthSessionEpoch();
 
-    window.localStorage.setItem('mengine_access_token', 'access-b');
-    window.localStorage.setItem('mengine_refresh_token', JSON.stringify({ accessToken: 'access-b', refreshToken: 'refresh-b' }));
+    window.localStorage.setItem(
+      AUTH_SESSION_STORAGE_KEY,
+      JSON.stringify({ accessToken: 'access-b', refreshToken: 'refresh-b', sessionId: 'sid-b' }),
+    );
     // storage 事件尚未到达前，页面也不能把新令牌当作本页会话。
     expect(isStoredAuthSessionCurrent()).toBe(false);
     window.dispatchEvent(
       new StorageEvent('storage', {
-        key: 'mengine_refresh_token',
+        key: AUTH_SESSION_STORAGE_KEY,
         newValue: 'access-b',
         storageArea: window.localStorage,
       }),
@@ -208,11 +213,13 @@ describe('apiRequest 401 自动重发必须复核登录会话（9.6 复审 #1）
     expect(fetchMock).toHaveBeenCalledTimes(1);
 
     // 另一标签页写入 B 的令牌并广播 storage 事件，本页尚未重渲染 profile。
-    window.localStorage.setItem('mengine_access_token', 'access-b');
-    window.localStorage.setItem('mengine_refresh_token', JSON.stringify({ accessToken: 'access-b', refreshToken: 'refresh-b' }));
+    window.localStorage.setItem(
+      AUTH_SESSION_STORAGE_KEY,
+      JSON.stringify({ accessToken: 'access-b', refreshToken: 'refresh-b', sessionId: 'sid-b' }),
+    );
     window.dispatchEvent(
       new StorageEvent('storage', {
-        key: 'mengine_refresh_token',
+        key: AUTH_SESSION_STORAGE_KEY,
         newValue: 'refresh-b',
         storageArea: window.localStorage,
       }),
@@ -268,8 +275,10 @@ describe('apiRequest 401 自动重发必须复核登录会话（9.6 复审 #1）
       vi.stubGlobal('fetch', fetchMock);
       const pending = apiRequest('/api/v1/views/ROOM_JOINT');
       await inFlight;
-      window.localStorage.setItem('mengine_access_token', 'access-b');
-      window.localStorage.setItem('mengine_refresh_token', JSON.stringify({ accessToken: 'access-b', refreshToken: 'refresh-b' }));
+      window.localStorage.setItem(
+        AUTH_SESSION_STORAGE_KEY,
+        JSON.stringify({ accessToken: 'access-b', refreshToken: 'refresh-b', sessionId: 'sid-b' }),
+      );
       finish(response(401, failure('UNAUTHORIZED')));
       await expect(pending).rejects.toMatchObject({ code: 'SESSION_CHANGED' });
       expect(fetchMock).toHaveBeenCalledTimes(phase === 'request' ? 1 : 2);
@@ -280,7 +289,11 @@ describe('apiRequest 401 自动重发必须复核登录会话（9.6 复审 #1）
   it('下载成功也检查身份，在读取文件之前和读取期间均可作废', async () => {
     for (const phase of ['headers', 'blob']) {
       startAuthSession('access-a', 'refresh-a');
-      const switchStorage = () => window.localStorage.setItem('mengine_refresh_token', JSON.stringify({ accessToken: 'access-b', refreshToken: 'refresh-b' }));
+      const switchStorage = () =>
+        window.localStorage.setItem(
+          AUTH_SESSION_STORAGE_KEY,
+          JSON.stringify({ accessToken: 'access-b', refreshToken: 'refresh-b', sessionId: 'sid-b' }),
+        );
       const blob = vi.fn(async () => { switchStorage(); return new Blob(); });
       vi.stubGlobal('fetch', vi.fn(async () => {
         if (phase === 'headers') switchStorage();
@@ -294,15 +307,20 @@ describe('apiRequest 401 自动重发必须复核登录会话（9.6 复审 #1）
   });
 
   it('已有登录冷启动后、首次比较之前外部换令牌，以及 clear 的空键事件均能识别', async () => {
-    window.localStorage.setItem('mengine_access_token', 'cold-a');
-    window.localStorage.setItem('mengine_refresh_token', JSON.stringify({ accessToken: 'cold-a', refreshToken: 'refresh-a' }));
+    window.localStorage.setItem(
+      AUTH_SESSION_STORAGE_KEY,
+      JSON.stringify({ accessToken: 'cold-a', refreshToken: 'refresh-a', sessionId: 'sid-cold-a' }),
+    );
     vi.resetModules();
     const cold = await import('./api');
     const changed = vi.fn();
     const unsubscribe = cold.subscribeAuthSessionChange(changed);
-    window.localStorage.setItem('mengine_refresh_token', JSON.stringify({ accessToken: 'cold-b', refreshToken: 'refresh-b' }));
+    window.localStorage.setItem(
+      AUTH_SESSION_STORAGE_KEY,
+      JSON.stringify({ accessToken: 'cold-b', refreshToken: 'refresh-b', sessionId: 'sid-cold-b' }),
+    );
     expect(cold.isStoredAuthSessionCurrent()).toBe(false);
-    window.dispatchEvent(new StorageEvent('storage', { key: 'mengine_refresh_token' }));
+    window.dispatchEvent(new StorageEvent('storage', { key: AUTH_SESSION_STORAGE_KEY }));
     window.localStorage.clear();
     window.dispatchEvent(new StorageEvent('storage', { key: null }));
     expect(changed).toHaveBeenCalledTimes(2);
@@ -348,11 +366,57 @@ describe('apiRequest 401 自动重发必须复核登录会话（9.6 复审 #1）
     expect(otherTab.getStoredTokens()).toEqual({ accessToken: 'access-b', refreshToken: 'refresh-b' });
   });
 
-  it('完整凭据来自一次提交，旧 bearer 的并发写不改变当前令牌对', () => {
+  it('完整凭据来自一次提交，旧 bearer 的并发写不改变当前令牌对，仅旧键存在时不信任旧 refresh', () => {
     startAuthSession('access-b', 'refresh-b');
     window.localStorage.setItem('mengine_access_token', 'access-a');
     expect(getStoredTokens()).toEqual({ accessToken: 'access-b', refreshToken: 'refresh-b' });
     window.localStorage.setItem('mengine_refresh_token', 'unverified-old-refresh');
+    expect(getStoredTokens()).toEqual({ accessToken: 'access-b', refreshToken: 'refresh-b' });
+
+    window.localStorage.removeItem(AUTH_SESSION_STORAGE_KEY);
     expect(getStoredTokens()).toEqual({ accessToken: 'access-a', refreshToken: null });
+  });
+
+  it('隔离新版凭据与旧键：旧页无法读取 B 的真实凭据，删旧键也不清掉新会话', () => {
+    startAuthSession('access-b', 'refresh-b');
+    expect(window.localStorage.getItem('mengine_access_token')).toBe('session-v2-isolated');
+    expect(window.localStorage.getItem('mengine_refresh_token')).toBe('session-v2-isolated');
+
+    const changed = vi.fn();
+    const unsubscribe = subscribeAuthSessionChange(changed);
+    const epochBefore = getAuthSessionEpoch();
+
+    // 模拟仍在运行 origin/main 的旧标签页因 401 刷新失败，删除两个旧键。
+    window.localStorage.removeItem('mengine_access_token');
+    window.dispatchEvent(new StorageEvent('storage', { key: 'mengine_access_token' }));
+    window.localStorage.removeItem('mengine_refresh_token');
+    window.dispatchEvent(new StorageEvent('storage', { key: 'mengine_refresh_token' }));
+
+    expect(getAuthSessionEpoch()).toBe(epochBefore);
+    expect(isStoredAuthSessionCurrent()).toBe(true);
+    expect(changed).not.toHaveBeenCalled();
+    expect(getStoredTokens()).toEqual({ accessToken: 'access-b', refreshToken: 'refresh-b' });
+    unsubscribe();
+  });
+
+  it('同会话另一标签页完成普通令牌刷新：静默采纳新令牌而不触发切企失效', async () => {
+    startAuthSession('access-a1', 'refresh-a1');
+    const tab1 = await import('./api');
+    tab1.startAuthSession('access-a1', 'refresh-a1');
+    const epochBefore = tab1.getAuthSessionEpoch();
+
+    vi.resetModules();
+    const tab2 = await import('./api');
+    const tab2Session = await import('./auth-session');
+    tab2Session.setStoredTokens('access-a2', 'refresh-a2');
+
+    expect(tab1.isStoredAuthSessionCurrent()).toBe(true);
+    expect(tab1.getAuthSessionEpoch()).toBe(epochBefore);
+    expect(tab1.getStoredTokens()).toEqual({ accessToken: 'access-a2', refreshToken: 'refresh-a2' });
+    expect(tab2.getStoredTokens()).toEqual({ accessToken: 'access-a2', refreshToken: 'refresh-a2' });
+
+    // 本地也可继续使用 setStoredTokens 保持同 sessionId 轮换。
+    setStoredTokens('access-a3', 'refresh-a3');
+    expect(getStoredTokens()).toEqual({ accessToken: 'access-a3', refreshToken: 'refresh-a3' });
   });
 });

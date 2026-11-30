@@ -116,9 +116,6 @@ export function ReserveCustomerTab({
       sourceCompanyId: profileCompanyId ?? '',
       sourceMemberId: profileMemberId ?? '',
       reserveCustomerId: customer.id,
-      prefillName: customer.clientSurname + (customer.salutation || ''),
-      channelDicId: customer.sourceChannelCode || '',
-      salesmanMemberId: customer.salesmanMemberId || '',
     });
     return `/renting/shared-house?${params}`;
   };

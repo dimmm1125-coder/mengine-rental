@@ -5,6 +5,7 @@ import {
 } from './auth-session';
 
 export {
+  AUTH_SESSION_STORAGE_KEY,
   clearAuthSession, getAuthSessionEpoch, getStoredTokens, isStoredAuthSessionCurrent,
   startAuthSession, subscribeAuthSessionChange,
 } from './auth-session';
@@ -31,6 +32,7 @@ function generateIdempotencyKey(): string {
 const ROTATION_LOCK = 'mengine-auth-rotation';
 type CheckRotationOwner = () => void;
 let localSwitchOwner: CheckRotationOwner | undefined;
+const activeRotationOwners = new Set<CheckRotationOwner>();
 
 function rotationBusy(): ApiClientError {
   return new ApiClientError(401, 'SESSION_CHANGED', '登录凭据正在切换，请稍后再操作');
@@ -60,7 +62,13 @@ function acquireRotationDatabase(wait: boolean): Promise<IDBDatabase> {
           resolve(opening.result);
         } else {
           opening.result.close();
-          reject(rotationBusy());
+          if (wait) {
+            setTimeout(() => {
+              void acquireRotationDatabase(wait).then(resolve, reject);
+            }, 10);
+          } else {
+            reject(rotationBusy());
+          }
         }
       };
     };
@@ -71,17 +79,26 @@ export async function withRotationLock<T>(
   action: (checkOwner: CheckRotationOwner) => Promise<T> | T,
   wait = false,
 ): Promise<T> {
+  const runWithOwner = async (rawCheck: CheckRotationOwner): Promise<T> => {
+    const checkOwner: CheckRotationOwner = () => rawCheck();
+    activeRotationOwners.add(checkOwner);
+    try {
+      return await action(checkOwner);
+    } finally {
+      activeRotationOwners.delete(checkOwner);
+    }
+  };
   if (navigator.locks) {
     return navigator.locks.request(ROTATION_LOCK, { ifAvailable: !wait }, (lock) => {
       if (!lock) throw rotationBusy();
-      return action(() => {});
+      return runWithOwner(() => {});
     });
   }
   const db = await acquireRotationDatabase(wait);
   let closed = false;
   db.onclose = () => { closed = true; };
   try {
-    return await action(() => {
+    return await runWithOwner(() => {
       if (closed) throw rotationBusy();
     });
   } finally {
@@ -116,7 +133,7 @@ function requireCurrentSession(epoch: number): void {
 async function fetchWithSession(
   send: (token: string | null) => Promise<Response>,
   epoch: number,
-  switchOwner?: CheckRotationOwner,
+  rotationOwner?: CheckRotationOwner,
 ): Promise<Response> {
   requireCurrentSession(epoch);
   const tokens = getBoundTokens();
@@ -147,8 +164,8 @@ async function fetchWithSession(
     }
     return tokens !== getBoundTokens() ? getBoundTokens().accessToken : null;
   };
-  const refreshedToken = switchOwner && switchOwner === localSwitchOwner
-    ? await refresh(switchOwner)
+  const refreshedToken = rotationOwner && activeRotationOwners.has(rotationOwner)
+    ? await refresh(rotationOwner)
     : await withRotationLock(refresh);
   requireCurrentSession(epoch);
   return refreshedToken ? send(refreshedToken) : response;
@@ -163,6 +180,7 @@ export async function apiRequest<T>(
     skipAuth?: boolean;
     sessionEpoch?: number;
     switchOwner?: CheckRotationOwner;
+    rotationOwner?: CheckRotationOwner;
     /**
      * 使用指定令牌发送（登录 / 切企时尚未提交的新会话）。
      * 显式令牌请求不参与 localStorage 的 401 自动刷新：刷新会用当前已提交
@@ -197,9 +215,10 @@ export async function apiRequest<T>(
       body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
     });
 
+  const owner = options.rotationOwner ?? options.switchOwner;
   const res = options.skipAuth || pinnedToken
     ? await sendFetch(pinnedToken ?? null)
-    : await fetchWithSession(sendFetch, sessionEpoch, options.switchOwner);
+    : await fetchWithSession(sendFetch, sessionEpoch, owner);
 
   if (options.sessionEpoch !== undefined) requireCurrentSession(sessionEpoch);
   if (res.status === 204) {
