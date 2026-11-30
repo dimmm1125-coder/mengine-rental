@@ -17,15 +17,6 @@ function requiredReserveCustomerText(maxLength: number, message: string) {
     .refine((value) => normalizeReserveCustomerStorageCompareValue(value) !== '', message);
 }
 
-/** 旧格式创建保留原号码长度限制，同时与新建共用同一套空白（零宽 / 全角）判断。 */
-function legacyRequiredReserveCustomerText(minLength: number, maxLength: number, message: string) {
-  return z
-    .string()
-    .min(minLength)
-    .max(maxLength)
-    .refine((value) => normalizeReserveCustomerStorageCompareValue(value) !== '', message);
-}
-
 function rejectForbiddenReserveCustomerStorage(
   entries: ReadonlyArray<readonly [string, string | null | undefined]>,
   ctx: z.RefinementCtx,
@@ -270,9 +261,13 @@ const positiveAreaSchema = z
 const legacyCreateReserveCustomerSchema = z.object({
   storeId: uuidSchema.optional(),
   groupId: uuidSchema.nullable().optional(),
-  clientSurname: legacyRequiredReserveCustomerText(1, 64, '客户姓名不能只包含空白字符'),
+  clientSurname: requiredReserveCustomerText(64, '客户姓名不能只包含空白字符'),
   salutation: z.string().max(24).nullable().optional(),
-  phone: legacyRequiredReserveCustomerText(6, 32, '联系电话不能只包含空白字符'),
+  // 保留原串供服务端匹配旧哈希，长度按实际保存的号码计算。
+  phone: z.string().refine((raw) => {
+    const length = normalizeReserveCustomerStorageCompareValue(raw).length;
+    return length >= 6 && length <= 32;
+  }, '联系电话须为 6–32 位'),
   seekRentAddress: z.string().max(255).nullable().optional(),
   businessType: BusinessTypeSchema.nullable().optional(),
   demandTypeCode: z.string().max(64).nullable().optional(),
@@ -368,7 +363,7 @@ const qftBuyCreateReserveCustomerSchema = z
     seekRentAddress: requiredReserveCustomerText(255, '求租地址不能只包含空白字符'),
     layoutRooms: z.string().min(1).max(24),
     buyHouseType: z.enum(RESERVE_CUSTOMER_BUY_HOUSE_TYPE_OPTIONS),
-    purposeCode: z.string().max(64).nullable().optional(),
+    purposeCode: z.enum(RESERVE_CUSTOMER_BUY_PURPOSE_OPTIONS).nullable().optional(),
     paymentMethod: z.enum(RESERVE_CUSTOMER_PAYMENT_METHOD_OPTIONS).nullable().optional(),
     decorationDemand: z.string().max(32).nullable().optional(),
     remark: z.string().max(300).nullable().optional(),

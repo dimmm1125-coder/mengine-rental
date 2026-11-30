@@ -104,7 +104,7 @@ export function formatReserveCustomerShanghaiDateTime(value: string | Date | nul
   return `${parts.year}-${parts.month}-${parts.day} ${parts.hour}:${parts.minute}`;
 }
 
-const RESERVE_CUSTOMER_INVISIBLE_CHARS = /[\u200B-\u200D\uFEFF\u3000]/g;
+const RESERVE_CUSTOMER_INVISIBLE_CHARS = /[\p{Cf}\p{Default_Ignorable_Code_Point}\u3000]/gu;
 
 /**
  * 姓名 / 电话 / 占位文案共用的规范化：先去零宽字符和全角空白，再 trim（N22）。

@@ -103,6 +103,16 @@ const MEMBERS = [{ id: MEMBER_ID, displayName: '测试-勿用 张三' }];
 function customerTab() {
   return (
     <ReserveCustomerTab
+      orgTree={[{
+        nodeType: 'CITY', id: 'city', label: '上海', children: [
+          { nodeType: 'STORE', id: STORE_ID, label: '本店', children: [
+            { nodeType: 'GROUP', id: 'own-group', label: '本店分组' },
+          ] },
+          { nodeType: 'STORE', id: 'other-store', label: '他店', children: [
+            { nodeType: 'GROUP', id: 'other-group', label: '他店分组' },
+          ] },
+        ],
+      }]}
       tabButtons={<span>储备房源 / 储备客源 页签</span>}
       canBatchSalesman
       onOpenProtectSettings={vi.fn()}
@@ -1147,8 +1157,15 @@ describe('求购 tab 交互', () => {
         (b) => b.textContent?.trim() === '录入求购',
       )!;
       expect(createButton.disabled).toBe(false);
+      const filter = container.querySelector<HTMLButtonElement>('[aria-label="储备客源分组"]')!;
+      const options = () => [...document.querySelectorAll('[role="listbox"] [role="option"]')].map((el) => el.textContent);
+      act(() => filter.click());
+      expect(options()).toEqual(['全部分组', '本店分组']);
+      act(() => filter.click());
       act(() => createButton.click());
       expect(container.querySelector('form[aria-label="录入求购"]')).not.toBeNull();
+      act(() => container.querySelector<HTMLButtonElement>('[aria-label="录入求购分组"]')!.click());
+      expect(options()).toEqual(['请选择分组', '本店分组']);
     } finally {
       act(() => root.unmount());
       container.remove();

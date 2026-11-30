@@ -14,7 +14,7 @@ import {
   buildReserveCustomerEditPatch,
   reserveCustomerRowToEditFormSnapshot,
 } from '@mengine/contracts';
-import { hashPassword } from '@mengine/domain-rules';
+import { encryptPii, hashPassword, hmacBlindIndex, maskPhone } from '@mengine/domain-rules';
 import { AppModule } from '../src/app.module';
 import { TenantPrismaService } from '../src/common/tenant-prisma.service';
 
@@ -1185,6 +1185,51 @@ describe('储备客源对齐全房通（第3批 PR17）', () => {
     expect(await exportSurnames(adminToken)).not.toContain(pudong.sent.clientSurname);
   });
 
+  it('业务员可从组织树取得本店分组，管理接口依旧受限', async () => {
+    const tree = await req('GET', '/api/v1/org/tree', { token: r4SelfToken });
+    expect(tree.status).toBe(200);
+    const stores = tree.json.data.flatMap((city: { children: { id: string }[] }) => city.children);
+    const store = stores.find((node: { id: string }) => node.id === DEMO_IDS.storePudong);
+    expect(store.children.some((node: { id: string; nodeType: string }) =>
+      node.nodeType === 'GROUP' && node.id === DEMO_IDS.groupPudongA)).toBe(true);
+    expect((await req('GET', '/api/v1/org/groups', { token: r4SelfToken })).status).toBe(403);
+  });
+
+  it('批量改派校验两个接手人，原业务员停用后仍可转出', async () => {
+    const customer = await createCustomer(r4SelfToken);
+    const memberId = (await rawRow(customer.id)).salesmanMemberId!;
+    const url = '/api/v1/crm/reserve-customers/batch-salesman';
+    const transfer = (newSalesmanMemberId: string, newFollowerMemberId: string, oldSalesmanMemberId?: string) =>
+      req('POST', url, { token: adminToken, body: {
+        targetType: 'RESERVE_CUSTOMER', ids: [customer.id], newSalesmanMemberId, newFollowerMemberId, oldSalesmanMemberId,
+      } });
+    const setMember = (employmentStatus: 'ACTIVE' | 'PROBATION' | 'RESIGNED', isDisabled: boolean) =>
+      prisma.withTenant(DEMO_IDS.companyAlpha, (tx) => tx.companyMember.update({
+        where: { id: memberId }, data: { employmentStatus, isDisabled },
+      }));
+    try {
+      for (const [status, disabled] of [['ACTIVE', true], ['PROBATION', true], ['RESIGNED', false]] as const) {
+        await setMember(status, disabled);
+        const tree = await req('GET', '/api/v1/org/tree', { token: r3StoreMgrToken });
+        expect(tree.status).toBe(200);
+        expect(JSON.stringify(tree.json.data).includes(memberId)).toBe(false);
+        expect((await transfer(memberId, DEMO_IDS.memberAlphaAdmin)).status).toBe(404);
+        expect((await transfer(DEMO_IDS.memberAlphaAdmin, memberId, memberId)).status).toBe(404);
+        const row = await rawRow(customer.id);
+        expect([row.salesmanMemberId, row.followerMemberId]).toEqual([memberId, memberId]);
+      }
+
+      await setMember('ACTIVE', true);
+      expect((await transfer(DEMO_IDS.memberAlphaAdmin, DEMO_IDS.memberAlphaAdmin, memberId)).status).toBe(200);
+      await setMember('PROBATION', false);
+      expect((await transfer(memberId, memberId)).status).toBe(200);
+      const row = await rawRow(customer.id);
+      expect([row.salesmanMemberId, row.followerMemberId]).toEqual([memberId, memberId]);
+    } finally {
+      await setMember('ACTIVE', false);
+    }
+  });
+
   it('清单11 R7 无 lease:housing:view 时列表与导出 403', async () => {
     expect((await req('GET', '/api/v1/crm/reserve-customers', { token: r7NoLeaseToken })).status).toBe(403);
     expect((await req('GET', '/api/v1/crm/reserve-customers/export', { token: r7NoLeaseToken })).status).toBe(403);
@@ -1466,6 +1511,30 @@ describe('储备客源对齐全房通（第3批 PR17）', () => {
     expect(rentBuyFieldPatch.status).toBe(400);
   });
 
+  it('求购只接受自住、投资或清空；历史用途只改备注时保留', async () => {
+    const url = '/api/v1/crm/reserve-customers';
+    const invalid = await req('POST', url, { token: adminToken, body: buyBody({ purposeCode: '宿舍' }) });
+    expect(invalid.status).toBe(400);
+    const created = await req('POST', url, { token: adminToken, body: buyBody({ purposeCode: '自住' }) });
+    expect(created.status).toBe(201);
+    const id = created.json.data.id;
+    createdCustomerIds.push(id);
+
+    await prisma.withTenant(DEMO_IDS.companyAlpha, (tx) => tx.reserveCustomer.update({
+      where: { id }, data: { purposeCode: '宿舍' },
+    }));
+    const remark = await req('PATCH', `${url}/${id}`, { token: adminToken, body: { remark: '测试-勿用 保留旧用途' } });
+    expect(remark.status).toBe(200);
+    expect((await rawRow(id)).purposeCode).toBe('宿舍');
+    const rejected = await req('PATCH', `${url}/${id}`, { token: adminToken, body: { purposeCode: '宿舍' } });
+    expect(rejected.status).toBe(400);
+    for (const purposeCode of ['投资', null]) {
+      const patch = await req('PATCH', `${url}/${id}`, { token: adminToken, body: { purposeCode } });
+      expect(patch.status).toBe(200);
+      expect((await rawRow(id)).purposeCode).toBe(purposeCode);
+    }
+  });
+
   it('9.2 历史求购 SIGNED 行只追加跟进不提交 clientState：成功并保留原状态', async () => {
     const created = await req('POST', '/api/v1/crm/reserve-customers', { token: adminToken, body: buyBody() });
     expect(created.status, JSON.stringify(created.json)).toBe(201);
@@ -1568,7 +1637,7 @@ describe('储备客源对齐全房通（第3批 PR17）', () => {
     });
     const firstRaw = await rawRow(first.id);
 
-    for (const variant of [`${phone}\u200b`, `${phone}\u3000`]) {
+    for (const variant of [`${phone}\u200b`, `${phone}\u3000`, `${phone.slice(0, 3)}\u2060${phone.slice(3)}`]) {
       const duplicate = await req('POST', '/api/v1/crm/reserve-customers', {
         token: adminToken,
         body: qftBody({
@@ -1600,6 +1669,7 @@ describe('储备客源对齐全房通（第3批 PR17）', () => {
     for (const masked of [
       `${phone.slice(0, 3)}****${phone.slice(-4)}\u200b`,
       `${phone.slice(0, 3)}****${phone.slice(-4)}\u3000`,
+      `${phone.slice(0, 3)}**\u2060**${phone.slice(-4)}`,
     ]) {
       const rejected = await req('PATCH', `/api/v1/crm/reserve-customers/${created.id}`, {
         token: adminToken,
@@ -1618,6 +1688,55 @@ describe('储备客源对齐全房通（第3批 PR17）', () => {
     expect(after.phoneMasked).toBe(before.phoneMasked);
   });
 
+  it('掩码姓氏在创建和编辑时都被拒绝，编辑失败保留原姓氏', async () => {
+    const customer = await createCustomer(adminToken);
+    for (const clientSurname of ['王*', '王\u2060*']) {
+      const created = await req('POST', '/api/v1/crm/reserve-customers', {
+        token: adminToken, body: qftBody({ clientSurname }),
+      });
+      const updated = await req('PATCH', `/api/v1/crm/reserve-customers/${customer.id}`, {
+        token: adminToken, body: { clientSurname },
+      });
+      expect([created.status, updated.status]).toEqual([400, 400]);
+    }
+    expect((await rawRow(customer.id)).clientSurname).toBe(customer.sent.clientSurname);
+  });
+
+  it('旧哈希可按原串搜索并参与创建、改号查重，历史重复行保留空键', async () => {
+    const phone = newPhone();
+    const raw = `  ${phone.slice(0, 3)}\u200b${phone.slice(3)}  `;
+    const oldHash = hmacBlindIndex(raw.trim());
+    const first = await createCustomer(adminToken);
+    const second = await createCustomer(adminToken);
+    const other = await createCustomer(adminToken);
+    const historicalIds = [first.id, second.id].sort();
+    await prisma.withTenant(DEMO_IDS.companyAlpha, (tx) => tx.reserveCustomer.updateMany({
+      where: { id: { in: historicalIds } },
+      data: { phoneHash: oldHash, phoneEncrypted: encryptPii(raw.trim()), phoneMasked: maskPhone(raw.trim()), phoneDedupeKey: null },
+    }));
+    const query = new URLSearchParams({ phone: raw }).toString();
+    expect((await listCustomers(adminToken, query)).map((row) => row.id).sort()).toEqual(historicalIds);
+    expect(await listCustomers(r4SelfToken, query)).toEqual([]);
+
+    for (const body of [qftBody({ phone: raw }), { clientSurname: '测试-勿用 旧格式', phone: raw }]) {
+      const duplicate = await req('POST', '/api/v1/crm/reserve-customers', { token: adminToken, body });
+      expect(duplicate.status).toBe(409);
+    }
+    const change = await req('PATCH', `/api/v1/crm/reserve-customers/${other.id}`, {
+      token: adminToken, body: { phone: raw },
+    });
+    expect(change.status).toBe(409);
+    const same = await req('PATCH', `/api/v1/crm/reserve-customers/${first.id}`, {
+      token: adminToken, body: { phone: raw, remark: '测试-勿用 保留旧号' },
+    });
+    expect(same.status).toBe(200);
+    for (const id of historicalIds) {
+      const row = await rawRow(id);
+      expect([row.phoneHash, row.phoneDedupeKey]).toEqual([oldHash, null]);
+    }
+    expect((await listCustomers(adminToken, query)).map((row) => row.id).sort()).toEqual(historicalIds);
+  });
+
   it('9.2 旧格式创建拒绝纯空白姓氏 / 电话，保留旧请求形状与号码长度限制', async () => {
     const legacyBase = {
       storeId: DEMO_IDS.storePudong,
@@ -1629,6 +1748,9 @@ describe('储备客源对齐全房通（第3批 PR17）', () => {
       { clientSurname: '      ' },
       { clientSurname: '\u200b' },
       { clientSurname: '\u3000' },
+      { phone: '12345 ' },
+      { phone: '12\u2060345' },
+      { phone: '1'.repeat(33) },
       { phone: '      ' },
       { phone: '\u200b\u200b\u200b\u200b\u200b\u200b' },
       { phone: '\u3000\u3000\u3000\u3000\u3000\u3000' },
@@ -1639,6 +1761,18 @@ describe('储备客源对齐全房通（第3批 PR17）', () => {
         body: { ...legacyBase, ...overrides },
       });
       expect(res.status, `${JSON.stringify(overrides)} -> ${JSON.stringify(res.json)}`).toBe(400);
+    }
+  });
+
+  it('旧格式号码长度边界按去除不可见字符后的值计算', async () => {
+    for (const length of [6, 32]) {
+      const value = newPhone().padEnd(length, '0').slice(0, length);
+      const created = await req('POST', '/api/v1/crm/reserve-customers', {
+        token: adminToken, body: { clientSurname: '测试-勿用 旧格式', phone: ` \u2060${value} ` },
+      });
+      expect(created.status).toBe(201);
+      createdCustomerIds.push(created.json.data.id);
+      expect((await rawRow(created.json.data.id)).phoneHash).toBe(hmacBlindIndex(value));
     }
   });
 
@@ -2219,6 +2353,8 @@ describe('储备客源对齐全房通（第3批 PR17）', () => {
       expect(first.status, JSON.stringify(first.json)).toBe(201);
       expect(second.status, JSON.stringify(second.json)).toBe(201);
       createdCustomerIds.push(first.json.data.id as string, second.json.data.id as string);
+      expect((await rawRow(first.json.data.id)).phoneDedupeKey).toBeNull();
+      expect((await rawRow(second.json.data.id)).phoneDedupeKey).toBeNull();
     } finally {
       const restore = await req('PUT', '/api/v1/crm/protect-rules', {
         token: adminToken,

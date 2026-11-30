@@ -211,6 +211,7 @@ function CrmContent() {
             />
           ) : (
             <ReserveCustomerTab
+              orgTree={orgTree}
               tabButtons={tabButtons}
               canBatchSalesman={canBatchCustomerSalesman}
               onOpenProtectSettings={() => {

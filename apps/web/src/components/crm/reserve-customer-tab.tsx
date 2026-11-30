@@ -33,6 +33,7 @@ import { MwSelect } from '@/components/mw-select';
 import { QftDetailModal } from '@/components/qft-detail-modal';
 import { QftPagination } from '@/components/qft-pagination';
 import { apiDownloadFile, apiRequest } from '@/lib/api';
+import { flattenOrgTree, type OrgTreeNode } from '@/components/property/property-labels';
 import { useWorkStores } from '@/lib/work-stores';
 import type { FollowUpLogEntry, ReserveCustomerRow } from './crm-types';
 import {
@@ -105,6 +106,7 @@ export interface CrmProtectRuleData {
 }
 
 export interface ReserveCustomerTabProps {
+  orgTree: OrgTreeNode[] | undefined;
   tabButtons: React.ReactNode;
   canBatchSalesman: boolean;
   onOpenProtectSettings: () => void;
@@ -123,6 +125,7 @@ export interface ReserveCustomerTabProps {
 }
 
 export function ReserveCustomerTab({
+  orgTree,
   tabButtons,
   canBatchSalesman,
   onOpenRankings,
@@ -251,17 +254,11 @@ export function ReserveCustomerTab({
 
   const { data: stores } = useWorkStores();
 
-  const { data: groups } = useQuery({
-    queryKey: ['crm-store-groups', profileCompanyId, formOpen ? formState.storeId : storeFilter],
-    enabled: Boolean(profileCompanyId),
-    queryFn: async () => {
-      const storeId = formOpen ? formState.storeId : storeFilter;
-      const p = new URLSearchParams();
-      if (storeId) p.set('storeId', storeId);
-      const qs = p.toString();
-      return (await apiRequest<Array<{ id: string; groupName: string }>>(`/api/v1/org/groups${qs ? `?${qs}` : ''}`)).data;
-    },
-  });
+  const groups = useMemo(() => flattenOrgTree(orgTree).groups, [orgTree]);
+  const filterGroups = groups.filter((group) => storeFilter
+    ? group.storeId === storeFilter
+    : stores?.some((store) => store.id === group.storeId));
+  const formGroups = groups.filter((group) => group.storeId === formState.storeId);
 
   const openCreateForm = () => {
     setModalError(null);
@@ -622,7 +619,7 @@ export function ReserveCustomerTab({
               className="min-w-[104px]"
             >
               <option value="">全部分组</option>
-              {(groups || []).map((g) => (
+              {filterGroups.map((g) => (
                 <option key={g.id} value={g.id}>
                   {g.groupName}
                 </option>
@@ -1322,7 +1319,7 @@ export function ReserveCustomerTab({
           editBaselineRentScope={editFormBaseline?.rentScope}
           onFormChange={setFormState}
           stores={stores ?? []}
-          groups={groups ?? []}
+          groups={formGroups}
           members={members}
           saving={saving}
           error={modalError}

@@ -478,7 +478,7 @@ export class IamService {
         tx.storeFront.findMany({ where: { deletedAt: null }, orderBy: { sortOrder: 'asc' } }),
         tx.storeGroup.findMany({ where: { deletedAt: null }, orderBy: { sortOrder: 'asc' } }),
         tx.companyMember.findMany({
-          where: { employmentStatus: { in: ['PROBATION', 'ACTIVE'] } },
+          where: { employmentStatus: { in: ['PROBATION', 'ACTIVE'] }, isDisabled: false },
           include: { position: { select: { roleName: true } } },
           orderBy: { userNumber: 'asc' },
         }),
