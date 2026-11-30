@@ -57,6 +57,7 @@ import {
   RESERVE_CUSTOMER_URGENCY_OPTIONS,
   RESERVE_CUSTOMER_USER_GUIDE_PENDING,
   formatReserveCustomerRange,
+  formatReserveCustomerMoneyRange,
   formatReserveCustomerRecordRange,
   reserveCustomerColumnsFor,
   reserveCustomerRentScopeLabel,
@@ -79,6 +80,7 @@ import {
   buildReserveCustomerInlineFollowUpBody,
   buildReserveCustomerQftCreateBody,
   buildReserveCustomerQftEditBody,
+  buildReserveCustomerExportQuery,
   buildReserveCustomerQftListQuery,
   captureReserveCustomerEditBaseline,
   createEmptyReserveCustomerBuyQftForm,
@@ -161,7 +163,7 @@ export function ReserveCustomerTab({
   });
   const [followCustomerTarget, setFollowCustomerTarget] = useState<ReserveCustomerRow | null>(null);
   const [followNote, setFollowNote] = useState('');
-  const [followNextState, setFollowNextState] = useState<'FOLLOWING' | 'BOOKED' | 'SIGNED' | 'LOST'>('FOLLOWING');
+  const [followNextState, setFollowNextState] = useState<string>('FOLLOWING');
   const [deleteCustomerTarget, setDeleteCustomerTarget] = useState<ReserveCustomerRow | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [detailCustomer, setDetailCustomer] = useState<ReserveCustomerRow | null>(null);
@@ -194,7 +196,7 @@ export function ReserveCustomerTab({
     purposeCode: purposeFilter,
     clientState: clientStateFilter,
     clientSurname: surnameFilter,
-    phone: buyTab || moreFilters.contactType === 'PHONE' ? moreFilters.phone : undefined,
+    phone: moreFilters.phone,
   });
 
   const { data: customers } = useQuery({
@@ -261,6 +263,7 @@ export function ReserveCustomerTab({
     const defaults = {
       storeId: storeFilter || stores?.[0]?.id || '',
       salesmanMemberId: profileMemberId ?? '',
+      createdByName: profileDisplayName ?? '',
     };
     setFormState(buyTab ? createEmptyReserveCustomerBuyQftForm(defaults) : createEmptyReserveCustomerQftForm(defaults));
     setFormOpen(true);
@@ -320,8 +323,12 @@ export function ReserveCustomerTab({
   const handleExport = async () => {
     setToolNotice(null);
     try {
-      await apiDownloadFile(`${RESERVE_CUSTOMER_EXPORT_ENDPOINT}?${listQuery}`, '储备客源.xlsx');
-      onNotice('已导出客源，范围与列表一致');
+      const exportQuery = buildReserveCustomerExportQuery(
+        listQuery,
+        filteredCustomers.map((row) => row.id),
+      );
+      await apiDownloadFile(`${RESERVE_CUSTOMER_EXPORT_ENDPOINT}?${exportQuery}`, '储备客源.xlsx');
+      onNotice(`已导出当前列表可见的 ${filteredCustomers.length} 条客源（含更多筛选）`);
     } catch (err) {
       onError((err as Error).message);
     }
@@ -442,6 +449,22 @@ export function ReserveCustomerTab({
   };
 
   const activeCustomerForMenu = openRowMenu ? filteredCustomers.find((r) => r.id === openRowMenu.id) || null : null;
+  const followStateOptions = (() => {
+    const base = followCustomerTarget
+      ? reserveCustomerStateOptionsFor(
+          followCustomerTarget.demandKind === 'BUY'
+            ? 'BUY'
+            : followCustomerTarget.demandKind === 'RENT'
+              ? 'RENT'
+              : scopeTab,
+        )
+      : activeStateOptions;
+    if (base.some((o) => o.value === followNextState)) return base;
+    return [
+      { value: followNextState, label: CLIENT_STATE_BADGES[followNextState]?.label ?? followNextState },
+      ...base,
+    ];
+  })();
   return (
     <>
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#e5eaf2] bg-white px-4">
@@ -793,7 +816,7 @@ export function ReserveCustomerTab({
                 onChange={(e) => patchMoreFilters({ urgencyLevel: e.target.value })}
                 className="min-w-0 flex-1"
               >
-                <option value="">不限</option>
+                <option value="">{buyTab ? '请选择' : '不限'}</option>
                 {RESERVE_CUSTOMER_URGENCY_OPTIONS.map((o) => (
                   <option key={o.value} value={o.value}>
                     {o.label}
@@ -833,9 +856,9 @@ export function ReserveCustomerTab({
                   type="text"
                   aria-label="联系方式筛选输入"
                   value={moreFilters.phone}
-                  disabled={moreFilters.contactType !== 'PHONE'}
+                  placeholder="输入完整号码（仅超管可精确命中）"
                   onChange={(e) => patchMoreFilters({ phone: e.target.value })}
-                  className="h-[30px] w-full min-w-0 rounded-[9px] border border-[#dce4ec] bg-white px-2 text-[11.5px] text-[#191b2e] focus:border-[#245ce5] focus:outline-none disabled:bg-[#f3f6fa] disabled:text-[#8b8fa3]"
+                  className="h-[30px] w-full min-w-0 rounded-[9px] border border-[#dce4ec] bg-white px-2 text-[11.5px] text-[#191b2e] focus:border-[#245ce5] focus:outline-none"
                 />
               </div>
             )}
@@ -964,7 +987,10 @@ export function ReserveCustomerTab({
                   const salesmanName =
                     rc.salesmanName ?? (rc.salesmanMemberId ? memberMap.get(rc.salesmanMemberId) : null);
                   const followCount = rc.followUpCount ?? rc.followUpLogs?.length ?? 0;
-                  const signUrl = `/renting/shared-house?action=registerTenant&reserveCustomerId=${encodeURIComponent(rc.id)}&prefillName=${encodeURIComponent(rc.clientSurname + (rc.salutation || ''))}&channelDicId=${encodeURIComponent(rc.sourceChannelCode || '')}&salesmanMemberId=${encodeURIComponent(rc.salesmanMemberId || '')}`;
+                  const rentSigning = rc.demandKind !== 'BUY';
+                  const signUrl = rentSigning
+                    ? `/renting/shared-house?action=registerTenant&reserveCustomerId=${encodeURIComponent(rc.id)}&prefillName=${encodeURIComponent(rc.clientSurname + (rc.salutation || ''))}&channelDicId=${encodeURIComponent(rc.sourceChannelCode || '')}&salesmanMemberId=${encodeURIComponent(rc.salesmanMemberId || '')}`
+                    : '';
                   return (
                     <tr key={rc.id}>
                       <td className="px-3">
@@ -1027,7 +1053,7 @@ export function ReserveCustomerTab({
                           case 'moneyRange':
                             return (
                               <td key={col.key} className="whitespace-nowrap px-3 py-2 font-mono font-medium text-[#191b2e] tabular-nums">
-                                {formatReserveCustomerRange(rc.minMoney, rc.maxMoney) ?? '—'}
+                                {formatReserveCustomerMoneyRange(rc.minMoney, rc.maxMoney, rc.demandKind) ?? '—'}
                               </td>
                             );
                           case 'sourceChannelCode':
@@ -1125,15 +1151,26 @@ export function ReserveCustomerTab({
                                   >
                                     查看
                                   </button>
-                                  <Link href={signUrl} className="mw-qft-btn-view">
-                                    选房签约
-                                  </Link>
+                                  {rentSigning ? (
+                                    <Link href={signUrl} className="mw-qft-btn-view">
+                                      选房签约
+                                    </Link>
+                                  ) : (
+                                    <button
+                                      type="button"
+                                      disabled
+                                      title="求购签约流程待采集"
+                                      className="mw-qft-btn-view opacity-50"
+                                    >
+                                      选房签约（待采集）
+                                    </button>
+                                  )}
                                   <button
                                     type="button"
                                     onClick={() => {
                                       setModalError(null);
                                       setFollowNote('');
-                                      setFollowNextState((rc.clientState as 'FOLLOWING' | 'BOOKED' | 'SIGNED' | 'LOST') || 'FOLLOWING');
+                                      setFollowNextState(rc.clientState || 'FOLLOWING');
                                       setFollowCustomerTarget(rc);
                                     }}
                                     className="mw-qft-btn-view inline-flex items-center gap-1"
@@ -1277,14 +1314,16 @@ export function ReserveCustomerTab({
                 <label className="text-[11.5px] font-medium text-[#526077]">推进客源阶段</label>
                 <MwSelect
                   size="md"
+                  aria-label="客源跟进状态"
                   value={followNextState}
-                  onChange={(e) => setFollowNextState(e.target.value as typeof followNextState)}
+                  onChange={(e) => setFollowNextState(e.target.value)}
                   className="mt-1 w-full"
                 >
-                  <option value="FOLLOWING">跟进中</option>
-                  <option value="BOOKED">已约看房</option>
-                  <option value="SIGNED">已成交签约</option>
-                  <option value="LOST">已流失</option>
+                  {followStateOptions.map((o) => (
+                    <option key={`${o.value}-${o.label}`} value={o.value}>
+                      {o.label}
+                    </option>
+                  ))}
                 </MwSelect>
               </div>
               <textarea
@@ -1342,14 +1381,24 @@ export function ReserveCustomerTab({
             : []
         }
         headerActions={
-          detailCustomer && (
+          detailCustomer &&
+          (detailCustomer.demandKind === 'BUY' ? (
+            <button
+              type="button"
+              disabled
+              title="求购签约流程待采集"
+              className="mw-btn-primary px-3 py-1.5 text-[12px] font-medium opacity-50"
+            >
+              带客选房签约（待采集）
+            </button>
+          ) : (
             <Link
               href={`/renting/shared-house?action=registerTenant&reserveCustomerId=${encodeURIComponent(detailCustomer.id)}&prefillName=${encodeURIComponent(detailCustomer.clientSurname + (detailCustomer.salutation || ''))}&channelDicId=${encodeURIComponent(detailCustomer.sourceChannelCode || '')}&salesmanMemberId=${encodeURIComponent(detailCustomer.salesmanMemberId || '')}`}
               className="mw-btn-primary px-3 py-1.5 text-[12px] font-medium"
             >
               带客选房签约
             </Link>
-          )
+          ))
         }
         tabs={[
           { key: 'info', label: '客源意向档案' },
@@ -1365,7 +1414,9 @@ export function ReserveCustomerTab({
                 <div className="flex justify-between">
                   <span>预算范围</span>
                   <span className="font-mono font-semibold text-[#191b2e]">
-                    ¥{detailCustomer.minMoney || '0'} ~ ¥{detailCustomer.maxMoney || '不限'}
+                    {detailCustomer.demandKind === 'BUY'
+                      ? `${detailCustomer.minMoney || '0'} ~ ${detailCustomer.maxMoney || '不限'} 万元`
+                      : `¥${detailCustomer.minMoney || '0'} ~ ¥${detailCustomer.maxMoney || '不限'}`}
                   </span>
                 </div>
                 <div className="flex justify-between">

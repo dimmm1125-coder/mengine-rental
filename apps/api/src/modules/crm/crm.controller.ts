@@ -32,6 +32,9 @@ interface ReserveCustomerQuery {
   clientState?: string;
   urgencyLevel?: string;
   demandTypeCode?: string;
+  salesmanMemberId?: string;
+  /** 导出当前列表可见行 ID，逗号分隔；空串表示无可见行。 */
+  ids?: string;
 }
 
 function requireScalarQueryString(field: string, value: unknown): string | undefined {
@@ -47,6 +50,20 @@ function requireScalarQueryString(field: string, value: unknown): string | undef
     throw new DomainHttpException(HttpStatus.BAD_REQUEST, ERROR_CODES.VALIDATION_ERROR, `${field} 格式不正确`);
   }
   return value;
+}
+
+function parseReserveCustomerExportIds(value: unknown): string[] | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value !== 'string' || Array.isArray(value)) {
+    throw new DomainHttpException(HttpStatus.BAD_REQUEST, ERROR_CODES.VALIDATION_ERROR, 'ids 格式不正确');
+  }
+  const raw = value.trim();
+  if (!raw) return [];
+  const ids = raw.split(',').map((id) => id.trim());
+  if (ids.some((id) => !uuidSchema.safeParse(id).success)) {
+    throw new DomainHttpException(HttpStatus.BAD_REQUEST, ERROR_CODES.VALIDATION_ERROR, 'ids 含非法 UUID');
+  }
+  return Array.from(new Set(ids));
 }
 
 function parseReserveCustomerFilters(query: ReserveCustomerQuery, groupId?: string, storeId?: string) {
@@ -72,6 +89,7 @@ function parseReserveCustomerFilters(query: ReserveCustomerQuery, groupId?: stri
     clientState: requireScalarQueryString('clientState', query.clientState) || undefined,
     urgencyLevel: requireScalarQueryString('urgencyLevel', query.urgencyLevel) || undefined,
     demandTypeCode: requireScalarQueryString('demandTypeCode', query.demandTypeCode) || undefined,
+    ids: parseReserveCustomerExportIds(query.ids),
   };
 }
 

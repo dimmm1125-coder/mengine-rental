@@ -7,6 +7,8 @@ import { asReserveCustomerBuyLayoutRooms } from './schemas-reserve-customer';
 /** 储备客源录入/编辑弹窗字段快照；编辑保存时与打开时的 baseline 做 diff。 */
 export interface ReserveCustomerQftFormSnapshot {
   demandKind: 'RENT' | 'BUY';
+  /** 录入人展示名：创建取当前员工，编辑取该行 createdByName。 */
+  createdByName: string;
   storeId: string;
   groupId: string;
   salesmanMemberId: string;
@@ -32,6 +34,7 @@ export interface ReserveCustomerQftFormSnapshot {
 
 export interface ReserveCustomerEditRowInput {
   demandKind?: string | null;
+  createdByName?: string | null;
   storeId: string;
   groupId?: string | null;
   salesmanMemberId?: string | null;
@@ -93,6 +96,7 @@ export function reserveCustomerRowToEditFormSnapshot(row: ReserveCustomerEditRow
 
   return {
     demandKind,
+    createdByName: row.createdByName ?? '',
     storeId: row.storeId,
     groupId: row.groupId ?? '',
     salesmanMemberId: row.salesmanMemberId ?? '',

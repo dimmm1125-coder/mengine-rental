@@ -46,13 +46,24 @@ export function buildReserveCustomerQftListQuery(input: ReserveCustomerQftListQu
   return p.toString();
 }
 
+/**
+ * 导出查询串：在列表查询基础上带上当前可见行 ID（含更多筛选后的结果），
+ * 后端再按权限作用域取交集，避免导出未在当前列表可见的集合。
+ */
+export function buildReserveCustomerExportQuery(listQuery: string, visibleIds: string[]): string {
+  const p = new URLSearchParams(listQuery);
+  p.set('ids', visibleIds.join(','));
+  return p.toString();
+}
+
 export const RESERVE_CUSTOMER_EXPORT_ENDPOINT = '/api/v1/crm/reserve-customers/export';
 
 export function createEmptyReserveCustomerQftForm(
-  defaults: { storeId?: string; salesmanMemberId?: string } = {},
+  defaults: { storeId?: string; salesmanMemberId?: string; createdByName?: string } = {},
 ): ReserveCustomerQftFormValues {
   return {
     demandKind: 'RENT',
+    createdByName: defaults.createdByName ?? '',
     storeId: defaults.storeId ?? '',
     groupId: '',
     salesmanMemberId: defaults.salesmanMemberId ?? '',
@@ -79,7 +90,7 @@ export function createEmptyReserveCustomerQftForm(
 
 /** 录入求购：购买用途与装修需求均非必填，默认留空。 */
 export function createEmptyReserveCustomerBuyQftForm(
-  defaults: { storeId?: string; salesmanMemberId?: string } = {},
+  defaults: { storeId?: string; salesmanMemberId?: string; createdByName?: string } = {},
 ): ReserveCustomerQftFormValues {
   return {
     ...createEmptyReserveCustomerQftForm(defaults),
@@ -95,6 +106,7 @@ export function createEmptyReserveCustomerBuyQftForm(
 export function rowToEditFormInput(row: ReserveCustomerRow) {
   return {
     demandKind: row.demandKind,
+    createdByName: row.createdByName,
     storeId: row.storeId,
     groupId: row.groupId,
     salesmanMemberId: row.salesmanMemberId,

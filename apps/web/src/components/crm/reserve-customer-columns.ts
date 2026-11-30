@@ -56,11 +56,17 @@ export const RESERVE_CUSTOMER_BUY_COLUMNS: ReserveCustomerColumnDef[] = [
 
 /** 兼容旧引用：默认求租列。 */
 export const RESERVE_CUSTOMER_COLUMNS = RESERVE_CUSTOMER_RENT_COLUMNS;
+export const RESERVE_CUSTOMER_MINE_COLUMNS: ReserveCustomerColumnDef[] = RESERVE_CUSTOMER_RENT_COLUMNS.map((c) =>
+  c.key === 'moneyRange' ? { ...c, label: '价格区间' } : c,
+);
 export const RESERVE_CUSTOMER_COLUMN_LABELS = RESERVE_CUSTOMER_RENT_COLUMNS.map((c) => c.label);
+export const RESERVE_CUSTOMER_MINE_COLUMN_LABELS = RESERVE_CUSTOMER_MINE_COLUMNS.map((c) => c.label);
 export const RESERVE_CUSTOMER_BUY_COLUMN_LABELS = RESERVE_CUSTOMER_BUY_COLUMNS.map((c) => c.label);
 
 export function reserveCustomerColumnsFor(scopeTab: ReserveCustomerScopeTab): ReserveCustomerColumnDef[] {
-  return scopeTab === 'BUY' ? RESERVE_CUSTOMER_BUY_COLUMNS : RESERVE_CUSTOMER_RENT_COLUMNS;
+  if (scopeTab === 'BUY') return RESERVE_CUSTOMER_BUY_COLUMNS;
+  if (scopeTab === 'MINE') return RESERVE_CUSTOMER_MINE_COLUMNS;
+  return RESERVE_CUSTOMER_RENT_COLUMNS;
 }
 
 export const RESERVE_CUSTOMER_EMPTY_TEXT = '列表中无数据存在！';
@@ -229,6 +235,17 @@ export function reserveCustomerRentScopeLabel(scope: string | null | undefined):
 export function formatReserveCustomerRange(min: string | null | undefined, max: string | null | undefined): string | null {
   if (!min && !max) return null;
   return `${min ?? ''}-${max ?? ''}`;
+}
+
+/** 求购预算以万元、求租预算以元展示；列表、详情、混合导出共用，不做单位换算。 */
+export function formatReserveCustomerMoneyRange(
+  min: string | null | undefined,
+  max: string | null | undefined,
+  demandKind: string | null | undefined,
+): string | null {
+  const range = formatReserveCustomerRange(min, max);
+  if (!range) return null;
+  return `${range} ${demandKind === 'BUY' ? '万元' : '元'}`;
 }
 
 /** 「x 到 y 条记录」：空列表为 0 到 0。 */

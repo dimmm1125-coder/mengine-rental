@@ -5,6 +5,7 @@ import {
   RESERVE_CUSTOMER_BUY_EXPORT_HEADERS,
   RESERVE_CUSTOMER_DEFAULT_DATA_SOURCE,
   RESERVE_CUSTOMER_EXPORT_HEADERS,
+  RESERVE_CUSTOMER_MIXED_EXPORT_HEADERS,
   RESERVE_CUSTOMER_STATE_LABELS,
   asReserveCustomerBuyLayoutRooms,
   asReserveCustomerLayoutRooms,
@@ -113,6 +114,8 @@ export interface ReserveCustomerListFilters {
   demandTypeCode?: string;
   salesmanMemberId?: string;
   storeId?: string;
+  /** 导出时只导出当前列表可见行；undefined 表示不按 ID 限制，空数组表示无可见行。 */
+  ids?: string[];
 }
 
 @Injectable()
@@ -936,6 +939,7 @@ export class CrmService {
       ...(filters.clientState ? [{ clientState: filters.clientState }] : []),
       ...(filters.urgencyLevel ? [{ urgencyLevel: filters.urgencyLevel }] : []),
       ...(filters.demandTypeCode ? [{ demandTypeCode: filters.demandTypeCode }] : []),
+      ...(filters.ids !== undefined ? [{ id: { in: filters.ids } }] : []),
       ...(filters.salesmanMemberId ? [{ salesmanMemberId: filters.salesmanMemberId }] : []),
       ...(filters.onlyMine
         ? [{ OR: [{ salesmanMemberId: tenant.memberId }, { followerMemberId: tenant.memberId }] }]
@@ -1053,12 +1057,18 @@ export class CrmService {
       );
 
       const buyExport = filters.demandKind === 'BUY';
+      /** 「我的客源」同时含求租 / 求购：列头不带单位，单元格按行标注元 / 万元。 */
+      const mixedExport = !filters.demandKind && filters.onlyMine === true;
       const matrix: Array<Array<string | number>> = rows.map((c) => {
         const row = this.serializeReserveCustomerRow(c, memberName);
         const urgencyLabel = row.urgencyLevel
           ? CrmService.RESERVE_CUSTOMER_URGENCY_LABEL[row.urgencyLevel] ?? row.urgencyLevel
           : '';
         const stateLabel = CrmService.RESERVE_CUSTOMER_STATE_LABEL[row.clientState] ?? row.clientState;
+        const moneyRange = CrmService.formatRange(c.minMoney, c.maxMoney);
+        const moneyCell = mixedExport && moneyRange
+          ? `${moneyRange} ${c.demandKind === 'BUY' ? '万元' : '元'}`
+          : moneyRange;
         if (buyExport) {
           return [
             row.storeName,
@@ -1086,7 +1096,7 @@ export class CrmService {
           row.rentTypeLabel,
           row.layoutLabel,
           CrmService.formatRange(c.minArea, c.maxArea),
-          CrmService.formatRange(c.minMoney, c.maxMoney),
+          moneyCell,
           row.sourceChannelLabel,
           row.purposeLabel,
           row.salesmanName ?? '',
@@ -1099,7 +1109,13 @@ export class CrmService {
         ];
       });
       return buildQftExcelBuffer(
-        [...(buyExport ? RESERVE_CUSTOMER_BUY_EXPORT_HEADERS : RESERVE_CUSTOMER_EXPORT_HEADERS)],
+        [
+          ...(buyExport
+            ? RESERVE_CUSTOMER_BUY_EXPORT_HEADERS
+            : mixedExport
+              ? RESERVE_CUSTOMER_MIXED_EXPORT_HEADERS
+              : RESERVE_CUSTOMER_EXPORT_HEADERS),
+        ],
         matrix,
       );
     });
@@ -1329,6 +1345,28 @@ export class CrmService {
         throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, 'Reserve customer not found');
       }
       await this.assertReserveCustomerInScope(tx, tenant, existing.id);
+      if (existing.demandKind === 'BUY') {
+        if (input.rentScope !== undefined || input.businessType !== undefined) {
+          throw new DomainHttpException(
+            HttpStatus.BAD_REQUEST,
+            ERROR_CODES.VALIDATION_ERROR,
+            '求购客源不得写入求租专用字段（rentScope / businessType）',
+          );
+        }
+        if (input.clientState === 'SIGNED') {
+          throw new DomainHttpException(
+            HttpStatus.BAD_REQUEST,
+            ERROR_CODES.VALIDATION_ERROR,
+            '求购签约流程待采集，求购客源不得写成已签约',
+          );
+        }
+      } else if (input.buyHouseType !== undefined || input.paymentMethod !== undefined) {
+        throw new DomainHttpException(
+          HttpStatus.BAD_REQUEST,
+          ERROR_CODES.VALIDATION_ERROR,
+          '求租客源不得写入求购专用字段（buyHouseType / paymentMethod）',
+        );
+      }
       this.assertReserveCustomerUpdateStorage(input, existing.businessType);
 
       const nextMinArea = input.minArea !== undefined ? input.minArea : existing.minArea?.toString() ?? null;

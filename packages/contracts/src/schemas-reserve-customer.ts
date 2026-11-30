@@ -307,10 +307,18 @@ const qftBuyCreateReserveCustomerSchema = z
     minMoney: decimalMoneySchema,
     maxMoney: decimalMoneySchema,
     urgencyLevel: z.enum(['HIGH', 'MEDIUM', 'LOW']).default('MEDIUM'),
-    sourceChannelCode: z.string().max(64).nullable().optional(),
+    /** 原文客户来源必填：缺省 / 空串不得通过。 */
+    sourceChannelCode: z.string().min(1).max(64),
     publicOrPrivate: z.union([z.literal(1), z.literal(2)]).default(1),
   })
   .superRefine((data, ctx) => {
+    if ((RESERVE_CUSTOMER_BUY_LAYOUT_ROOM_OPTIONS as readonly string[]).includes(data.layoutRooms) === false) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: '求购需求户型不在已采档位内',
+        path: ['layoutRooms'],
+      });
+    }
     if (data.minArea && data.maxArea && Number(data.minArea) > Number(data.maxArea)) {
       ctx.addIssue({ code: z.ZodIssueCode.custom, message: '面积下限不能大于上限', path: ['minArea'] });
     }
@@ -426,6 +434,26 @@ export const RESERVE_CUSTOMER_BUY_EXPORT_HEADERS = [
   '付款方式',
   '跟进',
   '客户状态',
+  '录入人员',
+  '登记时间',
+] as const;
+
+/** 「我的客源」混合导出：列头不带单位，单元格按行标注元 / 万元。 */
+export const RESERVE_CUSTOMER_MIXED_EXPORT_HEADERS = [
+  '店面',
+  '客户姓氏',
+  '求租位置',
+  '求租类型',
+  '需求户型',
+  '面积区间（㎡）',
+  '价格区间',
+  '客户来源',
+  '用途',
+  '业务员',
+  '着急程度',
+  '跟进',
+  '客户状态',
+  '数据来源',
   '录入人员',
   '登记时间',
 ] as const;

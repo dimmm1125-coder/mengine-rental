@@ -135,7 +135,7 @@ export function ReserveCustomerFormModal({
     });
   }
 
-  const salesmanName = members.find((m) => m.id === form.salesmanMemberId)?.displayName ?? '';
+  const createdByName = form.createdByName.trim();
 
   return (
     <div className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-[#191b2e]/35 p-4">
@@ -351,11 +351,11 @@ export function ReserveCustomerFormModal({
           {buy && (
             <div className="grid grid-cols-3 gap-2">
               <label>
-                <FieldLabel required>求购房型</FieldLabel>
+                <FieldLabel required={create}>求购房型</FieldLabel>
                 <MwSelect
                   aria-label="求购房型"
                   size="sm"
-                  required
+                  required={create}
                   value={form.buyHouseType}
                   onChange={(e) => patch({ buyHouseType: e.target.value })}
                   className="w-full"
@@ -516,7 +516,7 @@ export function ReserveCustomerFormModal({
               <input
                 aria-label="录入人"
                 readOnly
-                value={salesmanName}
+                value={createdByName}
                 className={`${FIELD_CLASS} bg-[#f8fafc] text-[#647189]`}
               />
             </label>

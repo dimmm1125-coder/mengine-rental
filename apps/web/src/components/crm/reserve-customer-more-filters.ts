@@ -85,10 +85,11 @@ function followUpDays(row: ReserveCustomerRow, now: number): number | null {
 
 function followUpCycleHits(row: ReserveCustomerRow, cycle: string, now: number): boolean {
   if (!cycle) return true;
+  const count = row.followUpCount ?? row.followUpLogs?.length ?? 0;
+  // 「未跟进」只认零记录；天数档只统计已有跟进记录的时间，档位互斥。
+  if (cycle === '未跟进') return count === 0;
   const days = followUpDays(row, now);
-  const hasFollowed = (row.followUpCount ?? row.followUpLogs?.length ?? 0) > 0 && days !== null;
-  if (cycle === '未跟进') return !hasFollowed;
-  if (days === null) return false;
+  if (count === 0 || days === null) return false;
   if (cycle === '0-7天') return days <= 7;
   if (cycle === '8-15天') return days >= 8 && days <= 15;
   if (cycle === '16-20天') return days >= 16 && days <= 20;
@@ -119,7 +120,12 @@ export function applyReserveCustomerMoreFilters(
     if (!rangeHitsBand(row.minArea, row.maxArea, areaBand)) return false;
     if (!rangeHitsBand(row.minMoney, row.maxMoney, priceBand)) return false;
     if (filters.urgencyLevel && (row.urgencyLevel ?? '') !== filters.urgencyLevel) return false;
-    if (filters.contactType && (row.contactType ?? '') !== filters.contactType) return false;
+    if (filters.contactType) {
+      const rowContact = row.contactType ?? '';
+      // 旧行 contactType 可空；超管按完整号码精确命中后，选电话/微信/QQ 不应再被前端滤空。
+      const phoneExactHit = Boolean(filters.phone.trim()) && row.contactType == null;
+      if (rowContact !== filters.contactType && !phoneExactHit) return false;
+    }
     if (filters.salesmanMemberId && (row.salesmanMemberId ?? '') !== filters.salesmanMemberId) return false;
     if (filters.sourceChannelCode) {
       const hit =

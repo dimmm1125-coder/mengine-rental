@@ -695,10 +695,17 @@ export async function validateAndEnrichTenantPreSignInTx(
   if (input.reservedCustomerId) {
     const rc = await tx.reserveCustomer.findFirst({
       where: { id: input.reservedCustomerId, companyId: tenant.companyId, deletedAt: null },
-      select: { id: true, salesmanMemberId: true, sourceChannelCode: true },
+      select: { id: true, demandKind: true, salesmanMemberId: true, sourceChannelCode: true },
     });
     if (!rc) {
       throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, '关联预定客户不存在');
+    }
+    if (rc.demandKind === 'BUY') {
+      throw new DomainHttpException(
+        HttpStatus.BAD_REQUEST,
+        ERROR_CODES.VALIDATION_ERROR,
+        '求购客源签约流程待采集，暂不支持走租赁签约',
+      );
     }
     if (!resolvedChannelDicId && rc.sourceChannelCode) {
       resolvedChannelDicId = rc.sourceChannelCode;

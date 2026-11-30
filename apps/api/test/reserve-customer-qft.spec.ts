@@ -8,7 +8,6 @@ import { FastifyAdapter, type NestFastifyApplication } from '@nestjs/platform-fa
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { DEMO_IDS } from '@mengine/database/scripts/seed-demo';
 import {
-  RESERVE_CUSTOMER_BUY_EXPORT_HEADERS,
   RESERVE_CUSTOMER_EXPORT_HEADERS,
   RESERVE_CUSTOMER_PENDING_COLLECT_LABEL,
   RESERVE_CUSTOMER_SOURCE_ALL_LABEL,
@@ -1208,7 +1207,24 @@ describe('储备客源对齐全房通（第3批 PR17）', () => {
     );
     expect(exportRes.status).toBe(200);
     const rows = sheetRows(exportRes.raw);
-    expect(rows[0]).toEqual([...RESERVE_CUSTOMER_BUY_EXPORT_HEADERS]);
+    expect(rows[0].map((c) => String(c))).toEqual([
+      '店面',
+      '客户姓氏',
+      '求购位置',
+      '需求户型',
+      '求购房型',
+      '面积区间（㎡）',
+      '价格区间（万元）',
+      '客户来源',
+      '用途',
+      '业务员',
+      '着急程度',
+      '付款方式',
+      '跟进',
+      '客户状态',
+      '录入人员',
+      '登记时间',
+    ]);
     const line = rows[1];
     expect(line[2]).toBe(sent.seekRentAddress);
     expect(line[3]).toBe('2室1厅');
@@ -1245,6 +1261,178 @@ describe('储备客源对齐全房通（第3批 PR17）', () => {
     expect(raw.remark).toBe('测试-勿用 已确认');
     expect(raw.demandTypeCode).toBe('3室2厅');
     expect(raw.clientState).toBe('BOUGHT');
+  });
+
+  it('9.2 求购创建校验：缺客户来源 / 求购房型 / 非法户型均 400，合法户型可读回', async () => {
+    const noSource = buyBody();
+    delete noSource.sourceChannelCode;
+    const noSourceRes = await req('POST', '/api/v1/crm/reserve-customers', { token: adminToken, body: noSource });
+    expect(noSourceRes.status, JSON.stringify(noSourceRes.json)).toBe(400);
+
+    const emptySourceRes = await req('POST', '/api/v1/crm/reserve-customers', {
+      token: adminToken,
+      body: buyBody({ sourceChannelCode: '' }),
+    });
+    expect(emptySourceRes.status, JSON.stringify(emptySourceRes.json)).toBe(400);
+
+    const noHouseType = buyBody();
+    delete noHouseType.buyHouseType;
+    const noHouseTypeRes = await req('POST', '/api/v1/crm/reserve-customers', {
+      token: adminToken,
+      body: noHouseType,
+    });
+    expect(noHouseTypeRes.status, JSON.stringify(noHouseTypeRes.json)).toBe(400);
+
+    const rentLayoutRes = await req('POST', '/api/v1/crm/reserve-customers', {
+      token: adminToken,
+      body: buyBody({ layoutRooms: '2室' }),
+    });
+    expect(rentLayoutRes.status, JSON.stringify(rentLayoutRes.json)).toBe(400);
+
+    const unknownLayoutRes = await req('POST', '/api/v1/crm/reserve-customers', {
+      token: adminToken,
+      body: buyBody({ layoutRooms: '8室9厅' }),
+    });
+    expect(unknownLayoutRes.status, JSON.stringify(unknownLayoutRes.json)).toBe(400);
+
+    const valid = await req('POST', '/api/v1/crm/reserve-customers', {
+      token: adminToken,
+      body: buyBody({
+        clientSurname: `测试-勿用 求购户型${tag}`,
+        layoutRooms: '3室2厅',
+        buyHouseType: '洋房',
+      }),
+    });
+    expect(valid.status, JSON.stringify(valid.json)).toBe(201);
+    createdCustomerIds.push(valid.json.data.id);
+    const listed = (await listCustomers(adminToken, `clientSurname=${encodeURIComponent(`求购户型${tag}`)}`)).find(
+      (r) => r.id === valid.json.data.id,
+    )!;
+    expect(listed.layoutRooms).toBe('3室2厅');
+    expect(listed.layoutLabel).toBe('3室2厅');
+    expect(listed.buyHouseType).toBe('洋房');
+    const raw = await rawRow(valid.json.data.id);
+    expect(raw.demandTypeCode).toBe('3室2厅');
+    expect(raw.buyHouseType).toBe('洋房');
+  });
+
+  it('9.2 求购 PATCH 按 demandKind 拒绝求租字段与已签约状态；已购可保存', async () => {
+    const created = await req('POST', '/api/v1/crm/reserve-customers', { token: adminToken, body: buyBody() });
+    expect(created.status, JSON.stringify(created.json)).toBe(201);
+    const id = created.json.data.id as string;
+    createdCustomerIds.push(id);
+
+    const rentScopePatch = await req('PATCH', `/api/v1/crm/reserve-customers/${id}`, {
+      token: adminToken,
+      body: { rentScope: 'WHOLE' },
+    });
+    expect(rentScopePatch.status).toBe(400);
+    const businessTypePatch = await req('PATCH', `/api/v1/crm/reserve-customers/${id}`, {
+      token: adminToken,
+      body: { businessType: 'WHOLE' },
+    });
+    expect(businessTypePatch.status).toBe(400);
+    const signedPatch = await req('PATCH', `/api/v1/crm/reserve-customers/${id}`, {
+      token: adminToken,
+      body: { clientState: 'SIGNED' },
+    });
+    expect(signedPatch.status).toBe(400);
+    expect(await rawRow(id)).toMatchObject({ businessType: null, clientState: 'FOLLOWING' });
+
+    const boughtPatch = await req('PATCH', `/api/v1/crm/reserve-customers/${id}`, {
+      token: adminToken,
+      body: { clientState: 'BOUGHT' },
+    });
+    expect(boughtPatch.status).toBe(200);
+    expect((await rawRow(id)).clientState).toBe('BOUGHT');
+
+    const rent = await createCustomer(adminToken, { clientSurname: `测试-勿用 求租拒求购${tag}` });
+    const rentBuyFieldPatch = await req('PATCH', `/api/v1/crm/reserve-customers/${rent.id}`, {
+      token: adminToken,
+      body: { buyHouseType: '高层' },
+    });
+    expect(rentBuyFieldPatch.status).toBe(400);
+  });
+
+  it('9.2 迁移后 buy_house_type 为 NULL 的旧求购行只改备注可保存，户型仍为空', async () => {
+    const id = randomUUID();
+    createdCustomerIds.push(id);
+    await prisma.withTenant(DEMO_IDS.companyAlpha, async (tx) => {
+      await tx.reserveCustomer.create({
+        data: {
+          id,
+          companyId: DEMO_IDS.companyAlpha,
+          storeId: DEMO_IDS.storePudong,
+          demandKind: 'BUY',
+          clientSurname: `测试-勿用 旧求购空户型${tag}`,
+          publicOrPrivate: 2,
+        },
+      });
+    });
+    const patch = await req('PATCH', `/api/v1/crm/reserve-customers/${id}`, {
+      token: adminToken,
+      body: { remark: '测试-勿用 仅改备注' },
+    });
+    expect(patch.status, JSON.stringify(patch.json)).toBe(200);
+    const raw = await rawRow(id);
+    expect(raw.remark).toBe('测试-勿用 仅改备注');
+    expect(raw.buyHouseType).toBeNull();
+    expect(raw.demandTypeCode).toBeNull();
+  });
+
+  it('9.2 我的客源混合导出列头不带单位，按行标注求租元 / 求购万元', async () => {
+    const base = `测试-勿用 混合导出${tag}`;
+    const rent = await createCustomer(adminToken, { clientSurname: `${base}租` });
+    const buySent = buyBody({ clientSurname: `${base}购` });
+    const buy = await req('POST', '/api/v1/crm/reserve-customers', { token: adminToken, body: buySent });
+    expect(buy.status, JSON.stringify(buy.json)).toBe(201);
+    createdCustomerIds.push(buy.json.data.id);
+
+    const exportRes = await req(
+      'GET',
+      `/api/v1/crm/reserve-customers/export?onlyMine=true&clientSurname=${encodeURIComponent(base)}`,
+      { token: adminToken },
+    );
+    expect(exportRes.status).toBe(200);
+    const rows = sheetRows(exportRes.raw);
+    expect(rows[0].map((c) => String(c))).toEqual([
+      '店面',
+      '客户姓氏',
+      '求租位置',
+      '求租类型',
+      '需求户型',
+      '面积区间（㎡）',
+      '价格区间',
+      '客户来源',
+      '用途',
+      '业务员',
+      '着急程度',
+      '跟进',
+      '客户状态',
+      '数据来源',
+      '录入人员',
+      '登记时间',
+    ]);
+    const rentLine = rows.find((r) => String(r[1]) === rent.sent.clientSurname)!;
+    const buyLine = rows.find((r) => String(r[1]) === buySent.clientSurname)!;
+    expect(String(rentLine[6])).toBe('1000.00-2000.00 元');
+    expect(String(buyLine[6])).toBe('100.00-150.00 万元');
+  });
+
+  it('9.2 导出只导出当前列表可见行：ids 限制不超子集，空 ids 导出零行', async () => {
+    const base = `测试-勿用 导出子集${tag}`;
+    const first = await createCustomer(adminToken, { clientSurname: `${base}甲` });
+    const second = await createCustomer(adminToken, { clientSurname: `${base}乙` });
+
+    const subset = await exportSurnames(adminToken, `ids=${first.id}`);
+    expect(subset).toEqual([first.sent.clientSurname]);
+    expect(subset).not.toContain(second.sent.clientSurname);
+
+    const none = await exportSurnames(adminToken, 'ids=');
+    expect(none).toEqual([]);
+
+    const invalid = await req('GET', '/api/v1/crm/reserve-customers/export?ids=not-a-uuid', { token: adminToken });
+    expect(invalid.status).toBe(400);
   });
 
   it('迁移默认：不带 demandKind 直接落库的旧行读出 RENT 且新列为空，接口折成「手动录入」', async () => {

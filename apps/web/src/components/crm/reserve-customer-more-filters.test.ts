@@ -58,7 +58,14 @@ describe('更多筛选纯函数', () => {
   it('装修 / 求租类型 / 着急程度 / 联系方式 / 业务员 / 客户来源逐项生效', () => {
     const rows = [
       row(),
-      row({ id: 'r-2', decorationDemand: '毛坯', rentScope: 'JOINT', urgencyLevel: 'LOW', contactType: 'WECHAT' }),
+      row({
+        id: 'r-2',
+        decorationDemand: '毛坯',
+        rentScope: 'JOINT',
+        urgencyLevel: 'LOW',
+        contactType: 'WECHAT',
+        salesmanMemberId: 'm-2',
+      }),
     ];
     const ids = (filters: Partial<typeof EMPTY_RESERVE_CUSTOMER_MORE_FILTERS>) =>
       applyReserveCustomerMoreFilters(rows, { ...EMPTY_RESERVE_CUSTOMER_MORE_FILTERS, ...filters }, NOW).map((r) => r.id);
@@ -66,7 +73,8 @@ describe('更多筛选纯函数', () => {
     expect(ids({ rentScope: 'WHOLE' })).toEqual(['r-1']);
     expect(ids({ urgencyLevel: 'LOW' })).toEqual(['r-2']);
     expect(ids({ contactType: 'WECHAT' })).toEqual(['r-2']);
-    expect(ids({ salesmanMemberId: 'm-1' })).toEqual(['r-1', 'r-2']);
+    expect(ids({ salesmanMemberId: 'm-1' })).toEqual(['r-1']);
+    expect(ids({ salesmanMemberId: 'm-2' })).toEqual(['r-2']);
     expect(ids({ sourceChannelCode: '58同城' })).toEqual(['r-1', 'r-2']);
     expect(ids({ sourceChannelCode: '闲鱼' })).toEqual([]);
   });
@@ -92,13 +100,34 @@ describe('更多筛选纯函数', () => {
     const rows = [
       row({ id: 'r-new', createdAt: '2026-11-30T01:00:00.000Z', followUpAt: '2026-11-29T00:00:00.000Z', followUpCount: 1 }),
       row({ id: 'r-old', createdAt: '2026-11-01T01:00:00.000Z', followUpAt: null, followUpCount: 0 }),
+      row({ id: 'r-zero-with-time', createdAt: '2026-11-15T01:00:00.000Z', followUpAt: '2026-11-29T00:00:00.000Z', followUpCount: 0 }),
     ];
     const ids = (filters: Partial<typeof EMPTY_RESERVE_CUSTOMER_MORE_FILTERS>) =>
       applyReserveCustomerMoreFilters(rows, { ...EMPTY_RESERVE_CUSTOMER_MORE_FILTERS, ...filters }, NOW).map((r) => r.id);
     expect(ids({ createdFrom: '2026-11-20' })).toEqual(['r-new']);
     expect(ids({ createdTo: '2026-11-10' })).toEqual(['r-old']);
-    expect(ids({ followUpCycle: '未跟进' })).toEqual(['r-old']);
+    expect(ids({ followUpCycle: '未跟进' })).toEqual(['r-old', 'r-zero-with-time']);
     expect(ids({ followUpCycle: '0-7天' })).toEqual(['r-new']);
+    expect(ids({ followUpCycle: '8-15天' })).toEqual([]);
+  });
+
+  it('旧行 contactType 为空但号码已被精确命中时，选电话 / 微信 / QQ 不会被前端滤空', () => {
+    const legacy = row({ id: 'legacy', contactType: null });
+    const phoneHit = (filters: Partial<typeof EMPTY_RESERVE_CUSTOMER_MORE_FILTERS>) =>
+      applyReserveCustomerMoreFilters(
+        [legacy],
+        { ...EMPTY_RESERVE_CUSTOMER_MORE_FILTERS, phone: '13900000000', ...filters },
+        NOW,
+      ).map((r) => r.id);
+    expect(phoneHit({ contactType: 'PHONE' })).toEqual(['legacy']);
+    expect(phoneHit({ contactType: 'WECHAT' })).toEqual(['legacy']);
+    expect(phoneHit({ contactType: 'QQ' })).toEqual(['legacy']);
+    const withoutPhone = applyReserveCustomerMoreFilters(
+      [legacy],
+      { ...EMPTY_RESERVE_CUSTOMER_MORE_FILTERS, contactType: 'PHONE' },
+      NOW,
+    );
+    expect(withoutPhone).toEqual([]);
   });
 
   it('求购重复的「1室1厅」筛选值可用同一值过滤', () => {
