@@ -1013,8 +1013,11 @@ export class OperationsService {
       if (order.version !== input.version) {
         throw new DomainHttpException(HttpStatus.CONFLICT, ERROR_CODES.VERSION_CONFLICT, 'Work order version mismatch');
       }
-      if (order.creditPostStatus === 'POSTED') {
+      if (order.creditPostStatus === 'POSTED' || order.financeBillId) {
         throw new DomainHttpException(HttpStatus.CONFLICT, ERROR_CODES.CONFLICT, '工单费用已完成入账，禁止重复入账');
+      }
+      if (order.creditPostStatus === 'PENDING_POST') {
+        throw new DomainHttpException(HttpStatus.CONFLICT, ERROR_CODES.CONFLICT, '工单已有待处理的挂账审批');
       }
 
       const isTenantCharge = order.responsibility === 'TENANT';
@@ -1057,11 +1060,17 @@ export class OperationsService {
         },
       });
       const gatePayload = (gateConfig?.rulePayload || {}) as { repairCreditPost?: boolean };
+      const claimed = await tx.repairWorkOrder.updateMany({
+        where: {
+          id: order.id, version: input.version, deletedAt: null, orderStatus: { not: 'CANCELLED' },
+          creditPostStatus: { in: ['UNPOSTED', 'WAIVED'] }, financeBillId: null,
+        },
+        data: { creditPostStatus: gatePayload.repairCreditPost ? 'PENDING_POST' : 'POSTED', version: { increment: 1 } },
+      });
+      if (claimed.count !== 1) {
+        throw new DomainHttpException(HttpStatus.CONFLICT, ERROR_CODES.VERSION_CONFLICT, 'Work order version mismatch');
+      }
       if (gatePayload.repairCreditPost) {
-        await tx.repairWorkOrder.update({
-          where: { id: order.id },
-          data: { creditPostStatus: 'PENDING_POST', version: { increment: 1 } },
-        });
         const approvalNo = `SP-GDZ-${Date.now().toString().slice(-5)}-${randomUUID().slice(0, 3).toUpperCase()}`;
         const approval = await tx.approvalInstance.create({
           data: {
@@ -1132,11 +1141,9 @@ export class OperationsService {
       const updatedOrder = await tx.repairWorkOrder.update({
         where: { id: order.id },
         data: {
-          creditPostStatus: 'POSTED',
           orderStatus: 'POSTED_TO_FINANCE',
           financeBillId: bill.id,
           confirmMemberId: tenant.memberId,
-          version: { increment: 1 },
         },
       });
 

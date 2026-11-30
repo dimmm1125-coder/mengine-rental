@@ -3130,6 +3130,12 @@ export class PropertyService {
     },
   ) {
     return this.prisma.withTenant(tenant.companyId, async (tx) => {
+      // 同一间房的退定金申请与释放房间使用同一行锁。
+      await tx.$executeRaw`
+        SELECT id FROM rooms
+        WHERE id = ${roomId}::uuid AND company_id = ${tenant.companyId}::uuid AND deleted_at IS NULL
+        FOR NO KEY UPDATE
+      `;
       const room = await tx.room.findFirst({
         where: { id: roomId, deletedAt: null },
         include: { housing: { include: { community: true } } },
@@ -3144,6 +3150,18 @@ export class PropertyService {
           ERROR_CODES.STATE_TRANSITION_INVALID,
           '仅已定状态 (RESERVED) 的房间支持发起退定金',
         );
+      }
+      const pendingRefund = await tx.approvalInstance.findFirst({
+        where: {
+          bizScene: 'EARNEST_REFUND',
+          bizEntityType: 'Room',
+          bizEntityId: room.id,
+          auditStatus: { in: ['PENDING', 'IN_REVIEW'] },
+        },
+        select: { id: true },
+      });
+      if (pendingRefund) {
+        throw new DomainHttpException(HttpStatus.CONFLICT, ERROR_CODES.CONFLICT, '该房间已有待处理的退定金审批');
       }
 
       const addressSnapshot = `${room.housing.community.communityName} ${room.housing.doorNumber} ${room.roomNumber}`;
@@ -3161,6 +3179,7 @@ export class PropertyService {
       const gatePayload = (gateConfig?.rulePayload || {}) as { earnestRefund?: boolean };
 
       if (gatePayload.earnestRefund === false) {
+        await tx.room.update({ where: { id: room.id }, data: { leaseState: 'VACANT', version: { increment: 1 } } });
         const subj =
           (await tx.feeSubject.findFirst({ where: { groupCode: '121', subjectCode: 'earnest' } })) ??
           (await tx.feeSubject.findFirst({ where: { groupCode: '121' } }));
@@ -3205,7 +3224,6 @@ export class PropertyService {
             },
           });
         }
-        await tx.room.update({ where: { id: room.id }, data: { leaseState: 'VACANT', version: { increment: 1 } } });
         await appendOutboxEvent(tx, tenant.companyId, 'Room', room.id, 'room.deposit_refunded', {
           refundBillId,
           refundAmount: input.refundAmount,
