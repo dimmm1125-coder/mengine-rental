@@ -12,6 +12,7 @@ import { FastifyAdapter, type NestFastifyApplication } from '@nestjs/platform-fa
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { AppModule } from '../src/app.module';
 import { resolveTenantFromBearer } from '../src/common/resolve-tenant-bearer';
+import { FinanceService } from '../src/modules/finance/finance.service';
 import { IamController } from '../src/modules/iam/iam.controller';
 import { IamService } from '../src/modules/iam/iam.service';
 import { TenantPrismaService } from '../src/common/tenant-prisma.service';
@@ -805,7 +806,7 @@ describe('审核 6110377534 后端根因修复集成验证（#1 #3 #4）', () =>
         originalGates = config.rulePayload;
         await tx.businessRuleConfig.update({
           where: gateWhere,
-          data: { rulePayload: { ...(originalGates as Prisma.JsonObject), earnestRefund: true, repairCreditPost: true } },
+          data: { rulePayload: { ...(originalGates as Prisma.JsonObject), earnestRegister: true, earnestRefund: true, repairCreditPost: true } },
         });
       });
     });
@@ -830,7 +831,7 @@ describe('审核 6110377534 后端根因修复集成验证（#1 #3 #4）', () =>
         const approval = await tx.approvalInstance.findUniqueOrThrow({ where: { id: approvalId } });
         return tx.approvalInstance.create({
           data: {
-            companyId, storeId: storeA, approvalNo: `${tag}-legacy-${approval.bizScene}`,
+            companyId, storeId: storeA, approvalNo: `${tag}-legacy-${approval.bizScene}-${randomUUID().slice(0, 8)}`,
             bizScene: approval.bizScene, bizEntityType: approval.bizEntityType, bizEntityId: approval.bizEntityId,
             requiredAuthCode: approval.requiredAuthCode, applicantMemberId: approval.applicantMemberId,
             payloadSnapshot: approval.payloadSnapshot as Prisma.InputJsonValue,
@@ -1022,6 +1023,344 @@ describe('审核 6110377534 后端根因修复集成验证（#1 #3 #4）', () =>
       expect(result.order).toMatchObject({
         creditPostStatus: 'POSTED', orderStatus: 'POSTED_TO_FINANCE', financeBillId: posted.id,
       });
+    });
+
+    async function registerEarnest(roomId: string, name: string) {
+      const result = await request('POST', `/rooms/${roomId}/register-deposit`, {
+        counterpartyName: name, counterpartyPhone: '13800001234', depositAmount: '100.00', expectedMoveInDate: '2032-06-01',
+      });
+      expect(result.status).toBe(200);
+      return result.body.data as { billId: string; approvalId: string };
+    }
+
+    function refundEarnest(roomId: string, name: string) {
+      return request('POST', `/rooms/${roomId}/refund-deposit`, {
+        refundAmount: '100.00', reason: '协商退订', refundAccountName: name,
+      });
+    }
+
+    it('甲的登记驳回后乙重新预订，旧退款不能释放乙的房间，乙仍可提交自己的退款', async () => {
+      const room = await createRoom('EARN-REJECT');
+      const first = await registerEarnest(room.id, '甲');
+      const refund = await refundEarnest(room.id, '甲');
+      expect(refund.status).toBe(200);
+      expect((await decide(first.approvalId, 'REJECT')).status).toBe(200);
+      const second = await registerEarnest(room.id, '乙');
+      expect(new Set([first.approvalId, refund.body.data.approvalId, second.approvalId]).size).toBe(3);
+      expect(first.billId).not.toBe(second.billId);
+      expect((await decide(refund.body.data.approvalId)).status).toBe(409);
+      const newRefund = await refundEarnest(room.id, '乙');
+      expect(newRefund.status).toBe(200);
+      expect(newRefund.body.data.approvalId).not.toBe(refund.body.data.approvalId);
+      const saved = await prisma.withTenant(companyId, (tx) => tx.room.findUniqueOrThrow({
+        where: { id: room.id }, include: { financeBills: true },
+      }));
+      expect(saved.leaseState).toBe('RESERVED');
+      expect(saved.financeBills).toHaveLength(2);
+      expect(saved.financeBills.map((b) => [b.id, b.tradeDirection, b.billStatus, b.receivableAmount.toFixed(2)]))
+        .toEqual(expect.arrayContaining([
+          [first.billId, 'RECEIVABLE', 'CANCELLED', '100.00'], [second.billId, 'RECEIVABLE', 'PENDING', '100.00'],
+        ]));
+    });
+
+    it.each([true, false])('退定金审批开关为 %s 时，旧登记驳回和签约抵扣均只作用于对应定金', async (gated) => {
+      const room = await createRoom(`EARN-REF-${gated}`);
+      const first = await registerEarnest(room.id, '已退租客');
+      const config = await prisma.withTenant(companyId, (tx) => tx.businessRuleConfig.findUniqueOrThrow({ where: gateWhere }));
+      let refund;
+      try {
+        await prisma.withTenant(companyId, (tx) => tx.businessRuleConfig.update({
+          where: gateWhere, data: { rulePayload: { ...(config.rulePayload as Prisma.JsonObject), earnestRefund: gated } },
+        }));
+        refund = await refundEarnest(room.id, '已退租客');
+      } finally {
+        await prisma.withTenant(companyId, (tx) => tx.businessRuleConfig.update({
+          where: gateWhere, data: { rulePayload: config.rulePayload as Prisma.InputJsonValue },
+        }));
+      }
+      expect(refund.status).toBe(200);
+      expect(refund.body.data.mode).toBe(gated ? 'PENDING_APPROVAL' : 'DIRECT_REFUNDED');
+      if (gated) {
+        expect(refund.body.data.approvalId).not.toBe(first.approvalId);
+        expect((await decide(refund.body.data.approvalId)).status).toBe(200);
+      }
+      let secondBillId: string;
+      if (gated) {
+        const second = await registerEarnest(room.id, '签约租客');
+        expect(second.approvalId).not.toBe(first.approvalId);
+        secondBillId = second.billId;
+      } else {
+        const record = await request('POST', `/rooms/${room.id}/deposit-records`, {
+          depositAmount: '100.00', depositAt: '2032-05-30T10:00:00.000Z', validUntil: '2032-06-01',
+          paymentMode: 'OFFLINE', customerName: '签约租客', customerPhone: '13800001234',
+          idType: '身份证', idNumber: makeValidIdCard(), contractStart: '2032-06-01', contractEnd: '2032-06-30',
+          leaseTermCode: 'ONE_MONTH', agreedRent: '2800.00', agreedDeposit: '0.00', paymentMethodCode: 'monthly',
+          salesmanMemberId: DEMO_IDS.memberAlphaAdmin, giftDays: 0,
+        });
+        expect(record.status).toBe(201);
+        secondBillId = record.body.data.billId;
+      }
+      expect(secondBillId).not.toBe(first.billId);
+      expect((await decide(first.approvalId, 'REJECT')).status).toBe(200);
+      const saved = await prisma.withTenant(companyId, (tx) => tx.room.findUniqueOrThrow({
+        where: { id: room.id }, include: { financeBills: true },
+      }));
+      expect(saved.leaseState).toBe('RESERVED');
+      expect(saved.financeBills).toHaveLength(3);
+      expect(saved.financeBills.find((b) => b.id === first.billId)?.billStatus).toBe('CANCELLED');
+      expect(saved.financeBills.find((b) => b.id === secondBillId)?.billStatus).toBe('PENDING');
+      expect(saved.financeBills.filter((b) => b.tradeDirection === 'PAYABLE').map((b) => b.receivableAmount.toFixed(2)))
+        .toEqual(['100.00']);
+
+      const sign = {
+        rentType: 'TENANT_RECEIVABLE', businessType: 'WHOLE', housingId: housingA, roomId: room.id,
+        counterpartyName: '签约租客', counterpartyPhone: '13800001234', contractStart: '2032-06-01', contractEnd: '2032-06-30',
+        rentPrice: '2800.00', depositMoney: '0.00', paymentMethodCode: 'monthly', applyEarnestDeduction: true,
+        generateAllStageBills: true,
+      };
+      const preview = await request('POST', '/contracts/preview-bills', sign);
+      expect(preview.status).toBe(200);
+      expect(preview.body.data.earnestDeduction).toBe('100.00');
+      const contract = await request('POST', '/contracts', sign);
+      expect(contract.status).toBe(201);
+      const bills = await prisma.withTenant(companyId, (tx) => tx.financeBill.findMany({
+        where: { contractId: contract.body.data.id }, include: { items: true },
+      }));
+      expect(bills).toHaveLength(1);
+      expect(bills[0].receivableAmount.toFixed(2)).toBe('2700.00');
+      expect(bills[0].items.map((item) => item.earnestMoney.toFixed(2))).toEqual(['100.00']);
+    });
+
+    function createOrder(roomId: string) {
+      return prisma.withTenant(companyId, (tx) => tx.repairWorkOrder.create({
+        data: { companyId, storeId: storeA, roomId, orderNo: `${tag}-${randomUUID().slice(0, 8)}`,
+          description: '测试-勿用挂账', responsibility: 'TENANT', collectCost: '100.00' },
+      }));
+    }
+
+    async function submitPosting(orderId: string, version: number) {
+      const res = await request('POST', `/work-orders/${orderId}/post-to-finance`, { version });
+      expect(res.status).toBe(200);
+      return res.body.data.approvalId as string;
+    }
+
+    it('驳回 A 后改为 60 元并重提 C，旧审批 B 的批准和驳回均不能接管 C', async () => {
+      const room = await createRoom('POST-RESUBMIT');
+      const order = await createOrder(room.id);
+      const a = await submitPosting(order.id, order.version);
+      const b = await createLegacyDuplicate(a);
+      expect((await decide(a, 'REJECT')).status).toBe(200);
+      const waived = await prisma.withTenant(companyId, (tx) => tx.repairWorkOrder.findUniqueOrThrow({ where: { id: order.id } }));
+      expect(waived.creditPostStatus).toBe('WAIVED');
+      const changed = await request('PATCH', `/work-orders/${order.id}`, { collectCost: '60.00', version: waived.version });
+      expect(changed.status).toBe(200);
+      const c = await submitPosting(order.id, changed.body.data.version);
+      expect(new Set([a, b.id, c]).size).toBe(3);
+      expect((await decide(b.id)).status).toBe(409);
+      expect((await decide(b.id, 'REJECT')).status).toBe(200);
+      expect((await decide(c)).status).toBe(200);
+      const result = await prisma.withTenant(companyId, async (tx) => ({
+        order: await tx.repairWorkOrder.findUniqueOrThrow({ where: { id: order.id } }),
+        bills: await tx.financeBill.findMany({ where: { roomId: room.id, sourceType: 'WORK_ORDER' }, include: { items: true } }),
+      }));
+      expect(result.bills).toHaveLength(1);
+      expect(result.bills[0].receivableAmount.toFixed(2)).toBe('60.00');
+      expect(result.bills[0].items.map((item) => item.amount.toFixed(2))).toEqual(['60.00']);
+      expect(result.order).toMatchObject({ creditPostStatus: 'POSTED', financeBillId: result.bills[0].id });
+    });
+
+    function latch() {
+      let open!: () => void;
+      const promise = new Promise<void>((resolve) => { open = resolve; });
+      return { open, promise };
+    }
+
+    async function createCouponBill(code: string) {
+      const room = await createRoom(code);
+      const bill = await prisma.withTenant(companyId, async (tx) => {
+        const subject = await tx.feeSubject.findFirstOrThrow({ where: { groupCode: '121', subjectCode: 'rent' } });
+        const tradeDate = new Date('2032-06-01');
+        return tx.financeBill.create({ data: {
+          companyId, storeId: storeA, housingId: housingA, roomId: room.id, billCode: `${tag}-${code}`,
+          sourceType: 'MANUAL_ENTRY', tradeDirection: 'RECEIVABLE', counterpartyName: '收款测试', counterpartyType: 'TENANT',
+          tradeDate, receivableAmount: '100.00', debtAmount: '100.00',
+          items: { create: {
+            companyId, billItemCode: `${tag}-${code}-1`, feeSubjectId: subject.id, level1Code: subject.groupCode,
+            level2Code: subject.subjectCode, tradeDirection: 'RECEIVABLE', itemTradeDate: tradeDate, amount: '100.00',
+          } },
+        } });
+      });
+      const coupon = await request('POST', `/rooms/${room.id}/coupons`, {
+        billId: bill.id, couponName: '十元券', couponType: 'CASH', amount: '10.00',
+      });
+      expect(coupon.status).toBe(200);
+      return { bill, couponId: coupon.body.data.approvalId as string };
+    }
+
+    // 第一笔事务读到余额后暂停。第二笔争到同一把锁，或在没有锁的旧实现中写完，才放行第一笔。
+    async function overlapBillWrites<T, U>(billId: string, first: () => Promise<T>, second: () => Promise<U>) {
+      const read = latch();
+      const resume = latch();
+      let paused = false;
+      let lockAttempts = 0;
+      const withTenant = prisma.withTenant.bind(prisma);
+      const spy = vi.spyOn(prisma, 'withTenant').mockImplementation((id, work) => withTenant(id, (tx) => {
+        const bills = new Proxy(tx.financeBill, {
+          get(target, key, receiver) {
+            if (key !== 'findFirst') return Reflect.get(target, key, receiver);
+            return async (args: Prisma.FinanceBillFindFirstArgs) => {
+              const bill = await target.findFirst(args);
+              if (!paused && bill?.id === billId && args.include?.items) {
+                paused = true;
+                read.open();
+                await resume.promise;
+              }
+              return bill;
+            };
+          },
+        });
+        return work(new Proxy(tx, {
+          get(target, key, receiver) {
+            if (key === 'financeBill') return bills;
+            if (key !== '$executeRaw') return Reflect.get(target, key, receiver);
+            return (sql: TemplateStringsArray, ...values: unknown[]) => {
+              if (sql.join('').includes('pg_advisory_xact_lock') && values[0] === billId && ++lockAttempts === 2) resume.open();
+              return target.$executeRaw(sql, ...values);
+            };
+          },
+        }));
+      }));
+      try {
+        const started = first();
+        await Promise.race([read.promise, started]);
+        expect(paused).toBe(true);
+        return await Promise.all([started, second().finally(resume.open)]);
+      } finally {
+        resume.open();
+        spy.mockRestore();
+      }
+    }
+
+    const payment = {
+      tradeAmount: '30.00', paymentMethodCode: 'cash', evidencePictureUrls: ['https://example.invalid/receipt'],
+      transactionAt: '2032-06-01T12:00:00.000Z',
+    };
+
+    it.each(['settle', 'no-flow', 'batch'] as const)('10 元券与 %s 并发不会覆盖账单余额和明细', async (entry) => {
+      const { bill, couponId } = await createCouponBill(`C-${entry}`);
+      const coupon = () => decide(couponId);
+      const tenant = await resolveTenantFromBearer(prisma, `Bearer ${adminToken}`, randomUUID());
+      expect(tenant?.companyId).toBe(companyId);
+      if (entry === 'settle') {
+        const [settled, approved] = await overlapBillWrites(bill.id, () => request('POST', `/finance/bills/${bill.id}/settle`, {
+          ...payment, version: bill.version,
+        }), coupon);
+        expect([settled.status, approved.status]).toEqual([200, 200]);
+      } else if (entry === 'no-flow') {
+        const [approved, settled] = await overlapBillWrites(bill.id, coupon,
+          () => app.get(FinanceService).markBillReceivedWithoutFlow(tenant!, bill.id, '30.00'));
+        expect(approved.status).toBe(200);
+        expect(settled.debtAmount).toBe('60.00');
+      } else {
+        const [approved, settled] = await overlapBillWrites(bill.id, coupon, () => request('POST', '/finance/bills/batch-settle', {
+          billIds: [bill.id], paymentMethodCode: payment.paymentMethodCode, transactionAt: payment.transactionAt,
+        }));
+        expect([approved.status, settled.status]).toEqual([200, 200]);
+        expect(settled.body.data.settledCount).toBe(1);
+      }
+      const saved = await prisma.withTenant(companyId, (tx) => tx.financeBill.findUniqueOrThrow({
+        where: { id: bill.id }, include: { items: true, flowAllocations: { include: { flow: true } } },
+      }));
+      const received = entry === 'batch' ? '90.00' : '30.00';
+      expect(saved.receivableAmount.toFixed(2)).toBe('90.00');
+      expect(saved.realAmount.toFixed(2)).toBe(received);
+      expect(saved.debtAmount.toFixed(2)).toBe(entry === 'batch' ? '0.00' : '60.00');
+      expect(saved.items.map((item) => [item.couponMoney.toFixed(2), item.realAmount.toFixed(2)])).toEqual([['10.00', received]]);
+      expect(saved.flowAllocations.map((al) => [al.allocatedAmount.toFixed(2), al.flow.tradeAmount.toFixed(2)]))
+        .toEqual(entry === 'no-flow' ? [] : [[received, received]]);
+    });
+
+    it('收款写回遇到账单版本冲突时，已写的流水、分摊和明细整笔回滚', async () => {
+      const { bill } = await createCouponBill('C-CONFLICT');
+      const key = randomUUID();
+      const tenant = await resolveTenantFromBearer(prisma, `Bearer ${adminToken}`, randomUUID());
+      const [result] = await overlapBillWrites(bill.id, () => app.get(FinanceService)
+        .settleBill(tenant!, bill.id, key, { ...payment, version: bill.version })
+        .catch((error) => error.getResponse()), () => prisma.withTenant(companyId, (tx) => tx.financeBill.update({
+          where: { id: bill.id }, data: { version: { increment: 1 } },
+        })));
+      expect(result).toMatchObject({ code: 'VERSION_CONFLICT' });
+      const saved = await prisma.withTenant(companyId, async (tx) => ({
+        bill: await tx.financeBill.findUniqueOrThrow({ where: { id: bill.id }, include: { items: true, flowAllocations: true } }),
+        flows: await tx.financeFlowRecord.count({ where: { idempotencyKey: key } }),
+      }));
+      expect(saved.flows).toBe(0);
+      expect(saved.bill.flowAllocations).toHaveLength(0);
+      expect(saved.bill.items.map((item) => item.realAmount.toFixed(2))).toEqual(['0.00']);
+      expect(saved.bill.realAmount.toFixed(2)).toBe('0.00');
+      expect(saved.bill.debtAmount.toFixed(2)).toBe('100.00');
+    });
+
+    it.each(['single', 'batch'] as const)('%s 删除先读待挂账工单，审批随后入账，实际删除保留已关联的工单', async (mode) => {
+      const room = await createRoom(`DELETE-${mode}`);
+      const order = await createOrder(room.id);
+      const approvalId = await submitPosting(order.id, order.version);
+      const duplicate = await createLegacyDuplicate(approvalId);
+      const other = await createOrder(room.id);
+      const otherApproval = await submitPosting(other.id, other.version);
+      const read = latch();
+      const resume = latch();
+      let paused = false;
+      const withTenant = prisma.withTenant.bind(prisma);
+      const spy = vi.spyOn(prisma, 'withTenant').mockImplementation((id, work) => withTenant(id, (tx) => {
+        const orders = new Proxy(tx.repairWorkOrder, {
+          get(target, key, receiver) {
+            const method = Reflect.get(target, key, receiver);
+            if (key !== (mode === 'single' ? 'findFirst' : 'findMany')) return method;
+            return async (...args: unknown[]) => {
+              const result = await Reflect.apply(method, target, args);
+              if (!paused) {
+                paused = true;
+                read.open();
+                await resume.promise;
+              }
+              return result;
+            };
+          },
+        });
+        return work(new Proxy(tx, {
+          get: (target, key, receiver) => key === 'repairWorkOrder' ? orders : Reflect.get(target, key, receiver),
+        }));
+      }));
+      try {
+        const deleting = mode === 'single' ? request('DELETE', `/work-orders/${order.id}`)
+          : request('POST', '/work-orders/batch-delete', { orderIds: [order.id, other.id] });
+        await Promise.race([deleting, read.promise]);
+        expect(paused).toBe(true);
+        const approved = await decide(approvalId);
+        expect(approved.status).toBe(200);
+        resume.open();
+        const deleted = await deleting;
+        expect(deleted.status).toBe(mode === 'single' ? 409 : 200);
+        if (mode === 'batch') expect(deleted.body.data).toEqual({ deletedCount: 1, skippedPostedCount: 1 });
+      } finally {
+        resume.open();
+        spy.mockRestore();
+      }
+      const saved = await prisma.withTenant(companyId, async (tx) => ({
+        order: await tx.repairWorkOrder.findUniqueOrThrow({ where: { id: order.id } }),
+        bills: await tx.financeBill.findMany({ where: { roomId: room.id, sourceType: 'WORK_ORDER' } }),
+        duplicate: await tx.approvalInstance.findUniqueOrThrow({ where: { id: duplicate.id } }),
+        other: await tx.approvalInstance.findUniqueOrThrow({ where: { id: otherApproval } }),
+      }));
+      expect(saved.bills).toHaveLength(1);
+      expect(saved.bills[0].workOrderId).toBe(order.id);
+      expect(saved.bills[0].receivableAmount.toFixed(2)).toBe('100.00');
+      expect(saved.order).toMatchObject({
+        deletedAt: null, creditPostStatus: 'POSTED', orderStatus: 'POSTED_TO_FINANCE', financeBillId: saved.bills[0].id,
+      });
+      expect(saved.duplicate.auditStatus).toBe('PENDING');
+      expect(saved.other.auditStatus).toBe(mode === 'single' ? 'PENDING' : 'CANCELLED');
     });
   });
 

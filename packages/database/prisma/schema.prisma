@@ -1135,6 +1135,7 @@ model Room {
   pricingAmount        Decimal        @map("pricing_amount") @db.Decimal(14, 2)
   lowPriceAmount       Decimal?       @map("low_price_amount") @db.Decimal(14, 2)
   ownerFloorPrice      Decimal?       @map("owner_floor_price") @db.Decimal(14, 2)
+  currentEarnestBillId String?        @map("current_earnest_bill_id") @db.Uuid
   activeContractId     String?        @map("active_contract_id") @db.Uuid
   salesmanMemberId     String?        @map("salesman_member_id") @db.Uuid
   helperMemberId       String?        @map("helper_member_id") @db.Uuid
@@ -2136,6 +2137,7 @@ model RepairWorkOrder {
   collectCost         Decimal                 @default(0) @map("collect_cost") @db.Decimal(14, 2)
   partsCost           Decimal                 @default(0) @map("parts_cost") @db.Decimal(14, 2)
   intersectionDone    Boolean                 @default(false) @map("intersection_done")
+  creditPostApprovalId String?                @map("credit_post_approval_id") @db.Uuid
   creditPostStatus    CreditPostStatus        @default(UNPOSTED) @map("credit_post_status")
   financeBillId       String?                 @map("finance_bill_id") @db.Uuid
   aiReturnVisitFlag   Boolean                 @default(false) @map("ai_return_visit_flag")

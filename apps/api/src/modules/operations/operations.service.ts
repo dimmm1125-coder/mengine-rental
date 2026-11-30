@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { HttpStatus, Injectable } from '@nestjs/common';
 import { AUTH_CODES, ERROR_CODES, normalizeCoreField3BizMatrix, type CoreBizType } from '@mengine/contracts';
-import { Prisma } from '@mengine/database';
+import { Prisma, type RepairWorkOrder } from '@mengine/database';
 import {
   addMoney,
   buildRoomDataScopeWhere,
@@ -89,6 +89,17 @@ export const WORK_ORDER_FIELD_PENDING = '待接入';
  * 当前只计 PC 与 APP，系统自动单仍进入金额汇总，但不计进这一条数。
  */
 const WORK_ORDER_STAFF_REPORT_SOURCES = ['PC', 'APP'] as const;
+
+export function workOrderPostingAmount(order: Pick<RepairWorkOrder, 'responsibility' | 'collectCost' | 'partsCost'>) {
+  const [preferred, fallback] = order.responsibility === 'TENANT'
+    ? [order.collectCost, order.partsCost]
+    : [order.partsCost, order.collectCost];
+  return toMoneyStr(preferred.gt(0) ? preferred : fallback);
+}
+
+const postedWorkOrder = {
+  OR: [{ creditPostStatus: 'POSTED' }, { orderStatus: 'POSTED_TO_FINANCE' }, { financeBillId: { not: null } }],
+} satisfies Prisma.RepairWorkOrderWhereInput;
 
 const WORK_ORDER_STATUS_TEXT: Record<string, string> = {
   PRE_AUDIT_PENDING: '待客服审核',
@@ -707,6 +718,15 @@ export class OperationsService {
         throw new DomainHttpException(HttpStatus.CONFLICT, ERROR_CODES.STATE_TRANSITION_INVALID, '已归档或已取消工单不可修改');
       }
 
+      if (existing.creditPostStatus === 'PENDING_POST' && (
+        (nextCollectCost !== undefined && !existing.collectCost.eq(nextCollectCost)) ||
+        (nextPartsCost !== undefined && !existing.partsCost.eq(nextPartsCost)) ||
+        (input.roomId !== undefined && input.roomId !== existing.roomId) ||
+        (input.responsibility !== undefined && input.responsibility !== existing.responsibility)
+      )) {
+        throw new DomainHttpException(HttpStatus.CONFLICT, ERROR_CODES.CONFLICT, '挂账审批期间不可修改入账房间、费用或承担方');
+      }
+
       let nextStoreId: string | undefined;
       if (input.roomId && input.roomId !== existing.roomId) {
         const room = await tx.room.findFirst({ where: { id: input.roomId, deletedAt: null } });
@@ -724,8 +744,8 @@ export class OperationsService {
         }
       }
 
-      const updated = await tx.repairWorkOrder.update({
-        where: { id: orderId },
+      const [updated] = await tx.repairWorkOrder.updateManyAndReturn({
+        where: { id: orderId, version: input.version, deletedAt: null, creditPostStatus: { not: 'POSTED' }, financeBillId: null },
         data: {
           ...(input.roomId !== undefined ? { roomId: input.roomId, storeId: nextStoreId } : {}),
           ...(input.kind !== undefined ? { kind: input.kind } : {}),
@@ -752,6 +772,10 @@ export class OperationsService {
         },
       });
 
+      if (!updated) {
+        throw new DomainHttpException(HttpStatus.CONFLICT, ERROR_CODES.VERSION_CONFLICT, 'Work order version mismatch');
+      }
+
       const moneyVisible = workOrderMoneyVisible(tenant);
       return {
         id: updated.id,
@@ -775,22 +799,17 @@ export class OperationsService {
         throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, 'Work order not found');
       }
       await this.assertWorkOrderInScope(tx, tenant, existing.id);
-      if (existing.creditPostStatus === 'POSTED') {
+      const deleted = await tx.repairWorkOrder.updateMany({
+        where: { id: orderId, deletedAt: null, NOT: postedWorkOrder },
+        data: { deletedAt: new Date(), orderStatus: 'CANCELLED', version: { increment: 1 } },
+      });
+      if (!deleted.count) {
         throw new DomainHttpException(
           HttpStatus.CONFLICT,
           ERROR_CODES.CONFLICT,
           '已财务入账的工单不可删除，请先在财务端红冲或核销对应账单',
         );
       }
-
-      await tx.repairWorkOrder.update({
-        where: { id: orderId },
-        data: {
-          deletedAt: new Date(),
-          orderStatus: 'CANCELLED',
-          version: { increment: 1 },
-        },
-      });
 
       await tx.approvalInstance.updateMany({
         where: { bizEntityType: 'RepairWorkOrder', bizEntityId: orderId, auditStatus: { in: ['PENDING', 'IN_REVIEW'] } },
@@ -813,6 +832,7 @@ export class OperationsService {
       const scopeWhere = this.buildWorkOrderScopeWhere(tenant);
       const orders = await tx.repairWorkOrder.findMany({
         where: { AND: [scopeWhere, { id: { in: orderIds } }] },
+        select: { id: true },
       });
       if (!isUnrestrictedScope(tenant)) {
         const rawCount = await tx.repairWorkOrder.count({
@@ -822,18 +842,22 @@ export class OperationsService {
           throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, '部分或全部工单不存在或超出数据权限范围');
         }
       }
-      const deletableIds = orders.filter((o) => o.creditPostStatus !== 'POSTED').map((o) => o.id);
-      const skippedPostedCount = orders.filter((o) => o.creditPostStatus === 'POSTED').length;
+      const ids = orders.map((order) => order.id);
+      const deleted = await tx.repairWorkOrder.updateManyAndReturn({
+        where: { AND: [scopeWhere, { id: { in: ids }, deletedAt: null, NOT: postedWorkOrder }] },
+        data: { deletedAt: new Date(), orderStatus: 'CANCELLED', version: { increment: 1 } },
+        select: { id: true },
+      });
+      const deletedIds = deleted.map((order) => order.id);
+      const skippedPostedCount = await tx.repairWorkOrder.count({
+        where: { AND: [scopeWhere, { id: { in: ids }, ...postedWorkOrder }] },
+      });
 
-      if (deletableIds.length > 0) {
-        await tx.repairWorkOrder.updateMany({
-          where: { id: { in: deletableIds } },
-          data: { deletedAt: new Date(), orderStatus: 'CANCELLED', version: { increment: 1 } },
-        });
+      if (deletedIds.length > 0) {
         await tx.approvalInstance.updateMany({
           where: {
             bizEntityType: 'RepairWorkOrder',
-            bizEntityId: { in: deletableIds },
+            bizEntityId: { in: deletedIds },
             auditStatus: { in: ['PENDING', 'IN_REVIEW'] },
           },
           data: { auditStatus: 'CANCELLED', decidedAt: new Date(), version: { increment: 1 } },
@@ -841,15 +865,15 @@ export class OperationsService {
         await appendAuditLog(tx, {
           companyId: tenant.companyId,
           entityType: 'RepairWorkOrder',
-          entityId: deletableIds[0],
+          entityId: deletedIds[0],
           actionCode: 'WORK_ORDER_BATCH_DELETED',
           actorMemberId: tenant.memberId,
           requestId: tenant.requestId,
-          afterState: { deletedCount: deletableIds.length, skippedPostedCount },
+          afterState: { deletedCount: deletedIds.length, skippedPostedCount },
         });
       }
 
-      return { deletedCount: deletableIds.length, skippedPostedCount };
+      return { deletedCount: deletedIds.length, skippedPostedCount };
     });
   }
 
@@ -1022,13 +1046,7 @@ export class OperationsService {
 
       const isTenantCharge = order.responsibility === 'TENANT';
       const direction = isTenantCharge ? 'RECEIVABLE' : 'PAYABLE';
-      const billAmount = isTenantCharge
-        ? toDecimal(order.collectCost).greaterThan(0)
-          ? toMoneyStr(order.collectCost)
-          : toMoneyStr(order.partsCost)
-        : toDecimal(order.partsCost).greaterThan(0)
-          ? toMoneyStr(order.partsCost)
-          : toMoneyStr(order.collectCost);
+      const billAmount = workOrderPostingAmount(order);
 
       if (!toDecimal(billAmount).greaterThan(0)) {
         throw new DomainHttpException(
@@ -1060,20 +1078,22 @@ export class OperationsService {
         },
       });
       const gatePayload = (gateConfig?.rulePayload || {}) as { repairCreditPost?: boolean };
+      const approvalId = gatePayload.repairCreditPost ? randomUUID() : null;
       const claimed = await tx.repairWorkOrder.updateMany({
         where: {
           id: order.id, version: input.version, deletedAt: null, orderStatus: { not: 'CANCELLED' },
           creditPostStatus: { in: ['UNPOSTED', 'WAIVED'] }, financeBillId: null,
         },
-        data: { creditPostStatus: gatePayload.repairCreditPost ? 'PENDING_POST' : 'POSTED', version: { increment: 1 } },
+        data: { creditPostApprovalId: approvalId, creditPostStatus: approvalId ? 'PENDING_POST' : 'POSTED', version: { increment: 1 } },
       });
       if (claimed.count !== 1) {
         throw new DomainHttpException(HttpStatus.CONFLICT, ERROR_CODES.VERSION_CONFLICT, 'Work order version mismatch');
       }
-      if (gatePayload.repairCreditPost) {
+      if (approvalId) {
         const approvalNo = `SP-GDZ-${Date.now().toString().slice(-5)}-${randomUUID().slice(0, 3).toUpperCase()}`;
         const approval = await tx.approvalInstance.create({
           data: {
+            id: approvalId,
             companyId: tenant.companyId,
             approvalNo,
             bizScene: 'REPAIR_CREDIT_POST',
@@ -1106,6 +1126,7 @@ export class OperationsService {
           storeId: order.storeId,
           housingId: order.room.housingId,
           roomId: order.roomId,
+          workOrderId: order.id,
           sourceType: 'WORK_ORDER',
           tradeDirection: direction,
           counterpartyType: isTenantCharge ? 'TENANT' : order.responsibility,

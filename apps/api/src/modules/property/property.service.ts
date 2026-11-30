@@ -57,6 +57,7 @@ import {
   PropertyRegistrationService,
   stripUntrustedRegistrationBodyFlags,
 } from './property-registration.service';
+import { getRoomEarnest, lockRoomEarnest, matchesEarnest, releaseRoomEarnest } from './room-earnest';
 import { lockRoomDeliveryAssets } from './room-delivery-assets';
 import { RoomMediaService } from './room-media.service';
 import { FinanceService } from '../finance/finance.service';
@@ -2651,6 +2652,7 @@ export class PropertyService {
         );
       }
 
+      await lockRoomEarnest(tx, roomId);
       const room = await tx.room.findFirst({
         where: { id: roomId, deletedAt: null },
         include: { housing: { include: { community: true } } },
@@ -2667,11 +2669,6 @@ export class PropertyService {
         );
       }
 
-      const updatedRoom = await tx.room.update({
-        where: { id: room.id },
-        data: { leaseState: 'RESERVED', version: { increment: 1 } },
-      });
-
       const subj =
         (await tx.feeSubject.findFirst({ where: { groupCode: '121', subjectCode: 'earnest' } })) ??
         (await tx.feeSubject.findFirst({ where: { groupCode: '121' } }));
@@ -2679,48 +2676,52 @@ export class PropertyService {
       const addressSnapshot = `${room.housing.community.communityName} ${room.housing.doorNumber} ${room.roomNumber}`;
       const billCode = `ZD-DJ-${Date.now().toString().slice(-7)}-${randomUUID().slice(0, 3).toUpperCase()}`;
 
-      let createdBillId: string | null = null;
-      if (subj) {
-        const bill = await tx.financeBill.create({
-          data: {
-            companyId: tenant.companyId,
-            billCode,
-            storeId: room.storeId,
-            housingId: room.housingId,
-            roomId: room.id,
-            sourceType: 'DEPOSIT_EARNEST',
-            tradeDirection: 'RECEIVABLE',
-            counterpartyType: 'TENANT',
-            counterpartyName: input.counterpartyName,
-            propertyAddressSnapshot: addressSnapshot,
-            houseCodeSnapshot: room.houseCode,
-            billTerm: `定金锁定 (${maskPhone(input.counterpartyPhone)})`,
-            tradeDate: new Date(`${input.expectedMoveInDate}T00:00:00Z`),
-            receivableAmount: input.depositAmount,
-            realAmount: '0.00',
-            debtAmount: input.depositAmount,
-            billStatus: 'PENDING',
-            salesmanMemberId: tenant.memberId,
-            helperMemberId: input.helperMemberId ?? null,
-          },
-        });
-        createdBillId = bill.id;
-        await tx.financeBillItem.create({
-          data: {
-            companyId: tenant.companyId,
-            billId: bill.id,
-            billItemCode: `ZDMX-DJ-${randomUUID().slice(0, 6).toUpperCase()}`,
-            feeSubjectId: subj.id,
-            level1Code: subj.groupCode,
-            level2Code: subj.subjectCode,
-            tradeDirection: 'RECEIVABLE',
-            itemTradeDate: new Date(`${input.expectedMoveInDate}T00:00:00Z`),
-            amount: input.depositAmount,
-            costBearingParty: 'TENANT',
-            remark: input.remark ?? `房间定金登记（预计入住 ${input.expectedMoveInDate}）`,
-          },
-        });
+      if (!subj) {
+        throw new DomainHttpException(HttpStatus.BAD_REQUEST, ERROR_CODES.VALIDATION_ERROR, '定金费用科目未配置');
       }
+      const bill = await tx.financeBill.create({
+        data: {
+          companyId: tenant.companyId,
+          billCode,
+          storeId: room.storeId,
+          housingId: room.housingId,
+          roomId: room.id,
+          sourceType: 'DEPOSIT_EARNEST',
+          tradeDirection: 'RECEIVABLE',
+          counterpartyType: 'TENANT',
+          counterpartyName: input.counterpartyName,
+          propertyAddressSnapshot: addressSnapshot,
+          houseCodeSnapshot: room.houseCode,
+          billTerm: `定金锁定 (${maskPhone(input.counterpartyPhone)})`,
+          tradeDate: new Date(`${input.expectedMoveInDate}T00:00:00Z`),
+          receivableAmount: input.depositAmount,
+          realAmount: '0.00',
+          debtAmount: input.depositAmount,
+          billStatus: 'PENDING',
+          salesmanMemberId: tenant.memberId,
+          helperMemberId: input.helperMemberId ?? null,
+        },
+      });
+      await tx.financeBillItem.create({
+        data: {
+          companyId: tenant.companyId,
+          billId: bill.id,
+          billItemCode: `ZDMX-DJ-${randomUUID().slice(0, 6).toUpperCase()}`,
+          feeSubjectId: subj.id,
+          level1Code: subj.groupCode,
+          level2Code: subj.subjectCode,
+          tradeDirection: 'RECEIVABLE',
+          itemTradeDate: new Date(`${input.expectedMoveInDate}T00:00:00Z`),
+          amount: input.depositAmount,
+          costBearingParty: 'TENANT',
+          remark: input.remark ?? `房间定金登记（预计入住 ${input.expectedMoveInDate}）`,
+        },
+      });
+
+      const updatedRoom = await tx.room.update({
+        where: { id: room.id },
+        data: { leaseState: 'RESERVED', currentEarnestBillId: bill.id, version: { increment: 1 } },
+      });
 
       const gateConfig = await tx.businessRuleConfig.findUnique({
         where: {
@@ -2749,6 +2750,7 @@ export class PropertyService {
             applicantMemberId: tenant.memberId,
             auditStatus: 'PENDING',
             payloadSnapshot: {
+              earnestBillId: bill.id,
               address: addressSnapshot,
               counterpartyName: input.counterpartyName,
               phoneEncryptedPreview: encryptPii(input.counterpartyPhone) ? maskPhone(input.counterpartyPhone) : undefined,
@@ -2762,7 +2764,7 @@ export class PropertyService {
       }
 
       await appendOutboxEvent(tx, tenant.companyId, 'Room', room.id, 'room.deposit_registered', {
-        billId: createdBillId,
+        billId: bill.id,
         approvalId,
         depositAmount: input.depositAmount,
         helperMemberId: input.helperMemberId ?? null,
@@ -2774,7 +2776,7 @@ export class PropertyService {
           { ...updatedRoom, vacantDays: deriveRoomVacantDays(updatedRoom, vacantSinceMap) },
           tenant,
         ),
-        billId: createdBillId,
+        billId: bill.id,
         billCode,
         approvalId,
         helperMemberId: input.helperMemberId ?? null,
@@ -2809,6 +2811,7 @@ export class PropertyService {
     return this.prisma.withTenant(tenant.companyId, async (tx) => {
       await assertMembersInCompany(tx, tenant.companyId, [input.salesmanMemberId, input.helperMemberId ?? null]);
 
+      await lockRoomEarnest(tx, roomId);
       const room = await tx.room.findFirst({
         where: { id: roomId, deletedAt: null },
         include: { housing: { include: { community: true } } },
@@ -2909,7 +2912,7 @@ export class PropertyService {
       if (room.leaseState === 'VACANT' && !room.isFrozen) {
         await tx.room.update({
           where: { id: room.id },
-          data: { leaseState: 'RESERVED', version: { increment: 1 } },
+          data: { leaseState: 'RESERVED', currentEarnestBillId: bill.id, version: { increment: 1 } },
         });
       }
 
@@ -3130,12 +3133,7 @@ export class PropertyService {
     },
   ) {
     return this.prisma.withTenant(tenant.companyId, async (tx) => {
-      // 同一间房的退定金申请与释放房间使用同一行锁。
-      await tx.$executeRaw`
-        SELECT id FROM rooms
-        WHERE id = ${roomId}::uuid AND company_id = ${tenant.companyId}::uuid AND deleted_at IS NULL
-        FOR NO KEY UPDATE
-      `;
+      await lockRoomEarnest(tx, roomId);
       const room = await tx.room.findFirst({
         where: { id: roomId, deletedAt: null },
         include: { housing: { include: { community: true } } },
@@ -3151,16 +3149,20 @@ export class PropertyService {
           '仅已定状态 (RESERVED) 的房间支持发起退定金',
         );
       }
-      const pendingRefund = await tx.approvalInstance.findFirst({
+      const earnest = await getRoomEarnest(tx, room);
+      if (earnest.kind === 'inactive') {
+        throw new DomainHttpException(HttpStatus.CONFLICT, ERROR_CODES.CONFLICT, '本次预订没有有效定金');
+      }
+      const pendingRefunds = await tx.approvalInstance.findMany({
         where: {
           bizScene: 'EARNEST_REFUND',
           bizEntityType: 'Room',
           bizEntityId: room.id,
           auditStatus: { in: ['PENDING', 'IN_REVIEW'] },
         },
-        select: { id: true },
+        select: { payloadSnapshot: true },
       });
-      if (pendingRefund) {
+      if (pendingRefunds.some((pending) => matchesEarnest(earnest, room.version, pending.payloadSnapshot))) {
         throw new DomainHttpException(HttpStatus.CONFLICT, ERROR_CODES.CONFLICT, '该房间已有待处理的退定金审批');
       }
 
@@ -3179,7 +3181,7 @@ export class PropertyService {
       const gatePayload = (gateConfig?.rulePayload || {}) as { earnestRefund?: boolean };
 
       if (gatePayload.earnestRefund === false) {
-        await tx.room.update({ where: { id: room.id }, data: { leaseState: 'VACANT', version: { increment: 1 } } });
+        await releaseRoomEarnest(tx, room.id, earnest);
         const subj =
           (await tx.feeSubject.findFirst({ where: { groupCode: '121', subjectCode: 'earnest' } })) ??
           (await tx.feeSubject.findFirst({ where: { groupCode: '121' } }));
@@ -3244,6 +3246,7 @@ export class PropertyService {
           applicantMemberId: tenant.memberId,
           auditStatus: 'PENDING',
           payloadSnapshot: {
+            ...(earnest.kind === 'billed' ? { earnestBillId: earnest.bill.id } : { earnestRoomVersion: room.version }),
             roomId: room.id,
             address: addressSnapshot,
             refundAmount: input.refundAmount,

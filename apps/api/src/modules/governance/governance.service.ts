@@ -12,6 +12,9 @@ import {
 import { appendAuditLog, appendOutboxEvent } from '../../common/outbox.service';
 import type { TenantContext } from '../../common/tenant.context';
 import { TenantPrismaService } from '../../common/tenant-prisma.service';
+import { workOrderPostingAmount } from '../operations/operations.service';
+import { getRoomEarnest, lockRoomEarnest, matchesEarnest, releaseRoomEarnest } from '../property/room-earnest';
+import { lockBillBalance, updateBillBalance } from '../finance/bill-balance';
 import { lockRoomDeliveryAssets } from '../property/room-delivery-assets';
 import { finalizeCheckoutInTx, type FinalizeCheckoutParams } from '../contract/checkout-finalizer';
 
@@ -312,6 +315,10 @@ export class GovernanceService {
       const nextStatus =
         input.decision === 'APPROVE' ? 'APPROVED' : input.decision === 'REJECT' || input.decision === 'RETURN_FOR_REVISION' ? 'REJECTED' : 'IN_REVIEW';
 
+      // 删除工单也会取消其审批。两个入口均先锁工单，再写审批。
+      if (a.bizEntityType === 'RepairWorkOrder') {
+        await tx.$executeRaw`SELECT id FROM repair_work_orders WHERE id = ${a.bizEntityId}::uuid FOR NO KEY UPDATE`;
+      }
       const updated = await tx.approvalInstance.updateMany({
         where: { id: a.id, version: input.version, auditStatus: { in: ['PENDING', 'IN_REVIEW'] } },
         data: {
@@ -436,33 +443,28 @@ export class GovernanceService {
           });
         }
       } else if (a.bizEntityType === 'Room' && a.bizScene === 'EARNEST_REGISTER' && nextStatus === 'REJECTED') {
-        await tx.room.updateMany({
-          where: { id: a.bizEntityId, leaseState: 'RESERVED', activeContractId: null },
-          data: { leaseState: 'VACANT', version: { increment: 1 } },
-        });
-      } else if (a.bizScene === 'EARNEST_REFUND' && nextStatus === 'APPROVED') {
-        const released = await tx.room.updateMany({
-          where: { id: a.bizEntityId, deletedAt: null, leaseState: 'RESERVED' },
-          data: { leaseState: 'VACANT', version: { increment: 1 } },
-        });
-        if (released.count !== 1) {
-          throw new DomainHttpException(HttpStatus.CONFLICT, ERROR_CODES.STATE_TRANSITION_INVALID, '房间已不处于已定状态，不能退定金');
+        await lockRoomEarnest(tx, a.bizEntityId);
+        const room = await tx.room.findFirst({ where: { id: a.bizEntityId, deletedAt: null } });
+        if (room?.leaseState === 'RESERVED' && !room.activeContractId) {
+          const earnest = await getRoomEarnest(tx, room);
+          if (matchesEarnest(earnest, room.version, a.payloadSnapshot)) {
+            await releaseRoomEarnest(tx, room.id, earnest);
+          }
         }
-        // 历史重复审批在房间再次被预订后，也不能消耗下一笔定金。
-        const refunded = await tx.financeBill.findFirst({
-          where: {
-            roomId: a.bizEntityId, sourceType: 'DEPOSIT_EARNEST', tradeDirection: 'PAYABLE',
-            createdAt: { gte: a.submittedAt },
-          },
-          select: { id: true },
-        });
-        if (refunded) {
-          throw new DomainHttpException(HttpStatus.CONFLICT, ERROR_CODES.CONFLICT, '该退定金申请提交后已生成退款账单');
-        }
-        const room = await tx.room.findUniqueOrThrow({
-          where: { id: a.bizEntityId },
+      } else if (a.bizEntityType === 'Room' && a.bizScene === 'EARNEST_REFUND' && nextStatus === 'APPROVED') {
+        await lockRoomEarnest(tx, a.bizEntityId);
+        const room = await tx.room.findFirst({
+          where: { id: a.bizEntityId, deletedAt: null },
           include: { housing: { include: { community: true } } },
         });
+        if (room?.leaseState !== 'RESERVED') {
+          throw new DomainHttpException(HttpStatus.CONFLICT, ERROR_CODES.STATE_TRANSITION_INVALID, '房间已不处于已定状态，不能退定金');
+        }
+        const earnest = await getRoomEarnest(tx, room);
+        if (!matchesEarnest(earnest, room.version, a.payloadSnapshot)) {
+          throw new DomainHttpException(HttpStatus.CONFLICT, ERROR_CODES.CONFLICT, '申请对应的定金已失效');
+        }
+        await releaseRoomEarnest(tx, room.id, earnest);
         const refundAmt = String(snap.refundAmount || '0.00');
         const subj =
           (await tx.feeSubject.findFirst({ where: { groupCode: '121', subjectCode: 'earnest' } })) ??
@@ -525,8 +527,7 @@ export class GovernanceService {
         const snapRoomId = snap.roomId ? String(snap.roomId) : null;
         const couponAmtStr = String(snap.amount || '0.00');
         if (billId && toDecimal(couponAmtStr).greaterThan(0)) {
-          // 按账单串行抵扣，并沿用财务操作先写明细再写账单的顺序。
-          await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended('bill-coupon:' || ${billId}::uuid::text, 0))`;
+          await lockBillBalance(tx, billId);
           const bill = await tx.financeBill.findFirst({
             where: { id: billId, deletedAt: null },
             include: { items: { orderBy: { createdAt: 'asc' } } },
@@ -548,18 +549,11 @@ export class GovernanceService {
                 data: { couponMoney: addMoney(bill.items[0].couponMoney, applied) },
               });
             }
-            const appliedToBill = await tx.financeBill.updateMany({
-              where: { id: bill.id, deletedAt: null, version: bill.version },
-              data: {
-                receivableAmount: toMoneyStr(nextRecv.isNegative() ? 0 : nextRecv),
-                debtAmount: toMoneyStr(nextDebt.isNegative() ? 0 : nextDebt),
-                billStatus: nextDebt.lte(0) ? 'SETTLED' : bill.billStatus,
-                version: { increment: 1 },
-              },
+            await updateBillBalance(tx, bill, {
+              receivableAmount: toMoneyStr(nextRecv.isNegative() ? 0 : nextRecv),
+              debtAmount: toMoneyStr(nextDebt.isNegative() ? 0 : nextDebt),
+              billStatus: nextDebt.lte(0) ? 'SETTLED' : bill.billStatus,
             });
-            if (appliedToBill.count !== 1) {
-              throw new DomainHttpException(HttpStatus.CONFLICT, ERROR_CODES.VERSION_CONFLICT, '账单已更新，无法抵扣代金券');
-            }
           }
         }
       } else if (a.bizScene === 'REPAIR_PRE_AUDIT' && a.bizEntityType === 'RepairWorkOrder') {
@@ -579,6 +573,7 @@ export class GovernanceService {
           id: a.bizEntityId,
           deletedAt: null,
           creditPostStatus: 'PENDING_POST' as const,
+          creditPostApprovalId: a.id,
           financeBillId: null,
         };
         if (nextStatus === 'APPROVED') {
@@ -593,8 +588,13 @@ export class GovernanceService {
             where: { id: a.bizEntityId },
             include: { room: { include: { housing: { include: { community: true } } } } },
           });
-          const billAmount = String(snap.billAmount || toMoneyStr(order.collectCost));
+          const billAmount = workOrderPostingAmount(order);
           const direction = order.responsibility === 'TENANT' ? 'RECEIVABLE' : 'PAYABLE';
+          if ((snap.billAmount != null && !toDecimal(String(snap.billAmount)).eq(billAmount)) ||
+              (snap.responsibility != null && snap.responsibility !== order.responsibility) ||
+              (snap.direction != null && snap.direction !== direction)) {
+            throw new DomainHttpException(HttpStatus.CONFLICT, ERROR_CODES.CONFLICT, '工单费用或承担方与挂账申请不符');
+          }
           const subj =
             (await tx.feeSubject.findFirst({ where: { groupCode: direction === 'RECEIVABLE' ? '121' : '102', subjectCode: { contains: 'repair' } } })) ??
             (await tx.feeSubject.findFirst({ where: { groupCode: '121' } }));
@@ -608,6 +608,7 @@ export class GovernanceService {
               storeId: order.storeId,
               housingId: order.room.housingId,
               roomId: order.roomId,
+              workOrderId: order.id,
               sourceType: 'WORK_ORDER',
               tradeDirection: direction,
               counterpartyType: direction === 'RECEIVABLE' ? 'TENANT' : order.responsibility,
@@ -639,7 +640,7 @@ export class GovernanceService {
             },
           });
           await tx.repairWorkOrder.update({
-            where: { id: order.id },
+            where: { id: order.id, deletedAt: null, creditPostStatus: 'POSTED', creditPostApprovalId: a.id, financeBillId: null },
             data: {
               orderStatus: 'POSTED_TO_FINANCE',
               financeBillId: bill.id,
