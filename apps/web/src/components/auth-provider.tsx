@@ -248,11 +248,21 @@ function AuthStateProvider({ children }: { children: React.ReactNode }) {
   const logout = async (): Promise<boolean> => {
     if (sessionEpoch !== getAuthSessionEpoch()) return false;
     const originalSessionId = getBoundSessionId();
+    let logoutEpoch = sessionEpoch;
+    const isCurrentLogoutSession = () => logoutEpoch === getAuthSessionEpoch() && isStoredAuthSessionCurrent();
+    const failLogout = (error: unknown) => {
+      clearAuthSession();
+      setLogoutFailure({
+        epoch: getAuthSessionEpoch(),
+        message: (error instanceof Error && error.message) || '退出登录失败，请稍后重试',
+      });
+      return { error };
+    };
     setLoggingOut(true);
     setLogoutFailure(null);
 
     try {
-      return await withRotationLock(async (rotationOwner) => {
+      const result = await withRotationLock(async (rotationOwner) => {
         // 锁交接可能先于 storage 事件。只跟随同一会话的轮换，让已启动的 /me 继续完成。
         adoptExternalTokenChange();
         const epoch = getAuthSessionEpoch();
@@ -260,6 +270,7 @@ function AuthStateProvider({ children }: { children: React.ReactNode }) {
           return false;
         }
         if (!getStoredTokens().accessToken) return false;
+        logoutEpoch = epoch;
         rotationOwner();
         const rejection = await apiRequest('/api/v1/auth/logout', {
           method: 'POST',
@@ -270,30 +281,30 @@ function AuthStateProvider({ children }: { children: React.ReactNode }) {
         if (rejection) adoptExternalTokenChange();
         const error = rejection?.error;
         // 退出结果仍属当前会话时，持锁核对并清除凭据，避免误删另一标签页提交的令牌。
-        if (epoch !== getAuthSessionEpoch() ||
-            !isStoredAuthSessionCurrent() ||
-            (error instanceof ApiClientError &&
-              (error.code === 'SESSION_CHANGED' || error.code === ERROR_CODES.SESSION_REPLACED))) {
+        if (!isCurrentLogoutSession() ||
+            (error instanceof ApiClientError && error.code === ERROR_CODES.SESSION_REPLACED)) {
           return false;
         }
         rotationOwner();
-        clearAuthSession();
 
         if (!rejection || (error instanceof ApiClientError &&
-            error.status === 410 && error.code === ERROR_CODES.SESSION_INACTIVE)) return true;
+            error.status === 410 && error.code === ERROR_CODES.SESSION_INACTIVE)) {
+          clearAuthSession();
+          return true;
+        }
 
         const failure = error instanceof ApiClientError && error.status === 401
           ? new Error('未能确认服务器会话已退出，请重新验证登录身份')
           : error;
-        setLogoutFailure({
-          epoch,
-          message: (failure instanceof Error && failure.message) || '退出登录失败，请稍后重试',
-        });
-        throw failure;
-      }, true);
-    } catch (error) {
-      if (error instanceof ApiClientError && error.code === 'SESSION_CHANGED') return false;
-      throw error;
+        return failLogout(failure);
+      }, true).catch((cause: unknown) => {
+        // 锁获取失败或失去所有权时，同步核对原会话和共享存储后再清理。
+        if (!getStoredTokens().accessToken || !isCurrentLogoutSession()) return false;
+        return failLogout(new Error('未能确认服务器会话已退出，登录会话锁不可用，请重新验证登录身份', { cause }));
+      });
+      if (typeof result === 'boolean') return result;
+      // 请求失败已在交锁前清理，这里只将失败传给调用方。
+      throw result.error;
     } finally {
       setLoggingOut(false);
     }

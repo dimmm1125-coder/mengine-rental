@@ -53,7 +53,13 @@ function acquireRotationDatabase(wait: boolean): Promise<IDBDatabase> {
     deletion.onerror = () => reject(deletion.error);
     deletion.onsuccess = () => {
       if (cancelled) return;
-      const opening = indexedDB.open(ROTATION_LOCK);
+      let opening: IDBOpenDBRequest;
+      try {
+        opening = indexedDB.open(ROTATION_LOCK);
+      } catch (error) {
+        reject(error);
+        return;
+      }
       let created = false;
       opening.onupgradeneeded = () => { created = true; };
       opening.onerror = () => reject(opening.error);
