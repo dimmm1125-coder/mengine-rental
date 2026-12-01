@@ -28,6 +28,7 @@ import {
 } from '@mengine/domain-rules';
 import { DomainHttpException } from '../../common/http-envelope';
 import {
+  buildReserveCustomerScopeWhere as buildSharedReserveCustomerScopeWhere,
   isUnrestrictedScope,
   resolveAllowedGroupIds,
   resolveAllowedStoreIds,
@@ -151,37 +152,7 @@ export class CrmService {
   }
 
   private buildReserveCustomerScopeWhere(tenant: TenantContext): Prisma.ReserveCustomerWhereInput {
-    return { AND: [workStoreWhere(tenant), this.buildReserveCustomerScopeConditions(tenant)] };
-  }
-
-  private buildReserveCustomerScopeConditions(tenant: TenantContext): Prisma.ReserveCustomerWhereInput {
-    if (isUnrestrictedScope(tenant)) return { deletedAt: null };
-    const allowedStores = tenant.primaryVisibleStoreIds ?? resolveAllowedStoreIds(tenant)!;
-    const storeFilter: Prisma.StringFilter<'ReserveCustomer'> =
-      allowedStores.length === 1 ? { equals: allowedStores[0] } : { in: allowedStores };
-    const visibleGroups = tenant.primaryVisibleStoreIds ? tenant.visibleRangePolicy.canSeeStoreGroupIds : [];
-    const storeScope = visibleGroups.length > 0
-      ? { OR: [{ storeId: storeFilter }, { groupId: { in: visibleGroups } }] }
-      : { storeId: storeFilter };
-    const selfOr: Prisma.ReserveCustomerWhereInput[] = [
-      { publicOrPrivate: 2 },
-      { salesmanMemberId: tenant.memberId },
-      { followerMemberId: tenant.memberId },
-    ];
-    if (tenant.dataRange === 'SELF') {
-      return { deletedAt: null, AND: [storeScope, { OR: selfOr }] };
-    }
-    if (tenant.dataRange === 'GROUP') {
-      const allowedGroups = resolveAllowedGroupIds(tenant);
-      return {
-        deletedAt: null,
-        AND: [storeScope, { OR: [...(allowedGroups.length > 0 ? [{ groupId: { in: allowedGroups } }] : []), ...selfOr] }],
-      };
-    }
-    if (tenant.visibleRangePolicy?.primaryScopeMode === 'SELF_RELATED') {
-      return { deletedAt: null, AND: [storeScope, { OR: selfOr }] };
-    }
-    return { deletedAt: null, ...storeScope };
+    return buildSharedReserveCustomerScopeWhere(tenant);
   }
 
   private async assertReserveHousingInScope(
@@ -989,6 +960,28 @@ export class CrmService {
     return {
       AND: [this.buildReserveCustomerScopeWhere(tenant), ...this.buildReserveCustomerFilterConditions(tenant, filters)],
     } satisfies Prisma.ReserveCustomerWhereInput;
+  }
+
+  async getReserveCustomer(tenant: TenantContext, id: string) {
+    return this.prisma.withTenant(tenant.companyId, async (tx) => {
+      const customer = await tx.reserveCustomer.findFirst({
+        where: {
+          AND: [
+            this.buildReserveCustomerScopeWhere(tenant),
+            { id, companyId: tenant.companyId, deletedAt: null },
+          ],
+        },
+        include: { store: { select: { storeName: true } } },
+      });
+      if (!customer) {
+        throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, 'Reserve customer not found');
+      }
+      const memberName = await this.loadMemberNames(tx, [
+        customer.createdByMemberId,
+        customer.salesmanMemberId,
+      ]);
+      return this.serializeReserveCustomerRow(customer, memberName);
+    });
   }
 
   async listReserveCustomers(tenant: TenantContext, filters: ReserveCustomerListFilters, page = 1, pageSize = 20) {
