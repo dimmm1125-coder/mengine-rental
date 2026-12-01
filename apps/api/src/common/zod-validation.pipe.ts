@@ -70,7 +70,7 @@ export function assertNoMaskedValue(value: unknown, fieldName: string): void {
 export function assertWritablePhone(value: string | undefined): void {
   if (value === undefined) return;
   const normalized = normalizeReserveCustomerStorageCompareValue(value);
-  if (normalized === '') {
+  if (/^\p{White_Space}*$/u.test(normalized)) {
     throw new DomainHttpException(HttpStatus.BAD_REQUEST, ERROR_CODES.VALIDATION_ERROR, '联系电话不能只包含空白字符');
   }
   // 兼容旧掩码：可见位可能包含规范化时被移除的字符。

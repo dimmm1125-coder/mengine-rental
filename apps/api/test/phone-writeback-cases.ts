@@ -9,5 +9,8 @@ export function invalidPhoneWritebacks(mask: string): string[] {
     `${mask}\u3000`,
     ' '.repeat(6),
     '\u2060'.repeat(6),
+    '\u0085'.repeat(6),
+    '\u00a0\u1680\u2007\u202f\u205f\u3000',
+    '\u0085\u2003\u2028\u200b\u2060\uFE0F',
   ];
 }
