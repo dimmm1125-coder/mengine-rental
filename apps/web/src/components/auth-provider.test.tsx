@@ -62,7 +62,18 @@ function response(status: number, body: unknown): Response {
   } as unknown as Response;
 }
 
-type IndexedDBFailure = 'deleteDatabase' | 'open' | 'open 同步异常';
+function tokenKeyForCurrentSession() {
+  const { sessionId } = JSON.parse(window.localStorage.getItem(AUTH_SESSION_STORAGE_KEY)!);
+  return AUTH_SESSION_STORAGE_KEY + ':tokens:' + sessionId;
+}
+
+function rotateInOtherTab(deliverEvent: boolean) {
+  const key = tokenKeyForCurrentSession();
+  window.localStorage.setItem(key, JSON.stringify({ accessToken: 'rotated-access', refreshToken: 'rotated-refresh' }));
+  if (deliverEvent) window.dispatchEvent(new StorageEvent('storage', { key }));
+}
+
+type IndexedDBFailure = 'deleteDatabase' | 'deleteDatabase 同步异常' | 'open' | 'open 同步异常';
 
 function installTestIndexedDB(failure?: IndexedDBFailure) {
   const error = new DOMException('无法打开会话锁数据库', 'UnknownError');
@@ -72,6 +83,7 @@ function installTestIndexedDB(failure?: IndexedDBFailure) {
   vi.stubGlobal('navigator', {});
   vi.stubGlobal('indexedDB', {
     deleteDatabase() {
+      if (failure === 'deleteDatabase 同步异常') throw error;
       const request: RequestHandlers & { error: DOMException | null } = {
         error: failure === 'deleteDatabase' ? error : null,
       };
@@ -585,17 +597,13 @@ describe('切企时令牌与页面身份必须原子提交（9.6 复审 #1）', 
     vi.stubGlobal('fetch', fetchMock);
     await act(async () => root.render(<AuthProvider><Probe /></AuthProvider>));
     const before = getAuthSessionEpoch();
-    const original = JSON.parse(window.localStorage.getItem(AUTH_SESSION_STORAGE_KEY)!);
     let release!: () => void;
     const rotating = withRotationLock(() => new Promise<void>((resolve) => { release = resolve; }));
     await Promise.resolve();
     let logout!: Promise<boolean>;
     await act(async () => {
       logout = runLogout!();
-      window.localStorage.setItem(AUTH_SESSION_STORAGE_KEY, JSON.stringify({
-        ...original, accessToken: 'rotated-access', refreshToken: 'rotated-refresh',
-      }));
-      window.dispatchEvent(new StorageEvent('storage', { key: AUTH_SESSION_STORAGE_KEY }));
+      rotateInOtherTab(true);
       expect(getAuthSessionEpoch()).toBe(before + 1);
       release();
       await rotating;
@@ -626,16 +634,13 @@ describe('切企时令牌与页面身份必须原子提交（9.6 复审 #1）', 
     });
     vi.stubGlobal('fetch', fetchMock);
     await act(async () => root.render(<AuthProvider><Probe /></AuthProvider>));
-    const original = JSON.parse(window.localStorage.getItem(AUTH_SESSION_STORAGE_KEY)!);
     let release!: () => void;
     const rotating = withRotationLock(() => new Promise<void>((resolve) => { release = resolve; }));
     await Promise.resolve();
 
     await act(async () => {
       const failedLogout = expect(runLogout!()).rejects.toMatchObject({ status: 500 });
-      window.localStorage.setItem(AUTH_SESSION_STORAGE_KEY, JSON.stringify({
-        ...original, accessToken: 'rotated-access', refreshToken: 'rotated-refresh',
-      }));
+      rotateInOtherTab(false);
       release();
       await rotating;
       await failedLogout;
@@ -790,6 +795,7 @@ describe('切企时令牌与页面身份必须原子提交（9.6 复审 #1）', 
 
   it.each([
     { status: 410, code: 'SESSION_INACTIVE', message: '原会话已失效，请重新验证登录身份' },
+    { status: 401, code: 'UNAUTHORIZED', message: '凭据过期' },
     { status: 500, code: 'INTERNAL_ERROR', message: '退出服务不可用' },
   ])('旧退出收到 $status 时先清除原会话，再交锁给另一页的新登录', async ({ status, code, message }) => {
     let resolveLogout!: (value: Response) => void;
@@ -801,6 +807,7 @@ describe('切企时令牌与页面身份必须原子提交（9.6 复审 #1）', 
         return response(200, success(authorization === 'Bearer access-b'
           ? profile('company-b', 'member-b') : profile('company-a', 'member-a')));
       }
+      if (url.endsWith('/auth/refresh')) return response(401, { success: false, error: { code, message } });
       if (url.endsWith('/auth/logout')) return pendingLogout;
       return response(500, { success: false, error: { code: 'UNEXPECTED', message: url } });
     });
@@ -814,7 +821,9 @@ describe('切企时令牌与页面身份必须原子提交（9.6 复审 #1）', 
       const oldLogout = runLogout!();
       const outcome = status === 410
         ? expect(oldLogout).resolves.toBe(true)
-        : expect(oldLogout).rejects.toMatchObject({ status, code });
+        : status === 401
+          ? expect(oldLogout).rejects.toThrow('未能确认服务器会话已退出')
+          : expect(oldLogout).rejects.toMatchObject({ status, code });
       expect(fetchMock).toHaveBeenCalledWith('/api/v1/auth/logout', expect.objectContaining({
         headers: expect.objectContaining({ Authorization: 'Bearer access-a' }),
       }));
@@ -1000,12 +1009,16 @@ describe('切企时令牌与页面身份必须原子提交（9.6 复审 #1）', 
     expect(host.querySelector<HTMLElement>('[data-testid="profile"]')?.dataset.logoutError).toBe('网络不可用');
   });
 
-  it.each(['Web Locks', 'deleteDatabase', 'open', 'open 同步异常'] as const)(
+  it.each(['Web Locks', 'Web Locks 空锁', 'deleteDatabase', 'deleteDatabase 同步异常', 'open', 'open 同步异常'] as const)(
     '获取会话锁失败（%s）时，清除 A 的本地会话和缓存并提示退出未确认',
     async (failure) => {
       if (failure === 'Web Locks') {
         vi.stubGlobal('navigator', {
           locks: { request: vi.fn().mockRejectedValue(new DOMException('锁请求被拒绝', 'AbortError')) },
+        });
+      } else if (failure === 'Web Locks 空锁') {
+        vi.stubGlobal('navigator', {
+          locks: { request: (_name: string, _options: unknown, run: LockGrantedCallback<unknown>) => run(null) },
         });
       } else {
         installTestIndexedDB(failure);
@@ -1032,6 +1045,131 @@ describe('切企时令牌与页面身份必须原子提交（9.6 复审 #1）', 
       expect(businessQueryClient?.getQueryData(['tenant-bills'])).toBeUndefined();
     },
   );
+
+  it.each([false, true])('等锁时 A 在另一页轮换，storage 事件已到达=%s，锁失败仍删除轮换后的 A', async (delivered) => {
+    vi.stubGlobal('navigator', { locks: { request: async () => {
+      rotateInOtherTab(delivered);
+      throw new DOMException('锁请求被拒绝', 'AbortError');
+    } } });
+    vi.stubGlobal('fetch', vi.fn(async () => response(200, success(profile('company-a', 'member-a')))));
+    await act(async () => root.render(<AuthProvider><Probe /></AuthProvider>));
+    const key = tokenKeyForCurrentSession();
+    const epoch = getAuthSessionEpoch();
+
+    await act(async () => { await expect(runLogout!()).rejects.toThrow('登录会话锁不可用'); });
+
+    expect(getAuthSessionEpoch()).toBe(epoch + (delivered ? 2 : 1));
+    expect(window.localStorage.getItem(key)).toBeNull();
+    expect(getStoredTokens()).toEqual({ accessToken: null, refreshToken: null });
+    const probe = host.querySelector<HTMLElement>('[data-testid="profile"]');
+    expect(probe?.textContent).toBe('none');
+    expect(probe?.dataset.logoutError).toBe('未能确认服务器会话已退出，登录会话锁不可用，请重新验证登录身份');
+  });
+
+  it('无锁核对看到 A，第一笔删除落地前另一页提交 B，保留 B 并返回 false', async () => {
+    vi.resetModules();
+    const otherTab = await import('@/lib/auth-session');
+    vi.stubGlobal('navigator', { locks: { request: vi.fn().mockRejectedValue(new Error('锁不可用')) } });
+    vi.stubGlobal('fetch', vi.fn<typeof fetch>(async (_path, init) => response(200, success(
+      (init?.headers as Record<string, string>).Authorization === 'Bearer access-b'
+        ? profile('company-b', 'member-b') : profile('company-a', 'member-a'),
+    ))));
+    await act(async () => root.render(<AuthProvider><Probe /></AuthProvider>));
+    const remove = Storage.prototype.removeItem;
+    const deletion = vi.spyOn(Storage.prototype, 'removeItem').mockImplementationOnce(function (this: Storage, key) {
+      otherTab.startAuthSession('access-b', 'refresh-b');
+      remove.call(this, key);
+    });
+    const epoch = getAuthSessionEpoch();
+
+    await act(async () => { await expect(runLogout!()).resolves.toBe(false); });
+
+    expect(deletion).toHaveBeenCalled();
+    expect(getAuthSessionEpoch()).toBe(epoch);
+    expect(getStoredTokens()).toEqual({ accessToken: 'access-b', refreshToken: 'refresh-b' });
+    expect(window.localStorage.getItem('mengine_access_token')).toBe('session-v2-isolated');
+    expect(window.localStorage.getItem('mengine_refresh_token')).toBe('session-v2-isolated');
+    await act(async () => { window.dispatchEvent(new StorageEvent('storage', { key: AUTH_SESSION_STORAGE_KEY })); });
+    const probe = host.querySelector<HTMLElement>('[data-testid="profile"]');
+    expect(probe?.textContent).toBe('company-b');
+    expect(probe?.dataset.logoutError).toBe('');
+  });
+
+  it('无锁核对 A 后、撤销标记写入前 B 用相同令牌登录，只按会话代号识别 B', async () => {
+    vi.resetModules();
+    const otherTab = await import('@/lib/auth-session');
+    vi.stubGlobal('navigator', { locks: { request: vi.fn().mockRejectedValue(new Error('锁不可用')) } });
+    vi.stubGlobal('fetch', vi.fn(async () => response(200, success(profile('company-a', 'member-a')))));
+    await act(async () => root.render(<AuthProvider><Probe /></AuthProvider>));
+    const originalId = otherTab.getBoundSessionId();
+    const set = Storage.prototype.setItem;
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementationOnce(function (this: Storage, key, value) {
+      otherTab.startAuthSession('access-a', 'refresh-a');
+      set.call(this, key, value);
+    });
+
+    await act(async () => { await expect(runLogout!()).resolves.toBe(false); });
+
+    const head = JSON.parse(window.localStorage.getItem(AUTH_SESSION_STORAGE_KEY)!);
+    expect(head.sessionId).toBe(otherTab.getBoundSessionId());
+    expect(head.sessionId).not.toBe(originalId);
+    expect(getStoredTokens()).toEqual({ accessToken: 'access-a', refreshToken: 'refresh-a' });
+    expect(host.querySelector<HTMLElement>('[data-testid="profile"]')?.dataset.logoutError).toBe('');
+  });
+
+  it.each([false, true])('共享指针仍是 A、令牌记录暂时不可读，获取锁失败=%s，退出仍清理 A', async (lockFails) => {
+    const fetchMock = vi.fn(async () => response(200, success(profile('company-a', 'member-a'))));
+    vi.stubGlobal('fetch', fetchMock);
+    await act(async () => root.render(<AuthProvider><Probe /></AuthProvider>));
+    const key = tokenKeyForCurrentSession();
+    window.localStorage.setItem(key, '{');
+    if (lockFails) vi.stubGlobal('navigator', { locks: { request: vi.fn().mockRejectedValue(new Error('锁不可用')) } });
+
+    await act(async () => { await expect(runLogout!()).rejects.toThrow('未能确认服务器会话已退出'); });
+
+    expect(window.localStorage.getItem(key)).toBeNull();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const probe = host.querySelector<HTMLElement>('[data-testid="profile"]');
+    expect(probe?.textContent).toBe('none');
+    expect(probe?.dataset.logoutError).toContain('未能确认服务器会话已退出');
+  });
+
+  it('服务端明确报告 SESSION_REPLACED 时，同一 A 的轮换不遮住服务端响应', async () => {
+    vi.stubGlobal('fetch', vi.fn<typeof fetch>(async (path) => {
+      if (String(path).endsWith('/auth/me')) return response(200, success(profile('company-a', 'member-a')));
+      rotateInOtherTab(true);
+      return response(409, { success: false, error: { code: 'SESSION_REPLACED', message: '会话已切换' } });
+    }));
+    await act(async () => root.render(<AuthProvider><Probe /></AuthProvider>));
+
+    await act(async () => { await expect(runLogout!()).resolves.toBe(false); });
+
+    expect(getStoredTokens()).toEqual({ accessToken: 'rotated-access', refreshToken: 'rotated-refresh' });
+    expect(host.querySelector<HTMLElement>('[data-testid="profile"]')?.dataset.logoutError).toBe('');
+  });
+
+  it('旧格式 A 在升级时已无法取得锁，退出立即对新页面失效，恢复锁后清掉历史凭据', async () => {
+    window.localStorage.setItem(AUTH_SESSION_STORAGE_KEY, JSON.stringify({
+      sessionId: 'legacy-a', accessToken: 'legacy-access', refreshToken: 'legacy-refresh',
+    }));
+    window.dispatchEvent(new StorageEvent('storage', { key: AUTH_SESSION_STORAGE_KEY }));
+    const request = vi.fn().mockRejectedValue(new Error('锁不可用'));
+    vi.stubGlobal('navigator', { locks: { request } });
+    vi.stubGlobal('fetch', vi.fn(async () => response(200, success(profile('company-a', 'member-a')))));
+    await act(async () => root.render(<AuthProvider><Probe /></AuthProvider>));
+
+    await act(async () => { await expect(runLogout!()).rejects.toThrow('登录会话锁不可用'); });
+
+    expect(getStoredTokens()).toEqual({ accessToken: null, refreshToken: null });
+    expect(host.querySelector<HTMLElement>('[data-testid="profile"]')?.dataset.logoutError).toContain('登录会话锁不可用');
+    installTestWebLocks();
+    await act(async () => {
+      root.render(<AuthProvider key="reload"><Probe /></AuthProvider>);
+    });
+    expect(host.querySelector('[data-testid="profile"]')?.textContent).toBe('none');
+    expect(window.localStorage.getItem(AUTH_SESSION_STORAGE_KEY)).toBe(JSON.stringify({ sessionId: 'legacy-a', scoped: true }));
+    expect(window.localStorage.getItem(tokenKeyForCurrentSession())).toBeNull();
+  });
 
   it('获取锁失败前另一页已提交 B，storage 事件尚未到达时也要保留 B', async () => {
     const nextTokens = { accessToken: 'access-b', refreshToken: 'refresh-b' };
@@ -1120,6 +1258,27 @@ describe('切企时令牌与页面身份必须原子提交（9.6 复审 #1）', 
       }
     },
   );
+
+  it.each([false, true])('持锁期间连接关闭后，同一 A 轮换且 storage 事件已到达=%s，清理最新凭据', async (delivered) => {
+    const connection = installTestIndexedDB();
+    vi.stubGlobal('fetch', vi.fn<typeof fetch>(async (input) => {
+      if (String(input).endsWith('/auth/me')) return response(200, success(profile('company-a', 'member-a')));
+      connection.onclose!();
+      rotateInOtherTab(delivered);
+      return response(204, null);
+    }));
+    await act(async () => root.render(<AuthProvider><Probe /></AuthProvider>));
+    const key = tokenKeyForCurrentSession();
+
+    await act(async () => { await expect(runLogout!()).rejects.toThrow('登录会话锁不可用'); });
+
+    expect(connection.close).toHaveBeenCalledTimes(1);
+    expect(window.localStorage.getItem(key)).toBeNull();
+    expect(getStoredTokens()).toEqual({ accessToken: null, refreshToken: null });
+    const probe = host.querySelector<HTMLElement>('[data-testid="profile"]');
+    expect(probe?.textContent).toBe('none');
+    expect(probe?.dataset.logoutError).toBe('未能确认服务器会话已退出，登录会话锁不可用，请重新验证登录身份');
+  });
 
   it('并发登录被取代后返回 false，不覆盖后提交的新会话（#6）', async () => {
     let resolveMeA!: (res: Response) => void;

@@ -1,11 +1,12 @@
 import type { ApiErrorEnvelope, ApiSuccessEnvelope } from '@mengine/contracts';
 
 import {
-  clearAuthSession, getAuthSessionEpoch, getBoundTokens, isStoredAuthSessionCurrent, setStoredTokens,
+  clearAuthSessionIfOwned, getAuthSessionEpoch, getBoundSessionId, getBoundTokens,
+  getLegacySessionId, isStoredAuthSessionCurrent, migrateLegacyAuthSession, setStoredTokens,
 } from './auth-session';
 
 export {
-  AUTH_SESSION_STORAGE_KEY, adoptExternalTokenChange, getBoundSessionId,
+  AUTH_SESSION_STORAGE_KEY, adoptExternalTokenChange, getBoundSessionId, ownsStoredSession, clearAuthSessionIfOwned,
   clearAuthSession, getAuthSessionEpoch, getStoredTokens, isStoredAuthSessionCurrent,
   startAuthSession, subscribeAuthSessionChange,
 } from './auth-session';
@@ -112,6 +113,16 @@ export async function withRotationLock<T>(
   }
 }
 
+/** 冷启动时先尝试将历史凭据搬到按会话寻址的键。锁暂不可用时，下次持锁再迁移。 */
+export function prepareStoredAuthSession(expectedId?: string): void {
+  const id = getLegacySessionId();
+  if (id && (expectedId === undefined || expectedId === id)) {
+    void withRotationLock((checkOwner) => migrateLegacyAuthSession(id, checkOwner), true).catch(() => {
+      // 锁不可用时保留兼容读取，下次取得锁再处理固定键。
+    });
+  }
+}
+
 export function isCompanySwitchPending(): boolean {
   return localSwitchOwner !== undefined;
 }
@@ -144,6 +155,7 @@ async function fetchWithSession(
 ): Promise<Response> {
   requireCurrentSession(epoch);
   const tokens = getBoundTokens();
+  const sessionId = getBoundSessionId();
   const response = await send(tokens.accessToken);
   if (response.status !== 401) return response;
 
@@ -162,11 +174,14 @@ async function fetchWithSession(
       });
       check();
       if (!refreshed.ok) {
-        if (refreshed.status === 401 && clearOnRefreshRejection) clearAuthSession();
+        if (refreshed.status === 401 && clearOnRefreshRejection && sessionId) {
+          clearAuthSessionIfOwned(sessionId, checkOwner);
+        }
         throw new ApiClientError(refreshed.status, 'REFRESH_FAILED', '登录凭据刷新失败');
       }
       const payload = (await refreshed.json()) as ApiSuccessEnvelope<{ accessToken: string; refreshToken: string }>;
       check();
+      if (sessionId) migrateLegacyAuthSession(sessionId, checkOwner);
       setStoredTokens(payload.data.accessToken, payload.data.refreshToken);
     }
     return tokens !== getBoundTokens() ? getBoundTokens().accessToken : null;
@@ -223,12 +238,15 @@ export async function apiRequest<T>(
     });
 
   const owner = options.rotationOwner ?? options.switchOwner;
+  // 退出调用方仍在原轮换锁内，按原 sessionId 处理结果。令牌轮换不能遮住服务端的 SESSION_REPLACED。
+  const ownedLogout = path === '/api/v1/auth/logout' && !!owner && activeRotationOwners.has(owner);
+  const checkResponseEpoch = options.sessionEpoch !== undefined && !ownedLogout;
   const res = options.skipAuth || pinnedToken
     ? await sendFetch(pinnedToken ?? null)
     // 刷新被拒也可能是令牌已轮换。退出须保留现场，直到服务端确认原会话撤销。
     : await fetchWithSession(sendFetch, sessionEpoch, owner, path !== '/api/v1/auth/logout');
 
-  if (options.sessionEpoch !== undefined) requireCurrentSession(sessionEpoch);
+  if (checkResponseEpoch) requireCurrentSession(sessionEpoch);
   if (res.status === 204) {
     return {
       success: true,
@@ -238,7 +256,7 @@ export async function apiRequest<T>(
   }
 
   const json = (await res.json()) as ApiSuccessEnvelope<T> | ApiErrorEnvelope;
-  if (options.sessionEpoch !== undefined) requireCurrentSession(sessionEpoch);
+  if (checkResponseEpoch) requireCurrentSession(sessionEpoch);
   if (!res.ok || !json.success) {
     const err = json as ApiErrorEnvelope;
     throw new ApiClientError(res.status, err?.error?.code || 'REQUEST_FAILED', err?.error?.message || res.statusText);

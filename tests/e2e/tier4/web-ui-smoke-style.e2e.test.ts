@@ -90,9 +90,12 @@ describe('Tier 4: Headless Chrome Web UI Smoke & mengine-rental Style Audit (S7 
       // 1. Login via /login UI and verify redirect to /dashboard + localStorage tokens
       await browser.loginWebUi('admin@demo.local', 'DemoPass123!');
       const loginState = await browser.evaluate(() => {
-        const session = JSON.parse(window.localStorage.getItem('mengine_auth_session_v2') ?? 'null');
+        const head = JSON.parse(window.localStorage.getItem('mengine_auth_session_v2') ?? 'null');
+        const session = JSON.parse(window.localStorage.getItem('mengine_auth_session_v2:tokens:' + head?.sessionId) ?? 'null');
         return {
           pathname: window.location.pathname,
+          activeSession: head?.scoped === true && typeof head.sessionId === 'string' && head.sessionId.length > 0
+            && window.localStorage.getItem('mengine_auth_session_v2:revoked:' + head.sessionId) === '0',
           hasAccessToken: typeof session?.accessToken === 'string' && /^[\w-]+\.[\w-]+\.[\w-]+$/.test(session.accessToken),
           hasRefreshToken: typeof session?.refreshToken === 'string' && /^[0-9a-f]{96}$/.test(session.refreshToken),
           legacyAccessIsIsolated: window.localStorage.getItem('mengine_access_token') === 'session-v2-isolated',
@@ -100,6 +103,7 @@ describe('Tier 4: Headless Chrome Web UI Smoke & mengine-rental Style Audit (S7 
         };
       });
       expect(loginState.pathname).toBe('/dashboard');
+      expect(loginState.activeSession).toBe(true);
       expect(loginState.hasAccessToken).toBe(true);
       expect(loginState.hasRefreshToken).toBe(true);
       expect(loginState.legacyAccessIsIsolated).toBe(true);
@@ -222,7 +226,8 @@ describe('Tier 4: Headless Chrome Web UI Smoke & mengine-rental Style Audit (S7 
 
       // 页面流程完成后，验证浏览器持久化的刷新凭据确实能换取服务端令牌。
       const refreshStatus = await browser.evaluate(async () => {
-        const session = JSON.parse(window.localStorage.getItem('mengine_auth_session_v2') ?? 'null');
+        const head = JSON.parse(window.localStorage.getItem('mengine_auth_session_v2') ?? 'null');
+        const session = JSON.parse(window.localStorage.getItem('mengine_auth_session_v2:tokens:' + head?.sessionId) ?? 'null');
         const result = await fetch('/api/v1/auth/refresh', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },

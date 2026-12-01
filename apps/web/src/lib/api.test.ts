@@ -14,7 +14,7 @@ import {
   startAuthSession,
   subscribeAuthSessionChange,
 } from './api';
-import { setStoredTokens } from './auth-session';
+import { clearAuthSessionIfOwned, getBoundSessionId, migrateLegacyAuthSession, setStoredTokens } from './auth-session';
 
 function response(
   status: number,
@@ -397,6 +397,45 @@ describe('apiRequest 401 自动重发必须复核登录会话（9.6 复审 #1）
     expect(changed).not.toHaveBeenCalled();
     expect(getStoredTokens()).toEqual({ accessToken: 'access-b', refreshToken: 'refresh-b' });
     unsubscribe();
+  });
+
+  it('无锁退出落在旧刷新最后一次检查与写入之间，晚到的令牌不能让 A 复活', async () => {
+    startAuthSession('access-a', 'refresh-a');
+    const id = getBoundSessionId()!;
+    vi.resetModules();
+    const refreshingTab = await import('./auth-session');
+    const set = Storage.prototype.setItem;
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementationOnce(function (this: Storage, key, value) {
+      expect(clearAuthSessionIfOwned(id)).toBe(getAuthSessionEpoch());
+      set.call(this, key, value);
+    });
+
+    refreshingTab.setStoredTokens('late-access', 'late-refresh');
+
+    expect(window.localStorage.getItem(AUTH_SESSION_STORAGE_KEY + ':tokens:' + id)).toBeNull();
+    expect(refreshingTab.getStoredTokens()).toEqual({ accessToken: null, refreshToken: null });
+    expect(getStoredTokens()).toEqual({ accessToken: null, refreshToken: null });
+  });
+
+  it('历史凭据在迁移前遇到锁故障，对其他页和冷启动立即失效，恢复锁后擦除原始记录', async () => {
+    window.localStorage.setItem(AUTH_SESSION_STORAGE_KEY, JSON.stringify({
+      sessionId: 'old-a', accessToken: 'old-access', refreshToken: 'old-refresh',
+    }));
+    window.dispatchEvent(new StorageEvent('storage', { key: AUTH_SESSION_STORAGE_KEY }));
+
+    expect(clearAuthSessionIfOwned('old-a')).toBe(getAuthSessionEpoch());
+    vi.resetModules();
+    const cold = await import('./auth-session');
+    expect(cold.getStoredTokens()).toEqual({ accessToken: null, refreshToken: null });
+    expect(cold.getBoundSessionId()).toBeNull();
+
+    const { withRotationLock } = await import('./api');
+    await withRotationLock((owner) => migrateLegacyAuthSession('old-a', owner), true);
+
+    const storage = window.localStorage;
+    expect(storage.getItem(AUTH_SESSION_STORAGE_KEY)).toBe(JSON.stringify({ sessionId: 'old-a', scoped: true }));
+    expect(storage.getItem(AUTH_SESSION_STORAGE_KEY + ':tokens:old-a')).toBeNull();
+    expect(cold.getStoredTokens()).toEqual({ accessToken: null, refreshToken: null });
   });
 
   it('同会话另一标签页完成普通令牌刷新：事件前阻止旧请求，事件到达后作废旧身份', async () => {
