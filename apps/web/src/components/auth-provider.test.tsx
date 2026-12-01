@@ -2,6 +2,7 @@
 
 import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
+import { QueryClient, useQueryClient } from '@tanstack/react-query';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { installTestWebLocks } from '../lib/test-web-locks';
 import {
@@ -65,6 +66,19 @@ let runSwitchCompany: (() => Promise<void>) | null = null;
 let runLogin: ((account: string, password: string) => Promise<boolean>) | null = null;
 let runLogout: (() => Promise<boolean>) | null = null;
 let nextSwitchCompany = 'company-b';
+let businessQueryClient: QueryClient | null = null;
+let seedBusinessCache: ((data: unknown) => void) | null = null;
+
+function BusinessCacheProbe() {
+  const queryClient = useQueryClient();
+  businessQueryClient = queryClient;
+  seedBusinessCache = (value) => queryClient.setQueryData(['tenant-bills'], value);
+  const data = React.useSyncExternalStore(
+    (onChange) => queryClient.getQueryCache().subscribe(onChange),
+    () => queryClient.getQueryData(['tenant-bills']),
+  );
+  return <span data-testid="bills">{data ? 'loaded' : 'none'}</span>;
+}
 
 function Probe() {
   const { profile: current, loading, loggingOut, logoutError, switchCompany, login, logout } = useAuth();
@@ -553,11 +567,10 @@ describe('切企时令牌与页面身份必须原子提交（9.6 复审 #1）', 
     expect(getStoredTokens()).toEqual({ accessToken: null, refreshToken: null });
   });
 
-  it('跨页轮换后退出失败，晚到的 /me 仍结束加载，重挂后保留退出错误并可重试', async () => {
+  it('跨页轮换后退出失败：不吞 500，仍结束加载并清除当前会话', async () => {
     let finishMe!: (value: Response) => void;
     const pendingMe = new Promise<Response>((resolve) => { finishMe = resolve; });
     const currentProfile = profile('company-a', 'member-a');
-    let logoutStatus = 500;
     const fetchMock = vi.fn<typeof fetch>(async (input, init) => {
       const url = String(input);
       const authorization = (init?.headers as Record<string, string> | undefined)?.Authorization;
@@ -565,7 +578,7 @@ describe('切企时令牌与页面身份必须原子提交（9.6 复审 #1）', 
         return authorization === 'Bearer rotated-access' ? pendingMe : response(200, success(currentProfile));
       }
       if (url.endsWith('/auth/logout') && authorization === 'Bearer rotated-access') {
-        return response(logoutStatus, {
+        return response(500, {
           success: false, error: { code: 'INTERNAL_ERROR', message: '退出服务不可用' },
         });
       }
@@ -588,20 +601,16 @@ describe('切企时令牌与页面身份必须原子提交（9.6 复审 #1）', 
       await failedLogout;
     });
     const probe = () => host.querySelector<HTMLElement>('[data-testid="profile"]');
-    expect(probe()?.dataset.loading).toBe('true');
+    // 500 仍向上抛出，不伪装成撤销成功；但当前会话的本地凭据与身份必须清除。
+    expect(probe()?.dataset.loading).toBe('false');
+    expect(probe()?.dataset.loggingOut).toBe('false');
+    expect(probe()?.textContent).toBe('none');
+    expect(getStoredTokens()).toEqual({ accessToken: null, refreshToken: null });
+
+    // 跨页轮换发起、退出已清理后，晚到的 /me 也不得把旧身份写回。
     await act(async () => finishMe(response(200, success(currentProfile))));
     expect(probe()?.dataset.loading).toBe('false');
-    expect(probe()?.textContent).toBe('company-a');
-    expect(probe()?.dataset.logoutError).toBe('退出服务不可用');
-    expect(probe()?.dataset.loggingOut).toBe('false');
-    expect(getStoredTokens()).toEqual({ accessToken: 'rotated-access', refreshToken: 'rotated-refresh' });
-
-    logoutStatus = 204;
-    await act(async () => {
-      await expect(runLogout!()).resolves.toBe(true);
-    });
-    expect(probe()?.dataset.logoutError).toBe('');
-    expect(getStoredTokens()).toEqual({ accessToken: null, refreshToken: null });
+    expect(probe()?.textContent).toBe('none');
   });
 
   it('服务器报告旧退出已被切企取代时，等待跨页新身份且保留凭据', async () => {
@@ -630,6 +639,113 @@ describe('切企时令牌与页面身份必须原子提交（9.6 复审 #1）', 
     });
     expect(host.querySelector('[data-testid="profile"]')?.textContent).toBe('company-b');
     expect(getStoredTokens()).toEqual({ accessToken: 'access-b', refreshToken: 'refresh-b' });
+  });
+
+  it('当前会话退出收到 410 SESSION_INACTIVE：清除凭据、身份和查询缓存', async () => {
+    const fetchMock = vi.fn<typeof fetch>(async (input) => {
+      const url = String(input);
+      if (url.endsWith('/auth/me')) {
+        return response(200, success(profile('company-a', 'member-a')));
+      }
+      if (url.endsWith('/auth/logout')) {
+        return response(410, {
+          success: false, error: { code: 'SESSION_INACTIVE', message: '原会话已失效，请重新验证登录身份' },
+        });
+      }
+      return response(500, { success: false, error: { code: 'UNEXPECTED', message: url } });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    await act(async () => {
+      root.render(
+        <AuthProvider>
+          <Probe />
+          <BusinessCacheProbe />
+        </AuthProvider>,
+      );
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(host.querySelector('[data-testid="profile"]')?.textContent).toBe('company-a');
+    await act(async () => {
+      seedBusinessCache!({ tenantName: '租客甲', amount: 5200 });
+    });
+    expect(host.querySelector('[data-testid="bills"]')?.textContent).toBe('loaded');
+    const epochBeforeLogout = getAuthSessionEpoch();
+
+    await act(async () => {
+      await expect(runLogout!()).resolves.toBe(true);
+    });
+
+    // 410 表示服务端会话已失效，按退出成功处理，同时清掉本地凭据、身份与业务缓存。
+    expect(getStoredTokens()).toEqual({ accessToken: null, refreshToken: null });
+    expect(host.querySelector('[data-testid="profile"]')?.textContent).toBe('none');
+    expect(host.querySelector<HTMLElement>('[data-testid="profile"]')?.dataset.logoutError).toBe('');
+    expect(businessQueryClient?.getQueryData(['tenant-bills'])).toBe(undefined);
+    expect(host.querySelector('[data-testid="bills"]')?.textContent).toBe('none');
+    expect(getAuthSessionEpoch()).toBe(epochBeforeLogout + 1);
+    expect(fetchMock.mock.calls.filter(([url]) => String(url).endsWith('/auth/logout'))).toHaveLength(1);
+  });
+
+  it('旧退出的 410 晚于新登录到达时，新会话仍保留', async () => {
+    let resolveLogout!: (value: Response) => void;
+    const lateLogout = new Promise<Response>((resolve) => { resolveLogout = resolve; });
+    const fetchMock = vi.fn<typeof fetch>(async (input, init) => {
+      const url = String(input);
+      const authorization = (init?.headers as Record<string, string> | undefined)?.Authorization;
+      if (url.endsWith('/auth/me')) {
+        return response(200, success(authorization === 'Bearer access-b'
+          ? profile('company-b', 'member-b') : profile('company-a', 'member-a')));
+      }
+      if (url.endsWith('/auth/logout')) {
+        return lateLogout;
+      }
+      return response(500, { success: false, error: { code: 'UNEXPECTED', message: url } });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    await act(async () => {
+      root.render(
+        <AuthProvider>
+          <Probe />
+        </AuthProvider>,
+      );
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(host.querySelector('[data-testid="profile"]')?.textContent).toBe('company-a');
+
+    let logoutPromise!: Promise<boolean>;
+    await act(async () => {
+      logoutPromise = runLogout!();
+      await Promise.resolve();
+    });
+    const logoutCalls = fetchMock.mock.calls.filter(([url]) => String(url).endsWith('/auth/logout'));
+    expect(logoutCalls).toHaveLength(1);
+    expect(logoutCalls[0]?.[1]?.headers).toMatchObject({ Authorization: 'Bearer access-a' });
+
+    // 另一页完成新登录，提交 B 的凭据和身份。
+    await act(async () => {
+      window.localStorage.setItem(AUTH_SESSION_STORAGE_KEY, JSON.stringify({
+        accessToken: 'access-b', refreshToken: 'refresh-b', sessionId: 'session-b',
+      }));
+      window.dispatchEvent(new StorageEvent('storage', { key: AUTH_SESSION_STORAGE_KEY }));
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(host.querySelector('[data-testid="profile"]')?.textContent).toBe('company-b');
+
+    await act(async () => {
+      resolveLogout(response(410, {
+        success: false, error: { code: 'SESSION_INACTIVE', message: '原会话已失效，请重新验证登录身份' },
+      }));
+      await expect(logoutPromise).resolves.toBe(false);
+    });
+
+    // 旧退出的失败结果不能清掉已经提交的新会话。
+    expect(getStoredTokens()).toEqual({ accessToken: 'access-b', refreshToken: 'refresh-b' });
+    expect(host.querySelector('[data-testid="profile"]')?.textContent).toBe('company-b');
   });
 
   it('access token 已过期时点退出：持锁刷新后重发 /auth/logout 完成服务端撤销（#5）', async () => {
@@ -715,7 +831,7 @@ describe('切企时令牌与页面身份必须原子提交（9.6 复审 #1）', 
     expect(getStoredTokens()).toEqual({ accessToken: 'access-b', refreshToken: 'refresh-b' });
   });
 
-  it('升级页的旧访问凭据过期时保留本地凭据并提示退出尚未确认', async () => {
+  it('升级页的旧访问凭据过期时仍清除本地会话并提示退出尚未确认', async () => {
     window.localStorage.removeItem(AUTH_SESSION_STORAGE_KEY);
     window.localStorage.setItem('mengine_access_token', 'legacy-access');
     window.localStorage.setItem('mengine_refresh_token', 'legacy-refresh');
@@ -728,12 +844,12 @@ describe('切企时令牌与页面身份必须原子提交（9.6 复审 #1）', 
     await act(async () => {
       await expect(runLogout!()).rejects.toThrow('未能确认服务器会话已退出');
     });
-    expect(getStoredTokens()).toEqual({ accessToken: 'legacy-access', refreshToken: null });
-    expect(window.localStorage.getItem('mengine_refresh_token')).toBe('legacy-refresh');
-    expect(host.querySelector('[data-testid="profile"]')?.textContent).toBe('company-a');
+    expect(getStoredTokens()).toEqual({ accessToken: null, refreshToken: null });
+    expect(window.localStorage.getItem('mengine_refresh_token')).toBeNull();
+    expect(host.querySelector('[data-testid="profile"]')?.textContent).toBe('none');
   });
 
-  it('退出时访问和刷新都返回 401，不能把无法确认的撤销报告为成功', async () => {
+  it('退出时访问和刷新都返回 401，仍不报告成功但清除本地会话', async () => {
     const fetchMock = vi.fn<typeof fetch>(async (path) => String(path).endsWith('/auth/me')
       ? response(200, success(profile('company-a', 'member-a')))
       : response(401, { success: false, error: { code: 'UNAUTHORIZED', message: 'expired' } }));
@@ -743,10 +859,11 @@ describe('切企时令牌与页面身份必须原子提交（9.6 复审 #1）', 
       await expect(runLogout!()).rejects.toThrow('未能确认服务器会话已退出');
     });
     expect(fetchMock.mock.calls.map(([path]) => path)).toContain('/api/v1/auth/refresh');
-    expect(getStoredTokens()).toEqual({ accessToken: 'access-a', refreshToken: 'refresh-a' });
+    expect(getStoredTokens()).toEqual({ accessToken: null, refreshToken: null });
+    expect(host.querySelector('[data-testid="profile"]')?.textContent).toBe('none');
   });
 
-  it('/auth/logout 返回 500 时不吞错也不清理本地凭据（#5）', async () => {
+  it('/auth/logout 返回 500 时不吞错但清除本地会话（#5）', async () => {
     const fetchMock = vi.fn<typeof fetch>(async (input) => {
       const url = String(input);
       if (url.endsWith('/auth/me')) {
@@ -772,8 +889,8 @@ describe('切企时令牌与页面身份必须原子提交（9.6 复审 #1）', 
     await act(async () => {
       await expect(runLogout!()).rejects.toMatchObject({ status: 500, code: 'INTERNAL_ERROR' });
     });
-    expect(getStoredTokens()).toEqual({ accessToken: 'access-a', refreshToken: 'refresh-a' });
-    expect(host.querySelector('[data-testid="profile"]')?.textContent).toBe('company-a');
+    expect(getStoredTokens()).toEqual({ accessToken: null, refreshToken: null });
+    expect(host.querySelector('[data-testid="profile"]')?.textContent).toBe('none');
   });
 
   it('并发登录被取代后返回 false，不覆盖后提交的新会话（#6）', async () => {

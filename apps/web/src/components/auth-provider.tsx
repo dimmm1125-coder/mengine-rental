@@ -274,18 +274,31 @@ function AuthStateProvider({ children }: { children: React.ReactNode }) {
       }, true);
     } catch (error) {
       adoptExternalTokenChange();
+      // 只有仍属于发起退出的当前会话才清除本地状态。切企、另一页新登录或
+      // 服务端报告会话已被取代时，必须保留新会话，不能被旧退出的结果清掉。
       if (logoutEpoch !== getAuthSessionEpoch() ||
+          !isStoredAuthSessionCurrent() ||
           (error instanceof ApiClientError &&
             (error.code === 'SESSION_CHANGED' || error.code === ERROR_CODES.SESSION_REPLACED))) {
         return false;
       }
+      // 恢复 origin/main 的口径：退出接口无论成功、410 已失效，还是其他失败，
+      // 只要请求仍属当前会话，就清除本地令牌、身份与查询缓存并进入重新登录。
+      // 410 SESSION_INACTIVE 表示服务端会话已经失效，按退出成功处理；
+      // 500 / 网络等异常仍向上抛出，不把未确认的撤销伪装成成功。
+      const inactive = error instanceof ApiClientError &&
+        error.status === 410 && error.code === ERROR_CODES.SESSION_INACTIVE;
       const failure = error instanceof ApiClientError && error.status === 401
         ? new Error('未能确认服务器会话已退出，请重新验证登录身份')
         : error;
-      setLogoutFailure({
-        epoch: logoutEpoch,
-        message: (failure instanceof Error && failure.message) || '退出登录失败，请稍后重试',
-      });
+      if (!inactive) {
+        setLogoutFailure({
+          epoch: logoutEpoch,
+          message: (failure instanceof Error && failure.message) || '退出登录失败，请稍后重试',
+        });
+      }
+      clearAuthSession();
+      if (inactive) return true;
       throw failure;
     } finally {
       setLoggingOut(false);
