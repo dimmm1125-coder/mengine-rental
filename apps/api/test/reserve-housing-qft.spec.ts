@@ -10,7 +10,7 @@ import { DEMO_IDS } from '@mengine/database/scripts/seed-demo';
 import { decryptPii, hashPassword } from '@mengine/domain-rules';
 import { AppModule } from '../src/app.module';
 import { TenantPrismaService } from '../src/common/tenant-prisma.service';
-import { invalidPhoneWritebacks } from './phone-writeback-cases';
+import { invalidPhoneWritebacks, unsupportedPhoneUpdates } from './phone-writeback-cases';
 
 dotenv.config({ path: path.resolve(__dirname, '../../../.env') });
 
@@ -646,7 +646,7 @@ describe('储备房源对齐全房通（第3批 PR16）', () => {
     expect(cleared.ownerPhoneMasked).toBeNull();
   });
 
-  it('房源电话拒绝掩码和纯空白并保留原密文', async () => {
+  it('房源电话拒绝掩码、纯空白和会留在库内的不可见字符并保留原密文', async () => {
     const ownerPhone = '13812340000';
     const created = await createReserveHousing(adminToken, { ownerPhone });
     const readPhone = () => prisma.withTenant(DEMO_IDS.companyAlpha, (tx) =>
@@ -659,7 +659,12 @@ describe('储备房源对齐全房通（第3批 PR16）', () => {
     expect(created.body.ownerPhoneMasked).toBe('138****0000');
 
     const url = `/api/v1/crm/reserve-housings/${created.id}`;
-    for (const phone of invalidPhoneWritebacks(String(created.body.ownerPhoneMasked))) {
+    for (const phone of [
+      ...invalidPhoneWritebacks(String(created.body.ownerPhoneMasked)),
+      ...unsupportedPhoneUpdates(ownerPhone),
+      `${ownerPhone}\u200b`,
+      ` ${ownerPhone} `,
+    ]) {
       const patch = await req('PATCH', url, { token: adminToken, body: { ownerPhone: phone } });
       expect(patch.status).toBe(400);
       expect(await readPhone()).toEqual(before);

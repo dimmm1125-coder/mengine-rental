@@ -750,6 +750,7 @@ export class RbacAdminService {
       pendingAssign?: boolean;
     },
   ) {
+    const cleanPhone = input.phone?.trim();
     const updatedMember = await this.prisma.withTenant(tenant.companyId, async (tx) => {
       const existing = await tx.companyMember.findFirst({
         where: { id: memberId },
@@ -761,7 +762,7 @@ export class RbacAdminService {
       if (existing.position.isSuperManager && input.positionId && input.positionId !== existing.positionId) {
         throw new DomainHttpException(HttpStatus.FORBIDDEN, ERROR_CODES.FORBIDDEN, '内置超管员工职位禁止变更为其他角色');
       }
-      assertWritablePhone(input.phone);
+      assertWritablePhone(input.phone, cleanPhone);
 
       const next = await tx.companyMember.update({
         where: { id: memberId },
@@ -796,11 +797,10 @@ export class RbacAdminService {
       return next;
     });
 
-    if (input.realName || input.phone || input.idCardNumber) {
+    if (input.realName || cleanPhone || input.idCardNumber) {
       const userUpdateData: Prisma.UserAccountUpdateInput = {};
       if (input.realName) userUpdateData.realName = input.realName.trim();
-      if (input.phone) {
-        const cleanPhone = input.phone.trim();
+      if (cleanPhone) {
         const nextHash = hmacBlindIndex(cleanPhone);
         const owner = await this.prisma.runtime.userAccount.findUnique({ where: { phoneHash: nextHash } });
         if (!owner || owner.id === updatedMember.userId) {

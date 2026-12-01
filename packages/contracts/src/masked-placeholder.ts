@@ -9,6 +9,8 @@ const NORMALIZED_PHONE_MASK = /^(?:.{0,4}\*{4}|\*{12}).{0,4}$/su;
 const ID_CARD_MASK = /^.{4}\*{4}.{4}$/;
 /** maskPersonName：多于 1 个字时为首字加若干星。单字姓名的产出是单独一颗星，已由纯星规则覆盖。 */
 const NAME_MASK = /^[^*\s]\*+$/;
+const INVISIBLE_CONTACT_CHARACTER = /[\p{White_Space}\p{Cf}\p{Default_Ignorable_Code_Point}]/u;
+const INVISIBLE_CONTACT_CHARACTERS = new RegExp(INVISIBLE_CONTACT_CHARACTER.source, 'gu');
 
 function matchesMaskedPlaceholder(value: string, normalizedPhone: boolean): boolean {
   return (
@@ -31,11 +33,20 @@ export function isMaskedPlaceholder(value: unknown, options?: { normalizedPhone?
     (trimmed !== value && matchesMaskedPlaceholder(value, normalizedPhone));
 }
 
-/** 写入校验只比较可见字符，保留原串供存储和历史号码查询使用。 */
-export function phoneWriteError(value: string): string | undefined {
-  const normalized = value.replace(/[\p{White_Space}\p{Cf}\p{Default_Ignorable_Code_Point}]/gu, '');
-  if (normalized === '') return '联系电话不能只包含空白字符';
-  if (isMaskedPlaceholder(normalized, { normalizedPhone: true })) {
+/** 编辑时拒绝旧写入规则仍会保留的不可见字符，允许普通空格作为内部分隔符。 */
+export function hasUnsupportedContactUpdateCharacters(storageValue: string): boolean {
+  return storageValue !== storageValue.trim() ||
+    INVISIBLE_CONTACT_CHARACTER.test(storageValue.replaceAll(' ', ''));
+}
+
+/** 可见字符仅用于识别空白和掩码。编辑额外检查实际会写入的值，写入规范化由 #116 跟进。 */
+export function phoneWriteError(value: string, storageValue?: string): string | undefined {
+  const visible = value.replace(INVISIBLE_CONTACT_CHARACTERS, '');
+  if (visible === '') return '联系电话不能只包含空白字符';
+  if (isMaskedPlaceholder(visible, { normalizedPhone: true })) {
     return '联系电话为脱敏占位，不能写回；请填写完整号码';
+  }
+  if (storageValue !== undefined && hasUnsupportedContactUpdateCharacters(storageValue)) {
+    return '联系电话含不支持的空白或不可见字符，请重新输入';
   }
 }

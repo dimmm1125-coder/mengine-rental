@@ -11,7 +11,7 @@ import { EXT_IDS } from '@mengine/database/scripts/seed-qft-extensions';
 import { decryptPii, hmacBlindIndex } from '@mengine/domain-rules';
 import { AppModule } from '../src/app.module';
 import { TenantPrismaService } from '../src/common/tenant-prisma.service';
-import { invalidPhoneWritebacks } from './phone-writeback-cases';
+import { invalidPhoneWritebacks, unsupportedPhoneUpdates } from './phone-writeback-cases';
 
 dotenv.config({ path: path.resolve(__dirname, '../../../.env') });
 
@@ -325,7 +325,7 @@ describe('M3 Leasing Submenus Backend Parity (F10 + F11 + FORCE RLS + RBAC + PII
   // F11.2 供应商 & 工人 (/api/v1/suppliers)
   // ==========================================================================
   describe('F11.2 供应商与工人 (/api/v1/suppliers)', () => {
-    it('联系人和工人更新拒绝电话掩码和纯空白，保留各自的密文与哈希', async () => {
+    it('联系人和工人更新拒绝电话掩码、纯空白和会留在库内的不可见字符', async () => {
       const contactPhone = '13812340000';
       const workerPhone = '13856780000';
       const supplier = await req('POST', '/api/v1/suppliers', {
@@ -357,8 +357,13 @@ describe('M3 Leasing Submenus Backend Parity (F10 + F11 + FORCE RLS + RBAC + PII
       expect(decryptPii(before.workers[0].phoneEncrypted)).toBe(workerPhone);
       expect(before.workers[0].phoneHash).toBe(hmacBlindIndex(workerPhone));
 
+      const invalidPhones = [
+        ...invalidPhoneWritebacks('138****0000'),
+        ...unsupportedPhoneUpdates(contactPhone),
+        `${contactPhone}\u2060`,
+      ];
       for (const method of ['PATCH', 'PUT'] as const) {
-        for (const phone of invalidPhoneWritebacks('138****0000')) {
+        for (const phone of invalidPhones) {
           const contactUpdate = await req(method, supplierUrl, {
             token: adminAlphaToken, body: { contactPhone: phone },
           });

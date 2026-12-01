@@ -16,7 +16,7 @@ import {
   QFT_FLOWS_ITEMS_HEADERS,
   QFT_FLOWS_SUMMARY_HEADERS,
 } from '../src/modules/finance/finance-excel.service';
-import { invalidPhoneWritebacks } from './phone-writeback-cases';
+import { invalidPhoneWritebacks, unsupportedPhoneUpdates } from './phone-writeback-cases';
 
 dotenv.config({ path: path.resolve(__dirname, '../../../.env') });
 
@@ -2333,7 +2333,7 @@ describe('mengine-rental Core 5-Domain NestJS Fastify E2E (Live PostgreSQL 16 FO
     expect(decryptPii(before.user.phoneEncrypted)).toBe(`139${suffix}001`);
     expect(before.user.phoneHash).toBe(hmacBlindIndex(`139${suffix}001`));
     expect(await prisma.runtime.userAccount.findUnique({ where: { phoneHash: hmacBlindIndex(mask) } })).toBeNull();
-    for (const phone of invalidPhoneWritebacks(mask)) {
+    for (const phone of [...invalidPhoneWritebacks(mask), ...unsupportedPhoneUpdates(`139${suffix}001`)]) {
       const rejected = await req('PATCH', `/api/v1/rbac/employees/${empId}`, {
         token: adminAlphaToken,
         body: { phone, realName: '测试-勿用 拒绝改名' },

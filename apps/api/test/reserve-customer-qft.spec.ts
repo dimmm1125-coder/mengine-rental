@@ -19,7 +19,7 @@ import { CrmService } from '../src/modules/crm/crm.service';
 import { resolveTenantFromBearer } from '../src/common/resolve-tenant-bearer';
 import { AppModule } from '../src/app.module';
 import { TenantPrismaService } from '../src/common/tenant-prisma.service';
-import { invalidPhoneWritebacks } from './phone-writeback-cases';
+import { invalidPhoneWritebacks, unsupportedPhoneUpdates } from './phone-writeback-cases';
 
 dotenv.config({ path: path.resolve(__dirname, '../../../.env') });
 
@@ -1590,7 +1590,7 @@ describe('储备客源对齐全房通（第3批 PR17）', () => {
     expect(blankHouseType.status, JSON.stringify(blankHouseType.json)).toBe(400);
   });
 
-  it('9.2 编辑拒绝用纯空白覆盖真实联系方式，省略字段继续保留旧值', async () => {
+  it('9.2 编辑拒绝空白和会留在库内的不可见字符，省略联系方式仍保留旧值', async () => {
     const phone = newPhone();
     const clientSurname = `测试-勿用 编辑联系方式${tag}`;
     const created = await createCustomer(adminToken, { phone, clientSurname });
@@ -1599,8 +1599,14 @@ describe('储备客源对齐全房通（第3批 PR17）', () => {
     for (const body of [
       { phone: ' ' },
       { phone: '\u200b' },
+      { phone: '\u0085' },
+      ...unsupportedPhoneUpdates(phone).map((value) => ({ phone: value })),
       { clientSurname: ' ' },
       { clientSurname: '\u200b' },
+      { clientSurname: '\u0085' },
+      { clientSurname: '\u0085\u2002\u2029' },
+      { clientSurname: `${clientSurname}\u0085` },
+      { clientSurname: '王***' },
     ]) {
       const rejected = await req('PATCH', `/api/v1/crm/reserve-customers/${created.id}`, {
         token: adminToken,

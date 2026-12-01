@@ -1022,8 +1022,8 @@ export class LeasingSubmenusService {
 
       const phonePatch: Prisma.SupplierUpdateInput = {};
       if (input.contactPhone !== undefined) {
-        assertWritablePhone(input.contactPhone);
         const phone = input.contactPhone.trim();
+        assertWritablePhone(input.contactPhone, phone);
         phonePatch.contactPhoneEncrypted = encryptPii(phone);
         phonePatch.contactPhoneHash = hmacBlindIndex(phone);
         phonePatch.contactPhoneMasked = maskPhone(phone);
@@ -1191,8 +1191,8 @@ export class LeasingSubmenusService {
 
       const phonePatch: Prisma.SupplierWorkerUpdateInput = {};
       if (input.workerPhone !== undefined) {
-        assertWritablePhone(input.workerPhone);
         const phone = input.workerPhone.trim();
+        assertWritablePhone(input.workerPhone, phone);
         phonePatch.phoneEncrypted = encryptPii(phone);
         phonePatch.phoneHash = hmacBlindIndex(phone);
         phonePatch.phoneMasked = maskPhone(phone);

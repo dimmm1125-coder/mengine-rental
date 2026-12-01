@@ -13,7 +13,7 @@ import type { TenantContext } from '../src/common/tenant.context';
 import { assertWritablePhone } from '../src/common/zod-validation.pipe';
 import { CrmService } from '../src/modules/crm/crm.service';
 import { PropertyService } from '../src/modules/property/property.service';
-import { invalidPhoneWritebacks } from './phone-writeback-cases';
+import { invalidPhoneWritebacks, unsupportedPhoneUpdates } from './phone-writeback-cases';
 
 const QFT_CREATE_BASE = {
   storeId: '11111111-0001-4000-8000-000000000001',
@@ -139,7 +139,7 @@ describe('求购必填字段纯空白（B12）', () => {
   });
 });
 
-describe('姓名 / 电话统一规范化（第 9 批复审 8）', () => {
+describe('客源姓名和电话的写回防护与既有存储规则', () => {
   const LEGACY_BASE = {
     storeId: QFT_CREATE_BASE.storeId,
     clientSurname: '测试',
@@ -167,6 +167,28 @@ describe('姓名 / 电话统一规范化（第 9 批复审 8）', () => {
     expect(CreateReserveCustomerRequestSchema.parse({ ...BUY_BASE, phone }).phone).toBe(phone);
     expect(CreateReserveCustomerRequestSchema.parse({ ...LEGACY_BASE, phone }).phone).toBe(phone);
     expect(UpdateReserveCustomerRequestSchema.parse({ phone }).phone).toBe(phone);
+  });
+
+  it.each(unsupportedPhoneUpdates('13812340000'))('编辑拒绝会留在库内的电话不可见字符 %j', async (phone) => {
+    const withTenant = vi.fn();
+    const service: CrmService = Object.assign(Object.create(CrmService.prototype), { prisma: { withTenant } });
+    expect(UpdateReserveCustomerRequestSchema.safeParse({ phone }).success).toBe(false);
+    await expect(service.updateReserveCustomer(TENANT, 'customer-id', { phone })).rejects.toMatchObject({
+      status: 400,
+      errorCode: ERROR_CODES.VALIDATION_ERROR,
+    });
+    expect(withTenant).not.toHaveBeenCalled();
+  });
+
+  it.each(['\u0085', '\u0085\u2002\u2029', '王\u0085', '王***'])('编辑拒绝不安全的客户姓名 %j', async (clientSurname) => {
+    const withTenant = vi.fn();
+    const service: CrmService = Object.assign(Object.create(CrmService.prototype), { prisma: { withTenant } });
+    expect(UpdateReserveCustomerRequestSchema.safeParse({ clientSurname }).success).toBe(false);
+    await expect(service.updateReserveCustomer(TENANT, 'customer-id', { clientSurname })).rejects.toMatchObject({
+      status: 400,
+      errorCode: ERROR_CODES.VALIDATION_ERROR,
+    });
+    expect(withTenant).not.toHaveBeenCalled();
   });
 
   it.each(['**** **** **** 1234', '1101****123\u0085'])('电话继续拒绝银行卡及证件掩码 %j', (phone) => {

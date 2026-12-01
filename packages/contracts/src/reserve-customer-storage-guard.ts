@@ -1,4 +1,4 @@
-import { phoneWriteError } from './masked-placeholder';
+import { hasUnsupportedContactUpdateCharacters, isMaskedPlaceholder, phoneWriteError } from './masked-placeholder';
 import {
   findForbiddenReserveCustomerStorageFields,
   normalizeReserveCustomerStorageCompareValue,
@@ -8,6 +8,12 @@ import type { CreateReserveCustomerRequest, UpdateReserveCustomerRequest } from 
 /** 与 schema 必填校验同一口径：去零宽字符并 trim 后为空即视为纯空白。 */
 function isBlankReserveCustomerRequiredValue(value: string | null | undefined): boolean {
   return typeof value === 'string' && normalizeReserveCustomerStorageCompareValue(value) === '';
+}
+
+export function reserveCustomerSurnameUpdateError(storageValue: string): string | undefined {
+  if (storageValue === '') return '客户姓名不能只包含空白字符';
+  if (hasUnsupportedContactUpdateCharacters(storageValue)) return '客户姓名含不支持的空白或不可见字符，请重新输入';
+  if (isMaskedPlaceholder(storageValue)) return '客户姓名为脱敏占位，不能写回';
 }
 
 /** 与 crm.service 一致的录入字段占位校验（service 层单测入口，N21）。 */

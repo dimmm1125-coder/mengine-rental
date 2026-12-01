@@ -66,9 +66,9 @@ export function assertNoMaskedValue(value: unknown, fieldName: string): void {
   }
 }
 
-export function assertWritablePhone(value: string | undefined): void {
+export function assertWritablePhone(value: string | undefined, storageValue?: string): void {
   if (value === undefined) return;
-  const message = phoneWriteError(value);
+  const message = phoneWriteError(value, storageValue);
   if (message) throw new DomainHttpException(HttpStatus.BAD_REQUEST, ERROR_CODES.VALIDATION_ERROR, message);
 }
 

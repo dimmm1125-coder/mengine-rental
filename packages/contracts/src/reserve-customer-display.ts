@@ -107,8 +107,8 @@ export function formatReserveCustomerShanghaiDateTime(value: string | Date | nul
 const RESERVE_CUSTOMER_INVISIBLE_CHARS = /[\p{Cf}\p{Default_Ignorable_Code_Point}\u3000]/gu;
 
 /**
- * 姓名 / 电话 / 占位文案共用的规范化：先去零宽字符和全角空白，再 trim（N22）。
- * 空白校验、掩码校验、哈希 / 咨询锁键 / 去重键与落库值都必须使用同一结果。
+ * 既有客源落库和查询规则：先去零宽字符和全角空白，再 trim（N22）。
+ * 电话写回的空白、掩码识别由 phoneWriteError 负责，统一 White_Space 规则由 #116 跟进。
  */
 export function normalizeReserveCustomerStorageCompareValue(value: string): string {
   return value.replace(RESERVE_CUSTOMER_INVISIBLE_CHARS, '').trim();

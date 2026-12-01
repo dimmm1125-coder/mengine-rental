@@ -17,3 +17,11 @@ export function invalidPhoneWritebacks(mask: string): string[] {
     '\u0085\u2003\u2028\u200b\u2060\uFE0F',
   ];
 }
+
+export function unsupportedPhoneUpdates(phone: string): string[] {
+  return [
+    `${phone}\u0085`,
+    `${phone.slice(0, 3)}\u2007${phone.slice(3)}`,
+    `${phone.slice(0, 3)}\u2028${phone.slice(3)}`,
+  ];
+}

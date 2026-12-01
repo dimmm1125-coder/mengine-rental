@@ -21,6 +21,7 @@ import {
   isReserveCustomerStateAllowedForDemandKind,
   normalizeReserveCustomerStorageCompareValue,
   reserveCustomerCreateHasForbiddenStorage,
+  reserveCustomerSurnameUpdateError,
   reserveCustomerUpdateForbidsCentralizedTransition,
   reserveCustomerUpdateHasForbiddenStorage,
   type CreateReserveCustomerRequest,
@@ -67,8 +68,7 @@ import {
   reserveCustomerTransferOptions,
 } from './reserve-customer-transfer';
 
-function reserveCustomerPhone(raw: string) {
-  const value = normalizeReserveCustomerStorageCompareValue(raw);
+function reserveCustomerPhone(raw: string, value = normalizeReserveCustomerStorageCompareValue(raw)) {
   const hash = hmacBlindIndex(value);
   // 旧版只 trim：保留原输入的哈希仅供查询，锁和写入始终使用规范化哈希。
   const legacyValue = raw.trim();
@@ -381,7 +381,10 @@ export class CrmService {
    * 拒绝把掩码写回真值字段：底价 '***'、电话掩码（如 138****0000）都返回 400。
    * 房源电话显式传空串或 null 表示清空，省略则保留原号。
    */
-  private assertNoMaskedWriteBack(input: { expectedPrice?: string | null; ownerPhone?: string | null }): void {
+  private assertNoMaskedWriteBack(
+    input: { expectedPrice?: string | null; ownerPhone?: string | null },
+    ownerPhoneStorageValue?: string,
+  ): void {
     if (input.expectedPrice != null && isMaskedPlaceholder(input.expectedPrice)) {
       throw new DomainHttpException(
         HttpStatus.BAD_REQUEST,
@@ -389,7 +392,7 @@ export class CrmService {
         '业主底价为脱敏占位，不能写回；如需修改请联系有权限的人员',
       );
     }
-    if (input.ownerPhone) assertWritablePhone(input.ownerPhone);
+    if (input.ownerPhone) assertWritablePhone(input.ownerPhone, ownerPhoneStorageValue);
   }
 
   async listReserveHousings(
@@ -657,7 +660,7 @@ export class CrmService {
       followUpNote?: string;
     } & ReserveHousingQftFields,
   ) {
-    this.assertNoMaskedWriteBack(input);
+    this.assertNoMaskedWriteBack(input, input.ownerPhone ?? undefined);
     return this.prisma.withTenant(tenant.companyId, async (tx) => {
       const existing = await tx.reserveHousing.findFirst({ where: { id, deletedAt: null } });
       if (!existing) {
@@ -1498,9 +1501,16 @@ export class CrmService {
     // 只规范化本次实际提交的字段；省略字段继续保留旧值。
     const clientSurname =
       input.clientSurname !== undefined ? normalizeReserveCustomerStorageCompareValue(input.clientSurname) : undefined;
-    this.assertReserveCustomerSurnameWritable(clientSurname);
-    assertWritablePhone(input.phone);
-    const submittedPhone = input.phone !== undefined ? reserveCustomerPhone(input.phone) : undefined;
+    if (clientSurname !== undefined) {
+      const message = reserveCustomerSurnameUpdateError(clientSurname);
+      if (message) throw new DomainHttpException(HttpStatus.BAD_REQUEST, ERROR_CODES.VALIDATION_ERROR, message);
+    }
+    let submittedPhone: ReturnType<typeof reserveCustomerPhone> | undefined;
+    if (input.phone !== undefined) {
+      const phoneStorageValue = normalizeReserveCustomerStorageCompareValue(input.phone);
+      assertWritablePhone(input.phone, phoneStorageValue);
+      submittedPhone = reserveCustomerPhone(input.phone, phoneStorageValue);
+    }
     return this.prisma.withTenant(tenant.companyId, async (tx) => {
       // 同一行串行化：并发 PATCH 若分别只改下限/上限，后到的事务必须先看到前一笔提交后的区间再做校验，
       // 否则两边都基于旧区间通过校验，最终写出下限大于上限。只改备注不触发区间校验，但仍复用同一把行锁。
