@@ -261,7 +261,6 @@ import {
   resolveTenantV2CheckoutSettlement,
   type TenantCheckoutRuntimeParams,
 } from './tenant-checkout-runtime';
-import { getRoomEarnest, lockRoomEarnest } from '../property/room-earnest';
 import { enqueueContractSignAudit, loadContractAuditGates } from './contract-audit.helper';
 import {
   canManageContractSettings,
@@ -1458,14 +1457,23 @@ export class ContractService {
   }
 
   private async getRoomEarnestDeductionInTx(tx: Prisma.TransactionClient, roomId: string): Promise<string> {
-    await lockRoomEarnest(tx, roomId);
-    const room = await tx.room.findFirst({
-      where: { id: roomId, deletedAt: null }, select: { id: true, leaseState: true, currentEarnestBillId: true },
+    const room = await tx.room.findFirst({ where: { id: roomId, deletedAt: null }, select: { leaseState: true } });
+    if (!room || room.leaseState !== 'RESERVED') return '0.00';
+    const earnestBills = await tx.financeBill.findMany({
+      where: {
+        roomId,
+        deletedAt: null,
+        sourceType: 'DEPOSIT_EARNEST',
+        tradeDirection: 'RECEIVABLE',
+        billStatus: { in: ['SETTLED', 'PARTIAL', 'PENDING'] },
+      },
+      select: { receivableAmount: true },
     });
-    if (room?.leaseState !== 'RESERVED') return '0.00';
-    const earnest = await getRoomEarnest(tx, room);
-    if (earnest.kind !== 'billed' || !['SETTLED', 'PARTIAL', 'PENDING'].includes(earnest.bill.billStatus)) return '0.00';
-    return toMoneyStr(earnest.bill.receivableAmount);
+    let sum = '0.00';
+    for (const eb of earnestBills) {
+      sum = addMoney(sum, eb.receivableAmount);
+    }
+    return sum;
   }
 
   private async redactTenantReceivablePreviewForActor<T extends Record<string, unknown>>(

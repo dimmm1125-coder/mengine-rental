@@ -1135,7 +1135,6 @@ model Room {
   pricingAmount        Decimal        @map("pricing_amount") @db.Decimal(14, 2)
   lowPriceAmount       Decimal?       @map("low_price_amount") @db.Decimal(14, 2)
   ownerFloorPrice      Decimal?       @map("owner_floor_price") @db.Decimal(14, 2)
-  currentEarnestBillId String?        @map("current_earnest_bill_id") @db.Uuid
   activeContractId     String?        @map("active_contract_id") @db.Uuid
   salesmanMemberId     String?        @map("salesman_member_id") @db.Uuid
   helperMemberId       String?        @map("helper_member_id") @db.Uuid

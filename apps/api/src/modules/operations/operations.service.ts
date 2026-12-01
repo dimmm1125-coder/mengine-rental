@@ -1064,14 +1064,29 @@ export class OperationsService {
         }
       }
 
-      if (existing.creditPostStatus === 'PENDING_POST' && (
-        (nextCollectCost !== undefined && !existing.collectCost.eq(nextCollectCost)) ||
-        (nextPartsCost !== undefined && !existing.partsCost.eq(nextPartsCost)) ||
-        (input.roomId !== undefined && input.roomId !== existing.roomId) ||
-        (input.responsibility !== undefined && input.responsibility !== existing.responsibility)
-      )) {
-        throw new DomainHttpException(HttpStatus.CONFLICT, ERROR_CODES.CONFLICT, '挂账审批期间不可修改入账房间、费用或承担方');
-      }
+      const pendingCreditPostApprovals = await tx.approvalInstance.count({
+        where: {
+          bizScene: 'REPAIR_CREDIT_POST',
+          bizEntityType: 'RepairWorkOrder',
+          bizEntityId: existing.id,
+          auditStatus: { in: ['PENDING', 'IN_REVIEW'] },
+        },
+      });
+      // 待入账审批期间锁定财务口径和房间：批准时会按申请快照出账，
+      // 若此刻改责任方、费用或房间，账单会混用两套口径，必须重新申请。
+      const financeFieldsChanged =
+        (input.responsibility !== undefined && input.responsibility !== existing.responsibility) ||
+        (nextCollectCost !== undefined && nextCollectCost !== toMoneyStr(existing.collectCost)) ||
+        (nextPartsCost !== undefined && nextPartsCost !== toMoneyStr(existing.partsCost)) ||
+        (input.roomId !== undefined && input.roomId !== existing.roomId);
+      const moneyFieldsSubmitted = input.collectCost !== undefined || input.partsCost !== undefined;
+      assertPendingFinanceFieldsUnchanged(
+        existing,
+        pendingCreditPostApprovals,
+        workOrderMoneyVisible(tenant),
+        moneyFieldsSubmitted,
+        financeFieldsChanged,
+      );
 
       let nextStoreId: string | undefined;
       if (input.roomId && input.roomId !== existing.roomId) {
@@ -1126,14 +1141,6 @@ export class OperationsService {
           auditStatus: { in: ['PENDING', 'IN_REVIEW'] },
         },
       });
-      const pendingCreditPostApprovals = await tx.approvalInstance.count({
-        where: {
-          bizScene: 'REPAIR_CREDIT_POST',
-          bizEntityType: 'RepairWorkOrder',
-          bizEntityId: existing.id,
-          auditStatus: { in: ['PENDING', 'IN_REVIEW'] },
-        },
-      });
       const storeChanged = nextStoreId !== undefined && nextStoreId !== existing.storeId;
       const hasPendingCreditPost =
         existing.creditPostStatus === 'PENDING_POST' || pendingCreditPostApprovals > 0;
@@ -1151,22 +1158,6 @@ export class OperationsService {
           );
         }
       }
-
-      // 待入账审批期间锁定财务口径和房间：批准时会按申请快照出账，
-      // 若此刻改责任方、费用或房间，账单会混用两套口径，必须重新申请。
-      const financeFieldsChanged =
-        (input.responsibility !== undefined && input.responsibility !== existing.responsibility) ||
-        (nextCollectCost !== undefined && nextCollectCost !== toMoneyStr(existing.collectCost)) ||
-        (nextPartsCost !== undefined && nextPartsCost !== toMoneyStr(existing.partsCost)) ||
-        (input.roomId !== undefined && input.roomId !== existing.roomId);
-      const moneyFieldsSubmitted = input.collectCost !== undefined || input.partsCost !== undefined;
-      assertPendingFinanceFieldsUnchanged(
-        existing,
-        pendingCreditPostApprovals,
-        workOrderMoneyVisible(tenant),
-        moneyFieldsSubmitted,
-        financeFieldsChanged,
-      );
 
       // 人员校验必须在解析出最终人员之后、按最终门店执行，覆盖继承的管家/执行人。
       const finalStoreId = nextStoreId ?? existing.storeId;
