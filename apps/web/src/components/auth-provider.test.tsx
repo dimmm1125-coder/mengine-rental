@@ -748,6 +748,50 @@ describe('切企时令牌与页面身份必须原子提交（9.6 复审 #1）', 
     expect(host.querySelector('[data-testid="profile"]')?.textContent).toBe('company-b');
   });
 
+  it('旧退出收到 410 时先清除原会话，再交锁给另一页的新登录', async () => {
+    let resolveLogout!: (value: Response) => void;
+    const pendingLogout = new Promise<Response>((resolve) => { resolveLogout = resolve; });
+    const fetchMock = vi.fn<typeof fetch>(async (input, init) => {
+      const url = String(input);
+      const authorization = (init?.headers as Record<string, string> | undefined)?.Authorization;
+      if (url.endsWith('/auth/me')) {
+        return response(200, success(authorization === 'Bearer access-b'
+          ? profile('company-b', 'member-b') : profile('company-a', 'member-a')));
+      }
+      if (url.endsWith('/auth/logout')) return pendingLogout;
+      return response(500, { success: false, error: { code: 'UNEXPECTED', message: url } });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    await act(async () => root.render(<AuthProvider><Probe /></AuthProvider>));
+    expect(host.querySelector('[data-testid="profile"]')?.textContent).toBe('company-a');
+
+    const nextTokens = { accessToken: 'access-b', refreshToken: 'refresh-b' };
+    let tokensAtHandoff: ReturnType<typeof getStoredTokens> | undefined;
+    let logoutResult: boolean | undefined;
+    await act(async () => {
+      const oldLogout = runLogout!();
+      expect(fetchMock).toHaveBeenCalledWith('/api/v1/auth/logout', expect.objectContaining({
+        headers: expect.objectContaining({ Authorization: 'Bearer access-a' }),
+      }));
+      // B 已准备好提交，在 A 的退出响应抵达前排队等同一把锁。
+      const commitNewLogin = withRotationLock(() => {
+        tokensAtHandoff = getStoredTokens();
+        window.localStorage.setItem(AUTH_SESSION_STORAGE_KEY, JSON.stringify({ ...nextTokens, sessionId: 'session-b' }));
+      }, true);
+      expect(tokensAtHandoff).toBeUndefined();
+      resolveLogout(response(410, {
+        success: false, error: { code: 'SESSION_INACTIVE', message: '原会话已失效，请重新验证登录身份' },
+      }));
+      [logoutResult] = await Promise.all([oldLogout, commitNewLogin]);
+      window.dispatchEvent(new StorageEvent('storage', { key: AUTH_SESSION_STORAGE_KEY }));
+    });
+
+    expect(tokensAtHandoff).toEqual({ accessToken: null, refreshToken: null });
+    expect(logoutResult).toBe(true);
+    expect(getStoredTokens()).toEqual(nextTokens);
+    expect(host.querySelector('[data-testid="profile"]')?.textContent).toBe('company-b');
+  });
+
   it('access token 已过期时点退出：持锁刷新后重发 /auth/logout 完成服务端撤销（#5）', async () => {
     const fetchMock = vi.fn<typeof fetch>(async (input, init) => {
       const url = String(input);
