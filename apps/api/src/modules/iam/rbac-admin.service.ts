@@ -22,7 +22,7 @@ import {
 } from '@mengine/domain-rules';
 import * as XLSX from 'xlsx';
 import { DomainHttpException } from '../../common/http-envelope';
-import { assertWritablePhone } from '../../common/zod-validation.pipe';
+import { assertWritableContactName, assertWritablePhone } from '../../common/zod-validation.pipe';
 import { appendAuditLog } from '../../common/outbox.service';
 import type { TenantContext } from '../../common/tenant.context';
 import { TenantPrismaService } from '../../common/tenant-prisma.service';
@@ -762,12 +762,14 @@ export class RbacAdminService {
       if (existing.position.isSuperManager && input.positionId && input.positionId !== existing.positionId) {
         throw new DomainHttpException(HttpStatus.FORBIDDEN, ERROR_CODES.FORBIDDEN, '内置超管员工职位禁止变更为其他角色');
       }
-      assertWritablePhone(input.phone, cleanPhone);
+      assertWritablePhone(input.phone, true);
+      const realName = input.realName === existing.displayName ? undefined : input.realName;
+      assertWritableContactName(realName, '员工姓名');
 
       const next = await tx.companyMember.update({
         where: { id: memberId },
         data: {
-          ...(input.realName !== undefined ? { displayName: input.realName.trim() } : {}),
+          ...(realName !== undefined ? { displayName: realName } : {}),
           ...(input.departmentId !== undefined ? { departmentId: input.departmentId } : {}),
           ...(input.infoCardNo !== undefined ? { infoCardNo: input.infoCardNo?.trim() || null } : {}),
           ...(input.positionId !== undefined ? { positionId: input.positionId } : {}),
@@ -794,16 +796,16 @@ export class RbacAdminService {
         },
       });
 
-      return next;
+      return { member: next, realName };
     });
 
-    if (input.realName || cleanPhone || input.idCardNumber) {
+    if (updatedMember.realName || cleanPhone || input.idCardNumber) {
       const userUpdateData: Prisma.UserAccountUpdateInput = {};
-      if (input.realName) userUpdateData.realName = input.realName.trim();
+      if (updatedMember.realName) userUpdateData.realName = updatedMember.realName;
       if (cleanPhone) {
         const nextHash = hmacBlindIndex(cleanPhone);
         const owner = await this.prisma.runtime.userAccount.findUnique({ where: { phoneHash: nextHash } });
-        if (!owner || owner.id === updatedMember.userId) {
+        if (!owner || owner.id === updatedMember.member.userId) {
           userUpdateData.phoneEncrypted = encryptPii(cleanPhone);
           userUpdateData.phoneHash = nextHash;
           userUpdateData.phoneMasked = maskPhone(cleanPhone);
@@ -815,7 +817,7 @@ export class RbacAdminService {
       }
       if (Object.keys(userUpdateData).length > 0) {
         await this.prisma.runtime.userAccount.update({
-          where: { id: updatedMember.userId },
+          where: { id: updatedMember.member.userId },
           data: userUpdateData,
         });
       }

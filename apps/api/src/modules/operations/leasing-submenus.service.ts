@@ -21,7 +21,7 @@ import {
 } from '../../common/data-scope.helper';
 import { buildQftExcelBuffer } from '../../common/excel.util';
 import { DomainHttpException } from '../../common/http-envelope';
-import { assertWritablePhone } from '../../common/zod-validation.pipe';
+import { assertWritableContactName, assertWritablePhone } from '../../common/zod-validation.pipe';
 import { appendAuditLog, appendOutboxEvent } from '../../common/outbox.service';
 import { defaultWorkStoreId, workStoreWhere } from '../../common/work-context';
 import type { TenantContext } from '../../common/tenant.context';
@@ -1020,10 +1020,12 @@ export class LeasingSubmenusService {
         }
       }
 
+      const contactName = input.contactName === existing.contactName ? undefined : input.contactName;
+      assertWritableContactName(contactName, '联系人姓名');
       const phonePatch: Prisma.SupplierUpdateInput = {};
       if (input.contactPhone !== undefined) {
+        assertWritablePhone(input.contactPhone, true);
         const phone = input.contactPhone.trim();
-        assertWritablePhone(input.contactPhone, phone);
         phonePatch.contactPhoneEncrypted = encryptPii(phone);
         phonePatch.contactPhoneHash = hmacBlindIndex(phone);
         phonePatch.contactPhoneMasked = maskPhone(phone);
@@ -1042,7 +1044,7 @@ export class LeasingSubmenusService {
           ...(nextCode ? { supplierCode: nextCode } : {}),
           ...(input.supplierName !== undefined ? { supplierName: input.supplierName.trim() } : {}),
           ...(input.supplierType !== undefined ? { supplierType: input.supplierType } : {}),
-          ...(input.contactName !== undefined ? { contactName: input.contactName.trim() } : {}),
+          ...(contactName !== undefined ? { contactName } : {}),
           ...phonePatch,
           ...(input.address !== undefined ? { address: input.address?.trim() || null } : {}),
           ...(input.settlementBankName !== undefined ? { settlementBankName: input.settlementBankName?.trim() || null } : {}),
@@ -1189,10 +1191,12 @@ export class LeasingSubmenusService {
         throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, '供应商工人记录不存在');
       }
 
+      const workerName = input.workerName === existing.workerName ? undefined : input.workerName;
+      assertWritableContactName(workerName, '工人姓名');
       const phonePatch: Prisma.SupplierWorkerUpdateInput = {};
       if (input.workerPhone !== undefined) {
+        assertWritablePhone(input.workerPhone, true);
         const phone = input.workerPhone.trim();
-        assertWritablePhone(input.workerPhone, phone);
         phonePatch.phoneEncrypted = encryptPii(phone);
         phonePatch.phoneHash = hmacBlindIndex(phone);
         phonePatch.phoneMasked = maskPhone(phone);
@@ -1201,7 +1205,7 @@ export class LeasingSubmenusService {
       const updated = await tx.supplierWorker.update({
         where: { id: workerId },
         data: {
-          ...(input.workerName !== undefined ? { workerName: input.workerName.trim() } : {}),
+          ...(workerName !== undefined ? { workerName } : {}),
           ...phonePatch,
           ...(input.skillTags !== undefined ? { skillTags: input.skillTags as Prisma.InputJsonValue } : {}),
           ...(input.isEnabled !== undefined ? { isEnabled: input.isEnabled } : {}),

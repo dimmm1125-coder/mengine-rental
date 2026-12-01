@@ -1,4 +1,4 @@
-import { hasUnsupportedContactUpdateCharacters, isMaskedPlaceholder, phoneWriteError } from './masked-placeholder';
+import { contactNameUpdateError, phoneWriteError } from './masked-placeholder';
 import {
   findForbiddenReserveCustomerStorageFields,
   normalizeReserveCustomerStorageCompareValue,
@@ -10,10 +10,18 @@ function isBlankReserveCustomerRequiredValue(value: string | null | undefined): 
   return typeof value === 'string' && normalizeReserveCustomerStorageCompareValue(value) === '';
 }
 
-export function reserveCustomerSurnameUpdateError(storageValue: string): string | undefined {
-  if (storageValue === '') return '客户姓名不能只包含空白字符';
-  if (hasUnsupportedContactUpdateCharacters(storageValue)) return '客户姓名含不支持的空白或不可见字符，请重新输入';
-  if (isMaskedPlaceholder(storageValue)) return '客户姓名为脱敏占位，不能写回';
+export function reserveCustomerSurnameUpdateError(value: string): string | undefined {
+  return contactNameUpdateError(value, '客户姓名');
+}
+
+/** 合约兼容历史电话的原串和空格分隔格式，服务层依据旧记录决定是否允许保留或迁移。 */
+export function reserveCustomerPhoneUpdateError(value: string): string | undefined {
+  const legacyValue = value.trim();
+  const normalized = normalizeReserveCustomerStorageCompareValue(legacyValue);
+  const validationValue = normalized !== legacyValue && !/\p{White_Space}/u.test(value.replaceAll(' ', ''))
+    ? normalized
+    : value;
+  return phoneWriteError(value, validationValue.replace(/(?<=\S) +(?=\S)/gu, ''));
 }
 
 /** 与 crm.service 一致的录入字段占位校验（service 层单测入口，N21）。 */
@@ -48,7 +56,7 @@ export function reserveCustomerCreateHasForbiddenStorage(input: CreateReserveCus
 /** 与 crm.service 一致的编辑字段占位校验（service 层单测入口，N21）。 */
 export function reserveCustomerUpdateHasForbiddenStorage(input: UpdateReserveCustomerRequest): boolean {
   return (
-    (input.phone !== undefined && phoneWriteError(input.phone) !== undefined) ||
+    (input.phone !== undefined && reserveCustomerPhoneUpdateError(input.phone) !== undefined) ||
     findForbiddenReserveCustomerStorageFields([
       { path: 'purposeCode', value: input.purposeCode },
       { path: 'sourceChannelCode', value: input.sourceChannelCode },

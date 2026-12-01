@@ -20,7 +20,9 @@ import {
   formatReserveCustomerSourceLabel,
   isReserveCustomerStateAllowedForDemandKind,
   normalizeReserveCustomerStorageCompareValue,
+  phoneWriteError,
   reserveCustomerCreateHasForbiddenStorage,
+  reserveCustomerPhoneUpdateError,
   reserveCustomerSurnameUpdateError,
   reserveCustomerUpdateForbidsCentralizedTransition,
   reserveCustomerUpdateHasForbiddenStorage,
@@ -40,7 +42,7 @@ import {
   toMoneyStr,
 } from '@mengine/domain-rules';
 import { DomainHttpException } from '../../common/http-envelope';
-import { assertWritablePhone } from '../../common/zod-validation.pipe';
+import { assertWritableContactName, assertWritablePhone } from '../../common/zod-validation.pipe';
 import {
   isUnrestrictedScope,
   resolveAllowedGroupIds,
@@ -383,7 +385,7 @@ export class CrmService {
    */
   private assertNoMaskedWriteBack(
     input: { expectedPrice?: string | null; ownerPhone?: string | null },
-    ownerPhoneStorageValue?: string,
+    isUpdate = false,
   ): void {
     if (input.expectedPrice != null && isMaskedPlaceholder(input.expectedPrice)) {
       throw new DomainHttpException(
@@ -392,7 +394,7 @@ export class CrmService {
         '业主底价为脱敏占位，不能写回；如需修改请联系有权限的人员',
       );
     }
-    if (input.ownerPhone) assertWritablePhone(input.ownerPhone, ownerPhoneStorageValue);
+    if (input.ownerPhone) assertWritablePhone(input.ownerPhone, isUpdate);
   }
 
   async listReserveHousings(
@@ -660,13 +662,15 @@ export class CrmService {
       followUpNote?: string;
     } & ReserveHousingQftFields,
   ) {
-    this.assertNoMaskedWriteBack(input, input.ownerPhone ?? undefined);
+    this.assertNoMaskedWriteBack(input, true);
     return this.prisma.withTenant(tenant.companyId, async (tx) => {
       const existing = await tx.reserveHousing.findFirst({ where: { id, deletedAt: null } });
       if (!existing) {
         throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, 'Reserve housing not found');
       }
       await this.assertReserveHousingInScope(tx, tenant, existing.id);
+      const ownerSurname = input.ownerSurname === existing.ownerSurname ? undefined : input.ownerSurname;
+      assertWritableContactName(ownerSurname, '业主姓名');
       this.assertCanWriteReserveHousingPrice(
         tenant,
         await this.resolveReserveHousingPriceVisible(tx, tenant, existing),
@@ -681,7 +685,7 @@ export class CrmService {
           ...(input.businessType !== undefined ? { businessType: input.businessType } : {}),
           ...(input.propertyAddress !== undefined ? { propertyAddress: input.propertyAddress } : {}),
           ...(input.plateType !== undefined ? { plateType: input.plateType } : {}),
-          ...(input.ownerSurname !== undefined ? { ownerSurname: input.ownerSurname } : {}),
+          ...(ownerSurname !== undefined ? { ownerSurname } : {}),
           ...(input.ownerPhone !== undefined
             ? input.ownerPhone
               ? { ownerPhoneEncrypted: encryptPii(input.ownerPhone), ownerPhoneMasked: maskPhone(input.ownerPhone) }
@@ -1498,18 +1502,21 @@ export class CrmService {
   }
 
   async updateReserveCustomer(tenant: TenantContext, id: string, input: UpdateReserveCustomerRequest) {
-    // 只规范化本次实际提交的字段；省略字段继续保留旧值。
-    const clientSurname =
-      input.clientSurname !== undefined ? normalizeReserveCustomerStorageCompareValue(input.clientSurname) : undefined;
+    const { clientSurname } = input;
     if (clientSurname !== undefined) {
       const message = reserveCustomerSurnameUpdateError(clientSurname);
       if (message) throw new DomainHttpException(HttpStatus.BAD_REQUEST, ERROR_CODES.VALIDATION_ERROR, message);
     }
     let submittedPhone: ReturnType<typeof reserveCustomerPhone> | undefined;
+    let legacyPhoneError: string | undefined;
     if (input.phone !== undefined) {
-      const phoneStorageValue = normalizeReserveCustomerStorageCompareValue(input.phone);
-      assertWritablePhone(input.phone, phoneStorageValue);
-      submittedPhone = reserveCustomerPhone(input.phone, phoneStorageValue);
+      const message = reserveCustomerPhoneUpdateError(input.phone);
+      if (message) throw new DomainHttpException(HttpStatus.BAD_REQUEST, ERROR_CODES.VALIDATION_ERROR, message);
+      submittedPhone = reserveCustomerPhone(input.phone);
+      legacyPhoneError = phoneWriteError(input.phone, input.phone);
+      if (legacyPhoneError && submittedPhone.value === submittedPhone.legacyValue) {
+        throw new DomainHttpException(HttpStatus.BAD_REQUEST, ERROR_CODES.VALIDATION_ERROR, legacyPhoneError);
+      }
     }
     return this.prisma.withTenant(tenant.companyId, async (tx) => {
       // 同一行串行化：并发 PATCH 若分别只改下限/上限，后到的事务必须先看到前一笔提交后的区间再做校验，
@@ -1587,11 +1594,13 @@ export class CrmService {
       await lockReserveProtectPolicyShared(tx, tenant.companyId);
       const policy = await this.loadProtectPolicyInTx(tx, tenant.companyId);
       let phone = submittedPhone;
+      let matchesLegacyPhone = false;
       // 查询哈希仅用于定位可能的原号。按旧录入规则核对明文，原样重提时保留整组旧字段。
       if (phone && existing.phoneDedupeKey === null && existing.phoneEncrypted != null &&
           existing.phoneHash != null && phone.lookupHashes.includes(existing.phoneHash)) {
         const stored = decryptPii(existing.phoneEncrypted);
         if (stored === input.phone || stored === phone.legacyValue) phone = undefined;
+        else if (legacyPhoneError) matchesLegacyPhone = stored.toLowerCase() === phone.legacyValue.toLowerCase();
       }
       // 只有实际写入的哈希仍是旧哈希，才可在显式编辑（如仅改大小写）时沿用历史空键。
       const keepHistoricalKeyEmpty = existing.phoneDedupeKey === null && phone?.hash === existing.phoneHash;
@@ -1599,6 +1608,10 @@ export class CrmService {
       if (phone && protectNewNumber) {
         await this.lockReserveCustomerPhone(tx, tenant.companyId, phone.hash);
         await this.assertReserveCustomerPhoneNotDuplicated(tx, tenant, phone.lookupHashes, id);
+      }
+      // 历史原号允许原样保留，或沿用仅改大小写的迁移路径。新值仍须通过编辑校验。
+      if (phone && legacyPhoneError && (!matchesLegacyPhone || phoneWriteError(phone.value, phone.value))) {
+        throw new DomainHttpException(HttpStatus.BAD_REQUEST, ERROR_CODES.VALIDATION_ERROR, legacyPhoneError);
       }
 
       if (

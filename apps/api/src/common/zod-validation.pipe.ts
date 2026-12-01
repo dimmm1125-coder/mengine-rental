@@ -1,5 +1,5 @@
 import { ArgumentMetadata, HttpStatus, PipeTransform } from '@nestjs/common';
-import { ERROR_CODES, phoneWriteError } from '@mengine/contracts';
+import { ERROR_CODES, contactNameUpdateError, phoneWriteError } from '@mengine/contracts';
 import type { ZodSchema } from 'zod';
 import { DomainHttpException } from './http-envelope';
 
@@ -66,9 +66,15 @@ export function assertNoMaskedValue(value: unknown, fieldName: string): void {
   }
 }
 
-export function assertWritablePhone(value: string | undefined, storageValue?: string): void {
+export function assertWritablePhone(value: string | undefined, isUpdate = false): void {
   if (value === undefined) return;
-  const message = phoneWriteError(value, storageValue);
+  const message = phoneWriteError(value, isUpdate ? value : undefined);
+  if (message) throw new DomainHttpException(HttpStatus.BAD_REQUEST, ERROR_CODES.VALIDATION_ERROR, message);
+}
+
+export function assertWritableContactName(value: string | null | undefined, fieldName: string): void {
+  if (value == null) return;
+  const message = contactNameUpdateError(value, fieldName);
   if (message) throw new DomainHttpException(HttpStatus.BAD_REQUEST, ERROR_CODES.VALIDATION_ERROR, message);
 }
 

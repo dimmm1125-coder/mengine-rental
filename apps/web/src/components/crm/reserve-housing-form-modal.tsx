@@ -165,7 +165,7 @@ export function buildReserveHousingFormBody(
     businessType,
     plateType,
     propertyAddress: form.propertyAddress.trim(),
-    ownerSurname: form.ownerSurname.trim() || null,
+    ownerSurname: (mode === 'edit' ? form.ownerSurname : form.ownerSurname.trim()) || null,
     sourceChannelCode: form.sourceChannelCode || null,
     renovationState: form.renovationState.trim() || null,
     ...(skipPrice ? {} : { expectedPrice: form.expectedPrice.trim() || null }),
@@ -173,9 +173,11 @@ export function buildReserveHousingFormBody(
   };
 
   if (mode === 'edit') {
+    // 兼容旧表单对号码首尾普通空格的处理，其他空白交给接口校验。
+    const ownerPhone = form.ownerPhone.replace(/^ +| +$/g, '') || form.ownerPhone;
     return {
       ...shared,
-      ...(form.ownerPhone.trim() ? { ownerPhone: form.ownerPhone.trim() } : {}),
+      ...(ownerPhone ? { ownerPhone } : {}),
     };
   }
   return {
