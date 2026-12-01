@@ -10,8 +10,10 @@ import {
 } from '@mengine/contracts';
 import { DEFAULT_VISIBLE_RANGE } from '../src/common/auth.guards';
 import type { TenantContext } from '../src/common/tenant.context';
+import { assertWritablePhone } from '../src/common/zod-validation.pipe';
 import { CrmService } from '../src/modules/crm/crm.service';
 import { PropertyService } from '../src/modules/property/property.service';
+import { invalidPhoneWritebacks } from './phone-writeback-cases';
 
 const QFT_CREATE_BASE = {
   storeId: '11111111-0001-4000-8000-000000000001',
@@ -90,17 +92,17 @@ describe('储备客源占位与集中校验分层（N21）', () => {
   });
 });
 
-describe('求购必填字段纯空白（B12）', () => {
-  const BUY_BASE = {
-    ...QFT_CREATE_BASE,
-    demandKind: 'BUY' as const,
-    sourceChannelCode: '闲鱼',
-    buyHouseType: '高层',
-    layoutRooms: '2室1厅',
-    purposeCode: '投资',
-    paymentMethod: '按揭',
-  };
+const BUY_BASE = {
+  ...QFT_CREATE_BASE,
+  demandKind: 'BUY' as const,
+  sourceChannelCode: '闲鱼',
+  buyHouseType: '高层',
+  layoutRooms: '2室1厅',
+  purposeCode: '投资',
+  paymentMethod: '按揭',
+};
 
+describe('求购必填字段纯空白（B12）', () => {
   it.each([
     ['客户姓名', { clientSurname: ' ' }],
     ['联系电话', { phone: ' ' }],
@@ -144,6 +146,33 @@ describe('姓名 / 电话统一规范化（第 9 批复审 8）', () => {
     phone: '13900000001',
     publicOrPrivate: 1 as const,
   };
+
+  it.each(invalidPhoneWritebacks('138****0000'))('共享校验、客源合约与服务均拒绝电话 %j', async (phone) => {
+    const withTenant = vi.fn();
+    const service: CrmService = Object.assign(Object.create(CrmService.prototype), { prisma: { withTenant } });
+    const expectedError = { status: 400, errorCode: ERROR_CODES.VALIDATION_ERROR };
+    expect(() => assertWritablePhone(phone)).toThrow(expect.objectContaining(expectedError));
+    expect(CreateReserveCustomerRequestSchema.safeParse({ ...QFT_CREATE_BASE, phone }).success).toBe(false);
+    expect(CreateReserveCustomerRequestSchema.safeParse({ ...BUY_BASE, phone }).success).toBe(false);
+    expect(CreateReserveCustomerRequestSchema.safeParse({ ...LEGACY_BASE, phone }).success).toBe(false);
+    expect(UpdateReserveCustomerRequestSchema.safeParse({ phone }).success).toBe(false);
+    await expect(service.createReserveCustomer(TENANT, { ...QFT_CREATE_BASE, phone })).rejects.toMatchObject(expectedError);
+    await expect(service.updateReserveCustomer(TENANT, 'customer-id', { phone })).rejects.toMatchObject(expectedError);
+    expect(withTenant).not.toHaveBeenCalled();
+  });
+
+  it.each(['13812340000', '+86 21-12345678', '010-12345678'])('合法电话 %s 保留原格式', (phone) => {
+    expect(() => assertWritablePhone(phone)).not.toThrow();
+    expect(CreateReserveCustomerRequestSchema.parse({ ...QFT_CREATE_BASE, phone }).phone).toBe(phone);
+    expect(CreateReserveCustomerRequestSchema.parse({ ...BUY_BASE, phone }).phone).toBe(phone);
+    expect(CreateReserveCustomerRequestSchema.parse({ ...LEGACY_BASE, phone }).phone).toBe(phone);
+    expect(UpdateReserveCustomerRequestSchema.parse({ phone }).phone).toBe(phone);
+  });
+
+  it.each(['**** **** **** 1234', '1101****123\u0085'])('电话继续拒绝银行卡及证件掩码 %j', (phone) => {
+    expect(() => assertWritablePhone(phone)).toThrow();
+    expect(UpdateReserveCustomerRequestSchema.safeParse({ phone }).success).toBe(false);
+  });
 
   it.each([
     ['客户姓名', { clientSurname: ' ' }],

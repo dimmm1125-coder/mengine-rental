@@ -346,8 +346,8 @@ describe('M3 Leasing Submenus Backend Parity (F10 + F11 + FORCE RLS + RBAC + PII
         tx.supplier.findUniqueOrThrow({
           where: { id: supplierId },
           select: {
-            contactPhoneEncrypted: true, contactPhoneHash: true,
-            workers: { where: { id: workerId }, select: { phoneEncrypted: true, phoneHash: true } },
+            contactPhoneEncrypted: true, contactPhoneHash: true, contactPhoneMasked: true,
+            workers: { where: { id: workerId }, select: { phoneEncrypted: true, phoneHash: true, phoneMasked: true } },
           },
         }),
       );

@@ -2325,7 +2325,7 @@ describe('mengine-rental Core 5-Domain NestJS Fastify E2E (Live PostgreSQL 16 FO
     const readEmployee = () => prisma.withTenant(DEMO_IDS.companyAlpha, (tx) =>
       tx.companyMember.findUniqueOrThrow({
         where: { id: empId },
-        select: { displayName: true, user: { select: { phoneEncrypted: true, phoneHash: true } } },
+        select: { displayName: true, user: { select: { phoneEncrypted: true, phoneHash: true, phoneMasked: true } } },
       }),
     );
     const before = await readEmployee();

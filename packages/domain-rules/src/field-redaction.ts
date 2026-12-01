@@ -4,6 +4,7 @@ import { evaluateCoreFieldEffectiveAccess } from './data-scope';
 import { toMoneyStr, type DecimalInput } from './money';
 import { REDACTED_MONEY } from './redacted-money';
 
+export { isMaskedPlaceholder } from '@mengine/contracts';
 export { REDACTED_MONEY, redactAggregate } from './redacted-money';
 export { REDACTED_PHONE } from './redacted-phone';
 
@@ -89,39 +90,6 @@ export interface BillAmountVisibilityInput {
   isFirstHostingPayableCycle: boolean;
   businessType: CoreBizType;
   selfMatch?: FieldRedactionSelfMatch;
-}
-
-const PURE_STARS = /^\*+$/;
-const BANK_MASK = /^\*{4} \*{4} \*{4} .{4}$/;
-/** 长号前 3 后 4，短号前 2 后 2。兼容旧掩码的 UTF-16 码元和新掩码的 Unicode 码点，并匹配可见段保留的换行。 */
-const LEGACY_PHONE_MASK = /^(?:.{3}\*{4}.{4}|.{2}\*{4}.{2})$/s;
-const PHONE_MASK = new RegExp(LEGACY_PHONE_MASK.source, 'su');
-/** 规范化可能删去旧掩码两端的格式字符，按码点计数也能覆盖剩余的旧掩码。 */
-const NORMALIZED_PHONE_MASK = /^.{0,3}\*{4}.{0,4}$/su;
-/** 与合同 / 登记服务里的证件掩码同形：不少于 8 位时为前 4 + 四星 + 末 4。 */
-const ID_CARD_MASK = /^.{4}\*{4}.{4}$/;
-/** maskPersonName：多于 1 个字时为首字加若干星。单字姓名的产出是单独一颗星，已由纯星规则覆盖。 */
-const NAME_MASK = /^[^*\s]\*+$/;
-
-function matchesMaskedPlaceholder(value: string, normalizedPhone: boolean): boolean {
-  return (
-    PURE_STARS.test(value) ||
-    BANK_MASK.test(value) ||
-    (normalizedPhone && NORMALIZED_PHONE_MASK.test(value)) ||
-    LEGACY_PHONE_MASK.test(value) ||
-    PHONE_MASK.test(value) ||
-    ID_CARD_MASK.test(value) ||
-    NAME_MASK.test(value)
-  );
-}
-
-/** 更新接口按展示侧的 trim 规则识别掩码，同时兼容首尾空白占据可见位的原串。 */
-export function isMaskedPlaceholder(value: unknown, options?: { normalizedPhone?: boolean }): boolean {
-  if (typeof value !== 'string' || value.length === 0) return false;
-  const trimmed = value.trim();
-  const normalizedPhone = options?.normalizedPhone === true;
-  return matchesMaskedPlaceholder(trimmed, normalizedPhone) ||
-    (trimmed !== value && matchesMaskedPlaceholder(value, normalizedPhone));
 }
 
 export function findFieldRedactionRule(

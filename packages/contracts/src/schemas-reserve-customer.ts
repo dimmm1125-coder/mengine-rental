@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { phoneWriteError } from './masked-placeholder';
 import {
   isReserveCustomerForbiddenStorageValue,
   normalizeReserveCustomerStorageCompareValue,
@@ -7,7 +8,7 @@ import { BusinessTypeSchema, nonNegativeMoneySchema, uuidSchema } from './schema
 
 /**
  * 必填文本：去零宽字符并 trim 后必须有实际内容，与展示层归一化函数同一口径。
- * 用于求购/求租创建表单的客户姓名、电话、求租地址等必填项。
+ * 用于求购/求租创建表单的客户姓名、求租地址等必填项。
  */
 function requiredReserveCustomerText(maxLength: number, message: string) {
   return z
@@ -16,6 +17,13 @@ function requiredReserveCustomerText(maxLength: number, message: string) {
     .max(maxLength)
     .refine((value) => normalizeReserveCustomerStorageCompareValue(value) !== '', message);
 }
+
+function validatePhoneWrite(raw: string, ctx: z.RefinementCtx): void {
+  const message = phoneWriteError(raw);
+  if (message) ctx.addIssue({ code: z.ZodIssueCode.custom, message });
+}
+
+const reserveCustomerPhoneSchema = z.string().max(64).superRefine(validatePhoneWrite);
 
 function rejectForbiddenReserveCustomerStorage(
   entries: ReadonlyArray<readonly [string, string | null | undefined]>,
@@ -264,7 +272,7 @@ const legacyCreateReserveCustomerSchema = z.object({
   clientSurname: requiredReserveCustomerText(64, '客户姓名不能只包含空白字符'),
   salutation: z.string().max(24).nullable().optional(),
   // 保留原串供服务端匹配旧哈希，长度按实际保存的号码计算。
-  phone: z.string().refine((raw) => {
+  phone: z.string().superRefine(validatePhoneWrite).refine((raw) => {
     const length = normalizeReserveCustomerStorageCompareValue(raw).length;
     return length >= 6 && length <= 32;
   }, '联系电话须为 6–32 位'),
@@ -305,7 +313,7 @@ const qftCreateReserveCustomerSchema = z
     salesmanMemberId: uuidSchema.optional(),
     clientSurname: requiredReserveCustomerText(64, '客户姓名不能只包含空白字符'),
     salutation: z.string().max(24).nullable().optional(),
-    phone: requiredReserveCustomerText(64, '联系电话不能只包含空白字符'),
+    phone: reserveCustomerPhoneSchema,
     seekRentAddress: requiredReserveCustomerText(255, '求租地址不能只包含空白字符'),
     rentScope: z.enum(['WHOLE', 'JOINT', 'ANY']),
     layoutRooms: z.string().min(1).max(24),
@@ -359,7 +367,7 @@ const qftBuyCreateReserveCustomerSchema = z
     salesmanMemberId: uuidSchema.optional(),
     clientSurname: requiredReserveCustomerText(64, '客户姓名不能只包含空白字符'),
     salutation: z.string().max(24).nullable().optional(),
-    phone: requiredReserveCustomerText(64, '联系电话不能只包含空白字符'),
+    phone: reserveCustomerPhoneSchema,
     seekRentAddress: requiredReserveCustomerText(255, '求租地址不能只包含空白字符'),
     layoutRooms: z.string().min(1).max(24),
     buyHouseType: z.enum(RESERVE_CUSTOMER_BUY_HOUSE_TYPE_OPTIONS),
@@ -418,7 +426,7 @@ export const UpdateReserveCustomerRequestSchema = z
   .object({
     clientSurname: requiredReserveCustomerText(64, '客户姓名不能只包含空白字符').optional(),
     salutation: z.string().max(24).nullable().optional(),
-    phone: requiredReserveCustomerText(64, '联系电话不能只包含空白字符').optional(),
+    phone: reserveCustomerPhoneSchema.optional(),
     seekRentAddress: z.string().max(255).nullable().optional(),
     contactType: ReserveCustomerContactTypeSchema.optional(),
     dataSource: z.string().max(64).nullable().optional(),

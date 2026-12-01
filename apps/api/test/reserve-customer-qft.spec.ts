@@ -19,6 +19,7 @@ import { CrmService } from '../src/modules/crm/crm.service';
 import { resolveTenantFromBearer } from '../src/common/resolve-tenant-bearer';
 import { AppModule } from '../src/app.module';
 import { TenantPrismaService } from '../src/common/tenant-prisma.service';
+import { invalidPhoneWritebacks } from './phone-writeback-cases';
 
 dotenv.config({ path: path.resolve(__dirname, '../../../.env') });
 
@@ -1626,6 +1627,38 @@ describe('储备客源对齐全房通（第3批 PR17）', () => {
     expect(afterRemark.phoneHash).toBe(before.phoneHash);
     expect(afterRemark.phoneDedupeKey).toBe(before.phoneDedupeKey);
     expect(afterRemark.phoneMasked).toBe(before.phoneMasked);
+  });
+
+  it.each([
+    ['求租', qftBody],
+    ['求购', buyBody],
+    ['旧格式', (fields: Record<string, unknown>) => ({ storeId: DEMO_IDS.storePudong, ...fields })],
+  ] as const)('%s客源拒绝空白及掩码电话，创建不新增记录，编辑保留所有电话字段', async (kind, buildBody) => {
+    const url = '/api/v1/crm/reserve-customers';
+    const clientSurname = `测试-勿用 ${kind}电话写回${tag}`;
+    const phone = newPhone();
+    const body = buildBody({ clientSurname, phone, publicOrPrivate: 2 });
+    const created = await req('POST', url, { token: adminToken, body });
+    expect(created.status, JSON.stringify(created.json)).toBe(201);
+    const id = created.json.data.id as string;
+    createdCustomerIds.push(id);
+    const readPhones = () => prisma.withTenant(DEMO_IDS.companyAlpha, (tx) =>
+      tx.reserveCustomer.findMany({
+        where: { clientSurname },
+        select: { id: true, phoneEncrypted: true, phoneHash: true, phoneMasked: true, phoneDedupeKey: true },
+      }),
+    );
+    const before = await readPhones();
+    expect(before).toHaveLength(1);
+    expect(before[0].phoneDedupeKey).toBe(hmacBlindIndex(phone));
+    for (const invalid of invalidPhoneWritebacks(maskPhone(phone))) {
+      const post = await req('POST', url, { token: adminToken, body: { ...body, phone: invalid } });
+      expect(post.status, JSON.stringify(post.json)).toBe(400);
+      expect(await readPhones()).toEqual(before);
+      const patch = await req('PATCH', `${url}/${id}`, { token: adminToken, body: { phone: invalid } });
+      expect(patch.status, JSON.stringify(patch.json)).toBe(400);
+      expect(await readPhones()).toEqual(before);
+    }
   });
 
   it('9.2 同一号码带尾部零宽 / 全角空白仍按同一去重键冲突', async () => {

@@ -650,7 +650,9 @@ describe('储备房源对齐全房通（第3批 PR16）', () => {
     const ownerPhone = '13812340000';
     const created = await createReserveHousing(adminToken, { ownerPhone });
     const readPhone = () => prisma.withTenant(DEMO_IDS.companyAlpha, (tx) =>
-      tx.reserveHousing.findUniqueOrThrow({ where: { id: created.id }, select: { ownerPhoneEncrypted: true } }),
+      tx.reserveHousing.findUniqueOrThrow({
+        where: { id: created.id }, select: { ownerPhoneEncrypted: true, ownerPhoneMasked: true },
+      }),
     );
     const before = await readPhone();
     expect(decryptPii(before.ownerPhoneEncrypted!)).toBe(ownerPhone);
@@ -660,7 +662,7 @@ describe('储备房源对齐全房通（第3批 PR16）', () => {
     for (const phone of invalidPhoneWritebacks(String(created.body.ownerPhoneMasked))) {
       const patch = await req('PATCH', url, { token: adminToken, body: { ownerPhone: phone } });
       expect(patch.status).toBe(400);
-      expect((await readPhone()).ownerPhoneEncrypted).toBe(before.ownerPhoneEncrypted);
+      expect(await readPhone()).toEqual(before);
     }
   });
 

@@ -2,6 +2,9 @@ export function invalidPhoneWritebacks(mask: string): string[] {
   return [
     mask,
     ` ${mask} `,
+    `\u0085${mask}\u0085`,
+    `\u2002\u200e${mask}\u2060\u2029`,
+    mask.replace('****', '**\u0085**'),
     '𝟙2\n****8901',
     mask.replace('****', '**\u2060**'),
     mask.replace('****', '**\uFE0F**'),

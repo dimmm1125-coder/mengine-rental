@@ -1202,29 +1202,12 @@ export class CrmService {
     }
   }
 
-  /** 创建与编辑都校验规范化后的值；省略的 PATCH 字段保留原值。 */
-  private assertReserveCustomerContactWritable(input: {
-    clientSurname?: string;
-    phone?: string;
-  }): void {
-    for (const [label, value] of [
-      ['客户姓名', input.clientSurname],
-      ['联系电话', input.phone],
-    ] as const) {
-      if (value === '') {
-        throw new DomainHttpException(
-          HttpStatus.BAD_REQUEST,
-          ERROR_CODES.VALIDATION_ERROR,
-          `${label}不能只包含空白字符`,
-        );
-      }
-      if (isMaskedPlaceholder(value, { normalizedPhone: label === '联系电话' })) {
-        throw new DomainHttpException(
-          HttpStatus.BAD_REQUEST,
-          ERROR_CODES.VALIDATION_ERROR,
-          label === '联系电话' ? '联系电话为脱敏占位，不能写回；请填写完整号码' : '客户姓名为脱敏占位，不能写回',
-        );
-      }
+  private assertReserveCustomerSurnameWritable(clientSurname: string | undefined): void {
+    if (clientSurname === '') {
+      throw new DomainHttpException(HttpStatus.BAD_REQUEST, ERROR_CODES.VALIDATION_ERROR, '客户姓名不能只包含空白字符');
+    }
+    if (isMaskedPlaceholder(clientSurname)) {
+      throw new DomainHttpException(HttpStatus.BAD_REQUEST, ERROR_CODES.VALIDATION_ERROR, '客户姓名为脱敏占位，不能写回');
     }
   }
 
@@ -1352,10 +1335,10 @@ export class CrmService {
   }
 
   async createReserveCustomer(tenant: TenantContext, input: CreateReserveCustomerRequest) {
-    // 姓名 / 电话先按统一规范化结果处理，后续空白校验、掩码、哈希、锁键与落库都只用这一份值。
     const clientSurname = normalizeReserveCustomerStorageCompareValue(input.clientSurname);
+    this.assertReserveCustomerSurnameWritable(clientSurname);
+    assertWritablePhone(input.phone);
     const phone = reserveCustomerPhone(input.phone);
-    this.assertReserveCustomerContactWritable({ clientSurname, phone: phone.value });
     const qftRent = 'rentScope' in input ? input : null;
     const qftBuy = 'demandKind' in input && input.demandKind === 'BUY' ? input : null;
     const legacy = qftRent || qftBuy ? null : input;
@@ -1515,8 +1498,9 @@ export class CrmService {
     // 只规范化本次实际提交的字段；省略字段继续保留旧值。
     const clientSurname =
       input.clientSurname !== undefined ? normalizeReserveCustomerStorageCompareValue(input.clientSurname) : undefined;
+    this.assertReserveCustomerSurnameWritable(clientSurname);
+    assertWritablePhone(input.phone);
     const submittedPhone = input.phone !== undefined ? reserveCustomerPhone(input.phone) : undefined;
-    this.assertReserveCustomerContactWritable({ clientSurname, phone: submittedPhone?.value });
     return this.prisma.withTenant(tenant.companyId, async (tx) => {
       // 同一行串行化：并发 PATCH 若分别只改下限/上限，后到的事务必须先看到前一笔提交后的区间再做校验，
       // 否则两边都基于旧区间通过校验，最终写出下限大于上限。只改备注不触发区间校验，但仍复用同一把行锁。

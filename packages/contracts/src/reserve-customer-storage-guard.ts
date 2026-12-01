@@ -1,3 +1,4 @@
+import { phoneWriteError } from './masked-placeholder';
 import {
   findForbiddenReserveCustomerStorageFields,
   normalizeReserveCustomerStorageCompareValue,
@@ -14,8 +15,6 @@ export function reserveCustomerCreateHasForbiddenStorage(input: CreateReserveCus
   const qft = 'rentScope' in input || ('demandKind' in input && input.demandKind === 'BUY') ? input : null;
   const legacy = qft ? null : input;
   const qftBuy = qft && 'buyHouseType' in qft ? qft : null;
-  /** 新式与旧格式创建的姓名 / 电话都不得只有空白字符（含零宽与全角空白）。 */
-  const blankNameOrPhone = [input.clientSurname, input.phone].some(isBlankReserveCustomerRequiredValue);
   /** 求购其他必填字段不得只有空白字符（schema 已拦截，服务层单元测试入口保持一致）。 */
   const blankBuyRequired =
     qftBuy != null &&
@@ -23,7 +22,8 @@ export function reserveCustomerCreateHasForbiddenStorage(input: CreateReserveCus
       isBlankReserveCustomerRequiredValue,
     );
   return (
-    blankNameOrPhone ||
+    isBlankReserveCustomerRequiredValue(input.clientSurname) ||
+    phoneWriteError(input.phone) !== undefined ||
     blankBuyRequired ||
     findForbiddenReserveCustomerStorageFields([
       { path: 'purposeCode', value: input.purposeCode },
@@ -42,6 +42,7 @@ export function reserveCustomerCreateHasForbiddenStorage(input: CreateReserveCus
 /** 与 crm.service 一致的编辑字段占位校验（service 层单测入口，N21）。 */
 export function reserveCustomerUpdateHasForbiddenStorage(input: UpdateReserveCustomerRequest): boolean {
   return (
+    (input.phone !== undefined && phoneWriteError(input.phone) !== undefined) ||
     findForbiddenReserveCustomerStorageFields([
       { path: 'purposeCode', value: input.purposeCode },
       { path: 'sourceChannelCode', value: input.sourceChannelCode },

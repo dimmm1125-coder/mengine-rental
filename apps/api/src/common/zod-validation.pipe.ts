@@ -1,6 +1,5 @@
 import { ArgumentMetadata, HttpStatus, PipeTransform } from '@nestjs/common';
-import { ERROR_CODES, normalizeReserveCustomerStorageCompareValue } from '@mengine/contracts';
-import { isMaskedPlaceholder } from '@mengine/domain-rules';
+import { ERROR_CODES, phoneWriteError } from '@mengine/contracts';
 import type { ZodSchema } from 'zod';
 import { DomainHttpException } from './http-envelope';
 
@@ -69,21 +68,8 @@ export function assertNoMaskedValue(value: unknown, fieldName: string): void {
 
 export function assertWritablePhone(value: string | undefined): void {
   if (value === undefined) return;
-  const normalized = normalizeReserveCustomerStorageCompareValue(value);
-  if (/^\p{White_Space}*$/u.test(normalized)) {
-    throw new DomainHttpException(HttpStatus.BAD_REQUEST, ERROR_CODES.VALIDATION_ERROR, '联系电话不能只包含空白字符');
-  }
-  // 兼容旧掩码：可见位可能包含规范化时被移除的字符。
-  if (
-    isMaskedPlaceholder(normalized, { normalizedPhone: true }) ||
-    (normalized !== value && isMaskedPlaceholder(value))
-  ) {
-    throw new DomainHttpException(
-      HttpStatus.BAD_REQUEST,
-      ERROR_CODES.VALIDATION_ERROR,
-      '联系电话为脱敏占位，不能写回；请填写完整号码',
-    );
-  }
+  const message = phoneWriteError(value);
+  if (message) throw new DomainHttpException(HttpStatus.BAD_REQUEST, ERROR_CODES.VALIDATION_ERROR, message);
 }
 
 export class ZodValidationPipe<T> implements PipeTransform<unknown, T> {
