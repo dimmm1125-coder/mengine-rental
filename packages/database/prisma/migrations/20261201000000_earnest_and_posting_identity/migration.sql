@@ -1,7 +1,6 @@
 BEGIN;
 
 ALTER TABLE rooms ADD COLUMN current_earnest_bill_id uuid;
-ALTER TABLE repair_work_orders ADD COLUMN credit_post_approval_id uuid;
 
 -- 表所有者在迁移事务内补录旧审批的关联，应用角色始终受原租户策略约束。
 ALTER TABLE rooms NO FORCE ROW LEVEL SECURITY;
