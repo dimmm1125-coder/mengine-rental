@@ -1514,11 +1514,11 @@ export class CrmService {
   async upsertProtectRuleConfig(
     tenant: TenantContext,
     input: {
-      privateProtectDays: number;
-      autoReleasePublicDays: number;
-      maxPrivateCustomersPerStaff: number;
-      reserveHousingRequireAudit: boolean;
-      preventDuplicatePhone: boolean;
+      privateProtectDays?: number;
+      autoReleasePublicDays?: number;
+      maxPrivateCustomersPerStaff?: number;
+      reserveHousingRequireAudit?: boolean;
+      preventDuplicatePhone?: boolean;
     },
   ) {
     if (!isUnrestrictedScope(tenant)) {
@@ -1529,32 +1529,42 @@ export class CrmService {
       );
     }
     return this.prisma.withTenant(tenant.companyId, async (tx) => {
-      const saved = await tx.businessRuleConfig.upsert({
-        where: {
-          companyId_scopeType_scopeId_ruleDomain_ruleKey: {
-            companyId: tenant.companyId,
-            scopeType: 'COMPANY',
-            scopeId: tenant.companyId,
-            ruleDomain: 'CRM_PROTECT',
-            ruleKey: 'reserve_protect_policy',
-          },
-        },
-        create: {
-          companyId: tenant.companyId,
-          scopeType: 'COMPANY',
-          scopeId: tenant.companyId,
-          ruleDomain: 'CRM_PROTECT',
-          ruleKey: 'reserve_protect_policy',
-          rulePayload: input as unknown as Prisma.InputJsonValue,
-          updatedById: tenant.memberId,
-        },
-        update: {
-          rulePayload: input as unknown as Prisma.InputJsonValue,
-          updatedById: tenant.memberId,
-        },
-      });
-      return saved.rulePayload as typeof input;
+      // 只把本次提交的键拼成 patch，在数据库端与当前行 `||` 合并。
+      // 先读整包再 upsert 会在并发时用过期快照把另一位管理员刚改的键覆盖回去；
+      // 省略 reserveHousingRequireAudit 时也绝不能补默认值或覆盖原值。
+      const rows = await tx.$queryRaw<Array<{ rulePayload: Prisma.JsonValue }>>`
+        INSERT INTO "business_rule_configs"
+          ("id", "company_id", "scope_type", "scope_id", "rule_domain", "rule_key", "rule_payload", "updated_by_id", "updated_at")
+        VALUES (
+          gen_random_uuid(),
+          ${tenant.companyId}::uuid,
+          'COMPANY'::"ConfigScopeType",
+          ${tenant.companyId}::uuid,
+          'CRM_PROTECT'::"RuleDomain",
+          'reserve_protect_policy',
+          ${JSON.stringify(input)}::jsonb,
+          ${tenant.memberId}::uuid,
+          now()
+        )
+        ON CONFLICT ("company_id", "scope_type", "scope_id", "rule_domain", "rule_key")
+        DO UPDATE SET
+          "rule_payload" = "business_rule_configs"."rule_payload" || EXCLUDED."rule_payload",
+          "updated_by_id" = ${tenant.memberId}::uuid,
+          "updated_at" = now()
+        RETURNING "rule_payload" AS "rulePayload"
+      `;
+      return rows[0]?.rulePayload as typeof input;
     });
+  }
+
+  /**
+   * 储备房源偏好设置只原子更新 `reserveHousingRequireAudit` 一个键。
+   */
+  async updateReserveHousingAuditRule(
+    tenant: TenantContext,
+    input: { reserveHousingRequireAudit: boolean },
+  ) {
+    return this.upsertProtectRuleConfig(tenant, input);
   }
 
   async batchTransferReserveSalesman(

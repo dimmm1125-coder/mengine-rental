@@ -8,6 +8,7 @@ import {
   CreateReserveHousingRequestSchema,
   ERROR_CODES,
   UpdateReserveCustomerRequestSchema,
+  UpdateReserveHousingAuditRuleSchema,
   UpdateReserveHousingRequestSchema,
   UpsertCrmProtectRuleSchema,
   uuidSchema,
@@ -21,6 +22,8 @@ import { CrmService } from './crm.service';
 const BatchCrmSalesmanBodySchema = BatchTransferCrmSalesmanSchema.extend({
   oldSalesmanMemberId: uuidSchema.optional(),
 });
+
+const PatchCrmProtectRuleSchema = UpsertCrmProtectRuleSchema.partial();
 
 interface ReserveCustomerQuery {
   demandKind?: string;
@@ -270,6 +273,26 @@ export class CrmController {
   @RequirePermission(AUTH_CODES.LEASE_HOUSING_VIEW)
   getProtectRules(@CurrentTenant() tenant: TenantContext) {
     return this.crmService.getProtectRuleConfig(tenant.companyId);
+  }
+
+  /** 只更新拿房审核开关：服务端按键合并，不整包覆盖其他保护规则。 */
+  @Put('protect-rules/reserve-housing-audit')
+  @RequirePermission(AUTH_CODES.SYSTEM_RULES_MANAGE)
+  updateReserveHousingAuditRule(
+    @CurrentTenant() tenant: TenantContext,
+    @Body(new ZodValidationPipe(UpdateReserveHousingAuditRuleSchema))
+    body: ReturnType<typeof UpdateReserveHousingAuditRuleSchema.parse>,
+  ) {
+    return this.crmService.updateReserveHousingAuditRule(tenant, body);
+  }
+
+  @Patch('protect-rules')
+  @RequirePermission(AUTH_CODES.SYSTEM_RULES_MANAGE)
+  patchProtectRules(
+    @CurrentTenant() tenant: TenantContext,
+    @Body(new ZodValidationPipe(PatchCrmProtectRuleSchema)) body: ReturnType<typeof PatchCrmProtectRuleSchema.parse>,
+  ) {
+    return this.crmService.upsertProtectRuleConfig(tenant, body);
   }
 
   @Put('protect-rules')

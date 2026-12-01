@@ -1145,4 +1145,149 @@ describe('储备房源对齐全房通（第3批 PR16）', () => {
     expect(raw.deletedAt).toBeNull();
     expect(raw.expectedPrice?.toString()).toBe('1800');
   });
+
+  it('偏好设置只按键更新 reserveHousingRequireAudit，其他防撞单 / 保护天数键仍在', async () => {
+    const original = await req('GET', '/api/v1/crm/protect-rules', { token: adminToken });
+    expect(original.status).toBe(200);
+    const baseline = {
+      privateProtectDays: 21,
+      autoReleasePublicDays: 45,
+      maxPrivateCustomersPerStaff: 33,
+      reserveHousingRequireAudit: false,
+      preventDuplicatePhone: false,
+    };
+
+    // 非系统规则管理员不得调用新接口。
+    const forbidden = await req('PUT', '/api/v1/crm/protect-rules/reserve-housing-audit', {
+      token: r3StoreMgrToken,
+      body: { reserveHousingRequireAudit: true },
+    });
+    expect(forbidden.status).toBe(403);
+
+    try {
+      const seed = await req('PUT', '/api/v1/crm/protect-rules', { token: adminToken, body: baseline });
+      expect(seed.status).toBe(200);
+
+      // 客源入口保存其余四项时省略拿房审核：服务端必须保留原值，而不是回落到默认 true。
+      const customerEntry = await req('PUT', '/api/v1/crm/protect-rules', {
+        token: adminToken,
+        body: {
+          privateProtectDays: 23,
+          autoReleasePublicDays: baseline.autoReleasePublicDays,
+          maxPrivateCustomersPerStaff: baseline.maxPrivateCustomersPerStaff,
+          preventDuplicatePhone: baseline.preventDuplicatePhone,
+        },
+      });
+      expect(customerEntry.status).toBe(200);
+      const expectedAfterCustomerEntry = { ...baseline, privateProtectDays: 23, reserveHousingRequireAudit: false };
+      const afterCustomerEntry = await req('GET', '/api/v1/crm/protect-rules', { token: adminToken });
+      expect(afterCustomerEntry.json.data).toEqual(expectedAfterCustomerEntry);
+
+      const edited = await req('PATCH', '/api/v1/crm/protect-rules', {
+        token: adminToken,
+        body: { privateProtectDays: 23, reserveHousingRequireAudit: false },
+      });
+      expect(edited.status).toBe(200);
+      const afterPatch = await req('GET', '/api/v1/crm/protect-rules', { token: adminToken });
+      expect(afterPatch.json.data).toEqual({
+        ...afterCustomerEntry.json.data,
+        privateProtectDays: 23,
+        reserveHousingRequireAudit: false,
+      });
+      const restoreDays = await req('PATCH', '/api/v1/crm/protect-rules', {
+        token: adminToken,
+        body: { privateProtectDays: afterCustomerEntry.json.data.privateProtectDays },
+      });
+      expect(restoreDays.status).toBe(200);
+
+      const enable = await req('PUT', '/api/v1/crm/protect-rules/reserve-housing-audit', {
+        token: adminToken,
+        body: { reserveHousingRequireAudit: true },
+      });
+      expect(enable.status).toBe(200);
+
+      const afterEnable = await req('GET', '/api/v1/crm/protect-rules', { token: adminToken });
+      expect(afterEnable.json.data).toEqual({ ...expectedAfterCustomerEntry, reserveHousingRequireAudit: true });
+
+      const disable = await req('PUT', '/api/v1/crm/protect-rules/reserve-housing-audit', {
+        token: adminToken,
+        body: { reserveHousingRequireAudit: false },
+      });
+      expect(disable.status).toBe(200);
+      const afterDisable = await req('GET', '/api/v1/crm/protect-rules', { token: adminToken });
+      // 不是 toMatchObject：其它四个键必须逐键仍是原值，不能被整包回写。
+      expect(afterDisable.json.data).toEqual(expectedAfterCustomerEntry);
+    } finally {
+      const restore = await req('PUT', '/api/v1/crm/protect-rules', {
+        token: adminToken,
+        body: {
+          privateProtectDays: original.json.data.privateProtectDays,
+          autoReleasePublicDays: original.json.data.autoReleasePublicDays,
+          maxPrivateCustomersPerStaff: original.json.data.maxPrivateCustomersPerStaff,
+          reserveHousingRequireAudit: original.json.data.reserveHousingRequireAudit,
+          preventDuplicatePhone: original.json.data.preventDuplicatePhone,
+        },
+      });
+      expect(restore.status).toBe(200);
+    }
+  });
+
+  it('交错保存私客规则与拿房审核：数据库按键合并后两个键都在', async () => {
+    const original = await req('GET', '/api/v1/crm/protect-rules', { token: adminToken });
+    expect(original.status).toBe(200);
+
+    try {
+      const seed = await req('PUT', '/api/v1/crm/protect-rules', {
+        token: adminToken,
+        body: {
+          privateProtectDays: 26,
+          autoReleasePublicDays: 44,
+          maxPrivateCustomersPerStaff: 36,
+          reserveHousingRequireAudit: false,
+          preventDuplicatePhone: true,
+        },
+      });
+      expect(seed.status).toBe(200);
+
+      // 两位管理员几乎同时保存不同键：一个改私客保护天数，一个打开拿房审核。
+      const [customerRules, auditRule] = await Promise.all([
+        req('PUT', '/api/v1/crm/protect-rules', {
+          token: adminToken,
+          body: {
+            privateProtectDays: 41,
+            autoReleasePublicDays: 44,
+            maxPrivateCustomersPerStaff: 36,
+            preventDuplicatePhone: true,
+          },
+        }),
+        req('PUT', '/api/v1/crm/protect-rules/reserve-housing-audit', {
+          token: adminToken,
+          body: { reserveHousingRequireAudit: true },
+        }),
+      ]);
+      expect(customerRules.status).toBe(200);
+      expect(auditRule.status).toBe(200);
+
+      const after = await req('GET', '/api/v1/crm/protect-rules', { token: adminToken });
+      expect(after.json.data).toEqual({
+        privateProtectDays: 41,
+        autoReleasePublicDays: 44,
+        maxPrivateCustomersPerStaff: 36,
+        reserveHousingRequireAudit: true,
+        preventDuplicatePhone: true,
+      });
+    } finally {
+      const restore = await req('PUT', '/api/v1/crm/protect-rules', {
+        token: adminToken,
+        body: {
+          privateProtectDays: original.json.data.privateProtectDays,
+          autoReleasePublicDays: original.json.data.autoReleasePublicDays,
+          maxPrivateCustomersPerStaff: original.json.data.maxPrivateCustomersPerStaff,
+          reserveHousingRequireAudit: original.json.data.reserveHousingRequireAudit,
+          preventDuplicatePhone: original.json.data.preventDuplicatePhone,
+        },
+      });
+      expect(restore.status).toBe(200);
+    }
+  });
 });
