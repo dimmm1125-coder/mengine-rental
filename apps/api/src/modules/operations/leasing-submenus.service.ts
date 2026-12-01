@@ -21,6 +21,7 @@ import {
 } from '../../common/data-scope.helper';
 import { buildQftExcelBuffer } from '../../common/excel.util';
 import { DomainHttpException } from '../../common/http-envelope';
+import { assertNoContactDisplayPlaceholder, assertWritableContactName, assertWritablePhone } from '../../common/zod-validation.pipe';
 import { appendAuditLog, appendOutboxEvent } from '../../common/outbox.service';
 import { defaultWorkStoreId, workStoreWhere } from '../../common/work-context';
 import type { TenantContext } from '../../common/tenant.context';
@@ -942,6 +943,11 @@ export class LeasingSubmenusService {
         throw new DomainHttpException(HttpStatus.CONFLICT, ERROR_CODES.CONFLICT, `供应商编码 ${code} 已存在`);
       }
 
+      assertNoContactDisplayPlaceholder(input.settlementAccountName, '收款户名');
+      assertNoContactDisplayPlaceholder(input.settlementBankName, '开户行');
+      assertNoContactDisplayPlaceholder(input.contactName, '联系人姓名');
+      assertNoContactDisplayPlaceholder(input.contactPhone, '负责人电话');
+      assertNoContactDisplayPlaceholder(input.settlementAccount, '收款账号');
       const phone = input.contactPhone.trim();
       const acct = input.settlementAccount?.trim() || null;
 
@@ -1002,6 +1008,9 @@ export class LeasingSubmenusService {
       remark?: string | null;
     },
   ) {
+    assertNoContactDisplayPlaceholder(input.settlementAccountName, '收款户名');
+    assertNoContactDisplayPlaceholder(input.settlementBankName, '开户行');
+    assertWritableContactName(input.contactName, '联系人姓名');
     return this.prisma.withTenant(tenant.companyId, async (tx) => {
       const existing = await tx.supplier.findFirst({ where: { id, deletedAt: null } });
       if (!existing) {
@@ -1022,13 +1031,15 @@ export class LeasingSubmenusService {
       const phonePatch: Prisma.SupplierUpdateInput = {};
       if (input.contactPhone !== undefined) {
         const phone = input.contactPhone.trim();
+        assertWritablePhone(input.contactPhone, phone);
         phonePatch.contactPhoneEncrypted = encryptPii(phone);
         phonePatch.contactPhoneHash = hmacBlindIndex(phone);
         phonePatch.contactPhoneMasked = maskPhone(phone);
       }
 
       const acctPatch: Prisma.SupplierUpdateInput = {};
-      if (input.settlementAccount !== undefined) {
+      if (input.settlementAccount !== undefined && input.settlementAccount !== '') {
+        assertNoContactDisplayPlaceholder(input.settlementAccount, '收款账号');
         const acct = input.settlementAccount?.trim() || null;
         acctPatch.settlementAccountEncrypted = acct ? encryptPii(acct) : null;
         acctPatch.settlementAccountMasked = acct ? maskBankAccount(acct) : null;
@@ -1138,6 +1149,8 @@ export class LeasingSubmenusService {
         throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, '供应商不存在');
       }
 
+      assertNoContactDisplayPlaceholder(input.workerName, '工人姓名');
+      assertNoContactDisplayPlaceholder(input.workerPhone, '工人电话');
       const phone = input.workerPhone.trim();
       const created = await tx.supplierWorker.create({
         data: {
@@ -1179,6 +1192,7 @@ export class LeasingSubmenusService {
       remark?: string | null;
     },
   ) {
+    assertWritableContactName(input.workerName, '工人姓名');
     return this.prisma.withTenant(tenant.companyId, async (tx) => {
       const existing = await tx.supplierWorker.findFirst({
         where: { id: workerId, supplierId, deletedAt: null },
@@ -1190,6 +1204,7 @@ export class LeasingSubmenusService {
       const phonePatch: Prisma.SupplierWorkerUpdateInput = {};
       if (input.workerPhone !== undefined) {
         const phone = input.workerPhone.trim();
+        assertWritablePhone(input.workerPhone, phone);
         phonePatch.phoneEncrypted = encryptPii(phone);
         phonePatch.phoneHash = hmacBlindIndex(phone);
         phonePatch.phoneMasked = maskPhone(phone);

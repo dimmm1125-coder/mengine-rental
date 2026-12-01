@@ -556,7 +556,7 @@ export function ReserveHousingTab({
   const [formState, setFormState] = useState<ReserveHousingFormState>(() => createEmptyReserveHousingForm());
   const [formBusinessType, setFormBusinessType] = useState<'CENTRALIZED' | 'WHOLE' | 'JOINT'>('JOINT');
   const [formPlateType, setFormPlateType] = useState<'PRIVATE' | 'PUBLIC'>('PRIVATE');
-  const [editingId, setEditingId] = useState<string | null>(null);
+  const [editTarget, setEditTarget] = useState<{ id: string; ownerSurname: string } | null>(null);
 
   const [followTarget, setFollowTarget] = useState<ReserveHousingRow | null>(null);
   const [followNote, setFollowNote] = useState('');
@@ -769,7 +769,7 @@ export function ReserveHousingTab({
 
   const openCreateForm = () => {
     setModalError(null);
-    setEditingId(null);
+    setEditTarget(null);
     setFormMode('create');
     setExpectedPriceUnchanged(false);
     setTrusteeshipDepositHidden(false);
@@ -781,7 +781,7 @@ export function ReserveHousingTab({
 
   const openEditForm = (row: ReserveHousingRow) => {
     setModalError(null);
-    setEditingId(row.id);
+    setEditTarget({ id: row.id, ownerSurname: row.ownerSurname ?? '' });
     setFormMode('edit');
     setFormBusinessType(row.businessType);
     setFormPlateType(row.plateType);
@@ -811,10 +811,18 @@ export function ReserveHousingTab({
           plateType: formPlateType,
           mode: formMode,
         },
-        { expectedPriceUnchanged },
+        { expectedPriceUnchanged, originalOwnerSurname: editTarget?.ownerSurname },
       );
-      if (formMode === 'edit' && editingId) {
-        await apiRequest(`/api/v1/crm/reserve-housings/${editingId}`, { method: 'PATCH', body });
+      if (formMode === 'edit' && editTarget) {
+        const { ownerSurname, ownerPhone } = formState;
+        await apiRequest(`/api/v1/crm/reserve-housings/${editTarget.id}`, {
+          method: 'PATCH',
+          body: {
+            ...body,
+            ownerSurname: ownerSurname === editTarget.ownerSurname ? undefined : ownerSurname || null,
+            ownerPhone: ownerPhone || undefined,
+          },
+        });
         setFormOpen(false);
         onNotice('已保存储备房源修改');
       } else {

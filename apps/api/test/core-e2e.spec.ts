@@ -7,13 +7,16 @@ import { FastifyAdapter, type NestFastifyApplication } from '@nestjs/platform-fa
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import * as XLSX from 'xlsx';
 import { DEMO_IDS } from '@mengine/database/scripts/seed-demo';
+import { decryptPii, hmacBlindIndex } from '@mengine/domain-rules';
 import { AppModule } from '../src/app.module';
+import { TenantPrismaService } from '../src/common/tenant-prisma.service';
 import {
   QFT_BILLS_ITEMS_HEADERS,
   QFT_BILLS_SUMMARY_HEADERS,
   QFT_FLOWS_ITEMS_HEADERS,
   QFT_FLOWS_SUMMARY_HEADERS,
 } from '../src/modules/finance/finance-excel.service';
+import { invalidPhoneWritebacks, unsupportedPhoneUpdates } from './phone-writeback-cases';
 
 dotenv.config({ path: path.resolve(__dirname, '../../../.env') });
 
@@ -2321,6 +2324,27 @@ describe('mengine-rental Core 5-Domain NestJS Fastify E2E (Live PostgreSQL 16 FO
     expect(empDetailRes.status).toBe(200);
     expect(empDetailRes.json.data.displayName).toBe(`E2E授权员工_${suffix}`);
 
+    const prisma = app.get(TenantPrismaService);
+    const readEmployee = () => prisma.withTenant(DEMO_IDS.companyAlpha, (tx) =>
+      tx.companyMember.findUniqueOrThrow({
+        where: { id: empId },
+        select: { displayName: true, user: { select: { phoneEncrypted: true, phoneHash: true, phoneMasked: true } } },
+      }),
+    );
+    const before = await readEmployee();
+    const mask: string = empDetailRes.json.data.phoneMasked;
+    expect(decryptPii(before.user.phoneEncrypted)).toBe(`139${suffix}001`);
+    expect(before.user.phoneHash).toBe(hmacBlindIndex(`139${suffix}001`));
+    expect(await prisma.runtime.userAccount.findUnique({ where: { phoneHash: hmacBlindIndex(mask) } })).toBeNull();
+    for (const phone of [...invalidPhoneWritebacks(mask), ...unsupportedPhoneUpdates(`139${suffix}001`)]) {
+      const rejected = await req('PATCH', `/api/v1/rbac/employees/${empId}`, {
+        token: adminAlphaToken,
+        body: { phone, realName: '测试-勿用 拒绝改名' },
+      });
+      expect(rejected.status).toBe(400);
+      expect(await readEmployee()).toEqual(before);
+    }
+
     const lookupRes = await req('GET', '/api/v1/rbac/permission-lookup?authCode=finance:bill:view', {
       token: adminAlphaToken,
     });
@@ -3027,5 +3051,246 @@ describe('mengine-rental Core 5-Domain NestJS Fastify E2E (Live PostgreSQL 16 FO
     });
     expect(batchDelRes.status).toBe(200);
     expect(batchDelRes.json.data.deletedCount).toBe(1);
+  });
+});
+
+describe('联系资料编辑拒绝 Unicode 控制字符和拆开的姓名掩码', () => {
+  let app: NestFastifyApplication;
+  let prisma: TenantPrismaService;
+  let token: string;
+
+  beforeAll(async () => {
+    app = await NestFactory.create<NestFastifyApplication>(AppModule, new FastifyAdapter(), { logger: false });
+    await app.init();
+    await app.getHttpAdapter().getInstance().ready();
+    prisma = app.get(TenantPrismaService);
+    const login = await app.inject({
+      method: 'POST',
+      url: '/api/v1/auth/login',
+      payload: { account: 'admin@demo.local', password: 'DemoPass123!', companyId: DEMO_IDS.companyAlpha },
+    });
+    expect(login.statusCode).toBe(200);
+    token = login.json().data.tokens.accessToken;
+  });
+
+  afterAll(async () => {
+    await app?.close();
+  });
+
+  function request(method: 'POST' | 'PATCH' | 'PUT', url: string, payload: Record<string, unknown>) {
+    return app.inject({ method, url, headers: { authorization: `Bearer ${token}` }, payload });
+  }
+
+  async function expectRejectedContactUpdate<T>(
+    method: 'PATCH' | 'PUT',
+    url: string,
+    phoneField: string,
+    nameField: string,
+    readContact: () => Promise<T>,
+  ) {
+    const before = await readContact();
+    for (const payload of [
+      { [phoneField]: '1381234\u007f0000', [nameField]: '李明' },
+      { [phoneField]: '1381234\u00010000' },
+      { [phoneField]: '13812340000\u009f' },
+      { [phoneField]: '\t13812340000' },
+      { [phoneField]: '138\u206012340000' },
+      { [phoneField]: '138\u300012340000' },
+      { [phoneField]: '138 12340000' },
+      { [nameField]: '李\u007f明' },
+      { [nameField]: '李\u0001明' },
+      { [nameField]: '李* *' },
+    ]) {
+      const rejected = await request(method, url, payload);
+      expect(rejected.statusCode, `${method} ${url} ${JSON.stringify(payload)}`).toBe(400);
+      expect(await readContact()).toStrictEqual(before);
+    }
+  }
+
+  it('储备房源保留业主姓名及电话密文和掩码', async () => {
+    const url = '/api/v1/crm/reserve-housings';
+    const created = await request('POST', url, {
+      storeId: DEMO_IDS.storePudong,
+      businessType: 'WHOLE',
+      propertyAddress: `测试-勿用 联系资料 ${randomUUID()}`,
+      ownerSurname: '王明',
+      ownerPhone: '13812340000',
+    });
+    expect(created.statusCode, created.body).toBe(201);
+    const { id } = created.json().data as { id: string };
+    try {
+      const readContact = () => prisma.withTenant(DEMO_IDS.companyAlpha, (tx) =>
+        tx.reserveHousing.findUniqueOrThrow({
+          where: { id }, select: { ownerSurname: true, ownerPhoneEncrypted: true, ownerPhoneMasked: true },
+        }),
+      );
+      await expectRejectedContactUpdate('PATCH', `${url}/${id}`, 'ownerPhone', 'ownerSurname', readContact);
+    } finally {
+      await prisma.withTenant(DEMO_IDS.companyAlpha, (tx) => tx.reserveHousing.delete({ where: { id } }));
+    }
+  });
+
+  it('供应商和工人的 PATCH / PUT 都保留姓名及电话密文、哈希和掩码', async () => {
+    const supplier = await request('POST', '/api/v1/suppliers', {
+      supplierName: `测试-勿用 联系资料 ${randomUUID()}`, contactName: '王明', contactPhone: '13812340000',
+    });
+    expect(supplier.statusCode, supplier.body).toBe(201);
+    const { id: supplierId } = supplier.json().data as { id: string };
+    const supplierUrl = `/api/v1/suppliers/${supplierId}`;
+    try {
+      const worker = await request('POST', `${supplierUrl}/workers`, {
+        supplierId, workerName: '张明', workerPhone: '13856780000',
+      });
+      expect(worker.statusCode, worker.body).toBe(201);
+      const { id: workerId } = worker.json().data as { id: string };
+      const readContacts = () => prisma.withTenant(DEMO_IDS.companyAlpha, (tx) =>
+        tx.supplier.findUniqueOrThrow({
+          where: { id: supplierId },
+          select: {
+            contactName: true,
+            contactPhoneEncrypted: true,
+            contactPhoneHash: true,
+            contactPhoneMasked: true,
+            workers: {
+              where: { id: workerId },
+              select: { workerName: true, phoneEncrypted: true, phoneHash: true, phoneMasked: true },
+            },
+          },
+        }),
+      );
+      for (const method of ['PATCH', 'PUT'] as const) {
+        await expectRejectedContactUpdate(method, supplierUrl, 'contactPhone', 'contactName', readContacts);
+        await expectRejectedContactUpdate(
+          method, `${supplierUrl}/workers/${workerId}`, 'workerPhone', 'workerName', readContacts,
+        );
+      }
+    } finally {
+      await prisma.withTenant(DEMO_IDS.companyAlpha, async (tx) => {
+        await tx.supplierWorker.deleteMany({ where: { supplierId } });
+        await tx.supplier.delete({ where: { id: supplierId } });
+      });
+    }
+  });
+
+  it('员工的成员和账号同时保留姓名及电话密文、哈希和掩码', async () => {
+    const url = '/api/v1/rbac/employees';
+    const phone = `139${String(Math.floor(Math.random() * 1e8)).padStart(8, '0')}`;
+    const created = await request('POST', url, {
+      realName: '王明', phone, positionId: DEMO_IDS.posAlphaStoreMgr, storeId: DEMO_IDS.storePudong,
+    });
+    expect(created.statusCode, created.body).toBe(201);
+    const { id, userId } = created.json().data as { id: string; userId: string };
+    try {
+      const readContact = () => prisma.withTenant(DEMO_IDS.companyAlpha, (tx) =>
+        tx.companyMember.findUniqueOrThrow({
+          where: { id },
+          select: {
+            displayName: true,
+            user: { select: { realName: true, phoneEncrypted: true, phoneHash: true, phoneMasked: true } },
+          },
+        }),
+      );
+      await expectRejectedContactUpdate('PATCH', `${url}/${id}`, 'phone', 'realName', readContact);
+    } finally {
+      await prisma.withTenant(DEMO_IDS.companyAlpha, (tx) => tx.companyMember.delete({ where: { id } }));
+      await prisma.runtime.userAccount.delete({ where: { id: userId } });
+    }
+  });
+});
+
+describe('员工编辑拒绝姓名和电话掩码写回', () => {
+  let app: NestFastifyApplication;
+  let prisma: TenantPrismaService;
+  let headers: { authorization: string };
+  const url = '/api/v1/rbac/employees';
+
+  beforeAll(async () => {
+    app = await NestFactory.create<NestFastifyApplication>(AppModule, new FastifyAdapter(), { logger: false });
+    await app.init();
+    await app.getHttpAdapter().getInstance().ready();
+    prisma = app.get(TenantPrismaService);
+    const login = await app.inject({
+      method: 'POST',
+      url: '/api/v1/auth/login',
+      payload: { account: 'admin@demo.local', password: 'DemoPass123!', companyId: DEMO_IDS.companyAlpha },
+    });
+    expect(login.statusCode, login.body).toBe(200);
+    headers = { authorization: `Bearer ${login.json().data.tokens.accessToken}` };
+  });
+
+  afterAll(async () => {
+    await app?.close();
+  });
+
+  it('拒绝掩码并保留成员姓名、账号姓名和电话三列', async () => {
+    const { encryptPii, hashPassword, maskPhone } = await import('@mengine/domain-rules');
+    const phone = `139${String(Math.floor(Math.random() * 1e8)).padStart(8, '0')}`;
+    const realName = '王 小明';
+    const user = await prisma.runtime.userAccount.create({
+      data: {
+        username: `test-employee-${randomUUID()}`,
+        phoneEncrypted: encryptPii(phone),
+        phoneHash: hmacBlindIndex(phone),
+        phoneMasked: maskPhone(phone),
+        passwordHash: hashPassword(randomUUID()),
+        realName,
+        status: 'ACTIVE',
+      },
+    });
+    let memberId: string | undefined;
+    try {
+      const created = await app.inject({
+        method: 'POST', url, headers,
+        payload: { realName, phone, positionId: DEMO_IDS.posAlphaStoreMgr, storeId: DEMO_IDS.storePudong },
+      });
+      expect(created.statusCode, created.body).toBe(201);
+      const member = created.json().data as { id: string; userId: string };
+      memberId = member.id;
+      expect(member.userId).toBe(user.id);
+      const readContact = () => prisma.withTenant(DEMO_IDS.companyAlpha, (tx) =>
+        tx.companyMember.findUniqueOrThrow({
+          where: { id: member.id },
+          select: {
+            displayName: true,
+            user: { select: { realName: true, phoneEncrypted: true, phoneHash: true, phoneMasked: true } },
+          },
+        }),
+      );
+      const before = await readContact();
+      for (const payload of [
+        { realName: '**** **** **** 1234' },
+        { realName: '13 ****0000' },
+        { realName: '李明', phone: '+86138****0000' },
+        { phone: '138***0000' },
+        { phone: '1381234*0000' },
+      ]) {
+        const rejected = await app.inject({ method: 'PATCH', url: `${url}/${member.id}`, headers, payload });
+        expect(rejected.statusCode, rejected.body).toBe(400);
+        expect(await readContact()).toStrictEqual(before);
+      }
+    } finally {
+      if (memberId) {
+        await prisma.withTenant(DEMO_IDS.companyAlpha, (tx) =>
+          tx.companyMember.deleteMany({ where: { id: memberId, userId: user.id } }),
+        );
+      }
+      await prisma.runtime.userAccount.delete({ where: { id: user.id } });
+    }
+  });
+
+  it('新增员工拒绝含星号的电话号码', async () => {
+    const rejected = await app.inject({
+      method: 'POST', url, headers,
+      payload: {
+        realName: '测试-勿用 员工号码',
+        phone: '+86138****0000',
+        positionId: DEMO_IDS.posAlphaStoreMgr,
+        storeId: DEMO_IDS.storePudong,
+      },
+    });
+    expect(rejected.statusCode, rejected.body).toBe(400);
+    expect(await prisma.runtime.userAccount.findUnique({
+      where: { phoneHash: hmacBlindIndex('+86138****0000') },
+    })).toBeNull();
   });
 });

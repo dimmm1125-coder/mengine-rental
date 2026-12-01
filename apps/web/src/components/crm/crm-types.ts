@@ -72,6 +72,11 @@ export interface ReserveCustomerRow {
   demandTypeCode?: string | null;
   layoutRooms?: string | null;
   layoutLabel?: string | null;
+  buyHouseType?: string | null;
+  buyHouseTypeLabel?: string | null;
+  paymentMethod?: string | null;
+  decorationDemand?: string | null;
+  remark?: string | null;
   purposeCode?: string | null;
   purposeLabel?: string | null;
   sourceChannelCode?: string | null;

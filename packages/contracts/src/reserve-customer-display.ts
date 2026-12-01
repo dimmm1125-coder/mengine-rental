@@ -1,4 +1,9 @@
-import { RESERVE_CUSTOMER_LAYOUT_ROOM_OPTIONS, RESERVE_CUSTOMER_PURPOSE_OPTIONS, RESERVE_CUSTOMER_SOURCE_OPTIONS } from './schemas-reserve-customer';
+import {
+  RESERVE_CUSTOMER_BUY_PURPOSE_OPTIONS,
+  RESERVE_CUSTOMER_LAYOUT_ROOM_OPTIONS,
+  RESERVE_CUSTOMER_PURPOSE_OPTIONS,
+  RESERVE_CUSTOMER_SOURCE_OPTIONS,
+} from './schemas-reserve-customer';
 
 /** 无法与全房通中文对齐的码统一标记，列表与导出共用。 */
 export const RESERVE_CUSTOMER_PENDING_COLLECT_LABEL = '待采集';
@@ -47,7 +52,12 @@ export function formatReserveCustomerSourceLabel(code: string | null | undefined
 
 export function formatReserveCustomerPurposeLabel(code: string | null | undefined): string {
   if (!code) return '';
-  if ((RESERVE_CUSTOMER_PURPOSE_OPTIONS as readonly string[]).includes(code)) return code;
+  if (
+    (RESERVE_CUSTOMER_PURPOSE_OPTIONS as readonly string[]).includes(code) ||
+    (RESERVE_CUSTOMER_BUY_PURPOSE_OPTIONS as readonly string[]).includes(code)
+  ) {
+    return code;
+  }
   const mapped = RESERVE_CUSTOMER_LEGACY_PURPOSE_LABELS[code];
   return mapped ?? RESERVE_CUSTOMER_PENDING_COLLECT_LABEL;
 }
@@ -59,11 +69,49 @@ export function formatReserveCustomerRentTypeLabel(businessType: string | null |
   return '不限';
 }
 
-const RESERVE_CUSTOMER_ZERO_WIDTH_CHARS = /[\u200B-\u200D\uFEFF]/g;
+const RESERVE_CUSTOMER_SHANGHAI_DATE_TIME_FORMATTER = new Intl.DateTimeFormat('en-CA', {
+  timeZone: 'Asia/Shanghai',
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+  hour: '2-digit',
+  minute: '2-digit',
+  hourCycle: 'h23',
+});
 
-/** 占位校验前先 trim 并去掉零宽字符（N22）。 */
+function reserveCustomerDateParts(value: string | Date | null | undefined): Record<string, string> | null {
+  if (value == null || value === '') return null;
+  const date = value instanceof Date ? value : new Date(value);
+  if (!Number.isFinite(date.getTime())) return null;
+  const parts = RESERVE_CUSTOMER_SHANGHAI_DATE_TIME_FORMATTER.formatToParts(date);
+  return Object.fromEntries(parts.map((part) => [part.type, part.value]));
+}
+
+/**
+ * 登记时间 / 导出日期统一按北京时间（Asia/Shanghai）取自然日。
+ * 不得直接对 UTC ISO 字符串截取前十位，否则凌晨登记会写成前一天。
+ */
+export function formatReserveCustomerShanghaiDate(value: string | Date | null | undefined): string {
+  const parts = reserveCustomerDateParts(value);
+  if (!parts) return '';
+  return `${parts.year}-${parts.month}-${parts.day}`;
+}
+
+/** 列表「登记时间」按北京时间显示到分钟（YYYY-MM-DD HH:mm）。 */
+export function formatReserveCustomerShanghaiDateTime(value: string | Date | null | undefined): string {
+  const parts = reserveCustomerDateParts(value);
+  if (!parts) return '';
+  return `${parts.year}-${parts.month}-${parts.day} ${parts.hour}:${parts.minute}`;
+}
+
+const RESERVE_CUSTOMER_INVISIBLE_CHARS = /[\p{Cf}\p{Default_Ignorable_Code_Point}\u3000]/gu;
+
+/**
+ * 既有客源落库和查询规则：先去零宽字符和全角空白，再 trim（N22）。
+ * 电话写回的空白、掩码识别由 phoneWriteError 负责，统一 White_Space 规则由 #116 跟进。
+ */
 export function normalizeReserveCustomerStorageCompareValue(value: string): string {
-  return value.replace(RESERVE_CUSTOMER_ZERO_WIDTH_CHARS, '').trim();
+  return value.replace(RESERVE_CUSTOMER_INVISIBLE_CHARS, '').trim();
 }
 
 /** 展示层占位文案不得写入数据库。 */

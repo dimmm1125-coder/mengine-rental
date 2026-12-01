@@ -8,8 +8,10 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import * as XLSX from 'xlsx';
 import { DEMO_IDS } from '@mengine/database/scripts/seed-demo';
 import { EXT_IDS } from '@mengine/database/scripts/seed-qft-extensions';
+import { decryptPii, hmacBlindIndex } from '@mengine/domain-rules';
 import { AppModule } from '../src/app.module';
 import { TenantPrismaService } from '../src/common/tenant-prisma.service';
+import { invalidPhoneWritebacks, unsupportedPhoneUpdates } from './phone-writeback-cases';
 
 dotenv.config({ path: path.resolve(__dirname, '../../../.env') });
 
@@ -323,6 +325,59 @@ describe('M3 Leasing Submenus Backend Parity (F10 + F11 + FORCE RLS + RBAC + PII
   // F11.2 供应商 & 工人 (/api/v1/suppliers)
   // ==========================================================================
   describe('F11.2 供应商与工人 (/api/v1/suppliers)', () => {
+    it('联系人和工人更新拒绝电话掩码、纯空白和会留在库内的不可见字符', async () => {
+      const contactPhone = '13812340000';
+      const workerPhone = '13856780000';
+      const supplier = await req('POST', '/api/v1/suppliers', {
+        token: adminAlphaToken,
+        body: { supplierName: '测试-勿用 掩码写回', contactName: '周经理', contactPhone },
+      });
+      expect(supplier.status).toBe(201);
+      const supplierId = supplier.json.data.id as string;
+      cleanupIds.suppliers.push(supplierId);
+      const supplierUrl = `/api/v1/suppliers/${supplierId}`;
+      const worker = await req('POST', `${supplierUrl}/workers`, {
+        token: adminAlphaToken,
+        body: { supplierId, workerName: '张电工', workerPhone },
+      });
+      expect(worker.status).toBe(201);
+      const workerId = worker.json.data.id as string;
+      const readPhones = () => prisma.withTenant(DEMO_IDS.companyAlpha, (tx) =>
+        tx.supplier.findUniqueOrThrow({
+          where: { id: supplierId },
+          select: {
+            contactPhoneEncrypted: true, contactPhoneHash: true, contactPhoneMasked: true,
+            workers: { where: { id: workerId }, select: { phoneEncrypted: true, phoneHash: true, phoneMasked: true } },
+          },
+        }),
+      );
+      const before = await readPhones();
+      expect(decryptPii(before.contactPhoneEncrypted!)).toBe(contactPhone);
+      expect(before.contactPhoneHash).toBe(hmacBlindIndex(contactPhone));
+      expect(decryptPii(before.workers[0].phoneEncrypted)).toBe(workerPhone);
+      expect(before.workers[0].phoneHash).toBe(hmacBlindIndex(workerPhone));
+
+      const invalidPhones = [
+        ...invalidPhoneWritebacks('138****0000'),
+        ...unsupportedPhoneUpdates(contactPhone),
+        `${contactPhone}\u2060`,
+      ];
+      for (const method of ['PATCH', 'PUT'] as const) {
+        for (const phone of invalidPhones) {
+          const contactUpdate = await req(method, supplierUrl, {
+            token: adminAlphaToken, body: { contactPhone: phone },
+          });
+          expect(contactUpdate.status).toBe(400);
+          expect(await readPhones()).toEqual(before);
+          const workerUpdate = await req(method, `${supplierUrl}/workers/${workerId}`, {
+            token: adminAlphaToken, body: { workerPhone: phone },
+          });
+          expect(workerUpdate.status).toBe(400);
+          expect(await readPhones()).toEqual(before);
+        }
+      }
+    });
+
     it('supports supplier & worker CRUD, auto-code, duplicate 409, PII masking, soft-delete code reuse, RLS & RBAC', async () => {
       const tag = randomUUID().slice(0, 6).toUpperCase();
       const supCode = `SP-${tag}`;
@@ -1644,5 +1699,74 @@ describe('M3 Leasing Submenus Backend Parity (F10 + F11 + FORCE RLS + RBAC + PII
       });
       expect(blankForeman.status).toBe(400);
     });
+  });
+});
+
+describe('供应商联系人和工人姓名拒绝含空格的掩码写回', () => {
+  let app: NestFastifyApplication;
+  let prisma: TenantPrismaService;
+  let headers: { authorization: string };
+  const url = '/api/v1/suppliers';
+
+  beforeAll(async () => {
+    app = await NestFactory.create<NestFastifyApplication>(AppModule, new FastifyAdapter(), { logger: false });
+    await app.init();
+    await app.getHttpAdapter().getInstance().ready();
+    prisma = app.get(TenantPrismaService);
+    const login = await app.inject({
+      method: 'POST',
+      url: '/api/v1/auth/login',
+      payload: { account: 'admin@demo.local', password: 'DemoPass123!', companyId: DEMO_IDS.companyAlpha },
+    });
+    expect(login.statusCode, login.body).toBe(200);
+    headers = { authorization: `Bearer ${login.json().data.tokens.accessToken}` };
+  });
+
+  afterAll(async () => {
+    await app?.close();
+  });
+
+  it('PATCH 和 PUT 拒绝银行卡与旧电话掩码并保留原联系人与工人姓名', async () => {
+    const contactName = '王 小明';
+    const workerName = '李 小明';
+    const supplier = await app.inject({
+      method: 'POST', url, headers,
+      payload: { supplierName: `测试-勿用 掩码写回 ${randomUUID()}`, contactName, contactPhone: '13812340000' },
+    });
+    expect(supplier.statusCode, supplier.body).toBe(201);
+    const { id: supplierId } = supplier.json().data as { id: string };
+    const supplierUrl = `${url}/${supplierId}`;
+    try {
+      const worker = await app.inject({
+        method: 'POST', url: `${supplierUrl}/workers`, headers,
+        payload: { supplierId, workerName, workerPhone: '13856780000' },
+      });
+      expect(worker.statusCode, worker.body).toBe(201);
+      const { id: workerId } = worker.json().data as { id: string };
+      for (const method of ['PATCH', 'PUT'] as const) {
+        for (const maskedName of ['**** **** **** 1234', '13 ****0000']) {
+          const contactEdit = await app.inject({
+            method, url: supplierUrl, headers, payload: { contactName: maskedName },
+          });
+          expect(contactEdit.statusCode, contactEdit.body).toBe(400);
+          const workerEdit = await app.inject({
+            method, url: `${supplierUrl}/workers/${workerId}`, headers, payload: { workerName: maskedName },
+          });
+          expect(workerEdit.statusCode, workerEdit.body).toBe(400);
+          const row = await prisma.withTenant(DEMO_IDS.companyAlpha, (tx) =>
+            tx.supplier.findUniqueOrThrow({
+              where: { id: supplierId },
+              select: { contactName: true, workers: { where: { id: workerId }, select: { workerName: true } } },
+            }),
+          );
+          expect(row).toStrictEqual({ contactName, workers: [{ workerName }] });
+        }
+      }
+    } finally {
+      await prisma.withTenant(DEMO_IDS.companyAlpha, async (tx) => {
+        await tx.supplierWorker.deleteMany({ where: { supplierId } });
+        await tx.supplier.delete({ where: { id: supplierId } });
+      });
+    }
   });
 });

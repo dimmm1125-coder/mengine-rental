@@ -260,6 +260,16 @@ export const CLIENT_STATE_BADGES: Record<string, BadgeStyle> = {
   BOOKED: { label: '已定', className: `${BADGE_BASE} border-[#f3d9a8] bg-[#fef7ec] text-[#9a5b10]` },
   SIGNED: { label: '我租', className: `${BADGE_BASE} border-[#bfe5d2] bg-[#edf8f2] text-[#216c54]` },
   LOST: { label: '无效', className: `${BADGE_BASE} border-[#dce4ec] bg-[#f3f6fa] text-[#526077]` },
+  NOT_RENTED: { label: '未租', className: `${BADGE_BASE} border-[#bfd6ff] bg-[#e4eeff] text-[#185bb1]` },
+  RENTED: { label: '已租', className: `${BADGE_BASE} border-[#bfe5d2] bg-[#edf8f2] text-[#216c54]` },
+  NOT_RENTING: { label: '暂不租', className: `${BADGE_BASE} border-[#dce4ec] bg-[#f3f6fa] text-[#526077]` },
+  CALL_UNANSWERED: { label: '电话未接听', className: `${BADGE_BASE} border-[#f3d9a8] bg-[#fef7ec] text-[#9a5b10]` },
+  MOVED_JOINT: { label: '转到合租', className: `${BADGE_BASE} border-[#dce4ec] bg-[#f3f6fa] text-[#526077]` },
+  MOVED_WHOLE: { label: '转到整租', className: `${BADGE_BASE} border-[#dce4ec] bg-[#f3f6fa] text-[#526077]` },
+  MOVED_CENTRALIZED: { label: '转到集中', className: `${BADGE_BASE} border-[#dce4ec] bg-[#f3f6fa] text-[#526077]` },
+  NOT_BOUGHT: { label: '未购', className: `${BADGE_BASE} border-[#bfd6ff] bg-[#e4eeff] text-[#185bb1]` },
+  BOUGHT: { label: '已购', className: `${BADGE_BASE} border-[#bfe5d2] bg-[#edf8f2] text-[#216c54]` },
+  NOT_BUYING: { label: '暂不购', className: `${BADGE_BASE} border-[#dce4ec] bg-[#f3f6fa] text-[#526077]` },
 };
 
 export const URGENCY_LABELS: Record<string, string> = {

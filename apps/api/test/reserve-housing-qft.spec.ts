@@ -8,10 +8,11 @@ import { FastifyAdapter, type NestFastifyApplication } from '@nestjs/platform-fa
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { Prisma } from '@mengine/database';
 import { DEMO_IDS } from '@mengine/database/scripts/seed-demo';
-import { hashPassword, hmacBlindIndex } from '@mengine/domain-rules';
+import { decryptPii, hashPassword, hmacBlindIndex } from '@mengine/domain-rules';
 import { AppModule } from '../src/app.module';
 import { TenantPrismaService } from '../src/common/tenant-prisma.service';
 import { CrmService } from '../src/modules/crm/crm.service';
+import { invalidPhoneWritebacks, unsupportedPhoneUpdates } from './phone-writeback-cases';
 
 dotenv.config({ path: path.resolve(__dirname, '../../../.env') });
 
@@ -746,11 +747,93 @@ describe('储备房源对齐全房通（第3批 PR16）', () => {
     );
     expect(afterEdit.expectedPrice?.toString()).toBe('1800');
     expect(afterEdit.ownerPhoneMasked).toBe('138****0002');
+    expect(afterEdit.ownerPhoneEncrypted).toBe(after.ownerPhoneEncrypted);
     expect(afterEdit.doorNumber).toBeNull();
     expect(afterEdit.areaName).toBeNull();
     expect(afterEdit.keyNote).toBeNull();
     expect(afterEdit.detailInfo).toBeNull();
     expect(afterEdit.suitableTypes).toBeNull();
+
+    const clear = await req('PATCH', `/api/v1/crm/reserve-housings/${created.id}`, {
+      token: adminToken,
+      body: { ownerPhone: '' },
+    });
+    expect(clear.status).toBe(200);
+    const cleared = await prisma.withTenant(DEMO_IDS.companyAlpha, (tx) =>
+      tx.reserveHousing.findUniqueOrThrow({ where: { id: created.id } }),
+    );
+    expect(cleared.ownerPhoneEncrypted).toBeNull();
+    expect(cleared.ownerPhoneMasked).toBeNull();
+  });
+
+  it('无权查看时的报价 / 押金展示占位写回被 400 拒绝，真值保持', async () => {
+    const created = await createReserveHousing(adminToken, {
+      propertyAddress: `测试-勿用 小区J1 金额占位写回 ${tag}`,
+      expectedPrice: '1800.00',
+      trusteeshipInfo: { deposit: '1800.00', renovationCost: '10000.00' },
+    });
+    const url = `/api/v1/crm/reserve-housings/${created.id}`;
+
+    for (const expectedPrice of ['无权查看，保持原报价', ' 无权查看，保持原报价\u200b ']) {
+      const res = await req('PATCH', url, { token: adminToken, body: { expectedPrice } });
+      expect(res.status).toBe(400);
+    }
+    for (const deposit of ['无权查看，保持原押金', ' 无权查看，保持原押金\u200b ']) {
+      const res = await req('PATCH', url, { token: adminToken, body: { trusteeshipInfo: { deposit } } });
+      expect(res.status).toBe(400);
+    }
+
+    const raw = await prisma.withTenant(DEMO_IDS.companyAlpha, async (tx) =>
+      tx.reserveHousing.findUniqueOrThrow({ where: { id: created.id } }),
+    );
+    expect(raw.expectedPrice?.toString()).toBe('1800');
+    expect(raw.trusteeshipInfo).toEqual({ deposit: '1800.00', renovationCost: '10000.00' });
+  });
+
+  it('房源电话拒绝掩码、纯空白和会留在库内的不可见字符并保留原密文', async () => {
+    const ownerPhone = '13812340000';
+    const created = await createReserveHousing(adminToken, { ownerPhone });
+    const readPhone = () => prisma.withTenant(DEMO_IDS.companyAlpha, (tx) =>
+      tx.reserveHousing.findUniqueOrThrow({
+        where: { id: created.id }, select: { ownerPhoneEncrypted: true, ownerPhoneMasked: true },
+      }),
+    );
+    const before = await readPhone();
+    expect(decryptPii(before.ownerPhoneEncrypted!)).toBe(ownerPhone);
+    expect(created.body.ownerPhoneMasked).toBe('138****0000');
+
+    const url = `/api/v1/crm/reserve-housings/${created.id}`;
+    for (const phone of [
+      ...invalidPhoneWritebacks(String(created.body.ownerPhoneMasked)),
+      ...unsupportedPhoneUpdates(ownerPhone),
+      `${ownerPhone}\u200b`,
+      ` ${ownerPhone} `,
+    ]) {
+      const patch = await req('PATCH', url, { token: adminToken, body: { ownerPhone: phone } });
+      expect(patch.status).toBe(400);
+      expect(await readPhone()).toEqual(before);
+    }
+  });
+
+  it('创建返回的含换行电话掩码写回时返回 400，保留原密文', async () => {
+    const ownerPhone = '𝟙2\n345678901';
+    const created = await createReserveHousing(adminToken, { ownerPhone });
+    const before = await prisma.withTenant(DEMO_IDS.companyAlpha, (tx) =>
+      tx.reserveHousing.findUniqueOrThrow({ where: { id: created.id } }),
+    );
+    expect(created.body.ownerPhoneMasked).toBe('𝟙2\n****8901');
+    expect(decryptPii(before.ownerPhoneEncrypted!)).toBe(ownerPhone);
+
+    const patch = await req('PATCH', `/api/v1/crm/reserve-housings/${created.id}`, {
+      token: adminToken,
+      body: { ownerPhone: created.body.ownerPhoneMasked },
+    });
+    expect(patch.status).toBe(400);
+
+    const after = await prisma.withTenant(DEMO_IDS.companyAlpha, (tx) =>
+      tx.reserveHousing.findUniqueOrThrow({ where: { id: created.id } }),
+    );
+    expect(after.ownerPhoneEncrypted).toBe(before.ownerPhoneEncrypted);
   });
 
   it('清单8 排行只含姓名与计数，不含业主姓名电话底价；SELF 沿用现有可见性', async () => {
@@ -5529,5 +5612,130 @@ describe('储备房源对齐全房通（第3批 PR16）', () => {
         expect(await tx.housing.count({ where: { doorNumber: `${door}-${tag}` } })).toBe(0);
       });
     });
+  });
+});
+
+describe('储备房源编辑业主姓名中的普通空格', () => {
+  let app: NestFastifyApplication;
+  let prisma: TenantPrismaService;
+  let token: string;
+  const url = '/api/v1/crm/reserve-housings';
+
+  beforeAll(async () => {
+    app = await NestFactory.create<NestFastifyApplication>(AppModule, new FastifyAdapter(), { logger: false });
+    await app.init();
+    await app.getHttpAdapter().getInstance().ready();
+    prisma = app.get(TenantPrismaService);
+    const login = await app.inject({
+      method: 'POST',
+      url: '/api/v1/auth/login',
+      payload: { account: 'admin@demo.local', password: SEED_PASSWORD, companyId: DEMO_IDS.companyAlpha },
+    });
+    expect(login.statusCode, login.body).toBe(200);
+    token = login.json().data.tokens.accessToken;
+  });
+
+  afterAll(async () => {
+    await app?.close();
+  });
+
+  it('中间的普通空格原样入库，非法姓名返回 400 且保留已保存的姓名', async () => {
+    const headers = { authorization: `Bearer ${token}` };
+    const created = await app.inject({
+      method: 'POST',
+      url,
+      headers,
+      payload: {
+        storeId: DEMO_IDS.storePudong,
+        businessType: 'WHOLE',
+        propertyAddress: `测试-勿用 姓名编辑 ${randomUUID()}`,
+        ownerSurname: '李明',
+      },
+    });
+    expect(created.statusCode, created.body).toBe(201);
+    const { id } = created.json().data as { id: string };
+    try {
+      const readName = () => prisma.withTenant(DEMO_IDS.companyAlpha, (tx) =>
+        tx.reserveHousing.findUniqueOrThrow({ where: { id }, select: { ownerSurname: true } }),
+      );
+      const patchName = (ownerSurname: string) => app.inject({
+        method: 'PATCH', url: `${url}/${id}`, headers, payload: { ownerSurname },
+      });
+      const ownerSurname = '测试-勿用 张三';
+      const updated = await patchName(ownerSurname);
+      expect(updated.statusCode, updated.body).toBe(200);
+      expect(await readName()).toEqual({ ownerSurname });
+
+      for (const invalidName of [
+        ` ${ownerSurname}`,
+        `${ownerSurname} `,
+        '测试-勿用\u00a0张三',
+        '测试-勿用\u3000张三',
+        '张\u007f三',
+        '张\u0001三',
+        '张\u2060三',
+        '王* *',
+      ]) {
+        const rejected = await patchName(invalidName);
+        expect(rejected.statusCode, JSON.stringify(invalidName)).toBe(400);
+        expect(await readName()).toEqual({ ownerSurname });
+      }
+    } finally {
+      await prisma.withTenant(DEMO_IDS.companyAlpha, (tx) => tx.reserveHousing.delete({ where: { id } }));
+    }
+  });
+});
+
+describe('储备房源业主姓氏拒绝含空格的掩码写回', () => {
+  let app: NestFastifyApplication;
+  let prisma: TenantPrismaService;
+  let headers: { authorization: string };
+  const url = '/api/v1/crm/reserve-housings';
+
+  beforeAll(async () => {
+    app = await NestFactory.create<NestFastifyApplication>(AppModule, new FastifyAdapter(), { logger: false });
+    await app.init();
+    await app.getHttpAdapter().getInstance().ready();
+    prisma = app.get(TenantPrismaService);
+    const login = await app.inject({
+      method: 'POST',
+      url: '/api/v1/auth/login',
+      payload: { account: 'admin@demo.local', password: SEED_PASSWORD, companyId: DEMO_IDS.companyAlpha },
+    });
+    expect(login.statusCode, login.body).toBe(200);
+    headers = { authorization: `Bearer ${login.json().data.tokens.accessToken}` };
+  });
+
+  afterAll(async () => {
+    await app?.close();
+  });
+
+  it('拒绝银行卡与旧电话掩码并保留原业主姓氏', async () => {
+    const ownerSurname = '王 小明';
+    const created = await app.inject({
+      method: 'POST', url, headers,
+      payload: {
+        storeId: DEMO_IDS.storePudong,
+        businessType: 'WHOLE',
+        propertyAddress: `测试-勿用 掩码写回 ${randomUUID()}`,
+        ownerSurname,
+      },
+    });
+    expect(created.statusCode, created.body).toBe(201);
+    const { id } = created.json().data as { id: string };
+    try {
+      for (const maskedName of ['**** **** **** 1234', '13 ****0000']) {
+        const rejected = await app.inject({
+          method: 'PATCH', url: `${url}/${id}`, headers, payload: { ownerSurname: maskedName },
+        });
+        expect(rejected.statusCode, rejected.body).toBe(400);
+        const row = await prisma.withTenant(DEMO_IDS.companyAlpha, (tx) =>
+          tx.reserveHousing.findUniqueOrThrow({ where: { id }, select: { ownerSurname: true } }),
+        );
+        expect(row.ownerSurname).toBe(ownerSurname);
+      }
+    } finally {
+      await prisma.withTenant(DEMO_IDS.companyAlpha, (tx) => tx.reserveHousing.delete({ where: { id } }));
+    }
   });
 });

@@ -14,7 +14,7 @@ import {
   Users,
   X,
 } from 'lucide-react';
-import { AUTH_CODES } from '@mengine/contracts';
+import { AUTH_CODES, EMPTY_CONTACT_DISPLAY, isContactDisplayPlaceholder } from '@mengine/contracts';
 import { AppShell } from '@/components/app-shell';
 import { useAuth } from '@/components/auth-provider';
 import { MwConfirmDialog } from '@/components/mw-confirm-dialog';
@@ -181,6 +181,28 @@ export default function SuppliersPage() {
       setModalError('请填写供应商名称和联系人');
       return;
     }
+    const contactNameChanged = supplierForm.contactName !== editingSupplier?.contactName;
+    const bankNameChanged = supplierForm.settlementBankName !== (editingSupplier?.settlementBankName ?? '');
+    const accountNameChanged = supplierForm.settlementAccountName !== (editingSupplier?.settlementAccountName ?? '');
+    if (contactNameChanged && isContactDisplayPlaceholder(supplierForm.contactName)) {
+      setModalError('请填写完整的联系人姓名');
+      return;
+    }
+    if (
+      (bankNameChanged && isContactDisplayPlaceholder(supplierForm.settlementBankName)) ||
+      (accountNameChanged && isContactDisplayPlaceholder(supplierForm.settlementAccountName))
+    ) {
+      setModalError('请填写完整的收款户名和开户行');
+      return;
+    }
+    if (isContactDisplayPlaceholder(supplierForm.contactPhone)) {
+      setModalError('请填写完整的负责人电话');
+      return;
+    }
+    if (isContactDisplayPlaceholder(supplierForm.settlementAccount)) {
+      setModalError('请填写完整的收款账号');
+      return;
+    }
     if (!editingSupplier && supplierForm.contactPhone.trim().length < 6) {
       setModalError('请输入有效的联系电话（至少6位）');
       return;
@@ -193,11 +215,11 @@ export default function SuppliersPage() {
           body: {
             supplierName: supplierForm.supplierName.trim(),
             supplierType: supplierForm.supplierType,
-            contactName: supplierForm.contactName.trim(),
-            ...(supplierForm.contactPhone.trim() ? { contactPhone: supplierForm.contactPhone.trim() } : {}),
+            ...(contactNameChanged ? { contactName: supplierForm.contactName } : {}),
+            ...(supplierForm.contactPhone ? { contactPhone: supplierForm.contactPhone } : {}),
             address: supplierForm.address.trim() || null,
-            settlementBankName: supplierForm.settlementBankName.trim() || null,
-            settlementAccountName: supplierForm.settlementAccountName.trim() || null,
+            ...(bankNameChanged ? { settlementBankName: supplierForm.settlementBankName.trim() || null } : {}),
+            ...(accountNameChanged ? { settlementAccountName: supplierForm.settlementAccountName.trim() || null } : {}),
             ...(supplierForm.settlementAccount.trim()
               ? { settlementAccount: supplierForm.settlementAccount.trim() }
               : {}),
@@ -305,6 +327,15 @@ export default function SuppliersPage() {
       setModalError('请填写工人姓名');
       return;
     }
+    const workerNameChanged = workerForm.workerName !== editingWorker?.workerName;
+    if (workerNameChanged && isContactDisplayPlaceholder(workerForm.workerName)) {
+      setModalError('请填写完整的工人姓名');
+      return;
+    }
+    if (isContactDisplayPlaceholder(workerForm.workerPhone)) {
+      setModalError('请填写完整的工人电话');
+      return;
+    }
     if (!editingWorker && workerForm.workerPhone.trim().length < 6) {
       setModalError('请填写有效的工人手机号（至少6位）');
       return;
@@ -320,8 +351,8 @@ export default function SuppliersPage() {
         await apiRequest(`/api/v1/suppliers/${detailSupplierId}/workers/${editingWorker.id}`, {
           method: 'PATCH',
           body: {
-            workerName: workerForm.workerName.trim(),
-            ...(workerForm.workerPhone.trim() ? { workerPhone: workerForm.workerPhone.trim() } : {}),
+            ...(workerNameChanged ? { workerName: workerForm.workerName } : {}),
+            ...(workerForm.workerPhone ? { workerPhone: workerForm.workerPhone } : {}),
             skillTags,
             isEnabled: workerForm.isEnabled,
             remark: workerForm.remark.trim() || null,
@@ -512,7 +543,7 @@ export default function SuppliersPage() {
                     </td>
                     <td className="whitespace-nowrap text-[#191b2e]">{s.contactName}</td>
                     <td className="whitespace-nowrap font-mono text-[#647189] tabular-nums">
-                      {s.contactPhoneMasked || '—'}
+                      {s.contactPhoneMasked || EMPTY_CONTACT_DISPLAY}
                     </td>
                     <td className="whitespace-nowrap tabular-nums">
                       <button
@@ -728,7 +759,7 @@ export default function SuppliersPage() {
         <QftDetailModal
           open={Boolean(detailSupplierId)}
           title={`供应商 · ${detailData?.supplierName || ''}`}
-          subtitle={detailData ? `负责人：${detailData.contactName} · ${detailData.contactPhoneMasked || '—'}` : ''}
+          subtitle={detailData ? `负责人：${detailData.contactName} · ${detailData.contactPhoneMasked || EMPTY_CONTACT_DISPLAY}` : ''}
           badges={
             detailData
               ? [
@@ -789,7 +820,7 @@ export default function SuppliersPage() {
               </div>
               <div>
                 <span className="text-[#647189]">负责人电话：</span>
-                <span className="font-mono text-[#191b2e]">{detailData.contactPhoneMasked || '—'}</span>
+                <span className="font-mono text-[#191b2e]">{detailData.contactPhoneMasked || EMPTY_CONTACT_DISPLAY}</span>
               </div>
               <div>
                 <span className="text-[#647189]">收付款账号类型：</span>
@@ -797,7 +828,7 @@ export default function SuppliersPage() {
               </div>
               <div>
                 <span className="text-[#647189]">收款账号：</span>
-                <span className="font-mono text-[#191b2e]">{detailData.settlementAccountMasked || '—'}</span>
+                <span className="font-mono text-[#191b2e]">{detailData.settlementAccountMasked || EMPTY_CONTACT_DISPLAY}</span>
               </div>
               <div className="col-span-2">
                 <span className="text-[#647189]">备注：</span>
@@ -844,7 +875,7 @@ export default function SuppliersPage() {
                       detailData.workers.map((w) => (
                         <tr key={w.id}>
                           <td className="font-medium text-[#191b2e]">{w.workerName}</td>
-                          <td className="font-mono text-[#647189] tabular-nums">{w.phoneMasked || '—'}</td>
+                          <td className="font-mono text-[#647189] tabular-nums">{w.phoneMasked || EMPTY_CONTACT_DISPLAY}</td>
                           <td>
                             <span
                               className={`inline-flex rounded-full border px-2 py-0.5 text-[11px] ${

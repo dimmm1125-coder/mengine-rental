@@ -9,7 +9,9 @@ import { AppShell } from '@/components/app-shell';
 import { useAuth } from '@/components/auth-provider';
 import { ReserveHousingTab } from '@/components/crm/reserve-housing-tab';
 import { ReserveCustomerTab } from '@/components/crm/reserve-customer-tab';
+import { buildCrmMemberOptions } from '@/components/crm/crm-member-options';
 import { ReserveHousingPreferenceModal } from '@/components/crm/reserve-preference-settings-modal';
+import type { OrgTreeNode } from '@/components/property/property-labels';
 import { apiRequest } from '@/lib/api';
 
 function CrmContent() {
@@ -85,22 +87,42 @@ function CrmContent() {
       ).data,
   });
 
-  const { data: members } = useQuery({
-    queryKey: ['crm-members', profile?.companyId],
+  /**
+   * 业务员下拉与录入候选走 org/tree（不要求 SYSTEM_ORG_MANAGE），
+   * 店长 / 业务员有客源权限也能拿到线下可读成员；不再使用要求系统组织管理的 org/members。
+   */
+  const { data: orgTree } = useQuery<OrgTreeNode[]>({
+    queryKey: ['crm-org-tree', profile?.companyId],
+    enabled: Boolean(profile),
+    queryFn: async () => (await apiRequest<OrgTreeNode[]>('/api/v1/org/tree')).data,
+  });
+
+  /** 储备房源业务员下拉沿用 9.1 的专用接口；客源侧仍从 org/tree 组装候选。 */
+  const { data: housingMembers } = useQuery<Array<{ id: string; displayName: string; storeName?: string }>>({
+    queryKey: ['crm-reserve-housing-salesmen', profile?.companyId],
     enabled: Boolean(profile),
     queryFn: async () =>
-      (
-        await apiRequest<Array<{ id: string; displayName: string; storeName?: string }>>(
-          '/api/v1/crm/reserve-housings/salesmen',
-        )
-      ).data,
+      (await apiRequest<Array<{ id: string; displayName: string; storeName?: string }>>(
+        '/api/v1/crm/reserve-housings/salesmen',
+      )).data,
   });
+
+  const members = useMemo(
+    () => buildCrmMemberOptions(orgTree, { id: profile?.memberId, displayName: profile?.displayName, storeId: profile?.storeId }),
+    [orgTree, profile?.memberId, profile?.displayName, profile?.storeId],
+  );
 
   const memberMap = useMemo(() => {
     const m = new Map<string, string>();
-    for (const mem of members ?? []) m.set(mem.id, mem.displayName);
+    for (const mem of members) m.set(mem.id, mem.displayName);
     return m;
   }, [members]);
+
+  const housingMemberMap = useMemo(() => {
+    const m = new Map<string, string>();
+    for (const mem of housingMembers ?? []) m.set(mem.id, mem.displayName);
+    return m;
+  }, [housingMembers]);
 
   const initialCustomerRules = useRef<typeof customerProtectForm | null>(null);
   const customerProtectSessionRef = useRef(0);
@@ -173,7 +195,7 @@ function CrmContent() {
   const canBatchHousingSalesman =
     hasPermission(AUTH_CODES.RESERVE_HOUSING_BATCH_SALEMAN) || hasPermission(AUTH_CODES.LEASE_HOUSING_WRITE);
   const canBatchCustomerSalesman =
-    hasPermission(AUTH_CODES.RESERVE_BACTH_EDITSALESMAN) || hasPermission(AUTH_CODES.LEASE_HOUSING_VIEW);
+    hasPermission(AUTH_CODES.LEASE_HOUSING_VIEW) && hasPermission(AUTH_CODES.RESERVE_BACTH_EDITSALESMAN);
 
   const tabButtons = (
     <div className="flex items-center gap-6">
@@ -221,8 +243,8 @@ function CrmContent() {
               onError={setErrorMsg}
               errorMessage={errorMsg}
               statusNotice={statusNotice}
-              memberMap={memberMap}
-              members={members ?? []}
+              memberMap={housingMemberMap}
+              members={housingMembers ?? []}
               profileCompanyId={profile?.companyId}
               profileDisplayName={profile?.displayName}
               profileMemberId={profile?.memberId}
@@ -245,6 +267,7 @@ function CrmContent() {
             />
           ) : (
             <ReserveCustomerTab
+              orgTree={orgTree}
               tabButtons={tabButtons}
               canBatchSalesman={canBatchCustomerSalesman}
               onOpenProtectSettings={() => setProtectModalOpen(true)}

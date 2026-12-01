@@ -3,6 +3,7 @@ import type { FastifyReply } from 'fastify';
 import {
   AUTH_CODES,
   BatchTransferCrmSalesmanSchema,
+  BatchTransferReserveCustomerSalesmanSchema,
   BatchTransferReserveHousingSalesmanSchema,
   ConvertReserveHousingRequestSchema,
   CreateReserveCustomerRequestSchema,
@@ -12,6 +13,7 @@ import {
   UpdateReserveHousingAuditRuleSchema,
   UpdateReserveHousingRequestSchema,
   UpsertCrmProtectRuleSchema,
+  uuidSchema,
 } from '@mengine/contracts';
 import { DomainHttpException, paginated } from '../../common/http-envelope';
 import { sendExcelReply } from '../../common/excel.util';
@@ -20,6 +22,9 @@ import { ParseOptionalUuidPipe, ZodValidationPipe } from '../../common/zod-valid
 import { CrmService } from './crm.service';
 
 const PatchCrmProtectRuleSchema = UpsertCrmProtectRuleSchema.partial();
+
+const BatchCrmSalesmanBodySchema = BatchTransferReserveCustomerSalesmanSchema;
+const TransferCandidatesSchema = BatchCrmSalesmanBodySchema.pick({ ids: true, oldSalesmanMemberId: true });
 
 interface ReserveCustomerQuery {
   demandKind?: string;
@@ -31,6 +36,9 @@ interface ReserveCustomerQuery {
   clientState?: string;
   urgencyLevel?: string;
   demandTypeCode?: string;
+  salesmanMemberId?: string;
+  /** 导出当前列表可见行 ID，逗号分隔；空串表示无可见行。 */
+  ids?: string;
 }
 
 interface ReserveHousingQuery {
@@ -63,7 +71,7 @@ interface ReserveHousingOperationLogQuery {
 }
 
 function requireScalarQueryString(field: string, value: unknown): string | undefined {
-  if (value === undefined || value === null || value === '') return undefined;
+  if (value === undefined || value === null) return undefined;
   if (Array.isArray(value)) {
     throw new DomainHttpException(
       HttpStatus.BAD_REQUEST,
@@ -75,6 +83,20 @@ function requireScalarQueryString(field: string, value: unknown): string | undef
     throw new DomainHttpException(HttpStatus.BAD_REQUEST, ERROR_CODES.VALIDATION_ERROR, `${field} 格式不正确`);
   }
   return value;
+}
+
+function parseReserveCustomerExportIds(value: unknown): string[] | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value !== 'string' || Array.isArray(value)) {
+    throw new DomainHttpException(HttpStatus.BAD_REQUEST, ERROR_CODES.VALIDATION_ERROR, 'ids 格式不正确');
+  }
+  const raw = value.trim();
+  if (!raw) return [];
+  const ids = raw.split(',').map((id) => id.trim());
+  if (ids.some((id) => !uuidSchema.safeParse(id).success)) {
+    throw new DomainHttpException(HttpStatus.BAD_REQUEST, ERROR_CODES.VALIDATION_ERROR, 'ids 含非法 UUID');
+  }
+  return Array.from(new Set(ids));
 }
 
 function parseReserveHousingFilters(
@@ -138,12 +160,13 @@ function parseReserveCustomerFilters(query: ReserveCustomerQuery, groupId?: stri
     groupId,
     storeId,
     clientSurname: requireScalarQueryString('clientSurname', query.clientSurname) || undefined,
-    phone: requireScalarQueryString('phone', query.phone) || undefined,
+    phone: requireScalarQueryString('phone', query.phone),
     onlyMine: requireScalarQueryString('onlyMine', query.onlyMine) === 'true',
     publicOrPrivate,
     clientState: requireScalarQueryString('clientState', query.clientState) || undefined,
     urgencyLevel: requireScalarQueryString('urgencyLevel', query.urgencyLevel) || undefined,
     demandTypeCode: requireScalarQueryString('demandTypeCode', query.demandTypeCode) || undefined,
+    ids: parseReserveCustomerExportIds(query.ids),
   };
 }
 
@@ -431,9 +454,19 @@ export class CrmController {
     return this.crmService.upsertProtectRuleConfig(tenant, body);
   }
 
+  @Post('reserve-customers/transfer-candidates')
+  @HttpCode(HttpStatus.OK)
+  @RequirePermission(AUTH_CODES.LEASE_HOUSING_VIEW, AUTH_CODES.RESERVE_BACTH_EDITSALESMAN)
+  reserveCustomerTransferCandidates(
+    @CurrentTenant() tenant: TenantContext,
+    @Body(new ZodValidationPipe(TransferCandidatesSchema)) body: ReturnType<typeof TransferCandidatesSchema.parse>,
+  ) {
+    return this.crmService.listReserveCustomerTransferCandidates(tenant, body.ids, body.oldSalesmanMemberId);
+  }
+
   @Post('reserve-customers/batch-salesman')
   @HttpCode(HttpStatus.OK)
-  @RequirePermission(AUTH_CODES.RESERVE_BACTH_EDITSALESMAN)
+  @RequirePermission(AUTH_CODES.LEASE_HOUSING_VIEW, AUTH_CODES.RESERVE_BACTH_EDITSALESMAN)
   batchTransferReserveCustomerSalesman(
     @CurrentTenant() tenant: TenantContext,
     @Body(new ZodValidationPipe(BatchTransferCrmSalesmanSchema))

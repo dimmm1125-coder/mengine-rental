@@ -179,6 +179,7 @@ describe('审核 6110377534 修复验证（#3 CRM签约可见性 & #4 单步原�
       root.render(
         <QueryClientProvider client={queryClient}>
           <ReserveCustomerTab
+            orgTree={undefined}
             tabButtons={null}
             canBatchSalesman={false}
             onOpenProtectSettings={vi.fn()}

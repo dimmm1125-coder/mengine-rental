@@ -7,52 +7,94 @@ import { createRoot } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
 import {
+  RESERVE_CUSTOMER_BUY_LAYOUT_ROOM_OPTIONS,
+  RESERVE_CUSTOMER_DECORATION_DEMAND_OPTIONS,
   RESERVE_CUSTOMER_EXPORT_HEADERS,
   RESERVE_CUSTOMER_LAYOUT_ROOM_OPTIONS,
+  RESERVE_CUSTOMER_PAYMENT_METHOD_OPTIONS,
   RESERVE_CUSTOMER_PURPOSE_OPTIONS,
   RESERVE_CUSTOMER_SALUTATION_OPTIONS,
   RESERVE_CUSTOMER_SOURCE_ALL_LABEL,
   RESERVE_CUSTOMER_SOURCE_OPTIONS,
+  formatReserveCustomerShanghaiDate,
+  formatReserveCustomerShanghaiDateTime,
 } from '@mengine/contracts';
+import type { CrmMemberOption } from './crm-member-options';
 import type { ReserveCustomerRow } from './crm-types';
 
 const MEMBER_ID = '11111111-0004-4000-8000-000000000001';
 const STORE_ID = '11111111-0002-4000-8000-000000000001';
 
 const mockState = vi.hoisted(() => ({ customers: undefined as unknown[] | undefined }));
+const apiMock = vi.hoisted(() => ({
+  requests: [] as Array<{ path: string; method?: string; body?: unknown }>,
+  downloads: [] as string[],
+}));
 
 // 静态渲染不需要真实请求：react-query 与工作门店 hook 打桩，按 queryKey 区分客源列表与分组。
 vi.mock('@tanstack/react-query', () => ({
   useQuery: ({ queryKey }: { queryKey: unknown[] }) => ({
-    data: queryKey[0] === 'reserve-customers' ? mockState.customers : undefined,
+    data: queryKey[0] === 'reserve-customer-transfer-candidates' ? ['cross-store-agent']
+      : queryKey[0] === 'reserve-customers' ? mockState.customers : undefined,
   }),
 }));
 vi.mock('@/lib/work-stores', () => ({
   useWorkStores: () => ({ data: [{ id: '11111111-0002-4000-8000-000000000001', storeName: '测试-勿用 示例门店A' }] }),
 }));
+vi.mock('@/lib/api', () => ({
+  apiRequest: async (path: string, options: { method?: string; body?: unknown } = {}) => {
+    apiMock.requests.push({ path, method: options.method, body: options.body });
+    return { success: true, data: undefined };
+  },
+  apiDownloadFile: async (path: string) => {
+    apiMock.downloads.push(path);
+  },
+}));
 
 import {
+  RESERVE_CUSTOMER_BUY_AREA_FILTER_OPTIONS,
+  RESERVE_CUSTOMER_BUY_COLUMN_LABELS,
+  RESERVE_CUSTOMER_BUY_DECORATION_FILTER_OPTIONS,
+  RESERVE_CUSTOMER_BUY_LAYOUT_FILTER_OPTIONS,
+  RESERVE_CUSTOMER_BUY_PRICE_FILTER_OPTIONS,
+  RESERVE_CUSTOMER_BUY_STATE_FILTER_OPTIONS,
+  RESERVE_CUSTOMER_CONTACT_FILTER_OPTIONS,
   RESERVE_CUSTOMER_CONTACT_TYPE_OPTIONS,
+  RESERVE_CUSTOMER_DATA_SOURCE_PENDING,
+  RESERVE_CUSTOMER_FOLLOW_UP_CYCLE_OPTIONS,
+  RESERVE_CUSTOMER_MINE_COLUMN_LABELS,
+  RESERVE_CUSTOMER_MINE_PRICE_FILTER_OPTIONS,
+  RESERVE_CUSTOMER_RENT_DECORATION_FILTER_OPTIONS,
+  RESERVE_CUSTOMER_RENT_LAYOUT_FILTER_PENDING,
+  RESERVE_CUSTOMER_RENT_PRICE_FILTER_OPTIONS,
   RESERVE_CUSTOMER_RENT_SCOPE_OPTIONS,
+  RESERVE_CUSTOMER_RENT_STATE_OPTIONS,
+  RESERVE_CUSTOMER_SALUTATION_LABELS,
   RESERVE_CUSTOMER_URGENCY_OPTIONS,
   RESERVE_CUSTOMER_COLUMN_LABELS,
   RESERVE_CUSTOMER_COLUMNS,
   RESERVE_CUSTOMER_EMPTY_TEXT,
   RESERVE_CUSTOMER_SCOPE_TABS,
   formatReserveCustomerRange,
+  formatReserveCustomerMoneyRange,
   formatReserveCustomerRecordRange,
   reserveCustomerRentScopeLabel,
 } from './reserve-customer-columns';
 import { ReserveCustomerFormModal } from './reserve-customer-form-modal';
 import {
+  RESERVE_CUSTOMER_BUY_REQUIRED_FIELDS,
   RESERVE_CUSTOMER_EXPORT_ENDPOINT,
   RESERVE_CUSTOMER_REQUIRED_FIELDS,
   RESERVE_CUSTOMER_SOURCE_FORM_DEFAULT,
+  buildReserveCustomerBuyCreateBody,
   buildReserveCustomerQftCreateBody,
   buildReserveCustomerQftEditBody,
+  buildReserveCustomerExportQuery,
   buildReserveCustomerQftListQuery,
+  createEmptyReserveCustomerBuyQftForm,
   createEmptyReserveCustomerQftForm,
   reserveCustomerRowToQftEditForm,
+  validateReserveCustomerBuyCreateForm,
   validateReserveCustomerQftCreateForm,
   type ReserveCustomerQftFormValues,
 } from './reserve-customer-requests';
@@ -60,9 +102,19 @@ import { ReserveCustomerTab } from './reserve-customer-tab';
 
 const MEMBERS = [{ id: MEMBER_ID, displayName: '测试-勿用 张三' }];
 
-function customerTab() {
+function customerTab(members: CrmMemberOption[] = MEMBERS) {
   return (
     <ReserveCustomerTab
+      orgTree={[{
+        nodeType: 'CITY', id: 'city', label: '上海', children: [
+          { nodeType: 'STORE', id: STORE_ID, label: '本店', children: [
+            { nodeType: 'GROUP', id: 'own-group', label: '本店分组' },
+          ] },
+          { nodeType: 'STORE', id: 'other-store', label: '他店', children: [
+            { nodeType: 'GROUP', id: 'other-group', label: '他店分组' },
+          ] },
+        ],
+      }]}
       tabButtons={<span>储备房源 / 储备客源 页签</span>}
       canBatchSalesman
       onOpenProtectSettings={vi.fn()}
@@ -70,8 +122,8 @@ function customerTab() {
       onRefresh={async () => undefined}
       onNotice={vi.fn()}
       onError={vi.fn()}
-      memberMap={new Map(MEMBERS.map((m) => [m.id, m.displayName]))}
-      members={MEMBERS}
+      memberMap={new Map(members.map((m) => [m.id, m.displayName]))}
+      members={members}
       profileCompanyId="11111111-1111-4111-8111-111111111111"
       profileDisplayName="测试-勿用 张三"
       profileMemberId={MEMBER_ID}
@@ -112,6 +164,10 @@ function renderForm(
   );
 }
 
+function renderBuyForm(form = createEmptyReserveCustomerBuyQftForm({ storeId: STORE_ID, salesmanMemberId: MEMBER_ID })) {
+  return renderForm('create', form);
+}
+
 const SAMPLE_ROW: ReserveCustomerRow = {
   id: '33333333-0000-4000-8000-000000000001',
   storeId: STORE_ID,
@@ -146,6 +202,27 @@ const SAMPLE_ROW: ReserveCustomerRow = {
   createdAt: '2026-11-28T08:00:00.000Z',
 };
 
+const BUY_ROW: ReserveCustomerRow = {
+  ...SAMPLE_ROW,
+  id: '33333333-0000-4000-8000-000000000002',
+  demandKind: 'BUY',
+  clientSurname: '测试-勿用 李',
+  seekRentAddress: '测试-勿用 求购商圈',
+  layoutRooms: '2室1厅',
+  layoutLabel: '2室1厅',
+  buyHouseType: '高层',
+  buyHouseTypeLabel: '高层',
+  paymentMethod: '按揭',
+  purposeCode: '投资',
+  purposeLabel: '投资',
+  sourceChannelCode: '闲鱼',
+  minArea: '60.00',
+  maxArea: '100.00',
+  minMoney: '100.00',
+  maxMoney: '150.00',
+  clientState: 'NOT_BOUGHT',
+};
+
 const LEGACY_ROW: ReserveCustomerRow = {
   ...SAMPLE_ROW,
   id: '33333333-0000-4000-8000-000000000099',
@@ -169,7 +246,7 @@ describe('储备客源列：列头与顺序', () => {
       '求租位置',
       '求租类型',
       '需求户型',
-      '面积区间（m²）',
+      '面积区间（㎡）',
       '价格区间（元）',
       '客户来源',
       '用途',
@@ -183,6 +260,30 @@ describe('储备客源列：列头与顺序', () => {
       '其他操作',
     ]);
     expect(RESERVE_CUSTOMER_COLUMNS).toHaveLength(17);
+  });
+
+  it('求购 17 列按 batch-E 原文顺序：含求购房型 / 付款方式，无求租类型 / 数据来源', () => {
+    expect(RESERVE_CUSTOMER_BUY_COLUMN_LABELS).toEqual([
+      '店面',
+      '客户姓氏',
+      '求购位置',
+      '需求户型',
+      '求购房型',
+      '面积区间（㎡）',
+      '价格区间（万元）',
+      '客户来源',
+      '用途',
+      '业务员',
+      '着急程度',
+      '付款方式',
+      '跟进',
+      '客户状态',
+      '录入人员',
+      '登记时间',
+      '其他操作',
+    ]);
+    expect(RESERVE_CUSTOMER_BUY_COLUMN_LABELS.includes('求租类型')).toBe(false);
+    expect(RESERVE_CUSTOMER_BUY_COLUMN_LABELS.includes('数据来源')).toBe(false);
   });
 
   it('不含被作废的「客户类型」「看房程度」两列', () => {
@@ -270,6 +371,15 @@ describe('储备客源 tab 静态渲染', () => {
     expect(html).not.toContain('列表中无数据存在！');
   });
 
+  it('登记时间按北京时间显示：UTC 16:30 显示为次日 00:30，不写成前一天', () => {
+    expect(formatReserveCustomerShanghaiDate('2026-11-29T16:30:00.000Z')).toBe('2026-11-30');
+    expect(formatReserveCustomerShanghaiDateTime('2026-11-29T16:30:00.000Z')).toBe('2026-11-30 00:30');
+    mockState.customers = [{ ...SAMPLE_ROW, createdAt: '2026-11-29T16:30:00.000Z' }];
+    const html = renderTab();
+    expect(html).toContain('2026-11-30 00:30');
+    expect(html).not.toContain('2026-11-29 16:30');
+  });
+
   it('历史行无录入人员时显示「-」，无数据来源时显示「手动录入」', () => {
     mockState.customers = [{ ...SAMPLE_ROW, createdByName: null, createdByMemberId: null, dataSource: null }];
     const html = renderTab();
@@ -277,11 +387,12 @@ describe('储备客源 tab 静态渲染', () => {
     expect(html).toContain('手动录入');
   });
 
-  it('求购 tab 的录入按钮禁用并标待采集；求租 tab 可点', () => {
+  it('录入按钮随 tab 切换文案：求租为「录入求租」、求购为「录入求购」，均不再禁用', () => {
     const source = readFileSync(path.join(__dirname, 'reserve-customer-tab.tsx'), 'utf8');
-    expect(source).toContain("disabled={scopeTab === 'BUY'}");
-    expect(source).toContain('RESERVE_CUSTOMER_BUY_CREATE_PENDING');
+    expect(source).toContain("buyTab ? '录入求购' : '录入求租'");
+    expect(source.includes('RESERVE_CUSTOMER_BUY_CREATE_PENDING')).toBe(false);
     mockState.customers = [];
+    expect(renderTab()).toContain('录入求租');
     expect(renderTab()).not.toMatch(/<button[^>]*disabled=""[^>]*>[\s\S]{0,200}录入求租/);
   });
 });
@@ -348,8 +459,107 @@ describe('储备客源请求', () => {
       maxMoney: '2000.00',
       seekRentAddress: '张江',
       urgencyLevel: 'MEDIUM',
+      decorationDemand: null,
+      remark: null,
       publicOrPrivate: 1,
     });
+  });
+
+  it('录入求购请求体：demandKind BUY、房型 / 户型 / 付款方式 / 万元金额原样进 PATCH', () => {
+    const form = {
+      ...createEmptyReserveCustomerBuyQftForm({ storeId: STORE_ID, salesmanMemberId: MEMBER_ID }),
+      clientSurname: ' 李 ',
+      phone: ' 13900000002 ',
+      seekRentAddress: ' 求购商圈 ',
+      layoutRooms: '2室1厅',
+      buyHouseType: '高层',
+      purposeCode: '投资',
+      paymentMethod: '按揭',
+      decorationDemand: '精装房',
+      remark: '限制300字以内说明',
+      minArea: '60',
+      maxArea: '100',
+      minMoney: '100',
+      maxMoney: '150',
+      sourceChannelCode: '闲鱼',
+    };
+    expect(buildReserveCustomerBuyCreateBody(form)).toEqual({
+      demandKind: 'BUY',
+      storeId: STORE_ID,
+      groupId: null,
+      salesmanMemberId: MEMBER_ID,
+      sourceChannelCode: '闲鱼',
+      clientSurname: '李',
+      salutation: '先生',
+      contactType: 'PHONE',
+      phone: '13900000002',
+      minArea: '60',
+      maxArea: '100',
+      layoutRooms: '2室1厅',
+      buyHouseType: '高层',
+      purposeCode: '投资',
+      paymentMethod: '按揭',
+      decorationDemand: '精装房',
+      remark: '限制300字以内说明',
+      minMoney: '100.00',
+      maxMoney: '150.00',
+      seekRentAddress: '求购商圈',
+      urgencyLevel: 'MEDIUM',
+      publicOrPrivate: 1,
+    });
+  });
+
+  it('求购必填：客户来源 / 求购房型 / 需求户型 / 价格等缺失逐项提示', () => {
+    expect(RESERVE_CUSTOMER_BUY_REQUIRED_FIELDS.map((f) => f.label)).toEqual([
+      '店面',
+      '业务员',
+      '客户姓氏',
+      '联系电话',
+      '客户来源',
+      '求购房型',
+      '需求户型',
+      '求购位置',
+      '价格',
+    ]);
+    const empty = createEmptyReserveCustomerBuyQftForm({ storeId: STORE_ID, salesmanMemberId: MEMBER_ID });
+    expect(validateReserveCustomerBuyCreateForm(empty)).toBe('请填写客户姓氏');
+    const filled = {
+      ...empty,
+      clientSurname: '李',
+      phone: '13900000002',
+      sourceChannelCode: '闲鱼',
+      buyHouseType: '高层',
+      layoutRooms: '2室1厅',
+      seekRentAddress: '求购商圈',
+      minMoney: '100',
+      maxMoney: '150',
+    };
+    expect(validateReserveCustomerBuyCreateForm(filled)).toBeNull();
+    expect(validateReserveCustomerBuyCreateForm({ ...filled, buyHouseType: '' })).toBe('请填写求购房型');
+    expect(validateReserveCustomerBuyCreateForm({ ...filled, sourceChannelCode: '' })).toBe('请填写客户来源');
+    expect(validateReserveCustomerBuyCreateForm({ ...filled, layoutRooms: '' })).toBe('请填写需求户型');
+  });
+
+  it('求购必填与服务端同一空白口径：单个零宽空格逐项提示且不通过', () => {
+    const empty = createEmptyReserveCustomerBuyQftForm({ storeId: STORE_ID, salesmanMemberId: MEMBER_ID });
+    const filled = {
+      ...empty,
+      clientSurname: '李',
+      phone: '13900000002',
+      sourceChannelCode: '闲鱼',
+      buyHouseType: '高层',
+      layoutRooms: '2室1厅',
+      seekRentAddress: '求购商圈',
+      minMoney: '100',
+      maxMoney: '150',
+    };
+    expect(validateReserveCustomerBuyCreateForm(filled)).toBeNull();
+    expect(validateReserveCustomerBuyCreateForm({ ...filled, clientSurname: '\u200B' })).toBe('请填写客户姓氏');
+    expect(validateReserveCustomerBuyCreateForm({ ...filled, phone: '\u200B' })).toBe('请填写联系电话');
+    expect(validateReserveCustomerBuyCreateForm({ ...filled, sourceChannelCode: '\u200B' })).toBe('请填写客户来源');
+    expect(validateReserveCustomerBuyCreateForm({ ...filled, buyHouseType: '\u200B' })).toBe('请填写求购房型');
+    expect(validateReserveCustomerBuyCreateForm({ ...filled, seekRentAddress: '\u200B' })).toBe('请填写求购位置');
+    expect(validateReserveCustomerBuyCreateForm({ ...filled, clientSurname: ' \u200B ' })).toBe('请填写客户姓氏');
   });
 
   it('必填校验覆盖星号字段，缺哪项提示哪项', () => {
@@ -472,7 +682,10 @@ describe('录入求租弹窗', () => {
       '租赁用途',
       '价格',
       '着急程度',
+      '装修需求',
       '求租位置',
+      '备注信息',
+      '限制300字以内',
     ]) {
       expect(html).toContain(label);
     }
@@ -497,6 +710,9 @@ describe('录入求租弹窗', () => {
     ]) {
       expect(html).toContain(`aria-label="${ariaLabel}"`);
     }
+    for (const ariaLabel of ['求租类型', '着急程度', '装修需求']) {
+      expect(html).toContain(`role="group" aria-label="${ariaLabel}"`);
+    }
     expect(html).toContain('>保存</button>');
     expect(html).toContain('>关闭</button>');
     expect(html).toContain('录入求租');
@@ -517,11 +733,40 @@ describe('录入求租弹窗', () => {
       '小程序',
     ]);
     expect([...RESERVE_CUSTOMER_SALUTATION_OPTIONS]).toEqual(['先生', '小姐', '大哥', '女士', '叔叔', '阿姨', '爷爷', '奶奶']);
+    expect(RESERVE_CUSTOMER_SALUTATION_LABELS['先生']).toBe('先生【年轻男性】');
+    expect(RESERVE_CUSTOMER_SALUTATION_LABELS['奶奶']).toBe('奶奶【70岁以上】');
     expect([...RESERVE_CUSTOMER_LAYOUT_ROOM_OPTIONS]).toEqual(['1室', '2室', '3室', '4室', '5室', '6室', '7室以上']);
     expect([...RESERVE_CUSTOMER_PURPOSE_OPTIONS]).toEqual(['自住', '办公', '宿舍', '库房', '开麻将馆', '开饭店']);
-    expect(RESERVE_CUSTOMER_CONTACT_TYPE_OPTIONS.map((o) => o.label)).toEqual(['电话', '微信', 'QQ']);
+    expect(RESERVE_CUSTOMER_CONTACT_TYPE_OPTIONS.map((o) => o.label)).toEqual(['电话号码', '微信号', 'QQ号']);
     expect(RESERVE_CUSTOMER_RENT_SCOPE_OPTIONS.map((o) => o.label)).toEqual(['整租', '合租', '不限']);
     expect(RESERVE_CUSTOMER_URGENCY_OPTIONS.map((o) => o.label)).toEqual(['着急', '一般', '不着急']);
+    expect([...RESERVE_CUSTOMER_BUY_LAYOUT_ROOM_OPTIONS]).toEqual([
+      '1室0厅',
+      '1室1厅',
+      '2室1厅',
+      '2室2厅',
+      '3室2厅',
+      '4室2厅',
+      '5室以上',
+    ]);
+    expect([...RESERVE_CUSTOMER_DECORATION_DEMAND_OPTIONS]).toEqual(['毛坯房', '简装房', '改装房', '精装房']);
+    expect([...RESERVE_CUSTOMER_PAYMENT_METHOD_OPTIONS]).toEqual(['皆可', '全款', '按揭']);
+    expect(RESERVE_CUSTOMER_RENT_STATE_OPTIONS.map((o) => o.label)).toEqual([
+      '未租',
+      '已租',
+      '暂不租',
+      '电话未接听',
+      '转到合租',
+      '转到整租',
+      '已定',
+      '转到集中',
+    ]);
+    expect(RESERVE_CUSTOMER_BUY_STATE_FILTER_OPTIONS.map((o) => o.label)).toEqual([
+      '未购',
+      '已购',
+      '暂不购',
+      '电话未接听',
+    ]);
   });
 
   it('集中旧口径 baseline 编辑时保留「集中（旧口径）」求租选项', () => {
@@ -549,18 +794,15 @@ describe('录入求租弹窗', () => {
       const editButton = [...container.querySelectorAll('button')].find((button) => button.textContent?.trim() === '编辑资料');
       act(() => editButton!.click());
 
-      const rentScope = container.querySelector<HTMLButtonElement>('[role="combobox"][aria-label="求租类型"]')!;
-      expect(rentScope.textContent?.trim()).toBe('集中（旧口径）');
-      act(() => rentScope.click());
-      const listboxId = rentScope.getAttribute('aria-controls')!;
-      const whole = [...document.getElementById(listboxId)!.querySelectorAll<HTMLButtonElement>('[role="option"]')]
-        .find((option) => option.textContent?.trim() === '整租');
-      act(() => whole!.click());
-      expect(rentScope.textContent?.trim()).toBe('整租');
+      const rentScope = container.querySelector<HTMLElement>('[role="group"][aria-label="求租类型"]')!;
+      const buttons = () => [...rentScope.querySelectorAll<HTMLButtonElement>('button')];
+      expect(buttons().map((b) => b.textContent?.trim())).toEqual(['整租', '合租', '不限', '集中（旧口径）']);
+      expect(buttons().find((b) => b.textContent?.trim() === '集中（旧口径）')?.getAttribute('aria-pressed')).toBe('true');
 
-      act(() => rentScope.click());
-      const options = [...document.getElementById(listboxId)!.querySelectorAll('[role="option"]')];
-      expect(options.map((option) => option.textContent?.trim())).toContain('集中（旧口径）');
+      const whole = buttons().find((b) => b.textContent?.trim() === '整租')!;
+      act(() => whole.click());
+      expect(rentScope.querySelector<HTMLButtonElement>('button[aria-pressed="true"]')?.textContent?.trim()).toBe('整租');
+      expect(buttons().map((b) => b.textContent?.trim())).toEqual(['整租', '合租', '不限', '集中（旧口径）']);
     } finally {
       act(() => root.unmount());
       container.remove();
@@ -575,5 +817,898 @@ describe('录入求租弹窗', () => {
     expect(html).not.toContain('录入求租店面');
     expect(html).not.toContain('aria-label="业务员"');
     expect(html).toContain('留空表示不修改');
+  });
+
+  it('录入求租 / 求购弹窗都没有「数据来源」下拉，避免暗示已采到枚举', () => {
+    for (const html of [renderForm('create'), renderBuyForm()]) {
+      expect(html.includes('aria-label="数据来源"')).toBe(false);
+      expect(html.includes('>数据来源<')).toBe(false);
+    }
+  });
+});
+
+describe('录入求购弹窗', () => {
+  it('标题、已采字段、录入人与底部保存 / 关闭齐全', () => {
+    const html = renderBuyForm();
+    expect(html).toContain('录入求购');
+    for (const label of [
+      '店面',
+      '客户姓氏',
+      '联系电话',
+      '客户来源',
+      '求购房型',
+      '需求户型',
+      '求购位置',
+      '装修需求',
+      '需求面积',
+      '价格（万元）',
+      '购买用途',
+      '付款方式',
+      '着急程度',
+      '业务员',
+      '录入人',
+      '备注信息',
+      '限制300字以内',
+    ]) {
+      expect(html).toContain(label);
+    }
+    for (const ariaLabel of [
+      '录入求购店面',
+      '录入求购分组',
+      '客户姓氏',
+      '称呼',
+      '联系电话',
+      '客户来源',
+      '求购房型',
+      '需求户型',
+      '求购位置',
+      '装修需求',
+      '购买用途',
+      '付款方式',
+      '业务员',
+      '录入人',
+      '备注信息',
+    ]) {
+      expect(html).toContain(`aria-label="${ariaLabel}"`);
+    }
+    expect(html).toContain('>保存</button>');
+    expect(html).toContain('>关闭</button>');
+    expect(html.includes('aria-label="求租类型"')).toBe(false);
+    expect(html.includes('aria-label="联系方式类型"')).toBe(false);
+  });
+
+  it('求购装修需求表单以同页筛选四项为准，并保留原文重复的户型筛选项', () => {
+    const html = renderBuyForm();
+    expect(html).toContain('aria-label="装修需求"');
+    expect([...RESERVE_CUSTOMER_DECORATION_DEMAND_OPTIONS]).toEqual(['毛坯房', '简装房', '改装房', '精装房']);
+    expect([...RESERVE_CUSTOMER_BUY_LAYOUT_FILTER_OPTIONS]).toEqual([
+      '全部',
+      '1室0厅',
+      '1室1厅',
+      '1室1厅',
+      '2室2厅',
+      '3室2厅',
+      '4室2厅',
+      '5室以上',
+    ]);
+    expect(RESERVE_CUSTOMER_BUY_LAYOUT_FILTER_OPTIONS.filter((o) => o === '1室1厅')).toHaveLength(2);
+  });
+
+  it('录入人显示当前员工 / 编辑显示 createdByName，不显示业务员', () => {
+    const memberA = { id: MEMBER_ID, displayName: '测试-勿用 录入员甲' };
+    const memberB = { id: '11111111-0004-4000-8000-000000000002', displayName: '测试-勿用 业务员乙' };
+    const createForm = createEmptyReserveCustomerBuyQftForm({
+      storeId: STORE_ID,
+      salesmanMemberId: memberB.id,
+      createdByName: memberA.displayName,
+    });
+    const createHtml = renderToStaticMarkup(
+      <ReserveCustomerFormModal
+        open
+        mode="create"
+        form={createForm}
+        onFormChange={vi.fn()}
+        stores={[{ id: STORE_ID, storeName: '测试-勿用 示例门店A' }]}
+        groups={[]}
+        members={[memberA, memberB]}
+        onSubmit={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+    expect(createHtml).toContain('aria-label="录入人"');
+    expect(createHtml).toContain(`value="${memberA.displayName}"`);
+
+    const editRow: ReserveCustomerRow = {
+      ...BUY_ROW,
+      createdByName: memberA.displayName,
+      salesmanMemberId: memberB.id,
+      salesmanName: memberB.displayName,
+    };
+    const baseline = reserveCustomerRowToQftEditForm(editRow);
+    expect(baseline.createdByName).toBe(memberA.displayName);
+    const editHtml = renderToStaticMarkup(
+      <ReserveCustomerFormModal
+        open
+        mode="edit"
+        form={baseline}
+        onFormChange={vi.fn()}
+        stores={[{ id: STORE_ID, storeName: '测试-勿用 示例门店A' }]}
+        groups={[]}
+        members={[memberA, memberB]}
+        onSubmit={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+    expect(editHtml).toContain(`value="${memberA.displayName}"`);
+    expect(editHtml.includes(`value="${memberB.displayName}"`)).toBe(false);
+  });
+
+  it('旧求购行求购房型为空时编辑不设必填，新建仍按已采必填', () => {
+    const editForm = {
+      ...createEmptyReserveCustomerBuyQftForm({ storeId: STORE_ID, salesmanMemberId: MEMBER_ID }),
+      buyHouseType: '',
+      layoutRooms: '',
+      remark: '测试-勿用 仅改备注',
+    };
+    const editHtml = renderForm('edit', editForm);
+    const editIdx = editHtml.indexOf('aria-label="求购房型"');
+    expect(editIdx).toBeGreaterThan(0);
+    expect(editHtml.slice(Math.max(0, editIdx - 400), editIdx).includes('required=""')).toBe(false);
+    // 求购「需求户型」同样只在创建时必填，旧行 demand_type_code 为空也能保存备注。
+    const editLayoutIdx = editHtml.indexOf('aria-label="需求户型"');
+    expect(editLayoutIdx).toBeGreaterThan(0);
+    expect(editHtml.slice(Math.max(0, editLayoutIdx - 400), editLayoutIdx).includes('required=""')).toBe(false);
+
+    const createHtml = renderBuyForm();
+    const createIdx = createHtml.indexOf('aria-label="求购房型"');
+    expect(createIdx).toBeGreaterThan(0);
+    expect(createHtml.slice(Math.max(0, createIdx - 400), createIdx)).toContain('required=""');
+    const createLayoutIdx = createHtml.indexOf('aria-label="需求户型"');
+    expect(createLayoutIdx).toBeGreaterThan(0);
+    expect(createHtml.slice(Math.max(0, createLayoutIdx - 400), createLayoutIdx)).toContain('required=""');
+  });
+
+  it('旧求购行需求户型为空：编辑表单 checkValidity() 通过，只改备注能提交 PATCH', async () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    apiMock.requests.length = 0;
+    const previousCustomers = mockState.customers;
+    mockState.customers = [
+      {
+        ...BUY_ROW,
+        buyHouseType: null,
+        buyHouseTypeLabel: null,
+        demandTypeCode: null,
+        layoutRooms: null,
+        layoutLabel: null,
+      },
+    ];
+    const container = document.body.appendChild(document.createElement('div'));
+    const root = createRoot(container);
+    try {
+      await act(async () => root.render(customerTab()));
+      await act(async () => container.querySelector<HTMLButtonElement>('tbody .mw-qft-btn-more')!.click());
+      const editButton = [...container.querySelectorAll<HTMLButtonElement>('button')].find(
+        (button) => button.textContent?.trim() === '编辑资料',
+      )!;
+      await act(async () => editButton.click());
+
+      const form = container.querySelector<HTMLFormElement>('form[aria-label="编辑求购客源"]')!;
+      expect(form).not.toBeNull();
+      expect(form.querySelector<HTMLButtonElement>('[role="combobox"][aria-label="需求户型"]')?.textContent?.trim()).toBe(
+        '请选择',
+      );
+      expect(form.checkValidity()).toBe(true);
+
+      const remark = form.querySelector<HTMLTextAreaElement>('textarea[aria-label="备注信息"]')!;
+      await act(async () => setNativeTextAreaValue(remark, '测试-勿用 旧求购只改备注'));
+      const submit = [...form.querySelectorAll<HTMLButtonElement>('button')].find(
+        (button) => button.textContent?.trim() === '保存',
+      )!;
+      await act(async () => submit.click());
+
+      const patch = apiMock.requests.find((request) => request.method === 'PATCH');
+      expect(patch?.path).toBe(`/api/v1/crm/reserve-customers/${BUY_ROW.id}`);
+      expect(patch?.body).toEqual({ remark: '测试-勿用 旧求购只改备注' });
+    } finally {
+      act(() => root.unmount());
+      container.remove();
+      mockState.customers = previousCustomers;
+      vi.unstubAllGlobals();
+    }
+  });
+});
+
+describe('储备客源筛选与更多筛选选项', () => {
+  it('求租 / 求购基础与更多筛选项按 batch-E 原文铺齐', () => {
+    expect(RESERVE_CUSTOMER_RENT_STATE_OPTIONS.map((o) => o.label)).toEqual([
+      '未租',
+      '已租',
+      '暂不租',
+      '电话未接听',
+      '转到合租',
+      '转到整租',
+      '已定',
+      '转到集中',
+    ]);
+    expect(RESERVE_CUSTOMER_BUY_STATE_FILTER_OPTIONS.map((o) => o.label)).toEqual([
+      '未购',
+      '已购',
+      '暂不购',
+      '电话未接听',
+    ]);
+    expect([...RESERVE_CUSTOMER_RENT_DECORATION_FILTER_OPTIONS]).toEqual(['精装', '简装', '毛坯']);
+    expect([...RESERVE_CUSTOMER_BUY_DECORATION_FILTER_OPTIONS]).toEqual(['毛坯房', '简装房', '改装房', '精装房']);
+    expect([...RESERVE_CUSTOMER_RENT_PRICE_FILTER_OPTIONS]).toEqual([
+      '1000以下',
+      '1000-2000',
+      '2000-5000',
+      '5000-10000',
+      '10000-20000',
+      '20000以上',
+    ]);
+    expect([...RESERVE_CUSTOMER_BUY_PRICE_FILTER_OPTIONS]).toEqual([
+      '50以下',
+      '50-100',
+      '100-150',
+      '150-200',
+      '200-300',
+      '300以上',
+    ]);
+    expect([...RESERVE_CUSTOMER_BUY_AREA_FILTER_OPTIONS]).toEqual([
+      '全部',
+      '50以下',
+      '50-100',
+      '100-120',
+      '120-200',
+      '200-300',
+      '300以上',
+    ]);
+    expect([...RESERVE_CUSTOMER_FOLLOW_UP_CYCLE_OPTIONS]).toEqual([
+      '未跟进',
+      '0-7天',
+      '8-15天',
+      '16-20天',
+      '21-30天',
+      '31-50天',
+      '50天以上',
+    ]);
+    expect(RESERVE_CUSTOMER_CONTACT_FILTER_OPTIONS.map((o) => o.label)).toEqual([
+      '联系方式',
+      '电话号码',
+      '微信号',
+      'QQ号',
+    ]);
+  });
+
+  it('数据来源只是列名，不编造枚举；待采集说明可被读屏与悬停看到', () => {
+    mockState.customers = [SAMPLE_ROW];
+    const html = renderTab();
+    expect(html).toContain(RESERVE_CUSTOMER_DATA_SOURCE_PENDING);
+    expect(html).toContain('title="' + RESERVE_CUSTOMER_DATA_SOURCE_PENDING + '"');
+    expect(RESERVE_CUSTOMER_DATA_SOURCE_PENDING).toBe('数据来源仅列表列名，筛选与录入表单均无该下拉，取值待采集');
+  });
+});
+
+it('批量改派只展示通过范围校验的接手人，跨店接手人保留所属店面', () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  const previousCustomers = mockState.customers;
+  mockState.customers = [SAMPLE_ROW];
+  const container = document.body.appendChild(document.createElement('div'));
+  const root = createRoot(container);
+  try {
+    act(() => root.render(customerTab([...MEMBERS, {
+      id: 'cross-store-agent', displayName: '李四', storeId: 'other-store', storeName: '乙店',
+    }])));
+    act(() => container.querySelector<HTMLInputElement>('tbody input[type="checkbox"]')!.click());
+    const open = [...container.querySelectorAll('button')].find((button) => button.textContent?.trim() === '批量修改业务员 (1)')!;
+    act(() => open.click());
+    const modal = [...container.querySelectorAll('h3')].find((title) => title.textContent === '批量修改储备客源业务员')!.closest('form')!;
+    const [, salesman, follower] = modal.querySelectorAll<HTMLButtonElement>('[role="combobox"]');
+    for (const select of [salesman, follower]) {
+      act(() => select.click());
+      const rows = [...document.querySelectorAll('[role="listbox"] [role="option"]')];
+      expect(rows.slice(1).map((option) => option.textContent?.trim())).toEqual(['李四 · 乙店']);
+      act(() => select.click());
+    }
+  } finally {
+    act(() => root.unmount());
+    mockState.customers = previousCustomers;
+    container.remove();
+    vi.unstubAllGlobals();
+  }
+});
+
+describe('求购 tab 交互', () => {
+  it('切到求购后列头为求购列序，按钮变「录入求购」，客户状态用求购选项', () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    const previousCustomers = mockState.customers;
+    mockState.customers = [BUY_ROW];
+    const container = document.body.appendChild(document.createElement('div'));
+    const root = createRoot(container);
+    try {
+      act(() => root.render(customerTab()));
+      const buyTab = [...container.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find(
+        (b) => b.textContent?.trim() === '求购',
+      )!;
+      act(() => buyTab.click());
+      expect(container.textContent).toContain('录入求购');
+      expect(container.textContent?.includes('录入求租')).toBe(false);
+      expect(headerTexts(container.innerHTML)).toEqual(RESERVE_CUSTOMER_BUY_COLUMN_LABELS);
+      expect(container.textContent).toContain('高层');
+      expect(container.textContent).toContain('按揭');
+      expect(container.textContent).toContain('未购');
+      expect(container.textContent).toContain('100.00-150.00');
+      expect(container.textContent?.includes('数据来源')).toBe(false);
+    } finally {
+      act(() => root.unmount());
+      container.remove();
+      mockState.customers = previousCustomers;
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('展开更多筛选：求租需求户型是待采集禁用控件，不发未采请求', () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    const previousCustomers = mockState.customers;
+    mockState.customers = [];
+    const container = document.body.appendChild(document.createElement('div'));
+    const root = createRoot(container);
+    try {
+      act(() => root.render(customerTab()));
+      const more = [...container.querySelectorAll<HTMLButtonElement>('button')].find((b) =>
+        b.textContent?.includes('更多'),
+      )!;
+      act(() => more.click());
+      const layoutFilter = container.querySelector<HTMLButtonElement>(
+        '[role="combobox"][aria-label="需求户型筛选"]',
+      )!;
+      expect(layoutFilter.textContent?.trim()).toBe(RESERVE_CUSTOMER_RENT_LAYOUT_FILTER_PENDING);
+      expect(layoutFilter.disabled).toBe(true);
+    } finally {
+      act(() => root.unmount());
+      container.remove();
+      mockState.customers = previousCustomers;
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('求购按钮未禁用，点击后能打开录入求购弹窗', () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    const previousCustomers = mockState.customers;
+    mockState.customers = [BUY_ROW];
+    const container = document.body.appendChild(document.createElement('div'));
+    const root = createRoot(container);
+    try {
+      act(() => root.render(customerTab()));
+      const buyTab = [...container.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find(
+        (b) => b.textContent?.trim() === '求购',
+      )!;
+      act(() => buyTab.click());
+      const createButton = [...container.querySelectorAll<HTMLButtonElement>('button')].find(
+        (b) => b.textContent?.trim() === '录入求购',
+      )!;
+      expect(createButton.disabled).toBe(false);
+      const filter = container.querySelector<HTMLButtonElement>('[aria-label="储备客源分组"]')!;
+      const options = () => [...document.querySelectorAll('[role="listbox"] [role="option"]')].map((el) => el.textContent);
+      act(() => filter.click());
+      expect(options()).toEqual(['全部分组', '本店分组']);
+      act(() => filter.click());
+      act(() => createButton.click());
+      expect(container.querySelector('form[aria-label="录入求购"]')).not.toBeNull();
+      act(() => container.querySelector<HTMLButtonElement>('[aria-label="录入求购分组"]')!.click());
+      expect(options()).toEqual(['请选择分组', '本店分组']);
+    } finally {
+      act(() => root.unmount());
+      container.remove();
+      mockState.customers = previousCustomers;
+      vi.unstubAllGlobals();
+    }
+  });
+});
+
+describe('我的客源混合口径', () => {
+  it('混合列表列头不带（元），求购行万元、求租行元按行标注', () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    const previousCustomers = mockState.customers;
+    mockState.customers = [BUY_ROW, SAMPLE_ROW];
+    const container = document.body.appendChild(document.createElement('div'));
+    const root = createRoot(container);
+    try {
+      act(() => root.render(customerTab()));
+      const mineTab = [...container.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find(
+        (b) => b.textContent?.trim() === '我的客源',
+      )!;
+      act(() => mineTab.click());
+      expect(headerTexts(container.innerHTML)).toEqual(RESERVE_CUSTOMER_MINE_COLUMN_LABELS);
+      expect(headerTexts(container.innerHTML)).toContain('价格区间');
+      expect(headerTexts(container.innerHTML)).not.toContain('价格区间（元）');
+      expect(container.textContent).toContain('100.00-150.00 万元');
+      expect(container.textContent).toContain('1000.00-2000.00 元');
+    } finally {
+      act(() => root.unmount());
+      container.remove();
+      mockState.customers = previousCustomers;
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('我的客源基础状态筛选含求购「已购」，价格档位同时提供求租元档与求购万元档', () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    const previousCustomers = mockState.customers;
+    mockState.customers = [BUY_ROW, SAMPLE_ROW];
+    const container = document.body.appendChild(document.createElement('div'));
+    const root = createRoot(container);
+    try {
+      act(() => root.render(customerTab()));
+      const mineTab = [...container.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find(
+        (b) => b.textContent?.trim() === '我的客源',
+      )!;
+      act(() => mineTab.click());
+
+      const stateTrigger = container.querySelector<HTMLButtonElement>(
+        '[role="combobox"][aria-label="客户状态筛选"]',
+      )!;
+      act(() => stateTrigger.click());
+      const stateLabels = [...document.querySelectorAll<HTMLButtonElement>('[role="option"]')].map((o) =>
+        o.textContent?.trim(),
+      );
+      expect(stateLabels).toContain('已购');
+      expect(stateLabels).toContain('已租');
+      act(() => stateTrigger.click());
+
+      const score = [...container.querySelectorAll<HTMLButtonElement>('button')].find((b) =>
+        b.textContent?.includes('更多'),
+      )!;
+      act(() => score.click());
+      const priceTrigger = container.querySelector<HTMLButtonElement>(
+        '[role="combobox"][aria-label="价格筛选"]',
+      )!;
+      act(() => priceTrigger.click());
+      const priceLabels = [...document.querySelectorAll<HTMLButtonElement>('[role="option"]')].map((o) =>
+        o.textContent?.trim(),
+      );
+      expect(priceLabels).toContain('1000以下');
+      expect(priceLabels).toContain('100-150');
+      expect([...RESERVE_CUSTOMER_MINE_PRICE_FILTER_OPTIONS]).toEqual([
+        '1000以下',
+        '1000-2000',
+        '2000-5000',
+        '5000-10000',
+        '10000-20000',
+        '20000以上',
+        '50以下',
+        '50-100',
+        '100-150',
+        '150-200',
+        '200-300',
+        '300以上',
+      ]);
+    } finally {
+      act(() => root.unmount());
+      container.remove();
+      mockState.customers = previousCustomers;
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('列表查询尚未返回时导出按钮禁用且不下载空表，零行结果仍可导出空列表', async () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    apiMock.downloads.length = 0;
+    const previousCustomers = mockState.customers;
+    mockState.customers = undefined;
+    const container = document.body.appendChild(document.createElement('div'));
+    const root = createRoot(container);
+    try {
+      await act(async () => root.render(customerTab()));
+      const exportButton = [...container.querySelectorAll<HTMLButtonElement>('button')].find(
+        (b) => b.textContent?.trim() === '导出客源',
+      )!;
+      expect(exportButton.disabled).toBe(true);
+      expect(exportButton.getAttribute('title')).toBe('列表数据尚未加载完成，暂不能导出');
+      await act(async () => exportButton.click());
+      expect(apiMock.downloads).toHaveLength(0);
+      expect(container.textContent).not.toContain('已导出当前列表可见的');
+
+      mockState.customers = [];
+      await act(async () => root.render(customerTab()));
+      const readyExport = [...container.querySelectorAll<HTMLButtonElement>('button')].find(
+        (b) => b.textContent?.trim() === '导出客源',
+      )!;
+      expect(readyExport.disabled).toBe(false);
+      await act(async () => readyExport.click());
+      expect(apiMock.downloads).toHaveLength(1);
+      expect(new URLSearchParams(apiMock.downloads[0].split('?')[1]).get('ids')).toBe('');
+    } finally {
+      act(() => root.unmount());
+      container.remove();
+      mockState.customers = previousCustomers;
+      vi.unstubAllGlobals();
+    }
+  });
+  it('求购详情预算显示万元，不写成 ¥ 元', () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    const previousCustomers = mockState.customers;
+    mockState.customers = [BUY_ROW];
+    const container = document.body.appendChild(document.createElement('div'));
+    const root = createRoot(container);
+    try {
+      act(() => root.render(customerTab()));
+      const buyTab = [...container.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find(
+        (b) => b.textContent?.trim() === '求购',
+      )!;
+      act(() => buyTab.click());
+      const view = [...container.querySelectorAll<HTMLButtonElement>('button')].find(
+        (b) => b.textContent?.trim() === '查看',
+      )!;
+      act(() => view.click());
+      expect(container.textContent).toContain('100.00 ~ 150.00 万元');
+      expect(container.textContent?.includes('¥100.00')).toBe(false);
+      expect(container.textContent).toContain('带客选房签约（待采集）');
+      expect(container.innerHTML.includes(`reserveCustomerId=${BUY_ROW.id}`)).toBe(false);
+    } finally {
+      act(() => root.unmount());
+      container.remove();
+      mockState.customers = previousCustomers;
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('求购行不生成租赁签约链接，求租行保持原入口', () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    const previousCustomers = mockState.customers;
+    mockState.customers = [BUY_ROW];
+    const buyContainer = document.body.appendChild(document.createElement('div'));
+    const buyRoot = createRoot(buyContainer);
+    const rentContainer = document.body.appendChild(document.createElement('div'));
+    const rentRoot = createRoot(rentContainer);
+    try {
+      act(() => buyRoot.render(customerTab()));
+      const buyTab = [...buyContainer.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find(
+        (b) => b.textContent?.trim() === '求购',
+      )!;
+      act(() => buyTab.click());
+      expect(buyContainer.innerHTML.includes(`reserveCustomerId=${BUY_ROW.id}`)).toBe(false);
+      expect(buyContainer.textContent).toContain('选房签约（待采集）');
+      const buySignButton = [...buyContainer.querySelectorAll<HTMLButtonElement>('button')].find((b) =>
+        b.textContent?.includes('选房签约'),
+      )!;
+      expect(buySignButton.disabled).toBe(true);
+
+      mockState.customers = [SAMPLE_ROW];
+      act(() => rentRoot.render(customerTab()));
+      expect(rentContainer.innerHTML).toContain(`reserveCustomerId=${SAMPLE_ROW.id}`);
+      expect(rentContainer.textContent).toContain('选房签约');
+    } finally {
+      act(() => buyRoot.unmount());
+      buyContainer.remove();
+      act(() => rentRoot.unmount());
+      rentContainer.remove();
+      mockState.customers = previousCustomers;
+      vi.unstubAllGlobals();
+    }
+  });
+});
+
+function setNativeTextAreaValue(el: HTMLTextAreaElement, value: string) {
+  const setter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value')?.set;
+  setter?.call(el, value);
+  el.dispatchEvent(new Event('input', { bubbles: true }));
+}
+
+function setNativeInputValue(el: HTMLInputElement, value: string) {
+  const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')?.set;
+  setter?.call(el, value);
+  el.dispatchEvent(new Event('input', { bubbles: true }));
+}
+
+describe('求购跟进状态写入', () => {
+  it('求购页跟进下拉含求购状态，可把未购设为已购并提交 PATCH', async () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    apiMock.requests.length = 0;
+    const previousCustomers = mockState.customers;
+    mockState.customers = [{ ...BUY_ROW, clientState: 'NOT_BOUGHT' }];
+    const container = document.body.appendChild(document.createElement('div'));
+    const root = createRoot(container);
+    try {
+      await act(async () => root.render(customerTab()));
+      const buyTab = [...container.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find(
+        (b) => b.textContent?.trim() === '求购',
+      )!;
+      await act(async () => buyTab.click());
+      const followButton = [...container.querySelectorAll<HTMLButtonElement>('tbody button')].find((b) =>
+        b.textContent?.includes('跟进'),
+      )!;
+      await act(async () => followButton.click());
+      const trigger = container.querySelector<HTMLButtonElement>('[role="combobox"][aria-label="客源跟进状态"]')!;
+      expect(trigger.textContent?.trim()).toBe('未购');
+      await act(async () => trigger.click());
+      const option = [...document.querySelectorAll<HTMLButtonElement>('[role="option"]')].find(
+        (o) => o.textContent?.trim() === '已购',
+      )!;
+      expect(option).toBeDefined();
+      await act(async () => option.click());
+      const textarea = container.querySelector<HTMLTextAreaElement>('textarea')!;
+      await act(async () => setNativeTextAreaValue(textarea, '测试-勿用 求购跟进转已购'));
+      const submit = [...container.querySelectorAll<HTMLButtonElement>('button')].find(
+        (b) => b.textContent?.trim() === '保存跟进',
+      )!;
+      await act(async () => submit.click());
+      const patch = apiMock.requests.find((r) => r.method === 'PATCH');
+      expect(patch?.path).toBe(`/api/v1/crm/reserve-customers/${BUY_ROW.id}`);
+      expect(patch?.body).toEqual({
+        clientState: 'BOUGHT',
+        followUpNow: true,
+        followUpNote: '测试-勿用 求购跟进转已购',
+      });
+    } finally {
+      act(() => root.unmount());
+      container.remove();
+      mockState.customers = previousCustomers;
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('打开已有 BOUGHT 求购行时跟进下拉显示已购', () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    const previousCustomers = mockState.customers;
+    mockState.customers = [{ ...BUY_ROW, clientState: 'BOUGHT' }];
+    const container = document.body.appendChild(document.createElement('div'));
+    const root = createRoot(container);
+    try {
+      act(() => root.render(customerTab()));
+      const buyTab = [...container.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find(
+        (b) => b.textContent?.trim() === '求购',
+      )!;
+      act(() => buyTab.click());
+      const followButton = [...container.querySelectorAll<HTMLButtonElement>('tbody button')].find((b) =>
+        b.textContent?.includes('跟进'),
+      )!;
+      act(() => followButton.click());
+      const trigger = container.querySelector<HTMLButtonElement>('[role="combobox"][aria-label="客源跟进状态"]')!;
+      expect(trigger.textContent?.trim()).toBe('已购');
+    } finally {
+      act(() => root.unmount());
+      container.remove();
+      mockState.customers = previousCustomers;
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('跟进弹窗未改变状态时只提交跟进字段，不提交打开时的 clientState', async () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    apiMock.requests.length = 0;
+    const previousCustomers = mockState.customers;
+    mockState.customers = [{ ...BUY_ROW, clientState: 'NOT_BOUGHT' }];
+    const container = document.body.appendChild(document.createElement('div'));
+    const root = createRoot(container);
+    try {
+      await act(async () => root.render(customerTab()));
+      const buyTab = [...container.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find(
+        (b) => b.textContent?.trim() === '求购',
+      )!;
+      await act(async () => buyTab.click());
+      const followButton = [...container.querySelectorAll<HTMLButtonElement>('tbody button')].find((b) =>
+        b.textContent?.includes('跟进'),
+      )!;
+      await act(async () => followButton.click());
+      const trigger = container.querySelector<HTMLButtonElement>('[role="combobox"][aria-label="客源跟进状态"]')!;
+      expect(trigger.textContent?.trim()).toBe('未购');
+      const textarea = container.querySelector<HTMLTextAreaElement>('textarea')!;
+      await act(async () => setNativeTextAreaValue(textarea, '测试-勿用 只写跟进不改状态'));
+      const submit = [...container.querySelectorAll<HTMLButtonElement>('button')].find(
+        (b) => b.textContent?.trim() === '保存跟进',
+      )!;
+      await act(async () => submit.click());
+      const patch = apiMock.requests.find((r) => r.method === 'PATCH');
+      expect(patch?.body).toEqual({
+        followUpNow: true,
+        followUpNote: '测试-勿用 只写跟进不改状态',
+      });
+      expect(patch?.body).not.toHaveProperty('clientState');
+    } finally {
+      act(() => root.unmount());
+      container.remove();
+      mockState.customers = previousCustomers;
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('跟进弹窗临时改选已购后，打开时的 FOLLOWING 仍可改回', async () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    apiMock.requests.length = 0;
+    const previousCustomers = mockState.customers;
+    mockState.customers = [{ ...BUY_ROW, clientState: 'FOLLOWING' }];
+    const container = document.body.appendChild(document.createElement('div'));
+    const root = createRoot(container);
+    try {
+      await act(async () => root.render(customerTab()));
+      const buyTab = [...container.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find(
+        (b) => b.textContent?.trim() === '求购',
+      )!;
+      await act(async () => buyTab.click());
+      const followButton = [...container.querySelectorAll<HTMLButtonElement>('tbody button')].find((b) =>
+        b.textContent?.includes('跟进'),
+      )!;
+      await act(async () => followButton.click());
+      const trigger = container.querySelector<HTMLButtonElement>('[role="combobox"][aria-label="客源跟进状态"]')!;
+      expect(trigger.textContent?.trim()).toBe('有效');
+      await act(async () => trigger.click());
+      const bought = [...document.querySelectorAll<HTMLButtonElement>('[role="option"]')].find(
+        (o) => o.textContent?.trim() === '已购',
+      )!;
+      await act(async () => bought.click());
+      expect(trigger.textContent?.trim()).toBe('已购');
+      await act(async () => trigger.click());
+      const optionLabels = [...document.querySelectorAll<HTMLButtonElement>('[role="option"]')].map(
+        (o) => o.textContent?.trim() ?? '',
+      );
+      expect(optionLabels).toContain('有效');
+      expect(optionLabels).toContain('已购');
+    } finally {
+      act(() => root.unmount());
+      container.remove();
+      mockState.customers = previousCustomers;
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('详情页仅追加跟进记录不提交 clientState，历史 BUY/SIGNED 行保留原状态', async () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    apiMock.requests.length = 0;
+    const previousCustomers = mockState.customers;
+    mockState.customers = [{ ...BUY_ROW, clientState: 'SIGNED' }];
+    const container = document.body.appendChild(document.createElement('div'));
+    const root = createRoot(container);
+    try {
+      await act(async () => root.render(customerTab()));
+      const buyTab = [...container.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find(
+        (b) => b.textContent?.trim() === '求购',
+      )!;
+      await act(async () => buyTab.click());
+      const view = [...container.querySelectorAll<HTMLButtonElement>('button')].find(
+        (b) => b.textContent?.trim() === '查看',
+      )!;
+      await act(async () => view.click());
+      const followTab = [...container.querySelectorAll<HTMLButtonElement>('button')].find((b) =>
+        b.textContent?.includes('跟进记录'),
+      )!;
+      await act(async () => followTab.click());
+      const input = container.querySelector<HTMLInputElement>('input[placeholder="输入带看/意向跟进纪要..."]')!;
+      await act(async () => setNativeInputValue(input, '测试-勿用 历史签约行只追加跟进'));
+      const submit = [...container.querySelectorAll<HTMLButtonElement>('button')].find(
+        (b) => b.textContent?.trim() === '新增跟进',
+      )!;
+      await act(async () => submit.click());
+      const patch = apiMock.requests.find((r) => r.method === 'PATCH');
+      expect(patch?.path).toBe(`/api/v1/crm/reserve-customers/${BUY_ROW.id}`);
+      expect(patch?.body).toEqual({
+        followUpNow: true,
+        followUpNote: '测试-勿用 历史签约行只追加跟进',
+      });
+      expect(patch?.body).not.toHaveProperty('clientState');
+    } finally {
+      act(() => root.unmount());
+      container.remove();
+      mockState.customers = previousCustomers;
+      vi.unstubAllGlobals();
+    }
+  });
+});
+
+describe('导出口径与联系方式筛选', () => {
+  it('导出查询串带上当前可见行 ID，空可见列表也显式带空 ids', () => {
+    const query = buildReserveCustomerExportQuery('pageSize=100&onlyMine=true', ['id-a', 'id-b']);
+    const params = new URLSearchParams(query);
+    expect(params.get('onlyMine')).toBe('true');
+    expect(params.get('ids')).toBe('id-a,id-b');
+    const empty = new URLSearchParams(buildReserveCustomerExportQuery('pageSize=100&demandKind=RENT', []));
+    expect(empty.get('ids')).toBe('');
+    expect(empty.get('demandKind')).toBe('RENT');
+  });
+
+  it('选微信 / QQ 也把号码带给后端；非超管是否命中原权限不变', () => {
+    const query = buildReserveCustomerQftListQuery({
+      scopeTab: 'RENT',
+      storeId: '',
+      groupId: '',
+      purposeCode: '',
+      clientState: '',
+      clientSurname: '',
+      phone: '13900000000',
+    });
+    const params = new URLSearchParams(query);
+    expect(params.get('phone')).toBe('13900000000');
+    expect(params.get('demandKind')).toBe('RENT');
+  });
+
+  it('求租联系方式输入框不再因选择微信 / QQ 而禁用', () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    const previousCustomers = mockState.customers;
+    mockState.customers = [];
+    const container = document.body.appendChild(document.createElement('div'));
+    const root = createRoot(container);
+    try {
+      act(() => root.render(customerTab()));
+      const more = [...container.querySelectorAll<HTMLButtonElement>('button')].find((b) =>
+        b.textContent?.includes('更多'),
+      )!;
+      act(() => more.click());
+      const input = container.querySelector<HTMLInputElement>('input[aria-label="联系方式筛选输入"]')!;
+      expect(input.disabled).toBe(false);
+      const trigger = container.querySelector<HTMLButtonElement>('[role="combobox"][aria-label="联系方式筛选"]')!;
+      act(() => trigger.click());
+      const wechat = [...document.querySelectorAll<HTMLButtonElement>('[role="option"]')].find(
+        (o) => o.textContent?.trim() === '微信号',
+      )!;
+      act(() => wechat.click());
+      expect(container.querySelector<HTMLInputElement>('input[aria-label="联系方式筛选输入"]')!.disabled).toBe(false);
+    } finally {
+      act(() => root.unmount());
+      container.remove();
+      mockState.customers = previousCustomers;
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('更多筛选筛出子集后导出，请求只带当前可见行且文案不再宣称与列表一致', async () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    apiMock.downloads.length = 0;
+    const previousCustomers = mockState.customers;
+    const otherRow = {
+      ...SAMPLE_ROW,
+      id: '33333333-0000-4000-8000-000000000088',
+      clientSurname: '测试-勿用 李',
+      urgencyLevel: 'LOW' as const,
+    };
+    mockState.customers = [SAMPLE_ROW, otherRow];
+    const container = document.body.appendChild(document.createElement('div'));
+    const root = createRoot(container);
+    try {
+      await act(async () => root.render(customerTab()));
+      const more = [...container.querySelectorAll<HTMLButtonElement>('button')].find((b) =>
+        b.textContent?.includes('更多'),
+      )!;
+      await act(async () => more.click());
+      const trigger = container.querySelector<HTMLButtonElement>('[role="combobox"][aria-label="着急程度筛选"]')!;
+      await act(async () => trigger.click());
+      const urgent = [...document.querySelectorAll<HTMLButtonElement>('[role="option"]')].find(
+        (o) => o.textContent?.trim() === '着急',
+      )!;
+      await act(async () => urgent.click());
+      expect(container.textContent).toContain('显示 1 到 1 条记录');
+      const exportButton = [...container.querySelectorAll<HTMLButtonElement>('button')].find(
+        (b) => b.textContent?.trim() === '导出客源',
+      )!;
+      await act(async () => exportButton.click());
+      expect(apiMock.downloads).toHaveLength(1);
+      const url = apiMock.downloads[0];
+      const params = new URLSearchParams(url.split('?')[1]);
+      expect(params.get('ids')).toBe(SAMPLE_ROW.id);
+      expect(params.get('ids')).not.toContain(otherRow.id);
+      const source = readFileSync(path.join(__dirname, 'reserve-customer-tab.tsx'), 'utf8');
+      expect(source.includes('范围与列表一致')).toBe(false);
+      expect(source).toContain('已导出当前列表可见的');
+    } finally {
+      act(() => root.unmount());
+      container.remove();
+      mockState.customers = previousCustomers;
+      vi.unstubAllGlobals();
+    }
+  });
+});
+
+describe('预算单位格式化', () => {
+  it('求购按万元、求租按元，不做单位换算', () => {
+    expect(formatReserveCustomerMoneyRange('100.00', '150.00', 'BUY')).toBe('100.00-150.00 万元');
+    expect(formatReserveCustomerMoneyRange('1000.00', '2000.00', 'RENT')).toBe('1000.00-2000.00 元');
+    expect(formatReserveCustomerMoneyRange(null, null, 'BUY')).toBeNull();
+    expect(formatReserveCustomerMoneyRange('100.00', null, 'BUY')).toBe('100.00- 万元');
+  });
+});
+
+describe('编辑客源时粘贴了掩码电话', () => {
+  it.each(['+86138****0000', '138***0000', '1381234*0000'])('阻止提交 %j', (phone) => {
+    const baseline = reserveCustomerRowToQftEditForm(SAMPLE_ROW);
+    expect(() => buildReserveCustomerQftEditBody({ ...baseline, phone }, baseline)).toThrow('请填写完整的联系电话');
   });
 });

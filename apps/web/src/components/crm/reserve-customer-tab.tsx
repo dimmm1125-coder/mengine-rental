@@ -22,13 +22,20 @@ import {
   UserCheck,
   X,
 } from 'lucide-react';
-import { RESERVE_CUSTOMER_PURPOSE_OPTIONS } from '@mengine/contracts';
+import {
+  RESERVE_CUSTOMER_PURPOSE_OPTIONS,
+  RESERVE_CUSTOMER_SOURCE_OPTIONS,
+  formatReserveCustomerShanghaiDate,
+  formatReserveCustomerShanghaiDateTime,
+} from '@mengine/contracts';
 import { MwConfirmDialog } from '@/components/mw-confirm-dialog';
 import { MwSelect } from '@/components/mw-select';
 import { QftDetailModal } from '@/components/qft-detail-modal';
 import { QftPagination } from '@/components/qft-pagination';
 import { apiDownloadFile, apiRequest } from '@/lib/api';
+import { flattenOrgTree, type OrgTreeNode } from '@/components/property/property-labels';
 import { useWorkStores } from '@/lib/work-stores';
+import type { CrmMemberOption } from './crm-member-options';
 import type { FollowUpLogEntry, ReserveCustomerRow } from './crm-types';
 import {
   BUSINESS_TYPE_LABELS,
@@ -38,31 +45,55 @@ import {
 } from '@/lib/labels';
 import { ReserveCustomerFormModal } from './reserve-customer-form-modal';
 import {
-  RESERVE_CUSTOMER_BUY_CREATE_PENDING,
-  RESERVE_CUSTOMER_COLUMN_LABELS,
+  RESERVE_CUSTOMER_BUY_AREA_FILTER_OPTIONS,
+  RESERVE_CUSTOMER_BUY_DECORATION_FILTER_OPTIONS,
+  RESERVE_CUSTOMER_BUY_LAYOUT_FILTER_OPTIONS,
+  RESERVE_CUSTOMER_BUY_PRICE_FILTER_OPTIONS,
+  RESERVE_CUSTOMER_BUY_PURPOSE_FILTER_OPTIONS,
+  RESERVE_CUSTOMER_CONTACT_FILTER_OPTIONS,
+  RESERVE_CUSTOMER_DATA_SOURCE_PENDING,
   RESERVE_CUSTOMER_EMPTY_TEXT,
+  RESERVE_CUSTOMER_FOLLOW_UP_CYCLE_OPTIONS,
   RESERVE_CUSTOMER_LIST_CUSTOMIZE_PENDING,
-  RESERVE_CUSTOMER_MORE_FILTERS_PENDING,
+  RESERVE_CUSTOMER_MINE_PRICE_FILTER_OPTIONS,
+  RESERVE_CUSTOMER_PREF_PENDING,
+  RESERVE_CUSTOMER_RENT_AREA_FILTER_OPTIONS,
+  RESERVE_CUSTOMER_RENT_DECORATION_FILTER_OPTIONS,
+  RESERVE_CUSTOMER_RENT_LAYOUT_FILTER_PENDING,
+  RESERVE_CUSTOMER_RENT_PRICE_FILTER_OPTIONS,
   RESERVE_CUSTOMER_SCOPE_TABS,
-  RESERVE_CUSTOMER_STATE_OPTIONS,
-  RESERVE_CUSTOMER_STATE_PENDING,
+  RESERVE_CUSTOMER_URGENCY_OPTIONS,
   RESERVE_CUSTOMER_USER_GUIDE_PENDING,
   formatReserveCustomerRange,
+  formatReserveCustomerMoneyRange,
   formatReserveCustomerRecordRange,
+  reserveCustomerColumnsFor,
   reserveCustomerRentScopeLabel,
+  reserveCustomerStateOptionsFor,
+  type ReserveCustomerColumnDef,
   type ReserveCustomerScopeTab,
 } from './reserve-customer-columns';
+import {
+  EMPTY_RESERVE_CUSTOMER_MORE_FILTERS,
+  applyReserveCustomerMoreFilters,
+  countActiveMoreFilters,
+  type ReserveCustomerMoreFilters,
+} from './reserve-customer-more-filters';
 import {
   RESERVE_CUSTOMER_BATCH_SALESMAN_ENDPOINT,
   RESERVE_CUSTOMER_EXPORT_ENDPOINT,
   buildBatchSalesmanBody,
   buildReserveCustomerFollowUpBody,
+  buildReserveCustomerBuyCreateBody,
   buildReserveCustomerInlineFollowUpBody,
   buildReserveCustomerQftCreateBody,
   buildReserveCustomerQftEditBody,
+  buildReserveCustomerExportQuery,
   buildReserveCustomerQftListQuery,
   captureReserveCustomerEditBaseline,
+  createEmptyReserveCustomerBuyQftForm,
   createEmptyReserveCustomerQftForm,
+  validateReserveCustomerBuyCreateForm,
   validateReserveCustomerQftCreateForm,
   type ReserveCustomerQftFormValues,
 } from './reserve-customer-requests';
@@ -76,6 +107,7 @@ export interface CrmProtectRuleData {
 }
 
 export interface ReserveCustomerTabProps {
+  orgTree: OrgTreeNode[] | undefined;
   tabButtons: React.ReactNode;
   canBatchSalesman: boolean;
   onOpenProtectSettings: () => void;
@@ -86,7 +118,7 @@ export interface ReserveCustomerTabProps {
   errorMessage?: string | null;
   statusNotice?: string | null;
   memberMap: Map<string, string>;
-  members: Array<{ id: string; displayName: string; positionName?: string }>;
+  members: CrmMemberOption[];
   profileCompanyId: string | undefined;
   profileDisplayName: string | undefined;
   profileMemberId: string | undefined;
@@ -94,9 +126,9 @@ export interface ReserveCustomerTabProps {
 }
 
 export function ReserveCustomerTab({
+  orgTree,
   tabButtons,
   canBatchSalesman,
-  onOpenProtectSettings,
   onOpenRankings,
   onRefresh,
   onNotice,
@@ -127,6 +159,7 @@ export function ReserveCustomerTab({
   const [surnameInput, setSurnameInput] = useState<string>('');
   const [surnameFilter, setSurnameFilter] = useState<string>('');
   const [expandedFiltersOpen, setExpandedFiltersOpen] = useState(false);
+  const [moreFilters, setMoreFilters] = useState<ReserveCustomerMoreFilters>(EMPTY_RESERVE_CUSTOMER_MORE_FILTERS);
   const [toolNotice, setToolNotice] = useState<string | null>(null);
   const [page, setPage] = useState<number>(1);
   const [pageSize, setPageSize] = useState<number>(20);
@@ -144,12 +177,12 @@ export function ReserveCustomerTab({
   const [batchSalesmanSaving, setBatchSalesmanSaving] = useState(false);
   const [batchSalesmanForm, setBatchSalesmanForm] = useState({
     oldSalesmanMemberId: '',
-    newSalesmanMemberId: '',
+    newSalesmanMemberId: undefined as string | undefined,
     newFollowerMemberId: '',
   });
   const [followCustomerTarget, setFollowCustomerTarget] = useState<ReserveCustomerRow | null>(null);
   const [followNote, setFollowNote] = useState('');
-  const [followNextState, setFollowNextState] = useState<'FOLLOWING' | 'BOOKED' | 'SIGNED' | 'LOST'>('FOLLOWING');
+  const [followNextState, setFollowNextState] = useState<string>('FOLLOWING');
   const [deleteCustomerTarget, setDeleteCustomerTarget] = useState<ReserveCustomerRow | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [detailCustomer, setDetailCustomer] = useState<ReserveCustomerRow | null>(null);
@@ -171,6 +204,10 @@ export function ReserveCustomerTab({
     };
   }, [openRowMenu]);
 
+  const buyTab = scopeTab === 'BUY';
+  const activeColumns: ReserveCustomerColumnDef[] = reserveCustomerColumnsFor(scopeTab);
+  const activeStateOptions = reserveCustomerStateOptionsFor(scopeTab);
+
   const listQuery = buildReserveCustomerQftListQuery({
     scopeTab,
     storeId: storeFilter,
@@ -178,6 +215,7 @@ export function ReserveCustomerTab({
     purposeCode: purposeFilter,
     clientState: clientStateFilter,
     clientSurname: surnameFilter,
+    phone: moreFilters.phone,
   });
 
   const { data: customers } = useQuery({
@@ -186,8 +224,13 @@ export function ReserveCustomerTab({
     queryFn: async () =>
       (await apiRequest<ReserveCustomerRow[]>(`/api/v1/crm/reserve-customers?${listQuery}`)).data,
   });
+  /** undefined = 列表查询尚未完成；[] = 查询成功且确定零行，两者不能混用于导出。 */
+  const customersReady = customers !== undefined;
 
-  const filteredCustomers = useMemo(() => customers || [], [customers]);
+  const filteredCustomers = useMemo(
+    () => applyReserveCustomerMoreFilters(customers ?? [], moreFilters),
+    [customers, moreFilters],
+  );
 
   const pagedCustomers = useMemo(() => {
     const start = (page - 1) * pageSize;
@@ -201,41 +244,43 @@ export function ReserveCustomerTab({
     setClientStateFilter('');
     setSurnameInput('');
     setSurnameFilter('');
+    setMoreFilters(EMPTY_RESERVE_CUSTOMER_MORE_FILTERS);
+    setPage(1);
+  };
+
+  const patchMoreFilters = (partial: Partial<ReserveCustomerMoreFilters>) => {
+    setMoreFilters((prev) => ({ ...prev, ...partial }));
     setPage(1);
   };
 
   const switchScopeTab = (next: ReserveCustomerScopeTab) => {
     setScopeTab(next);
     setSelectedCustomerIds([]);
+    setPurposeFilter('');
+    setClientStateFilter('');
+    setMoreFilters(EMPTY_RESERVE_CUSTOMER_MORE_FILTERS);
     setPage(1);
   };
 
   const { data: stores } = useWorkStores();
 
-  const { data: groups } = useQuery({
-    queryKey: ['crm-store-groups', profileCompanyId, formOpen ? formState.storeId : storeFilter],
-    enabled: Boolean(profileCompanyId),
-    queryFn: async () => {
-      const storeId = formOpen ? formState.storeId : storeFilter;
-      const p = new URLSearchParams();
-      if (storeId) p.set('storeId', storeId);
-      const qs = p.toString();
-      return (await apiRequest<Array<{ id: string; groupName: string }>>(`/api/v1/org/groups${qs ? `?${qs}` : ''}`)).data;
-    },
-  });
+  const groups = useMemo(() => flattenOrgTree(orgTree).groups, [orgTree]);
+  const filterGroups = groups.filter((group) => storeFilter
+    ? group.storeId === storeFilter
+    : stores?.some((store) => store.id === group.storeId));
+  const formGroups = groups.filter((group) => group.storeId === formState.storeId);
 
   const openCreateForm = () => {
-    if (scopeTab === 'BUY') return;
     setModalError(null);
     setFormMode('create');
     setEditingCustomer(null);
     setEditFormBaseline(null);
-    setFormState(
-      createEmptyReserveCustomerQftForm({
-        storeId: storeFilter || stores?.[0]?.id || '',
-        salesmanMemberId: profileMemberId ?? '',
-      }),
-    );
+    const defaults = {
+      storeId: storeFilter || stores?.[0]?.id || '',
+      salesmanMemberId: profileMemberId ?? '',
+      createdByName: profileDisplayName ?? '',
+    };
+    setFormState(buyTab ? createEmptyReserveCustomerBuyQftForm(defaults) : createEmptyReserveCustomerQftForm(defaults));
     setFormOpen(true);
   };
 
@@ -254,7 +299,10 @@ export function ReserveCustomerTab({
     setModalError(null);
     onError('');
     if (formMode === 'create') {
-      const invalid = validateReserveCustomerQftCreateForm(formState);
+      const invalid =
+        formState.demandKind === 'BUY'
+          ? validateReserveCustomerBuyCreateForm(formState)
+          : validateReserveCustomerQftCreateForm(formState);
       if (invalid) {
         setModalError(invalid);
         return;
@@ -265,9 +313,12 @@ export function ReserveCustomerTab({
       if (formMode === 'create') {
         await apiRequest('/api/v1/crm/reserve-customers', {
           method: 'POST',
-          body: buildReserveCustomerQftCreateBody(formState),
+          body:
+            formState.demandKind === 'BUY'
+              ? buildReserveCustomerBuyCreateBody(formState)
+              : buildReserveCustomerQftCreateBody(formState),
         });
-        onNotice('已录入储备租客求租线索');
+        onNotice(formState.demandKind === 'BUY' ? '已录入储备客源求购线索' : '已录入储备租客求租线索');
       } else if (editingCustomer && editFormBaseline) {
         await apiRequest(`/api/v1/crm/reserve-customers/${editingCustomer.id}`, {
           method: 'PATCH',
@@ -286,9 +337,17 @@ export function ReserveCustomerTab({
 
   const handleExport = async () => {
     setToolNotice(null);
+    if (!customersReady) {
+      setToolNotice('列表数据尚未加载完成，暂不能导出；请等待查询完成后再试');
+      return;
+    }
     try {
-      await apiDownloadFile(`${RESERVE_CUSTOMER_EXPORT_ENDPOINT}?${listQuery}`, '储备客源.xlsx');
-      onNotice('已导出客源，范围与列表一致');
+      const exportQuery = buildReserveCustomerExportQuery(
+        listQuery,
+        filteredCustomers.map((row) => row.id),
+      );
+      await apiDownloadFile(`${RESERVE_CUSTOMER_EXPORT_ENDPOINT}?${exportQuery}`, '储备客源.xlsx');
+      onNotice(`已导出当前列表可见的 ${filteredCustomers.length} 条客源（含更多筛选）`);
     } catch (err) {
       onError((err as Error).message);
     }
@@ -299,7 +358,7 @@ export function ReserveCustomerTab({
     if (!followCustomerTarget || !followNote.trim()) return;
     setModalError(null);
     try {
-      await apiRequest(`/api/v1/crm/reserve-customers/${followCustomerTarget.id}`, { method: 'PATCH', body: buildReserveCustomerFollowUpBody(followNextState, followNote) });
+      await apiRequest(`/api/v1/crm/reserve-customers/${followCustomerTarget.id}`, { method: 'PATCH', body: buildReserveCustomerFollowUpBody(followNextState !== followCustomerTarget.clientState ? followNextState : null, followNote) });
       setFollowCustomerTarget(null);
       setFollowNote('');
       onNotice(`已记录客源 ${followCustomerTarget.clientSurname}${followCustomerTarget.salutation || ''} 跟进记录`);
@@ -336,6 +395,24 @@ export function ReserveCustomerTab({
     }
   };
 
+  const batchIds = selectedCustomerIds.length ? selectedCustomerIds : filteredCustomers
+    .filter((row) => row.salesmanMemberId === batchSalesmanForm.oldSalesmanMemberId)
+    .map((row) => row.id);
+  const { data: eligibleIds, error: candidatesError } = useQuery({
+    queryKey: ['reserve-customer-transfer-candidates', profileCompanyId, profileMemberId, batchIds, batchSalesmanForm.oldSalesmanMemberId],
+    enabled: batchSalesmanOpen && batchIds.length > 0,
+    queryFn: async () => (await apiRequest<string[]>('/api/v1/crm/reserve-customers/transfer-candidates', {
+      method: 'POST',
+      body: { ids: batchIds, oldSalesmanMemberId: batchSalesmanForm.oldSalesmanMemberId || undefined },
+    })).data,
+  });
+  const recipients = members.filter((member) => eligibleIds?.includes(member.id));
+  const newSalesmanId = batchSalesmanForm.newSalesmanMemberId ??
+    recipients.find((member) => member.id !== batchSalesmanForm.oldSalesmanMemberId)?.id ?? '';
+  const validSalesman = recipients.some((member) => member.id === newSalesmanId);
+  const validFollower = !batchSalesmanForm.newFollowerMemberId ||
+    recipients.some((member) => member.id === batchSalesmanForm.newFollowerMemberId);
+
   const openBatchSalesmanModal = () => {
     setModalError(null);
     const selectedRows = filteredCustomers.filter((r) => selectedCustomerIds.includes(r.id));
@@ -343,10 +420,9 @@ export function ReserveCustomerTab({
       new Set(selectedRows.map((r) => r.salesmanMemberId).filter((id): id is string => Boolean(id))),
     );
     const defaultOld = uniqueOldIds.length === 1 ? uniqueOldIds[0] : '';
-    const defaultNew = members?.find((m) => m.id !== defaultOld)?.id || members?.[0]?.id || '';
     setBatchSalesmanForm({
       oldSalesmanMemberId: defaultOld,
-      newSalesmanMemberId: defaultNew,
+      newSalesmanMemberId: undefined,
       newFollowerMemberId: '',
     });
     setBatchSalesmanOpen(true);
@@ -356,8 +432,8 @@ export function ReserveCustomerTab({
     e.preventDefault();
     setModalError(null);
     const selectedIds = selectedCustomerIds;
-    if (!batchSalesmanForm.newSalesmanMemberId) {
-      setModalError('请选择目标新业务员');
+    if (!validSalesman || !validFollower) {
+      setModalError('请选择可接手当前客源的业务员和跟进人');
       return;
     }
     if (selectedIds.length === 0 && !batchSalesmanForm.oldSalesmanMemberId) {
@@ -366,17 +442,12 @@ export function ReserveCustomerTab({
     }
     if (
       batchSalesmanForm.oldSalesmanMemberId &&
-      batchSalesmanForm.oldSalesmanMemberId === batchSalesmanForm.newSalesmanMemberId
+      batchSalesmanForm.oldSalesmanMemberId === newSalesmanId
     ) {
       setModalError('新业务员不可与原业务员相同');
       return;
     }
-    const ids =
-      selectedIds.length > 0
-        ? selectedIds
-        : filteredCustomers
-            .filter((row) => row.salesmanMemberId === batchSalesmanForm.oldSalesmanMemberId)
-            .map((row) => row.id);
+    const ids = batchIds;
     if (ids.length === 0) {
       setModalError('当前列表下未找到该原业务员的可转移线索，请先勾选目标记录或切换筛选条件');
       return;
@@ -391,7 +462,7 @@ export function ReserveCustomerTab({
           ...(batchSalesmanForm.oldSalesmanMemberId
             ? { oldSalesmanMemberId: batchSalesmanForm.oldSalesmanMemberId }
             : {}),
-          newSalesmanMemberId: batchSalesmanForm.newSalesmanMemberId,
+          newSalesmanMemberId: newSalesmanId,
           ...(batchSalesmanForm.newFollowerMemberId
             ? { newFollowerMemberId: batchSalesmanForm.newFollowerMemberId }
             : {}),
@@ -409,6 +480,31 @@ export function ReserveCustomerTab({
   };
 
   const activeCustomerForMenu = openRowMenu ? filteredCustomers.find((r) => r.id === openRowMenu.id) || null : null;
+  const followStateOptions = (() => {
+    const base = followCustomerTarget
+      ? reserveCustomerStateOptionsFor(
+          followCustomerTarget.demandKind === 'BUY'
+            ? 'BUY'
+            : followCustomerTarget.demandKind === 'RENT'
+              ? 'RENT'
+              : scopeTab,
+        )
+      : activeStateOptions;
+    // 依据打开时的行状态与当前草稿补入选项：临时改选其它状态后，原状态仍可在同一弹窗改回。
+    const extraValues = Array.from(
+      new Set(
+        [followCustomerTarget?.clientState, followNextState].filter((value): value is string => Boolean(value)),
+      ),
+    );
+    const missing = extraValues.filter((value) => !base.some((o) => o.value === value));
+    return [
+      ...missing.map((value) => ({
+        value,
+        label: CLIENT_STATE_BADGES[value]?.label ?? value,
+      })),
+      ...base,
+    ];
+  })();
   return (
     <>
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#e5eaf2] bg-white px-4">
@@ -429,12 +525,14 @@ export function ReserveCustomerTab({
             type="button"
             onClick={() => {
               setModalError(null);
-              onOpenProtectSettings();
+              setToolNotice(RESERVE_CUSTOMER_PREF_PENDING);
             }}
+            title={RESERVE_CUSTOMER_PREF_PENDING}
             className="mw-btn-secondary inline-flex h-[32px] items-center gap-1 px-2.5 text-[12px]"
           >
             <ShieldCheck className="h-3.5 w-3.5 text-[#245ce5]" />
             偏好设置
+            <span className="rounded bg-[#eef4ff] px-1 text-[10px] text-[#185bb1]">待采集</span>
           </button>
           <button
             type="button"
@@ -465,13 +563,10 @@ export function ReserveCustomerTab({
           <button
             type="button"
             onClick={openCreateForm}
-            disabled={scopeTab === 'BUY'}
-            title={scopeTab === 'BUY' ? RESERVE_CUSTOMER_BUY_CREATE_PENDING : undefined}
-            className="mw-btn-primary inline-flex h-[32px] items-center gap-1.5 px-3 text-[12px] font-medium disabled:cursor-not-allowed disabled:opacity-50"
+            className="mw-btn-primary inline-flex h-[32px] items-center gap-1.5 px-3 text-[12px] font-medium"
           >
             <Plus className="h-3.5 w-3.5" />
-            录入求租
-            {scopeTab === 'BUY' && <span className="rounded bg-white/25 px-1 text-[10px]">待采集</span>}
+            {buyTab ? '录入求购' : '录入求租'}
           </button>
         </div>
       </div>
@@ -546,7 +641,7 @@ export function ReserveCustomerTab({
               className="min-w-[104px]"
             >
               <option value="">全部分组</option>
-              {(groups || []).map((g) => (
+              {filterGroups.map((g) => (
                 <option key={g.id} value={g.id}>
                   {g.groupName}
                 </option>
@@ -554,9 +649,9 @@ export function ReserveCustomerTab({
             </MwSelect>
           </div>
           <div className="flex items-center gap-1">
-            <span className="text-[#647189]">租赁用途：</span>
+            <span className="text-[#647189]">{buyTab ? '购买用途：' : '租赁用途：'}</span>
             <MwSelect
-              aria-label="租赁用途筛选"
+              aria-label={buyTab ? '购买用途筛选' : '租赁用途筛选'}
               size="xs"
               value={purposeFilter}
               onChange={(e) => {
@@ -565,8 +660,8 @@ export function ReserveCustomerTab({
               }}
               className="min-w-[96px]"
             >
-              <option value="">全部</option>
-              {RESERVE_CUSTOMER_PURPOSE_OPTIONS.map((o) => (
+              <option value="">请选择</option>
+              {(buyTab ? RESERVE_CUSTOMER_BUY_PURPOSE_FILTER_OPTIONS : RESERVE_CUSTOMER_PURPOSE_OPTIONS).map((o) => (
                 <option key={o} value={o}>
                   {o}
                 </option>
@@ -574,9 +669,7 @@ export function ReserveCustomerTab({
             </MwSelect>
           </div>
           <div className="flex items-center gap-1">
-            <span className="text-[#647189]" title={RESERVE_CUSTOMER_STATE_PENDING}>
-              客户状态：
-            </span>
+            <span className="text-[#647189]">客户状态：</span>
             <MwSelect
               aria-label="客户状态筛选"
               size="xs"
@@ -588,8 +681,8 @@ export function ReserveCustomerTab({
               className="min-w-[100px]"
             >
               <option value="">全部</option>
-              {RESERVE_CUSTOMER_STATE_OPTIONS.map((o) => (
-                <option key={o.value} value={o.value}>
+              {activeStateOptions.map((o) => (
+                <option key={`${o.value}-${o.label}`} value={o.value}>
                   {o.label}
                 </option>
               ))}
@@ -627,19 +720,266 @@ export function ReserveCustomerTab({
           >
             <ListChecks className="h-3 w-3" />
             更多
+            {countActiveMoreFilters(moreFilters) > 0 && (
+              <span className="rounded-full bg-[#e4eeff] px-1 text-[10px] font-semibold text-[#185bb1]">
+                {countActiveMoreFilters(moreFilters)}
+              </span>
+            )}
           </button>
           <button
             type="button"
             onClick={() => void handleExport()}
-            className="inline-flex h-[28px] items-center gap-1 rounded-[6px] bg-[#1f9d6b] px-2.5 text-[12px] font-medium text-white hover:bg-[#188257]"
+            disabled={!customersReady}
+            title={customersReady ? undefined : '列表数据尚未加载完成，暂不能导出'}
+            className="inline-flex h-[28px] items-center gap-1 rounded-[6px] bg-[#1f9d6b] px-2.5 text-[12px] font-medium text-white hover:bg-[#188257] disabled:cursor-not-allowed disabled:opacity-55"
           >
             <Download className="h-3 w-3" />
             导出客源
           </button>
         </form>
         {expandedFiltersOpen && (
-          <div className="rounded-[8px] border border-dashed border-[#dce4ec] bg-white px-3 py-2 text-[11.5px] text-[#8b8fa3]">
-            {RESERVE_CUSTOMER_MORE_FILTERS_PENDING}
+          <div className="grid grid-cols-2 gap-x-3 gap-y-2 rounded-[8px] border border-[#dce4ec] bg-white px-3 py-2 text-[11.5px] text-[#526077] md:grid-cols-4">
+            <label className="flex items-center gap-1">
+              <span className="shrink-0">装修需求：</span>
+              <MwSelect
+                aria-label="装修需求筛选"
+                size="xs"
+                value={moreFilters.decorationDemand}
+                onChange={(e) => patchMoreFilters({ decorationDemand: e.target.value })}
+                className="min-w-0 flex-1"
+              >
+                <option value="">请选择</option>
+                {(buyTab ? RESERVE_CUSTOMER_BUY_DECORATION_FILTER_OPTIONS : RESERVE_CUSTOMER_RENT_DECORATION_FILTER_OPTIONS).map(
+                  (o) => (
+                    <option key={o} value={o}>
+                      {o}
+                    </option>
+                  ),
+                )}
+              </MwSelect>
+            </label>
+
+            {buyTab ? (
+              <label className="flex items-center gap-1">
+                <span className="shrink-0">需求户型：</span>
+                <MwSelect
+                  aria-label="需求户型筛选"
+                  size="xs"
+                  value={moreFilters.layoutRooms}
+                  onChange={(e) => patchMoreFilters({ layoutRooms: e.target.value })}
+                  className="min-w-0 flex-1"
+                >
+                  {RESERVE_CUSTOMER_BUY_LAYOUT_FILTER_OPTIONS.map((o, index) => (
+                    <option key={`${o}-${index}`} value={o === '全部' ? '' : o}>
+                      {o}
+                    </option>
+                  ))}
+                </MwSelect>
+              </label>
+            ) : (
+              <label className="flex items-center gap-1">
+                <span className="shrink-0">需求户型：</span>
+                <MwSelect
+                  aria-label="需求户型筛选"
+                  size="xs"
+                  disabled
+                  value=""
+                  onChange={() => undefined}
+                  className="min-w-0 flex-1"
+                >
+                  <option value="">{RESERVE_CUSTOMER_RENT_LAYOUT_FILTER_PENDING}</option>
+                </MwSelect>
+              </label>
+            )}
+
+            {!buyTab && (
+              <label className="flex items-center gap-1">
+                <span className="shrink-0">求租类型：</span>
+                <MwSelect
+                  aria-label="求租类型筛选"
+                  size="xs"
+                  value={moreFilters.rentScope}
+                  onChange={(e) => patchMoreFilters({ rentScope: e.target.value })}
+                  className="min-w-0 flex-1"
+                >
+                  <option value="">请选择</option>
+                  <option value="WHOLE">整租</option>
+                  <option value="JOINT">合租</option>
+                  <option value="ANY">不限</option>
+                </MwSelect>
+              </label>
+            )}
+
+            <label className="flex items-center gap-1">
+              <span className="shrink-0">需求面积：</span>
+              <MwSelect
+                aria-label="需求面积筛选"
+                size="xs"
+                value={moreFilters.areaBand}
+                onChange={(e) => patchMoreFilters({ areaBand: e.target.value })}
+                className="min-w-0 flex-1"
+              >
+                {(buyTab ? RESERVE_CUSTOMER_BUY_AREA_FILTER_OPTIONS : RESERVE_CUSTOMER_RENT_AREA_FILTER_OPTIONS).map(
+                  (o) => (
+                    <option key={o} value={o === '不限' || o === '全部' ? '' : o}>
+                      {o}
+                    </option>
+                  ),
+                )}
+              </MwSelect>
+            </label>
+
+            <label className="flex items-center gap-1">
+              <span className="shrink-0">价格：</span>
+              <MwSelect
+                aria-label="价格筛选"
+                size="xs"
+                value={moreFilters.priceBand}
+                onChange={(e) => patchMoreFilters({ priceBand: e.target.value })}
+                className="min-w-0 flex-1"
+              >
+                <option value="">请选择</option>
+                {(buyTab
+                  ? RESERVE_CUSTOMER_BUY_PRICE_FILTER_OPTIONS
+                  : scopeTab === 'MINE'
+                    ? RESERVE_CUSTOMER_MINE_PRICE_FILTER_OPTIONS
+                    : RESERVE_CUSTOMER_RENT_PRICE_FILTER_OPTIONS
+                ).map((o) => (
+                  <option key={o} value={o}>
+                    {o}
+                  </option>
+                ))}
+              </MwSelect>
+            </label>
+
+            <label className="flex items-center gap-1">
+              <span className="shrink-0">着急程度：</span>
+              <MwSelect
+                aria-label="着急程度筛选"
+                size="xs"
+                value={moreFilters.urgencyLevel}
+                onChange={(e) => patchMoreFilters({ urgencyLevel: e.target.value })}
+                className="min-w-0 flex-1"
+              >
+                <option value="">{buyTab ? '请选择' : '不限'}</option>
+                {RESERVE_CUSTOMER_URGENCY_OPTIONS.map((o) => (
+                  <option key={o.value} value={o.value}>
+                    {o.label}
+                  </option>
+                ))}
+              </MwSelect>
+            </label>
+
+            {buyTab ? (
+              <label className="flex items-center gap-1">
+                <span className="shrink-0">手机号码：</span>
+                <input
+                  type="text"
+                  aria-label="手机号码筛选"
+                  value={moreFilters.phone}
+                  onChange={(e) => patchMoreFilters({ phone: e.target.value })}
+                  className="h-[30px] w-full min-w-0 rounded-[9px] border border-[#dce4ec] bg-white px-2 text-[11.5px] text-[#191b2e] focus:border-[#245ce5] focus:outline-none"
+                />
+              </label>
+            ) : (
+              <div className="flex items-center gap-1">
+                <span className="shrink-0">联系方式：</span>
+                <MwSelect
+                  aria-label="联系方式筛选"
+                  size="xs"
+                  value={moreFilters.contactType}
+                  onChange={(e) => patchMoreFilters({ contactType: e.target.value })}
+                  className="w-[86px] shrink-0"
+                >
+                  {RESERVE_CUSTOMER_CONTACT_FILTER_OPTIONS.map((o) => (
+                    <option key={o.label} value={o.value}>
+                      {o.label}
+                    </option>
+                  ))}
+                </MwSelect>
+                <input
+                  type="text"
+                  aria-label="联系方式筛选输入"
+                  value={moreFilters.phone}
+                  placeholder="输入完整号码（仅超管可精确命中）"
+                  onChange={(e) => patchMoreFilters({ phone: e.target.value })}
+                  className="h-[30px] w-full min-w-0 rounded-[9px] border border-[#dce4ec] bg-white px-2 text-[11.5px] text-[#191b2e] focus:border-[#245ce5] focus:outline-none"
+                />
+              </div>
+            )}
+
+            <label className="flex items-center gap-1">
+              <span className="shrink-0">客户来源：</span>
+              <MwSelect
+                aria-label="客户来源筛选"
+                size="xs"
+                value={moreFilters.sourceChannelCode}
+                onChange={(e) => patchMoreFilters({ sourceChannelCode: e.target.value })}
+                className="min-w-0 flex-1"
+              >
+                <option value="">请选择</option>
+                {RESERVE_CUSTOMER_SOURCE_OPTIONS.map((o) => (
+                  <option key={o} value={o}>
+                    {o}
+                  </option>
+                ))}
+              </MwSelect>
+            </label>
+
+            <label className="flex items-center gap-1">
+              <span className="shrink-0">业务员：</span>
+              <MwSelect
+                aria-label="业务员筛选"
+                size="xs"
+                value={moreFilters.salesmanMemberId}
+                onChange={(e) => patchMoreFilters({ salesmanMemberId: e.target.value })}
+                className="min-w-0 flex-1"
+              >
+                <option value="">请选择</option>
+                {(members ?? []).map((m) => (
+                  <option key={m.id} value={m.id}>
+                    {m.displayName}
+                  </option>
+                ))}
+              </MwSelect>
+            </label>
+
+            <div className="flex items-center gap-1">
+              <span className="shrink-0">登记时间：</span>
+              <input
+                type="date"
+                aria-label="登记时间起"
+                value={moreFilters.createdFrom}
+                onChange={(e) => patchMoreFilters({ createdFrom: e.target.value })}
+                className="h-[30px] w-full min-w-0 rounded-[9px] border border-[#dce4ec] bg-white px-1.5 text-[11.5px] text-[#191b2e] focus:border-[#245ce5] focus:outline-none"
+              />
+              <span className="text-[#8b8fa3]">至</span>
+              <input
+                type="date"
+                aria-label="登记时间止"
+                value={moreFilters.createdTo}
+                onChange={(e) => patchMoreFilters({ createdTo: e.target.value })}
+                className="h-[30px] w-full min-w-0 rounded-[9px] border border-[#dce4ec] bg-white px-1.5 text-[11.5px] text-[#191b2e] focus:border-[#245ce5] focus:outline-none"
+              />
+            </div>
+
+            <label className="flex items-center gap-1">
+              <span className="shrink-0">跟进周期：</span>
+              <MwSelect
+                aria-label="跟进周期筛选"
+                size="xs"
+                value={moreFilters.followUpCycle}
+                onChange={(e) => patchMoreFilters({ followUpCycle: e.target.value })}
+                className="min-w-0 flex-1"
+              >
+                <option value="">请选择</option>
+                {RESERVE_CUSTOMER_FOLLOW_UP_CYCLE_OPTIONS.map((o) => (
+                  <option key={o} value={o}>
+                    {o}
+                  </option>
+                ))}
+              </MwSelect>
+            </label>
           </div>
         )}
         {toolNotice && (
@@ -664,9 +1004,13 @@ export function ReserveCustomerTab({
                     }
                   />
                 </th>
-                {RESERVE_CUSTOMER_COLUMN_LABELS.map((label) => (
-                  <th key={label} className={label === '其他操作' ? 'mw-qft-sticky-right' : undefined}>
-                    {label}
+                {activeColumns.map((col) => (
+                  <th
+                    key={col.key}
+                    className={col.key === 'actions' ? 'mw-qft-sticky-right' : undefined}
+                    title={col.key === 'dataSource' ? RESERVE_CUSTOMER_DATA_SOURCE_PENDING : undefined}
+                  >
+                    {col.label}
                   </th>
                 ))}
               </tr>
@@ -675,7 +1019,7 @@ export function ReserveCustomerTab({
               {pagedCustomers.length === 0 ? (
                 <tr>
                   <td
-                    colSpan={RESERVE_CUSTOMER_COLUMN_LABELS.length + 1}
+                    colSpan={activeColumns.length + 1}
                     className="px-4 py-12 text-center text-[12.5px] text-[#8b8fa3]"
                   >
                     {RESERVE_CUSTOMER_EMPTY_TEXT}
@@ -688,7 +1032,8 @@ export function ReserveCustomerTab({
                   const salesmanName =
                     rc.salesmanName ?? (rc.salesmanMemberId ? memberMap.get(rc.salesmanMemberId) : null);
                   const followCount = rc.followUpCount ?? rc.followUpLogs?.length ?? 0;
-                  const signUrl = registrationUrl(rc);
+                  const rentSigning = rc.demandKind !== 'BUY';
+                  const signUrl = rentSigning ? registrationUrl(rc) : '';
                   return (
                     <tr key={rc.id}>
                       <td className="px-3">
@@ -703,112 +1048,207 @@ export function ReserveCustomerTab({
                           }
                         />
                       </td>
-                      <td className="text-[#4f5368]">{rc.storeName}</td>
-                      <td className="whitespace-nowrap px-3 py-2 font-semibold text-[#191b2e]">
-                        {rc.clientSurname}
-                        {rc.salutation ? ` ${rc.salutation}` : ''}
-                      </td>
-                      <td className="max-w-[180px] truncate px-3 py-2 text-[#191b2e]" title={rc.seekRentAddress || ''}>
-                        {rc.seekRentAddress || '—'}
-                      </td>
-                      <td className="whitespace-nowrap px-3 py-2 text-[#4f5368]">
-                        {rc.rentTypeLabel ?? reserveCustomerRentScopeLabel(rc.rentScope)}
-                      </td>
-                      <td className="whitespace-nowrap px-3 py-2 text-[#4f5368]">{rc.layoutLabel || rc.layoutRooms || '—'}</td>
-                      <td className="whitespace-nowrap px-3 py-2 font-mono text-[#191b2e] tabular-nums">
-                        {formatReserveCustomerRange(rc.minArea, rc.maxArea) ?? '—'}
-                      </td>
-                      <td className="whitespace-nowrap px-3 py-2 font-mono font-medium text-[#191b2e] tabular-nums">
-                        {formatReserveCustomerRange(rc.minMoney, rc.maxMoney) ?? '—'}
-                      </td>
-                      <td className="whitespace-nowrap px-3 py-2 text-[#4f5368]">
-                        {rc.sourceChannelLabel ??
-                          (rc.sourceChannelCode
-                            ? CRM_SOURCE_CHANNEL_LABELS[rc.sourceChannelCode] || rc.sourceChannelCode
-                            : '全部')}
-                      </td>
-                      <td className="whitespace-nowrap px-3 py-2 text-[#4f5368]">{rc.purposeLabel || rc.purposeCode || '—'}</td>
-                      <td className="whitespace-nowrap px-3 py-2 font-medium text-[#185bb1]">
-                        {salesmanName || '未分配'}
-                      </td>
-                      <td className="whitespace-nowrap px-3 py-2">
-                        <span
-                          className={`rounded-md px-2 py-0.5 text-[11px] font-medium ${
-                            rc.urgencyLevel === 'HIGH'
-                              ? 'bg-[#fff1f0] text-[#a43e42]'
-                              : 'bg-[#f1f5f9] text-[#526077]'
-                          }`}
-                        >
-                          {urgencyLabel}
-                        </span>
-                      </td>
-                      <td
-                        className="whitespace-nowrap px-3 py-2 text-[#647189]"
-                        title={rc.followUpLogs?.[0]?.content || ''}
-                      >
-                        {followCount} 次
-                        {rc.followUpAt ? ` · ${rc.followUpAt.slice(0, 10)}` : ''}
-                      </td>
-                      <td className="whitespace-nowrap px-3 py-2">
-                        <span className={stBadge.className}>{stBadge.label}</span>
-                      </td>
-                      <td className="whitespace-nowrap px-3 py-2 text-[#4f5368]">{rc.dataSource || '手动录入'}</td>
-                      <td className="whitespace-nowrap px-3 py-2 text-[#4f5368]">{rc.createdByName || '-'}</td>
-                      <td className="whitespace-nowrap px-3 py-2 font-mono text-[#647189] tabular-nums">
-                        {rc.createdAt ? rc.createdAt.slice(0, 16).replace('T', ' ') : '—'}
-                      </td>
-                      <td className="mw-qft-sticky-right">
-                        <div className="inline-flex items-center justify-end gap-1.5">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setCrmDetailTab('info');
-                              setInlineFollowText('');
-                              setDetailCustomer(rc);
-                            }}
-                            className="mw-qft-btn-view"
-                          >
-                            查看
-                          </button>
-                          <Link href={signUrl} className="mw-qft-btn-view">
-                            选房签约
-                          </Link>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setModalError(null);
-                              setFollowNote('');
-                              setFollowNextState((rc.clientState as 'FOLLOWING' | 'BOOKED' | 'SIGNED' | 'LOST') || 'FOLLOWING');
-                              setFollowCustomerTarget(rc);
-                            }}
-                            className="mw-qft-btn-view inline-flex items-center gap-1"
-                          >
-                            <PhoneCall className="h-3 w-3" />
-                            跟进
-                            {followCount > 0 && (
-                              <span className="rounded-full bg-[#e4eeff] px-1 text-[10px] font-semibold text-[#185bb1]">
-                                {followCount}
-                              </span>
-                            )}
-                          </button>
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              const rect = e.currentTarget.getBoundingClientRect();
-                              setOpenRowMenu({
-                                id: rc.id,
-                                x: Math.min(rect.right - 148, window.innerWidth - 160),
-                                y: Math.min(rect.bottom + 6, window.innerHeight - 190),
-                              });
-                            }}
-                            className="mw-qft-btn-more"
-                          >
-                            更多
-                            <ChevronDown className="h-3 w-3" />
-                          </button>
-                        </div>
-                      </td>
+                      {activeColumns.map((col) => {
+                        switch (col.key) {
+                          case 'storeName':
+                            return <td key={col.key} className="text-[#4f5368]">{rc.storeName}</td>;
+                          case 'clientSurname':
+                            return (
+                              <td key={col.key} className="whitespace-nowrap px-3 py-2 font-semibold text-[#191b2e]">
+                                {rc.clientSurname}
+                                {rc.salutation ? ` ${rc.salutation}` : ''}
+                              </td>
+                            );
+                          case 'seekRentAddress':
+                            return (
+                              <td
+                                key={col.key}
+                                className="max-w-[180px] truncate px-3 py-2 text-[#191b2e]"
+                                title={rc.seekRentAddress || ''}
+                              >
+                                {rc.seekRentAddress || '—'}
+                              </td>
+                            );
+                          case 'rentScope':
+                            return (
+                              <td key={col.key} className="whitespace-nowrap px-3 py-2 text-[#4f5368]">
+                                {rc.rentTypeLabel ?? reserveCustomerRentScopeLabel(rc.rentScope)}
+                              </td>
+                            );
+                          case 'layoutRooms':
+                            return (
+                              <td key={col.key} className="whitespace-nowrap px-3 py-2 text-[#4f5368]">
+                                {rc.layoutLabel || rc.layoutRooms || '—'}
+                              </td>
+                            );
+                          case 'buyHouseType':
+                            return (
+                              <td key={col.key} className="whitespace-nowrap px-3 py-2 text-[#4f5368]">
+                                {rc.buyHouseTypeLabel || rc.buyHouseType || '—'}
+                              </td>
+                            );
+                          case 'areaRange':
+                            return (
+                              <td key={col.key} className="whitespace-nowrap px-3 py-2 font-mono text-[#191b2e] tabular-nums">
+                                {formatReserveCustomerRange(rc.minArea, rc.maxArea) ?? '—'}
+                              </td>
+                            );
+                          case 'moneyRange':
+                            return (
+                              <td key={col.key} className="whitespace-nowrap px-3 py-2 font-mono font-medium text-[#191b2e] tabular-nums">
+                                {formatReserveCustomerMoneyRange(rc.minMoney, rc.maxMoney, rc.demandKind) ?? '—'}
+                              </td>
+                            );
+                          case 'sourceChannelCode':
+                            return (
+                              <td key={col.key} className="whitespace-nowrap px-3 py-2 text-[#4f5368]">
+                                {rc.sourceChannelLabel ??
+                                  (rc.sourceChannelCode
+                                    ? CRM_SOURCE_CHANNEL_LABELS[rc.sourceChannelCode] || rc.sourceChannelCode
+                                    : '全部')}
+                              </td>
+                            );
+                          case 'purposeCode':
+                            return (
+                              <td key={col.key} className="whitespace-nowrap px-3 py-2 text-[#4f5368]">
+                                {rc.purposeLabel || rc.purposeCode || '—'}
+                              </td>
+                            );
+                          case 'salesman':
+                            return (
+                              <td key={col.key} className="whitespace-nowrap px-3 py-2 font-medium text-[#185bb1]">
+                                {salesmanName || '未分配'}
+                              </td>
+                            );
+                          case 'urgencyLevel':
+                            return (
+                              <td key={col.key} className="whitespace-nowrap px-3 py-2">
+                                <span
+                                  className={`rounded-md px-2 py-0.5 text-[11px] font-medium ${
+                                    rc.urgencyLevel === 'HIGH'
+                                      ? 'bg-[#fff1f0] text-[#a43e42]'
+                                      : 'bg-[#f1f5f9] text-[#526077]'
+                                  }`}
+                                >
+                                  {urgencyLabel}
+                                </span>
+                              </td>
+                            );
+                          case 'paymentMethod':
+                            return (
+                              <td key={col.key} className="whitespace-nowrap px-3 py-2 text-[#4f5368]">
+                                {rc.paymentMethod || '—'}
+                              </td>
+                            );
+                          case 'followUp':
+                            return (
+                              <td
+                                key={col.key}
+                                className="whitespace-nowrap px-3 py-2 text-[#647189]"
+                                title={rc.followUpLogs?.[0]?.content || ''}
+                              >
+                                {followCount} 次
+                                {rc.followUpAt ? ` · ${formatReserveCustomerShanghaiDate(rc.followUpAt)}` : ''}
+                              </td>
+                            );
+                          case 'clientState':
+                            return (
+                              <td key={col.key} className="whitespace-nowrap px-3 py-2">
+                                <span className={stBadge.className}>{stBadge.label}</span>
+                              </td>
+                            );
+                          case 'dataSource':
+                            return (
+                              <td
+                                key={col.key}
+                                className="whitespace-nowrap px-3 py-2 text-[#4f5368]"
+                                title={RESERVE_CUSTOMER_DATA_SOURCE_PENDING}
+                              >
+                                {rc.dataSource || '手动录入'}
+                              </td>
+                            );
+                          case 'createdBy':
+                            return (
+                              <td key={col.key} className="whitespace-nowrap px-3 py-2 text-[#4f5368]">
+                                {rc.createdByName || '-'}
+                              </td>
+                            );
+                          case 'createdAt':
+                            return (
+                              <td key={col.key} className="whitespace-nowrap px-3 py-2 font-mono text-[#647189] tabular-nums">
+                                {rc.createdAt ? formatReserveCustomerShanghaiDateTime(rc.createdAt) : '—'}
+                              </td>
+                            );
+                          case 'actions':
+                            return (
+                              <td key={col.key} className="mw-qft-sticky-right">
+                                <div className="inline-flex items-center justify-end gap-1.5">
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setCrmDetailTab('info');
+                                      setInlineFollowText('');
+                                      setDetailCustomer(rc);
+                                    }}
+                                    className="mw-qft-btn-view"
+                                  >
+                                    查看
+                                  </button>
+                                  {rentSigning ? (
+                                    <Link href={signUrl} className="mw-qft-btn-view">
+                                      选房签约
+                                    </Link>
+                                  ) : (
+                                    <button
+                                      type="button"
+                                      disabled
+                                      title="求购签约流程待采集"
+                                      className="mw-qft-btn-view opacity-50"
+                                    >
+                                      选房签约（待采集）
+                                    </button>
+                                  )}
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setModalError(null);
+                                      setFollowNote('');
+                                      setFollowNextState(rc.clientState || 'FOLLOWING');
+                                      setFollowCustomerTarget(rc);
+                                    }}
+                                    className="mw-qft-btn-view inline-flex items-center gap-1"
+                                  >
+                                    <PhoneCall className="h-3 w-3" />
+                                    跟进
+                                    {followCount > 0 && (
+                                      <span className="rounded-full bg-[#e4eeff] px-1 text-[10px] font-semibold text-[#185bb1]">
+                                        {followCount}
+                                      </span>
+                                    )}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      const rect = e.currentTarget.getBoundingClientRect();
+                                      setOpenRowMenu({
+                                        id: rc.id,
+                                        x: Math.min(rect.right - 148, window.innerWidth - 160),
+                                        y: Math.min(rect.bottom + 6, window.innerHeight - 190),
+                                      });
+                                    }}
+                                    className="mw-qft-btn-more"
+                                  >
+                                    更多
+                                    <ChevronDown className="h-3 w-3" />
+                                  </button>
+                                </div>
+                              </td>
+                            );
+                          default:
+                            return <td key={col.key} />;
+                        }
+                      })}
                     </tr>
                   );
                 })
@@ -899,7 +1339,7 @@ export function ReserveCustomerTab({
           editBaselineRentScope={editFormBaseline?.rentScope}
           onFormChange={setFormState}
           stores={stores ?? []}
-          groups={groups ?? []}
+          groups={formGroups}
           members={members}
           saving={saving}
           error={modalError}
@@ -917,14 +1357,16 @@ export function ReserveCustomerTab({
                 <label className="text-[11.5px] font-medium text-[#526077]">推进客源阶段</label>
                 <MwSelect
                   size="md"
+                  aria-label="客源跟进状态"
                   value={followNextState}
-                  onChange={(e) => setFollowNextState(e.target.value as typeof followNextState)}
+                  onChange={(e) => setFollowNextState(e.target.value)}
                   className="mt-1 w-full"
                 >
-                  <option value="FOLLOWING">跟进中</option>
-                  <option value="BOOKED">已约看房</option>
-                  <option value="SIGNED">已成交签约</option>
-                  <option value="LOST">已流失</option>
+                  {followStateOptions.map((o) => (
+                    <option key={`${o.value}-${o.label}`} value={o.value}>
+                      {o.label}
+                    </option>
+                  ))}
                 </MwSelect>
               </div>
               <textarea
@@ -982,14 +1424,24 @@ export function ReserveCustomerTab({
             : []
         }
         headerActions={
-          detailCustomer && (
+          detailCustomer &&
+          (detailCustomer.demandKind === 'BUY' ? (
+            <button
+              type="button"
+              disabled
+              title="求购签约流程待采集"
+              className="mw-btn-primary px-3 py-1.5 text-[12px] font-medium opacity-50"
+            >
+              带客选房签约（待采集）
+            </button>
+          ) : (
             <Link
               href={registrationUrl(detailCustomer)}
               className="mw-btn-primary px-3 py-1.5 text-[12px] font-medium"
             >
               带客选房签约
             </Link>
-          )
+          ))
         }
         tabs={[
           { key: 'info', label: '客源意向档案' },
@@ -1005,7 +1457,9 @@ export function ReserveCustomerTab({
                 <div className="flex justify-between">
                   <span>预算范围</span>
                   <span className="font-mono font-semibold text-[#191b2e]">
-                    ¥{detailCustomer.minMoney || '0'} ~ ¥{detailCustomer.maxMoney || '不限'}
+                    {detailCustomer.demandKind === 'BUY'
+                      ? `${detailCustomer.minMoney || '0'} ~ ${detailCustomer.maxMoney || '不限'} 万元`
+                      : `¥${detailCustomer.minMoney || '0'} ~ ¥${detailCustomer.maxMoney || '不限'}`}
                   </span>
                 </div>
                 <div className="flex justify-between">
@@ -1072,7 +1526,7 @@ export function ReserveCustomerTab({
             <div>
               <span className="text-[#647189]">最近跟进时间：</span>
               <span className="font-mono text-[#191b2e]">
-                {detailCustomer.followUpAt ? detailCustomer.followUpAt.slice(0, 16).replace('T', ' ') : '—'}
+                {detailCustomer.followUpAt ? formatReserveCustomerShanghaiDateTime(detailCustomer.followUpAt) : '—'}
               </span>
             </div>
           </div>
@@ -1087,7 +1541,7 @@ export function ReserveCustomerTab({
                 try {
                   await apiRequest(`/api/v1/crm/reserve-customers/${detailCustomer.id}`, {
                     method: 'PATCH',
-                    body: buildReserveCustomerInlineFollowUpBody(detailCustomer.clientState, inlineFollowText),
+                    body: buildReserveCustomerInlineFollowUpBody(inlineFollowText),
                   });
                   const newEntry: FollowUpLogEntry = {
                     id: String(Date.now()),
@@ -1130,7 +1584,7 @@ export function ReserveCustomerTab({
                   <div key={log.id} className="rounded-lg border border-[#e2e8f0] bg-[#f8fafc] px-3.5 py-2.5 text-[12px]">
                     <div className="flex justify-between text-[#647189]">
                       <strong className="text-[#191b2e]">{log.actorName}</strong>
-                      <span className="font-mono">{log.createdAt.slice(0, 16).replace('T', ' ')}</span>
+                      <span className="font-mono">{formatReserveCustomerShanghaiDateTime(log.createdAt)}</span>
                     </div>
                     <div className="mt-1 text-[#334155]">{log.content}</div>
                   </div>
@@ -1153,9 +1607,9 @@ export function ReserveCustomerTab({
               </button>
             </div>
 
-            {modalError && (
+            {(modalError || candidatesError) && (
               <div className="rounded-[10px] border border-[#f3c9cb] bg-[#fff6f5] px-3 py-2 text-[12px] text-[#a43e42]">
-                {modalError}
+                {modalError || candidatesError?.message}
               </div>
             )}
 
@@ -1169,7 +1623,7 @@ export function ReserveCustomerTab({
               <MwSelect
                 size="sm"
                 value={batchSalesmanForm.oldSalesmanMemberId}
-                onChange={(e) => setBatchSalesmanForm({ ...batchSalesmanForm, oldSalesmanMemberId: e.target.value })}
+                onChange={(e) => setBatchSalesmanForm({ oldSalesmanMemberId: e.target.value, newSalesmanMemberId: undefined, newFollowerMemberId: '' })}
                 className="w-full"
               >
                 <option value="">不限原业务员（按勾选 ID 转移）</option>
@@ -1185,14 +1639,14 @@ export function ReserveCustomerTab({
               <span className="text-[11.5px] text-[#526077]">目标新业务员 *</span>
               <MwSelect
                 size="sm"
-                value={batchSalesmanForm.newSalesmanMemberId}
+                value={validSalesman ? newSalesmanId : ''}
                 onChange={(e) => setBatchSalesmanForm({ ...batchSalesmanForm, newSalesmanMemberId: e.target.value })}
                 className="w-full"
               >
                 <option value="">请选择新业务员</option>
-                {(members ?? []).map((m) => (
+                {recipients.map((m) => (
                   <option key={m.id} value={m.id}>
-                    {m.displayName} {m.positionName ? `(${m.positionName})` : ''}
+                    {m.displayName}{m.storeName ? ` · ${m.storeName}` : ''} {m.positionName ? `(${m.positionName})` : ''}
                   </option>
                 ))}
               </MwSelect>
@@ -1202,14 +1656,14 @@ export function ReserveCustomerTab({
               <span className="text-[11.5px] text-[#526077]">目标跟进人（选填，留空跟随新业务员）</span>
               <MwSelect
                 size="sm"
-                value={batchSalesmanForm.newFollowerMemberId}
+                value={validFollower ? batchSalesmanForm.newFollowerMemberId : ''}
                 onChange={(e) => setBatchSalesmanForm({ ...batchSalesmanForm, newFollowerMemberId: e.target.value })}
                 className="w-full"
               >
                 <option value="">跟随新业务员</option>
-                {(members ?? []).map((m) => (
+                {recipients.map((m) => (
                   <option key={m.id} value={m.id}>
-                    {m.displayName}
+                    {m.displayName}{m.storeName ? ` · ${m.storeName}` : ''}
                   </option>
                 ))}
               </MwSelect>
@@ -1219,7 +1673,7 @@ export function ReserveCustomerTab({
               <button type="button" onClick={() => setBatchSalesmanOpen(false)} className="mw-btn mw-btn-outline">
                 取消
               </button>
-              <button type="submit" disabled={batchSalesmanSaving} className="mw-btn mw-btn-primary">
+              <button type="submit" disabled={batchSalesmanSaving || !validSalesman || !validFollower} className="mw-btn mw-btn-primary">
                 {batchSalesmanSaving ? '转移中...' : '确认批量修改'}
               </button>
             </div>

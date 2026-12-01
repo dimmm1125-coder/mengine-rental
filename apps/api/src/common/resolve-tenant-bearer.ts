@@ -3,7 +3,13 @@ import { ERROR_CODES, type VisibleRangePolicyDto } from '@mengine/contracts';
 import * as jwt from 'jsonwebtoken';
 import { DomainHttpException } from './http-envelope';
 import type { TenantContext } from './tenant.context';
-import { type AccessJwtPayload, getJwtSecret, DEFAULT_VISIBLE_RANGE } from './auth.guards';
+import {
+  type AccessJwtPayload,
+  DEFAULT_VISIBLE_RANGE,
+  extractActiveVisibleStoreGroups,
+  getJwtSecret,
+  isOwnStoreGroupActive,
+} from './auth.guards';
 import { buildWorkContextOptions } from './work-context';
 import { TenantPrismaService } from './tenant-prisma.service';
 
@@ -115,6 +121,8 @@ export async function resolveTenantFromBearer(
     return {
       workContextOptions,
       primaryVisibleStoreIds,
+      visibleStoreGroups: extractActiveVisibleStoreGroups(stores, visibleRangePolicy.canSeeStoreGroupIds),
+      ownStoreGroupActive: isOwnStoreGroupActive(stores, member.storeId, member.groupId),
       userId: payload.sub,
       memberId: member.id,
       companyId: payload.cid,
@@ -243,6 +251,8 @@ export async function resolveTenantForMediaMember(
     return {
       workContextOptions,
       primaryVisibleStoreIds,
+      visibleStoreGroups: extractActiveVisibleStoreGroups(stores, visibleRangePolicy.canSeeStoreGroupIds),
+      ownStoreGroupActive: isOwnStoreGroupActive(stores, member.storeId, member.groupId),
       userId: member.userId,
       memberId: member.id,
       companyId,

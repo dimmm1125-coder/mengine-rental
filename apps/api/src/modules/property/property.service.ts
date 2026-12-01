@@ -40,6 +40,7 @@ import {
 import { DomainHttpException } from '../../common/http-envelope';
 import { buildQftExcelBuffer, parseUploadedExcelRows } from '../../common/excel.util';
 import { appendAuditLog, appendOutboxEvent } from '../../common/outbox.service';
+import { lockReserveProtectPolicyExclusive } from '../../common/reserve-protect-lock';
 import type { TenantContext } from '../../common/tenant.context';
 import { defaultWorkStoreId, workStoreWhere } from '../../common/work-context';
 import { TenantPrismaService } from '../../common/tenant-prisma.service';
@@ -2349,6 +2350,11 @@ export class PropertyService {
     }
 
     return this.prisma.withTenant(tenant.companyId, async (tx) => {
+      // 通用 rules 入口也能写防撞单规则，必须与 CRM 专用入口 / 创建改号共用同一把排他锁。
+      // 只按规则身份（CRM_PROTECT / reserve_protect_policy）加锁，其他规则的写入不受影响。
+      if (input.ruleDomain === 'CRM_PROTECT' && input.ruleKey === 'reserve_protect_policy') {
+        await lockReserveProtectPolicyExclusive(tx, tenant.companyId);
+      }
       if (scopeType === 'STORE') {
         if ((tenant.dataRange === 'SELF' || tenant.dataRange === 'GROUP') && !tenant.isSuperManager) {
           throw new DomainHttpException(

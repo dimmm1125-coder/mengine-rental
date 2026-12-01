@@ -20,6 +20,10 @@ export interface TenantContext extends MemberScopeContext {
   phoneMasked: string;
   requestId: string;
   workContextOptions?: WorkContextOptionsDto;
+  /** 策略 canSeeStoreGroupIds 中当前仍有效（未软删除且所属门店未软删除）的授权分组及其所属门店。 */
+  visibleStoreGroups?: ReadonlyArray<{ storeId: string; groupId: string }>;
+  /** 成员自身所属分组是否仍有效且属于成员当前所属门店。 */
+  ownStoreGroupActive?: boolean;
 }
 
 export const CurrentTenant = createParamDecorator((_data: unknown, ctx: ExecutionContext): TenantContext => {

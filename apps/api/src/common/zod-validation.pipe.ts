@@ -1,5 +1,5 @@
 import { ArgumentMetadata, HttpStatus, PipeTransform } from '@nestjs/common';
-import { ERROR_CODES } from '@mengine/contracts';
+import { contactNameUpdateError, ERROR_CODES, isContactDisplayPlaceholder, phoneWriteError } from '@mengine/contracts';
 import type { ZodSchema } from 'zod';
 import { DomainHttpException } from './http-envelope';
 
@@ -56,14 +56,35 @@ export function containsMaskMarkerDeep(val: unknown): boolean {
   return false;
 }
 
-export function assertNoMaskedValue(value: unknown, fieldName: string): void {
-  if (containsMaskMarkerDeep(value)) {
+export function assertNoMaskedValue(value: unknown, fieldName: string, additionalMask?: (value: unknown) => boolean): void {
+  if (containsMaskMarkerDeep(value) || additionalMask?.(value)) {
     throw new DomainHttpException(
       HttpStatus.BAD_REQUEST,
       ERROR_CODES.VALIDATION_ERROR,
       `${fieldName} 包含脱敏掩码字符（*），无法提交脱敏占位符`,
     );
   }
+  assertNoContactDisplayPlaceholder(value, fieldName);
+}
+
+export function assertNoContactDisplayPlaceholder(value: unknown, fieldName: string): void {
+  if (isContactDisplayPlaceholder(value)) {
+    throw new DomainHttpException(
+      HttpStatus.BAD_REQUEST, ERROR_CODES.VALIDATION_ERROR, `${fieldName}为展示或脱敏占位，不能写回`,
+    );
+  }
+}
+
+export function assertWritablePhone(value: string | undefined, storageValue?: string): void {
+  if (value === undefined) return;
+  const message = phoneWriteError(value, storageValue);
+  if (message) throw new DomainHttpException(HttpStatus.BAD_REQUEST, ERROR_CODES.VALIDATION_ERROR, message);
+}
+
+export function assertWritableContactName(value: string | null | undefined, fieldName: string): void {
+  if (value == null) return;
+  const message = contactNameUpdateError(value, fieldName);
+  if (message) throw new DomainHttpException(HttpStatus.BAD_REQUEST, ERROR_CODES.VALIDATION_ERROR, message);
 }
 
 export class ZodValidationPipe<T> implements PipeTransform<unknown, T> {

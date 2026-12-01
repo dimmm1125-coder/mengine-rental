@@ -3,17 +3,33 @@ import { HttpStatus, Injectable } from '@nestjs/common';
 import {
   AUTH_CODES,
   ERROR_CODES,
+  RESERVE_CUSTOMER_BUY_EXPORT_HEADERS,
+  RESERVE_CUSTOMER_BUY_HOUSE_TYPE_OPTIONS,
+  RESERVE_CUSTOMER_BUY_PURPOSE_OPTIONS,
   RESERVE_CUSTOMER_DEFAULT_DATA_SOURCE,
   RESERVE_CUSTOMER_EXPORT_HEADERS,
+  RESERVE_CUSTOMER_LAYOUT_ROOM_OPTIONS,
+  RESERVE_CUSTOMER_MIXED_EXPORT_HEADERS,
+  RESERVE_CUSTOMER_PAYMENT_METHOD_OPTIONS,
+  RESERVE_CUSTOMER_STATE_LABELS,
+  asReserveCustomerBuyLayoutRooms,
   RESERVE_HOUSING_LAYOUT_FILTER_PATTERN,
   asReserveCustomerLayoutRooms,
   formatReserveCustomerLayoutLabel,
   formatReserveCustomerPurposeLabel,
   formatReserveCustomerRentTypeLabel,
+  formatReserveCustomerShanghaiDate,
   formatReserveCustomerSourceLabel,
+  isContactDisplayPlaceholder,
+  isReserveCustomerStateAllowedForDemandKind,
+  normalizeReserveCustomerStorageCompareValue,
   reserveCustomerCreateHasForbiddenStorage,
+  reserveCustomerPhoneUpdateError,
+  reserveCustomerSurnameCreateError,
+  reserveCustomerSurnameUpdateError,
   reserveCustomerUpdateForbidsCentralizedTransition,
   reserveCustomerUpdateHasForbiddenStorage,
+  UNSUPPORTED_PHONE_UPDATE_MESSAGE,
   type CreateReserveCustomerRequest,
   type ReserveHousingBatchTransferFilters,
   type ReserveHousingQftFields,
@@ -33,13 +49,18 @@ import {
 } from '@mengine/domain-rules';
 import { loadActiveTenantSession, loadTenantContext } from '../../common/auth.guards';
 import { DomainHttpException } from '../../common/http-envelope';
+import { assertNoContactDisplayPlaceholder, assertWritableContactName, assertWritablePhone } from '../../common/zod-validation.pipe';
 import {
-  buildReserveCustomerScopeWhere as buildSharedReserveCustomerScopeWhere,
   isUnrestrictedScope,
   resolveAllowedGroupIds,
   resolveAllowedStoreIds,
 } from '../../common/data-scope.helper';
+import { buildReserveCustomerScopeWhere } from '../../common/reserve-customer-scope';
 import { appendAuditLog, appendOutboxEvent } from '../../common/outbox.service';
+import {
+  lockReserveProtectPolicyExclusive,
+  lockReserveProtectPolicyShared,
+} from '../../common/reserve-protect-lock';
 import type { TenantContext } from '../../common/tenant.context';
 import {
   assertWorkStoreWritable,
@@ -54,6 +75,21 @@ import {
   canAccessCoreField,
   loadCoreFieldAccessContext,
 } from '../property/property-registration.service';
+import {
+  eligibleReserveCustomerAssignee,
+  lockReserveCustomerAssignees,
+  lockReserveCustomerTransfer,
+  reserveCustomerTransferOptions,
+} from './reserve-customer-transfer';
+
+function reserveCustomerPhone(raw: string, value = normalizeReserveCustomerStorageCompareValue(raw)) {
+  const hash = hmacBlindIndex(value);
+  // 旧版只 trim：保留原输入的哈希仅供查询，锁和写入始终使用规范化哈希。
+  const legacyValue = raw.trim();
+  const lookupHashes = value ? [hash] : [];
+  if (!value || value !== legacyValue) lookupHashes.push(hmacBlindIndex(legacyValue));
+  return { value, hash, lookupHashes, legacyValue };
+}
 
 /** 近 N 个月（含本月）的 YYYY-MM 键，按时间升序。 */
 function recentMonthKeys(count: number, now = new Date()): string[] {
@@ -297,6 +333,8 @@ export interface ReserveCustomerListFilters {
   demandTypeCode?: string;
   salesmanMemberId?: string;
   storeId?: string;
+  /** 导出时只导出当前列表可见行；undefined 表示不按 ID 限制，空数组表示无可见行。 */
+  ids?: string[];
 }
 
 interface BatchTransferWorkScopeSnapshot {
@@ -568,10 +606,6 @@ export class CrmService {
     return { deletedAt: null, ...storeScope };
   }
 
-  private buildReserveCustomerScopeWhere(tenant: TenantContext): Prisma.ReserveCustomerWhereInput {
-    return buildSharedReserveCustomerScopeWhere(tenant);
-  }
-
   private async assertReserveHousingInScope(
     tx: Prisma.TransactionClient,
     tenant: TenantContext,
@@ -618,7 +652,7 @@ export class CrmService {
     id: string,
   ): Promise<void> {
     if (isUnrestrictedScope(tenant) && !tenant.workContextOptions) return;
-    const scopeWhere = this.buildReserveCustomerScopeWhere(tenant);
+    const scopeWhere = buildReserveCustomerScopeWhere(tenant);
     const found = await tx.reserveCustomer.findFirst({
       where: { AND: [scopeWhere, { id }] },
       select: { id: true },
@@ -1041,29 +1075,29 @@ export class CrmService {
 
   /**
    * 拒绝把掩码写回真值字段：底价 '***'、电话掩码（如 138****0000）都返回 400。
-   * 空串是「没填」，不是掩码，交给后续校验。
+   * 房源电话显式传空串或 null 表示清空，省略则保留原号。
    */
-  private assertNoMaskedWriteBack(input: {
-    expectedPrice?: string | null;
-    ownerPhone?: string | null;
-    trusteeshipInfo?: Record<string, unknown> | null;
-  }): void {
-    if (input.expectedPrice != null && isMaskedPlaceholder(input.expectedPrice)) {
+  private assertNoMaskedWriteBack(
+    input: {
+      expectedPrice?: string | null;
+      ownerPhone?: string | null;
+      trusteeshipInfo?: Record<string, unknown> | null;
+    },
+    ownerPhoneStorageValue?: string,
+  ): void {
+    if (
+      input.expectedPrice != null &&
+      (isMaskedPlaceholder(input.expectedPrice) || isContactDisplayPlaceholder(input.expectedPrice))
+    ) {
       throw new DomainHttpException(
         HttpStatus.BAD_REQUEST,
         ERROR_CODES.VALIDATION_ERROR,
         '业主底价为脱敏占位，不能写回；如需修改请联系有权限的人员',
       );
     }
-    if (input.ownerPhone != null && isMaskedPlaceholder(input.ownerPhone)) {
-      throw new DomainHttpException(
-        HttpStatus.BAD_REQUEST,
-        ERROR_CODES.VALIDATION_ERROR,
-        '联系电话为脱敏占位，不能写回；请填写完整号码',
-      );
-    }
+    if (input.ownerPhone) assertWritablePhone(input.ownerPhone, ownerPhoneStorageValue);
     const deposit = input.trusteeshipInfo?.deposit;
-    if (typeof deposit === 'string' && isMaskedPlaceholder(deposit)) {
+    if (typeof deposit === 'string' && (isMaskedPlaceholder(deposit) || isContactDisplayPlaceholder(deposit))) {
       throw new DomainHttpException(
         HttpStatus.BAD_REQUEST,
         ERROR_CODES.VALIDATION_ERROR,
@@ -1760,6 +1794,7 @@ export class CrmService {
     } & ReserveHousingQftFields,
   ) {
     this.assertNoMaskedWriteBack(input);
+    assertNoContactDisplayPlaceholder(input.ownerSurname, '业主姓氏');
     return this.prisma.withTenant(tenant.companyId, async (tx) => {
       const storeId = input.storeId ?? defaultWorkStoreId(tenant);
       assertWorkStoreWritable(tenant, storeId, '所属门店不存在或超出数据权限范围');
@@ -1893,7 +1928,8 @@ export class CrmService {
       salesmanMemberId?: string | null;
     } & ReserveHousingQftFields,
   ) {
-    this.assertNoMaskedWriteBack(input);
+    this.assertNoMaskedWriteBack(input, input.ownerPhone ?? undefined);
+    assertWritableContactName(input.ownerSurname, '业主姓氏');
     return this.prisma.withTenant(requestTenant.companyId, async (tx) => {
       const existing = await this.lockReserveHousingRowForUpdate(tx, requestTenant, id, {
         salesmanMemberId: input.salesmanMemberId,
@@ -2211,6 +2247,16 @@ export class CrmService {
     BOOKED: '已预约',
     SIGNED: '已签约',
     LOST: '已流失',
+    NOT_RENTED: RESERVE_CUSTOMER_STATE_LABELS.NOT_RENTED,
+    RENTED: RESERVE_CUSTOMER_STATE_LABELS.RENTED,
+    NOT_RENTING: RESERVE_CUSTOMER_STATE_LABELS.NOT_RENTING,
+    CALL_UNANSWERED: RESERVE_CUSTOMER_STATE_LABELS.CALL_UNANSWERED,
+    MOVED_JOINT: RESERVE_CUSTOMER_STATE_LABELS.MOVED_JOINT,
+    MOVED_WHOLE: RESERVE_CUSTOMER_STATE_LABELS.MOVED_WHOLE,
+    MOVED_CENTRALIZED: RESERVE_CUSTOMER_STATE_LABELS.MOVED_CENTRALIZED,
+    NOT_BOUGHT: RESERVE_CUSTOMER_STATE_LABELS.NOT_BOUGHT,
+    BOUGHT: RESERVE_CUSTOMER_STATE_LABELS.BOUGHT,
+    NOT_BUYING: RESERVE_CUSTOMER_STATE_LABELS.NOT_BUYING,
   };
 
   private static rentScopeOf(businessType: string | null): 'WHOLE' | 'JOINT' | 'ANY' | 'CENTRALIZED' {
@@ -2230,22 +2276,20 @@ export class CrmService {
     tenant: TenantContext,
     filters: ReserveCustomerListFilters,
   ): Prisma.ReserveCustomerWhereInput[] {
-    const phone = filters.phone?.trim();
+    const phone = filters.phone !== undefined ? reserveCustomerPhone(filters.phone) : undefined;
     return [
       workStoreWhere(tenant, filters.storeId),
       ...(filters.demandKind ? [{ demandKind: filters.demandKind }] : []),
       ...(filters.purposeCode ? [{ purposeCode: filters.purposeCode }] : []),
       ...(filters.groupId ? [{ groupId: filters.groupId }] : []),
-      ...(filters.clientSurname?.trim()
-        ? [{ clientSurname: { contains: filters.clientSurname.trim(), mode: Prisma.QueryMode.insensitive } }]
-        : []),
       ...(phone
-        ? [tenant.isSuperManager ? { phoneHash: hmacBlindIndex(phone) } : { id: { in: [] as string[] } }]
+        ? [tenant.isSuperManager ? { phoneHash: { in: phone.lookupHashes } } : { id: { in: [] as string[] } }]
         : []),
       ...(filters.publicOrPrivate ? [{ publicOrPrivate: filters.publicOrPrivate }] : []),
       ...(filters.clientState ? [{ clientState: filters.clientState }] : []),
       ...(filters.urgencyLevel ? [{ urgencyLevel: filters.urgencyLevel }] : []),
       ...(filters.demandTypeCode ? [{ demandTypeCode: filters.demandTypeCode }] : []),
+      ...(filters.ids !== undefined ? [{ id: { in: filters.ids } }] : []),
       ...(filters.salesmanMemberId ? [{ salesmanMemberId: filters.salesmanMemberId }] : []),
       ...(filters.onlyMine
         ? [{ OR: [{ salesmanMemberId: tenant.memberId }, { followerMemberId: tenant.memberId }] }]
@@ -2266,7 +2310,10 @@ export class CrmService {
     memberName: Map<string, string>,
   ) {
     const logs = Array.isArray(c.followUpLogs) ? c.followUpLogs : [];
-    const layoutRooms = asReserveCustomerLayoutRooms(c.demandTypeCode);
+    const layoutRooms =
+      c.demandKind === 'BUY'
+        ? asReserveCustomerBuyLayoutRooms(c.demandTypeCode)
+        : asReserveCustomerLayoutRooms(c.demandTypeCode);
     return {
       id: c.id,
       storeId: c.storeId,
@@ -2286,7 +2333,15 @@ export class CrmService {
       rentTypeLabel: formatReserveCustomerRentTypeLabel(c.businessType),
       demandTypeCode: c.demandTypeCode,
       layoutRooms,
-      layoutLabel: formatReserveCustomerLayoutLabel(c.demandTypeCode, layoutRooms),
+      layoutLabel:
+        c.demandKind === 'BUY'
+          ? layoutRooms ?? ''
+          : formatReserveCustomerLayoutLabel(c.demandTypeCode, layoutRooms),
+      buyHouseType: c.buyHouseType ?? null,
+      buyHouseTypeLabel: c.buyHouseType ?? null,
+      paymentMethod: c.paymentMethod ?? null,
+      decorationDemand: c.decorationDemand ?? null,
+      remark: c.remark ?? null,
       purposeCode: c.purposeCode,
       purposeLabel: formatReserveCustomerPurposeLabel(c.purposeCode),
       sourceChannelCode: c.sourceChannelCode,
@@ -2308,10 +2363,33 @@ export class CrmService {
     };
   }
 
-  private buildReserveCustomerWhere(tenant: TenantContext, filters: ReserveCustomerListFilters) {
-    return {
-      AND: [this.buildReserveCustomerScopeWhere(tenant), ...this.buildReserveCustomerFilterConditions(tenant, filters)],
-    } satisfies Prisma.ReserveCustomerWhereInput;
+  private async buildReserveCustomerWhere(tx: Prisma.TransactionClient, tenant: TenantContext, filters: ReserveCustomerListFilters) {
+    const conditions = [buildReserveCustomerScopeWhere(tenant), ...this.buildReserveCustomerFilterConditions(tenant, filters)];
+    const surname = normalizeReserveCustomerStorageCompareValue(filters.clientSurname ?? '');
+    if (surname) {
+      // contains 使用 SQL LIKE。先按有序字面字符缩小范围，再用与写入相同的规范化精确核对旧姓氏。
+      const letters = Array.from(surname, (letter) => letter.replace(/[\\%_]/g, '\\$&'));
+      const direct = { contains: letters.join(''), mode: Prisma.QueryMode.insensitive };
+      const matches: Prisma.ReserveCustomerWhereInput[] = [{ clientSurname: direct }];
+      if (letters.length > 1) {
+        const candidates = await tx.reserveCustomer.groupBy({
+          by: ['clientSurname'],
+          where: {
+            AND: [
+              ...conditions,
+              { NOT: { clientSurname: direct } },
+              { clientSurname: { contains: letters.join('%'), mode: Prisma.QueryMode.insensitive } },
+            ],
+          },
+        });
+        const needle = surname.toLowerCase();
+        const historical = candidates.map((row) => row.clientSurname).filter((raw) =>
+          normalizeReserveCustomerStorageCompareValue(raw).toLowerCase().includes(needle));
+        if (historical.length) matches.push({ clientSurname: { in: historical } });
+      }
+      conditions.push({ OR: matches });
+    }
+    return { AND: conditions };
   }
 
   async getReserveCustomer(tenant: TenantContext, id: string) {
@@ -2319,7 +2397,7 @@ export class CrmService {
       const customer = await tx.reserveCustomer.findFirst({
         where: {
           AND: [
-            this.buildReserveCustomerScopeWhere(tenant),
+            buildReserveCustomerScopeWhere(tenant),
             { id, companyId: tenant.companyId, deletedAt: null },
           ],
         },
@@ -2338,7 +2416,7 @@ export class CrmService {
 
   async listReserveCustomers(tenant: TenantContext, filters: ReserveCustomerListFilters, page = 1, pageSize = 20) {
     return this.prisma.withTenant(tenant.companyId, async (tx) => {
-      const where = this.buildReserveCustomerWhere(tenant, filters);
+      const where = await this.buildReserveCustomerWhere(tx, tenant, filters);
 
       const [items, total] = await Promise.all([
         tx.reserveCustomer.findMany({
@@ -2363,7 +2441,7 @@ export class CrmService {
   async exportReserveCustomersXlsx(tenant: TenantContext, filters: ReserveCustomerListFilters): Promise<Buffer> {
     return this.prisma.withTenant(tenant.companyId, async (tx) => {
       const rows = await tx.reserveCustomer.findMany({
-        where: this.buildReserveCustomerWhere(tenant, filters),
+        where: await this.buildReserveCustomerWhere(tx, tenant, filters),
         include: { store: { select: { storeName: true } } },
         orderBy: { createdAt: 'desc' },
         take: 5000,
@@ -2373,8 +2451,39 @@ export class CrmService {
         rows.flatMap((c) => [c.createdByMemberId, c.salesmanMemberId]),
       );
 
+      const buyExport = filters.demandKind === 'BUY';
+      /** 凡未指定 demandKind，结果集可能含求购行：列头不带单位，单元格按行标注元 / 万元。 */
+      const mixedExport = !filters.demandKind;
       const matrix: Array<Array<string | number>> = rows.map((c) => {
         const row = this.serializeReserveCustomerRow(c, memberName);
+        const urgencyLabel = row.urgencyLevel
+          ? CrmService.RESERVE_CUSTOMER_URGENCY_LABEL[row.urgencyLevel] ?? row.urgencyLevel
+          : '';
+        const stateLabel = CrmService.RESERVE_CUSTOMER_STATE_LABEL[row.clientState] ?? row.clientState;
+        const moneyRange = CrmService.formatRange(c.minMoney, c.maxMoney);
+        const moneyCell = mixedExport && moneyRange
+          ? `${moneyRange} ${c.demandKind === 'BUY' ? '万元' : '元'}`
+          : moneyRange;
+        if (buyExport) {
+          return [
+            row.storeName,
+            row.clientSurname,
+            row.seekRentAddress ?? '',
+            row.layoutLabel,
+            row.buyHouseTypeLabel ?? '',
+            CrmService.formatRange(c.minArea, c.maxArea),
+            CrmService.formatRange(c.minMoney, c.maxMoney),
+            row.sourceChannelLabel,
+            row.purposeLabel,
+            row.salesmanName ?? '',
+            urgencyLabel,
+            row.paymentMethod ?? '',
+            row.followUpCount,
+            stateLabel,
+            row.createdByName ?? '',
+            formatReserveCustomerShanghaiDate(row.createdAt),
+          ];
+        }
         return [
           row.storeName,
           row.clientSurname,
@@ -2382,22 +2491,37 @@ export class CrmService {
           row.rentTypeLabel,
           row.layoutLabel,
           CrmService.formatRange(c.minArea, c.maxArea),
-          CrmService.formatRange(c.minMoney, c.maxMoney),
+          moneyCell,
           row.sourceChannelLabel,
           row.purposeLabel,
           row.salesmanName ?? '',
-          row.urgencyLevel ? CrmService.RESERVE_CUSTOMER_URGENCY_LABEL[row.urgencyLevel] ?? row.urgencyLevel : '',
+          urgencyLabel,
           row.followUpCount,
-          CrmService.RESERVE_CUSTOMER_STATE_LABEL[row.clientState] ?? row.clientState,
+          stateLabel,
           row.dataSource,
           row.createdByName ?? '',
-          row.createdAt.slice(0, 10),
+          formatReserveCustomerShanghaiDate(row.createdAt),
         ];
       });
-      return buildQftExcelBuffer([...RESERVE_CUSTOMER_EXPORT_HEADERS], matrix);
+      return buildQftExcelBuffer(
+        [
+          ...(buyExport
+            ? RESERVE_CUSTOMER_BUY_EXPORT_HEADERS
+            : mixedExport
+              ? RESERVE_CUSTOMER_MIXED_EXPORT_HEADERS
+              : RESERVE_CUSTOMER_EXPORT_HEADERS),
+        ],
+        matrix,
+      );
     });
   }
 
+  /**
+   * 防撞单规则的读写顺序：创建 / 改号先取共享锁再读规则；管理员修改规则先取排他锁再写配置。
+   * 这样同一号码的写入与开关切换不会交错：读旧配置的写入一定在开关提交前完成，
+   * 开关提交后的写入才会读到新配置，避免关闭期间的空去重键与开启后的去重键同时落库。
+   * 锁函数放在 common，CRM 专用入口与通用 rules 入口共用同一把键。
+   */
   private async loadProtectPolicyInTx(tx: Prisma.TransactionClient, companyId: string) {
     const cfg = await tx.businessRuleConfig.findUnique({
       where: {
@@ -2426,15 +2550,134 @@ export class CrmService {
     };
   }
 
-  /** 电话掩码（138****0000）不能当真值写回，创建与编辑都拒绝。 */
-  private assertNoReserveCustomerMaskedWriteBack(input: { phone?: string | null }): void {
-    if (input.phone != null && isMaskedPlaceholder(input.phone)) {
+  /** 本次提交的预算不允许为负数；历史行未提交的负值不在这里回扫。 */
+  private assertReserveCustomerMoneyNonNegative(input: {
+    minMoney?: string | null;
+    maxMoney?: string | null;
+  }): void {
+    for (const [label, value] of [
+      ['价格下限', input.minMoney],
+      ['价格上限', input.maxMoney],
+    ] as const) {
+      if (value != null && Number(value) < 0) {
+        throw new DomainHttpException(
+          HttpStatus.BAD_REQUEST,
+          ERROR_CODES.VALIDATION_ERROR,
+          `${label}不能为负数`,
+        );
+      }
+    }
+  }
+
+  /** 本次提交的预算两侧都有值时比较上下限；历史行未提交的倒置区间不回扫。 */
+  private assertReserveCustomerMoneyRange(input: {
+    minMoney?: string | null;
+    maxMoney?: string | null;
+  }): void {
+    if (
+      input.minMoney != null &&
+      input.maxMoney != null &&
+      Number(input.minMoney) > Number(input.maxMoney)
+    ) {
       throw new DomainHttpException(
         HttpStatus.BAD_REQUEST,
         ERROR_CODES.VALIDATION_ERROR,
-        '联系电话为脱敏占位，不能写回；请填写完整号码',
+        '价格下限不能大于上限',
       );
     }
+  }
+
+  /** 新式求租创建的户型必须是已采七个档位；旧格式创建继续走兼容分支。 */
+  private assertReserveCustomerRentLayoutRooms(layoutRooms: string): void {
+    if ((RESERVE_CUSTOMER_LAYOUT_ROOM_OPTIONS as readonly string[]).includes(layoutRooms) === false) {
+      throw new DomainHttpException(
+        HttpStatus.BAD_REQUEST,
+        ERROR_CODES.VALIDATION_ERROR,
+        '求租需求户型不在已采档位内',
+      );
+    }
+  }
+
+  /** 求购专用选项只校验本次提交的值；null 表示清空。 */
+  private assertReserveCustomerBuyFieldEnums(input: {
+    purposeCode?: string | null;
+    buyHouseType?: string | null;
+    paymentMethod?: string | null;
+  }): void {
+    const checks = [
+      ['购买用途', input.purposeCode, RESERVE_CUSTOMER_BUY_PURPOSE_OPTIONS],
+      ['求购房型', input.buyHouseType, RESERVE_CUSTOMER_BUY_HOUSE_TYPE_OPTIONS],
+      ['付款方式', input.paymentMethod, RESERVE_CUSTOMER_PAYMENT_METHOD_OPTIONS],
+    ] as const;
+    for (const [label, value, allowed] of checks) {
+      if (value != null && !(allowed as readonly string[]).includes(value)) {
+        throw new DomainHttpException(
+          HttpStatus.BAD_REQUEST,
+          ERROR_CODES.VALIDATION_ERROR,
+          `${label}不在已采选项内`,
+        );
+      }
+    }
+  }
+
+  private reserveCustomerDuplicateWhere(companyId: string, lookupHashes: string[], excludeId?: string) {
+    return {
+      companyId,
+      deletedAt: null,
+      phoneHash: { in: lookupHashes },
+      ...(excludeId ? { id: { not: excludeId } } : {}),
+    } satisfies Prisma.ReserveCustomerWhereInput;
+  }
+
+  private async lockReserveCustomerPhone(
+    tx: Prisma.TransactionClient,
+    companyId: string,
+    phoneHash: string,
+  ): Promise<void> {
+    // 事务级咨询锁：同公司同号码的“查重 + 插入 / 改号”串行化，
+    // 提交或回滚后自动释放，不占用连接级锁。
+    await tx.$executeRaw`
+      SELECT pg_advisory_xact_lock(hashtextextended(${`${companyId}:${phoneHash}`}, 0))
+    `;
+  }
+
+  /**
+   * 公司级查重仍然生效；命中当前员工不可见的私客时只返回通用冲突提示，
+   * 不把对方姓氏拼进 409 响应。必须在 lockReserveCustomerPhone 之后调用。
+   */
+  private async assertReserveCustomerPhoneNotDuplicated(
+    tx: Prisma.TransactionClient,
+    tenant: TenantContext,
+    lookupHashes: string[],
+    excludeId?: string,
+  ): Promise<void> {
+    const baseWhere = this.reserveCustomerDuplicateWhere(tenant.companyId, lookupHashes, excludeId);
+    const visible = await tx.reserveCustomer.findFirst({
+      where: { AND: [baseWhere, buildReserveCustomerScopeWhere(tenant)] },
+      select: { clientSurname: true },
+    });
+    if (visible) {
+      throw new DomainHttpException(
+        HttpStatus.CONFLICT,
+        ERROR_CODES.CONFLICT,
+        `客户手机号已存在（防撞单保护已开启）：${visible.clientSurname}`,
+      );
+    }
+    const hidden = await tx.reserveCustomer.findFirst({
+      where: baseWhere,
+      select: { id: true },
+    });
+    if (hidden) {
+      throw new DomainHttpException(
+        HttpStatus.CONFLICT,
+        ERROR_CODES.CONFLICT,
+        '客户手机号已存在（防撞单保护已开启）',
+      );
+    }
+  }
+
+  private isReserveCustomerUniqueViolation(err: unknown): boolean {
+    return typeof err === 'object' && err !== null && (err as { code?: string }).code === 'P2002';
   }
 
   private assertReserveCustomerCreateStorage(input: CreateReserveCustomerRequest): void {
@@ -2468,19 +2711,34 @@ export class CrmService {
   }
 
   async createReserveCustomer(tenant: TenantContext, input: CreateReserveCustomerRequest) {
-    this.assertNoReserveCustomerMaskedWriteBack(input);
-    const qft = 'rentScope' in input ? input : null;
-    const legacy = 'rentScope' in input ? null : input;
-    if (qft && qft.demandKind !== 'RENT') {
-      throw new DomainHttpException(
-        HttpStatus.BAD_REQUEST,
-        ERROR_CODES.VALIDATION_ERROR,
-        '求购录入表单待采集，暂不接受求购',
-      );
-    }
-    const businessType = qft ? (qft.rentScope === 'ANY' ? null : qft.rentScope) : legacy?.businessType ?? null;
-    const demandTypeCode = qft ? qft.layoutRooms : legacy?.demandTypeCode ?? null;
+    const surnameError = reserveCustomerSurnameCreateError(input.clientSurname);
+    if (surnameError) throw new DomainHttpException(HttpStatus.BAD_REQUEST, ERROR_CODES.VALIDATION_ERROR, surnameError);
+    const clientSurname = normalizeReserveCustomerStorageCompareValue(input.clientSurname);
+    assertWritablePhone(input.phone);
+    const phone = reserveCustomerPhone(input.phone);
+    const qftRent = 'rentScope' in input ? input : null;
+    const qftBuy = 'demandKind' in input && input.demandKind === 'BUY' ? input : null;
+    const legacy = qftRent || qftBuy ? null : input;
+    const qft = qftRent ?? qftBuy;
+    const businessType = qftRent
+      ? qftRent.rentScope === 'ANY'
+        ? null
+        : qftRent.rentScope
+      : legacy && 'businessType' in legacy
+        ? legacy.businessType ?? null
+        : null;
+    const demandTypeCode = qftRent
+      ? qftRent.layoutRooms
+      : qftBuy
+        ? qftBuy.layoutRooms
+        : legacy && 'demandTypeCode' in legacy
+          ? legacy.demandTypeCode ?? null
+          : null;
     this.assertReserveCustomerCreateStorage(input);
+    this.assertReserveCustomerMoneyNonNegative(input);
+    this.assertReserveCustomerMoneyRange(input);
+    if (qftBuy) this.assertReserveCustomerBuyFieldEnums(qftBuy);
+    if (qftRent) this.assertReserveCustomerRentLayoutRooms(qftRent.layoutRooms);
 
     return this.prisma.withTenant(tenant.companyId, async (tx) => {
       const storeId = input.storeId ?? defaultWorkStoreId(tenant);
@@ -2500,37 +2758,32 @@ export class CrmService {
         if (tenant.dataRange === 'SELF') {
           throw new DomainHttpException(HttpStatus.FORBIDDEN, ERROR_CODES.FORBIDDEN, '无权指定其他业务员');
         }
+        await lockReserveCustomerAssignees(tx, tenant.companyId, [qft.salesmanMemberId]);
         const salesman = await tx.companyMember.findFirst({
           where: {
             id: qft.salesmanMemberId,
             companyId: tenant.companyId,
             storeId,
-            employmentStatus: { in: ['ACTIVE', 'PROBATION'] },
-            isDisabled: false,
+            ...eligibleReserveCustomerAssignee,
           },
           select: { id: true },
         });
         if (!salesman) {
-          throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, '所选业务员不存在或不在该门店');
+          throw new DomainHttpException(
+            HttpStatus.NOT_FOUND,
+            ERROR_CODES.NOT_FOUND,
+            '所选业务员不存在、不可用或无权查看该门店客源',
+          );
         }
         salesmanMemberId = salesman.id;
       }
 
+      await lockReserveProtectPolicyShared(tx, tenant.companyId);
       const policy = await this.loadProtectPolicyInTx(tx, tenant.companyId);
-      const pHash = hmacBlindIndex(input.phone);
 
       if (policy.preventDuplicatePhone) {
-        const dup = await tx.reserveCustomer.findFirst({
-          where: { companyId: tenant.companyId, deletedAt: null, phoneHash: pHash },
-          select: { id: true, clientSurname: true },
-        });
-        if (dup) {
-          throw new DomainHttpException(
-            HttpStatus.CONFLICT,
-            ERROR_CODES.CONFLICT,
-            `客户手机号已存在（防撞单保护已开启）：${dup.clientSurname}`,
-          );
-        }
+        await this.lockReserveCustomerPhone(tx, tenant.companyId, phone.hash);
+        await this.assertReserveCustomerPhoneNotDuplicated(tx, tenant, phone.lookupHashes);
       }
 
       if (policy.maxPrivateCustomersPerStaff > 0) {
@@ -2556,15 +2809,22 @@ export class CrmService {
           companyId: tenant.companyId,
           storeId,
           groupId: input.groupId ?? (storeId === tenant.storeId ? tenant.groupId : null),
-          demandKind: 'RENT',
+          demandKind: qftBuy ? 'BUY' : 'RENT',
           contactType: qft?.contactType ?? null,
-          dataSource: (qft?.dataSource ?? '').trim() || RESERVE_CUSTOMER_DEFAULT_DATA_SOURCE,
+          dataSource:
+            (qftRent && 'dataSource' in qftRent ? qftRent.dataSource ?? '' : '').trim() ||
+            RESERVE_CUSTOMER_DEFAULT_DATA_SOURCE,
+          buyHouseType: qftBuy?.buyHouseType ?? null,
+          paymentMethod: qftBuy?.paymentMethod ?? null,
+          decorationDemand: qft?.decorationDemand ?? null,
+          remark: qft?.remark ?? null,
           createdByMemberId: tenant.memberId,
-          clientSurname: input.clientSurname,
+          clientSurname,
           salutation: input.salutation ?? null,
-          phoneEncrypted: encryptPii(input.phone),
-          phoneHash: pHash,
-          phoneMasked: maskPhone(input.phone),
+          phoneEncrypted: encryptPii(phone.value),
+          phoneHash: phone.hash,
+          phoneDedupeKey: policy.preventDuplicatePhone ? phone.hash : null,
+          phoneMasked: maskPhone(phone.value),
           seekRentAddress: input.seekRentAddress ?? null,
           businessType,
           demandTypeCode,
@@ -2582,6 +2842,16 @@ export class CrmService {
           followUpAt: new Date(),
         },
         include: { store: { select: { storeName: true } } },
+      }).catch((err: unknown) => {
+        // 唯一索引兜底：并发在咨询锁之外到达时也只返回通用冲突，不泄露对方姓氏。
+        if (this.isReserveCustomerUniqueViolation(err)) {
+          throw new DomainHttpException(
+            HttpStatus.CONFLICT,
+            ERROR_CODES.CONFLICT,
+            '客户手机号已存在（防撞单保护已开启）',
+          );
+        }
+        throw err;
       });
 
       return {
@@ -2602,35 +2872,123 @@ export class CrmService {
   }
 
   async updateReserveCustomer(tenant: TenantContext, id: string, input: UpdateReserveCustomerRequest) {
-    this.assertNoReserveCustomerMaskedWriteBack(input);
+    // 只规范化本次实际提交的字段；省略字段继续保留旧值。
+    const clientSurname = input.clientSurname;
+    if (clientSurname !== undefined) {
+      const message = reserveCustomerSurnameUpdateError(clientSurname);
+      if (message) throw new DomainHttpException(HttpStatus.BAD_REQUEST, ERROR_CODES.VALIDATION_ERROR, message);
+    }
+    let submittedPhone: (ReturnType<typeof reserveCustomerPhone> & { requiresLegacyMatch: boolean }) | undefined;
+    if (input.phone !== undefined) {
+      const phoneStorageValue = normalizeReserveCustomerStorageCompareValue(input.phone);
+      const message = reserveCustomerPhoneUpdateError(input.phone, phoneStorageValue);
+      if (message) throw new DomainHttpException(HttpStatus.BAD_REQUEST, ERROR_CODES.VALIDATION_ERROR, message);
+      const requiresLegacyMatch = input.phone !== phoneStorageValue;
+      // 历史原号比对和精确查号使用同一超管权限，普通员工在查询前统一拒绝。
+      if (requiresLegacyMatch && !tenant.isSuperManager) {
+        throw new DomainHttpException(HttpStatus.BAD_REQUEST, ERROR_CODES.VALIDATION_ERROR, UNSUPPORTED_PHONE_UPDATE_MESSAGE);
+      }
+      submittedPhone = {
+        ...reserveCustomerPhone(input.phone, phoneStorageValue),
+        requiresLegacyMatch,
+      };
+    }
     return this.prisma.withTenant(tenant.companyId, async (tx) => {
+      // 同一行串行化：并发 PATCH 若分别只改下限/上限，后到的事务必须先看到前一笔提交后的区间再做校验，
+      // 否则两边都基于旧区间通过校验，最终写出下限大于上限。只改备注不触发区间校验，但仍复用同一把行锁。
+      await tx.$executeRaw`
+        SELECT id FROM "reserve_customers"
+        WHERE id = ${id}::uuid
+          AND company_id = ${tenant.companyId}::uuid
+          AND deleted_at IS NULL
+        FOR UPDATE
+      `;
       const existing = await tx.reserveCustomer.findFirst({ where: { id, deletedAt: null } });
       if (!existing) {
         throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, 'Reserve customer not found');
       }
       await this.assertReserveCustomerInScope(tx, tenant, existing.id);
-      this.assertReserveCustomerUpdateStorage(input, existing.businessType);
-
-      const nextMinArea = input.minArea !== undefined ? input.minArea : existing.minArea?.toString() ?? null;
-      const nextMaxArea = input.maxArea !== undefined ? input.maxArea : existing.maxArea?.toString() ?? null;
-      if (nextMinArea && nextMaxArea && Number(nextMinArea) > Number(nextMaxArea)) {
-        throw new DomainHttpException(HttpStatus.BAD_REQUEST, ERROR_CODES.VALIDATION_ERROR, '面积下限不能大于上限');
-      }
-
-      const policy = await this.loadProtectPolicyInTx(tx, tenant.companyId);
-      if (input.phone !== undefined && policy.preventDuplicatePhone) {
-        const pHash = hmacBlindIndex(input.phone);
-        const dup = await tx.reserveCustomer.findFirst({
-          where: { companyId: tenant.companyId, deletedAt: null, phoneHash: pHash, id: { not: id } },
-          select: { id: true },
-        });
-        if (dup) {
+      if (existing.demandKind === 'BUY') {
+        this.assertReserveCustomerBuyFieldEnums(input);
+        if (input.rentScope !== undefined || input.businessType !== undefined) {
           throw new DomainHttpException(
-            HttpStatus.CONFLICT,
-            ERROR_CODES.CONFLICT,
-            '客户手机号已存在（防撞单保护已开启）',
+            HttpStatus.BAD_REQUEST,
+            ERROR_CODES.VALIDATION_ERROR,
+            '求购客源不得写入求租专用字段（rentScope / businessType）',
           );
         }
+      } else if (input.buyHouseType !== undefined || input.paymentMethod !== undefined) {
+        throw new DomainHttpException(
+          HttpStatus.BAD_REQUEST,
+          ERROR_CODES.VALIDATION_ERROR,
+          '求租客源不得写入求购专用字段（buyHouseType / paymentMethod）',
+        );
+      }
+      if (
+        input.clientState !== undefined &&
+        !isReserveCustomerStateAllowedForDemandKind(input.clientState, existing.demandKind)
+      ) {
+        throw new DomainHttpException(
+          HttpStatus.BAD_REQUEST,
+          ERROR_CODES.VALIDATION_ERROR,
+          '客户状态与客源类型不符，不得写入求租 / 求购另一侧的状态',
+        );
+      }
+      if (input.layoutRooms !== undefined && input.layoutRooms !== null && input.layoutRooms !== '') {
+        const layoutMatchesDemandKind =
+          existing.demandKind === 'BUY'
+            ? asReserveCustomerBuyLayoutRooms(input.layoutRooms) != null
+            : asReserveCustomerLayoutRooms(input.layoutRooms) != null;
+        if (!layoutMatchesDemandKind) {
+          throw new DomainHttpException(
+            HttpStatus.BAD_REQUEST,
+            ERROR_CODES.VALIDATION_ERROR,
+            '需求户型与客源类型不符，不得写入另一侧档位',
+          );
+        }
+      }
+      this.assertReserveCustomerUpdateStorage(input, existing.businessType);
+      this.assertReserveCustomerMoneyNonNegative(input);
+
+      // 只校验本次实际提交的区间字段；旧行只改备注时不因历史倒置区间被误伤。
+      if (input.minArea !== undefined || input.maxArea !== undefined) {
+        const nextMinArea = input.minArea !== undefined ? input.minArea : existing.minArea?.toString() ?? null;
+        const nextMaxArea = input.maxArea !== undefined ? input.maxArea : existing.maxArea?.toString() ?? null;
+        if (nextMinArea && nextMaxArea && Number(nextMinArea) > Number(nextMaxArea)) {
+          throw new DomainHttpException(HttpStatus.BAD_REQUEST, ERROR_CODES.VALIDATION_ERROR, '面积下限不能大于上限');
+        }
+      }
+      if (input.minMoney !== undefined || input.maxMoney !== undefined) {
+        const nextMinMoney = input.minMoney !== undefined ? input.minMoney : existing.minMoney?.toString() ?? null;
+        const nextMaxMoney = input.maxMoney !== undefined ? input.maxMoney : existing.maxMoney?.toString() ?? null;
+        if (nextMinMoney && nextMaxMoney && Number(nextMinMoney) > Number(nextMaxMoney)) {
+          throw new DomainHttpException(HttpStatus.BAD_REQUEST, ERROR_CODES.VALIDATION_ERROR, '价格下限不能大于上限');
+        }
+      }
+
+      await lockReserveProtectPolicyShared(tx, tenant.companyId);
+      const policy = await this.loadProtectPolicyInTx(tx, tenant.companyId);
+      let phone = submittedPhone;
+      let canNormalizeLegacyPhone = false;
+      // 查询哈希仅用于定位可能的原号。按旧录入规则核对明文，原样重提时保留整组旧字段。
+      if (phone && existing.phoneDedupeKey === null && existing.phoneEncrypted != null &&
+          existing.phoneHash != null && phone.lookupHashes.includes(existing.phoneHash)) {
+        const stored = decryptPii(existing.phoneEncrypted);
+        if (stored === input.phone || stored === phone.legacyValue) phone = undefined;
+        else if (phone.legacyValue !== phone.value) {
+          // 保留已有格式字符的旧号改大小写时的规范化与撞单行为。
+          canNormalizeLegacyPhone = stored.toLowerCase() === phone.legacyValue.toLowerCase();
+        }
+      }
+      // 只有实际写入的哈希仍是旧哈希，才可在显式编辑（如仅改大小写）时沿用历史空键。
+      const keepHistoricalKeyEmpty = existing.phoneDedupeKey === null && phone?.hash === existing.phoneHash;
+      const protectNewNumber = policy.preventDuplicatePhone && !keepHistoricalKeyEmpty;
+      if (phone && protectNewNumber) {
+        await this.lockReserveCustomerPhone(tx, tenant.companyId, phone.hash);
+        await this.assertReserveCustomerPhoneNotDuplicated(tx, tenant, phone.lookupHashes, id);
+      }
+      if (phone?.requiresLegacyMatch && !canNormalizeLegacyPhone) {
+        throw new DomainHttpException(HttpStatus.BAD_REQUEST, ERROR_CODES.VALIDATION_ERROR, UNSUPPORTED_PHONE_UPDATE_MESSAGE);
       }
 
       if (
@@ -2676,13 +3034,14 @@ export class CrmService {
       const updated = await tx.reserveCustomer.update({
         where: { id },
         data: {
-          ...(input.clientSurname !== undefined ? { clientSurname: input.clientSurname } : {}),
+          ...(clientSurname !== undefined ? { clientSurname } : {}),
           ...(input.salutation !== undefined ? { salutation: input.salutation } : {}),
-          ...(input.phone !== undefined
+          ...(phone !== undefined
             ? {
-                phoneEncrypted: encryptPii(input.phone),
-                phoneHash: hmacBlindIndex(input.phone),
-                phoneMasked: maskPhone(input.phone),
+                phoneEncrypted: encryptPii(phone.value),
+                phoneHash: phone.hash,
+                phoneDedupeKey: protectNewNumber ? phone.hash : null,
+                phoneMasked: maskPhone(phone.value),
               }
             : {}),
           ...(input.seekRentAddress !== undefined ? { seekRentAddress: input.seekRentAddress } : {}),
@@ -2691,6 +3050,10 @@ export class CrmService {
           ...(input.dataSource !== undefined ? { dataSource: input.dataSource } : {}),
           ...(demandTypeCodePatch !== undefined ? { demandTypeCode: demandTypeCodePatch } : {}),
           ...(input.purposeCode !== undefined ? { purposeCode: input.purposeCode } : {}),
+          ...(input.buyHouseType !== undefined ? { buyHouseType: input.buyHouseType } : {}),
+          ...(input.paymentMethod !== undefined ? { paymentMethod: input.paymentMethod } : {}),
+          ...(input.decorationDemand !== undefined ? { decorationDemand: input.decorationDemand } : {}),
+          ...(input.remark !== undefined ? { remark: input.remark } : {}),
           ...(input.sourceChannelCode !== undefined ? { sourceChannelCode: input.sourceChannelCode } : {}),
           ...(input.minArea !== undefined ? { minArea: input.minArea } : {}),
           ...(input.maxArea !== undefined ? { maxArea: input.maxArea } : {}),
@@ -2702,6 +3065,15 @@ export class CrmService {
           ...(nextLogs ? { followUpLogs: nextLogs as Prisma.InputJsonValue, followUpAt: new Date() } : {}),
           ...(!nextLogs && input.followUpNow ? { followUpAt: new Date() } : {}),
         },
+      }).catch((err: unknown) => {
+        if (this.isReserveCustomerUniqueViolation(err)) {
+          throw new DomainHttpException(
+            HttpStatus.CONFLICT,
+            ERROR_CODES.CONFLICT,
+            '客户手机号已存在（防撞单保护已开启）',
+          );
+        }
+        throw err;
       });
       return {
         id: updated.id,
@@ -2721,15 +3093,26 @@ export class CrmService {
 
   async deleteReserveCustomer(tenant: TenantContext, id: string): Promise<void> {
     await this.prisma.withTenant(tenant.companyId, async (tx) => {
-      const existing = await tx.reserveCustomer.findFirst({ where: { id, deletedAt: null } });
-      if (!existing) {
-        throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, 'Reserve customer not found');
-      }
-      await this.assertReserveCustomerInScope(tx, tenant, existing.id);
-      await tx.reserveCustomer.update({
-        where: { id },
+      // 先锁行再原子校验可见范围，避免改派事务持锁期间按旧归属通过检查后误删已转走的私客。
+      await tx.$executeRaw`
+        SELECT id FROM "reserve_customers"
+        WHERE id = ${id}::uuid
+          AND company_id = ${tenant.companyId}::uuid
+          AND deleted_at IS NULL
+        FOR UPDATE
+      `;
+      const res = await tx.reserveCustomer.updateMany({
+        where: {
+          AND: [
+            buildReserveCustomerScopeWhere(tenant),
+            { id, companyId: tenant.companyId, deletedAt: null },
+          ],
+        },
         data: { deletedAt: new Date() },
       });
+      if (res.count === 0) {
+        throw new DomainHttpException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, 'Reserve customer not found');
+      }
     });
   }
 
@@ -2882,6 +3265,8 @@ export class CrmService {
       );
     }
     return this.prisma.withTenant(tenant.companyId, async (tx) => {
+      // 与创建 / 改号共用同一把规则锁，保证开关切换与同号写入有确定的先后顺序。
+      await lockReserveProtectPolicyExclusive(tx, tenant.companyId);
       // 只把本次提交的键拼成 patch，在数据库端与当前行 `||` 合并。
       // 先读整包再 upsert 会在并发时用过期快照把另一位管理员刚改的键覆盖回去；
       // 省略 reserveHousingRequireAudit 时也绝不能补默认值或覆盖原值。
@@ -2918,6 +3303,13 @@ export class CrmService {
     input: { reserveHousingRequireAudit: boolean },
   ) {
     return this.upsertProtectRuleConfig(tenant, input);
+  }
+
+  async listReserveCustomerTransferCandidates(tenant: TenantContext, ids: string[], oldSalesmanMemberId?: string) {
+    return this.prisma.withTenant(tenant.companyId, async (tx) => {
+      const { eligibleIds } = await reserveCustomerTransferOptions(tx, tenant, ids, oldSalesmanMemberId);
+      return eligibleIds;
+    });
   }
 
   private async isCustomerBatchReceiptAuthorized(
@@ -3090,6 +3482,17 @@ export class CrmService {
     },
     receiptOnly = false,
   ) {
+    const isSameSalesman = target === 'CUSTOMER'
+      ? input.oldSalesmanMemberId?.toLowerCase() === input.newSalesmanMemberId.toLowerCase()
+      : input.oldSalesmanMemberId === input.newSalesmanMemberId;
+    if (isSameSalesman) {
+      throw new DomainHttpException(
+        HttpStatus.BAD_REQUEST,
+        ERROR_CODES.VALIDATION_ERROR,
+        '原业务员与新业务员不能为同一人',
+      );
+    }
+
     const uniqueIds = Array.from(new Set(input.ids));
     if (uniqueIds.length === 0) {
       throw new DomainHttpException(
@@ -3244,9 +3647,37 @@ export class CrmService {
         }
       }
 
+      // 客源改派先锁目标行与接手资格；原业务员即使已停用也允许转出。
+      let targetIds = uniqueIds;
+      if (target === 'CUSTOMER') {
+        const recipientIds = new Set([input.newSalesmanMemberId]);
+        if (input.newFollowerMemberId) recipientIds.add(input.newFollowerMemberId);
+        await lockReserveCustomerTransfer(tx, requestTenant.companyId, uniqueIds, [...recipientIds]);
+        const options = await reserveCustomerTransferOptions(
+          tx, requestTenant, uniqueIds, input.oldSalesmanMemberId, [...recipientIds],
+        );
+        if (options.eligibleIds.length !== recipientIds.size) {
+          throw new DomainHttpException(
+            HttpStatus.NOT_FOUND,
+            ERROR_CODES.NOT_FOUND,
+            '所选接手人不可用或无权查看目标客源',
+          );
+        }
+        targetIds = options.targetIds;
+        if (input.oldSalesmanMemberId && await tx.companyMember.count({
+          where: { companyId: requestTenant.companyId, id: input.oldSalesmanMemberId },
+        }) !== 1) {
+          throw new DomainHttpException(
+            HttpStatus.NOT_FOUND,
+            ERROR_CODES.NOT_FOUND,
+            '指定业务员或跟进人不存在或不属于当前企业',
+          );
+        }
+      }
+
       const initialHousingScope = this.buildReserveHousingScopeWhere(requestTenant, 'WRITE');
       const housingReadScope = this.buildReserveHousingScopeWhere(requestTenant, 'READ');
-      const customerScope = this.buildReserveCustomerScopeWhere(requestTenant);
+      const customerScope = buildReserveCustomerScopeWhere(requestTenant);
       const requested = { companyId, id: { in: uniqueIds } };
       const customerRows = target === 'CUSTOMER'
         ? await tx.reserveCustomer.findMany({
@@ -3277,13 +3708,6 @@ export class CrmService {
           HttpStatus.NOT_FOUND,
           ERROR_CODES.NOT_FOUND,
           '部分或全部目标线索不存在或超出数据权限范围',
-        );
-      }
-      if (input.oldSalesmanMemberId && input.oldSalesmanMemberId === input.newSalesmanMemberId) {
-        throw new DomainHttpException(
-          HttpStatus.BAD_REQUEST,
-          ERROR_CODES.VALIDATION_ERROR,
-          '原业务员与新业务员不能为同一人',
         );
       }
       const recipientIds = [input.newSalesmanMemberId, ...(resolvedFollowerId ? [resolvedFollowerId] : [])];
@@ -3374,7 +3798,6 @@ export class CrmService {
           ));
         }
       } else {
-        await this.lockAssignableMembers(tx, tenant, recipientIds);
         const rows = await tx.reserveCustomer.updateManyAndReturn({
           where: {
             AND: [
@@ -3382,7 +3805,7 @@ export class CrmService {
               {
                 companyId: tenant.companyId,
                 deletedAt: null,
-                id: { in: uniqueIds },
+                id: { in: targetIds },
                 ...(input.oldSalesmanMemberId ? { salesmanMemberId: input.oldSalesmanMemberId } : {}),
               },
             ],

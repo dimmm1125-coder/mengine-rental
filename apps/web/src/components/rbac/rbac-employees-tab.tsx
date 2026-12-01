@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useEffect, useState } from 'react';
+import { isContactDisplayPlaceholder } from '@mengine/contracts';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   ArrowDown,
@@ -244,6 +245,14 @@ export function RbacEmployeesTab({
   const handleCreateEmployee = async (e: React.FormEvent) => {
     e.preventDefault();
     setAddError(null);
+    if (isContactDisplayPlaceholder(addForm.phone)) {
+      setAddError('请填写完整的联系电话');
+      return;
+    }
+    if (isContactDisplayPlaceholder(addForm.realName) || isContactDisplayPlaceholder(addForm.idCardNumber)) {
+      setAddError('请填写完整的员工姓名或证件号');
+      return;
+    }
     setAddSaving(true);
     try {
       await apiRequest('/api/v1/rbac/employees', {
@@ -276,13 +285,20 @@ export function RbacEmployeesTab({
     e.preventDefault();
     if (!editMemberId) return;
     setEditError(null);
+    const nameChanged = editForm.realName !== editDetail?.displayName;
+    if ((nameChanged && isContactDisplayPlaceholder(editForm.realName)) || isContactDisplayPlaceholder(editForm.idCardNumber)) {
+      setEditError('请填写完整的员工姓名或证件号');
+      return;
+    }
     setEditSaving(true);
     try {
       await apiRequest(`/api/v1/rbac/employees/${editMemberId}`, {
         method: 'PATCH',
         body: {
-          realName: editForm.realName,
-          ...(editForm.phone && !editForm.phone.includes('*') ? { phone: editForm.phone } : {}),
+          ...(nameChanged ? { realName: editForm.realName } : {}),
+          ...(editForm.phone && !isContactDisplayPlaceholder(editForm.phone) && editForm.phone !== editDetail?.phone
+            ? { phone: editForm.phone }
+            : {}),
           ...(editForm.idCardNumber.trim() ? { idCardNumber: editForm.idCardNumber.trim() } : {}),
           departmentId: editForm.departmentId || null,
           infoCardNo: editForm.infoCardNo || null,

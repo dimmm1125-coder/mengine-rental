@@ -297,7 +297,7 @@ export class WorkbenchService {
             deletedAt: null,
             ...(!unrestricted && storeFilter ? { storeId: storeFilter } : {}),
           },
-          select: { clientState: true, sourceChannelCode: true, createdAt: true },
+          select: { demandKind: true, clientState: true, sourceChannelCode: true, createdAt: true },
         }),
         tx.weChatComplain.findMany({
           where: unrestricted ? {} : { OR: [{ roomId: null }, { room: primaryRoomScope }] },
@@ -328,6 +328,8 @@ export class WorkbenchService {
       const scopedRoomIds = new Set(rooms.map((r) => r.id));
       const memberNameMap = new Map(members.map((m) => [m.id, m.displayName]));
       const deliveryRoomSet = new Set(deliveries.map((d) => d.roomId));
+      /** 求购客源不进入「租客意向」「租客来源」；储备客源总数仍按原口径（含求购）。 */
+      const rentReserveCustomers = reserveCustomers.filter((c) => c.demandKind === 'RENT');
 
       // Apply role/homeSettings scoping to contracts & bills when narrowed
       const matchesScopeContract = (c: (typeof allContracts)[number]) => {
@@ -1096,10 +1098,10 @@ export class WorkbenchService {
           tenantRenewalPeriods: countPeriods(tenantContracts, (c) => c.contractNature === 'RENEWAL'),
           landlordRemainingTerm,
           tenantIntention: {
-            following: reserveCustomers.filter((c) => c.clientState === 'FOLLOWING').length,
-            booked: reserveCustomers.filter((c) => c.clientState === 'BOOKED').length,
-            converted: reserveCustomers.filter((c) => c.clientState === 'SIGNED').length,
-            lost: reserveCustomers.filter((c) => c.clientState === 'LOST').length,
+            following: rentReserveCustomers.filter((c) => c.clientState === 'FOLLOWING').length,
+            booked: rentReserveCustomers.filter((c) => c.clientState === 'BOOKED').length,
+            converted: rentReserveCustomers.filter((c) => c.clientState === 'SIGNED').length,
+            lost: rentReserveCustomers.filter((c) => c.clientState === 'LOST').length,
           },
         },
         residualValueAndDebt: {
@@ -1244,7 +1246,7 @@ export class WorkbenchService {
           tenantTerms: termBuckets(tenantContracts),
           landlordTerms: termBuckets(landlordContracts),
           tenantSources: groupByKey(
-            reserveCustomers.map((c) => SOURCE_CHANNEL_LABELS[c.sourceChannelCode || ''] || c.sourceChannelCode || '直接签约'),
+            rentReserveCustomers.map((c) => SOURCE_CHANNEL_LABELS[c.sourceChannelCode || ''] || c.sourceChannelCode || '直接签约'),
             '直接签约',
           ),
           landlordSources: groupByKey(

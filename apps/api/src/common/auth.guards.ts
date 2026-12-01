@@ -26,6 +26,33 @@ export function getJwtSecret(): string {
   return resolveJwtSecret();
 }
 
+export function extractActiveVisibleStoreGroups(
+  stores: ReadonlyArray<{ id: string; groups: ReadonlyArray<{ id: string }> }>,
+  canSeeStoreGroupIds: readonly string[],
+): Array<{ storeId: string; groupId: string }> {
+  if (canSeeStoreGroupIds.length === 0) return [];
+  const allowed = new Set(canSeeStoreGroupIds);
+  const active: Array<{ storeId: string; groupId: string }> = [];
+  for (const store of stores) {
+    for (const group of store.groups) {
+      if (allowed.has(group.id)) {
+        active.push({ storeId: store.id, groupId: group.id });
+      }
+    }
+  }
+  return active;
+}
+
+export function isOwnStoreGroupActive(
+  stores: ReadonlyArray<{ id: string; groups: ReadonlyArray<{ id: string }> }>,
+  storeId: string,
+  groupId: string | null,
+): boolean {
+  if (!groupId) return false;
+  const store = stores.find((item) => item.id === storeId);
+  return Boolean(store?.groups.some((group) => group.id === groupId));
+}
+
 export const DEFAULT_VISIBLE_RANGE: VisibleRangePolicyDto = {
   viewRefineDataMode: 1,
   primaryScopeMode: 'ALL',
@@ -148,6 +175,8 @@ export async function loadTenantContext(
   return {
     workContextOptions,
     primaryVisibleStoreIds,
+    visibleStoreGroups: extractActiveVisibleStoreGroups(stores, visibleRangePolicy.canSeeStoreGroupIds),
+    ownStoreGroupActive: isOwnStoreGroupActive(stores, member.storeId, member.groupId),
     userId: payload.sub,
     memberId: member.id,
     companyId: payload.cid,
