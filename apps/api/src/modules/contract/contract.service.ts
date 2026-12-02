@@ -3790,6 +3790,7 @@ export class ContractService {
         contractEnd: c.contractEnd.toISOString().slice(0, 10),
         propertyAddress: `${c.propertyAddressSnapshot}${c.roomNumberSnapshot ? ` ${c.roomNumberSnapshot}` : ''}`,
         settlement: v2SettlementView,
+        previewBillLineKeys: tenantV2Resolved?.billLineKeys,
         checkoutNature: options?.checkoutNature ?? 'NORMAL',
         canConfirmCheckout: v2SettlementView?.moneyVisible !== false,
         splitFeeNotice:
@@ -3816,6 +3817,7 @@ export class ContractService {
       energyDeductTotal?: string;
       settlementRefundLines?: TenantCheckoutRuntimeParams['settlementRefundLines'];
       settlementDeductLines?: TenantCheckoutRuntimeParams['settlementDeductLines'];
+      previewBillLineKeys?: string;
       checkoutRemark?: string | null;
     },
   ) {
@@ -3917,6 +3919,18 @@ export class ContractService {
         if (c.contractStatus === 'CHECKING_OUT') {
           throw new DomainHttpException(HttpStatus.CONFLICT, ERROR_CODES.STATE_TRANSITION_INVALID, '该合同已有待处理的退房审批');
         }
+        // 先写合同及房间状态，再读取结算金额；现金券审批也锁定该房间，避免冻结抵券前的旧欠款。
+        await tx.contractTreaty.update({
+          where: { id: c.id, version: c.version },
+          data: { contractStatus: 'CHECKING_OUT', version: { increment: 1 } },
+        });
+        if (c.rentType === 'TENANT_RECEIVABLE' && c.roomId) {
+          await tx.room.updateMany({
+            where: { id: c.roomId, OR: [{ activeContractId: c.id }, { activeContractId: null }] },
+            data: { treatCheckOut: true, version: { increment: 1 } },
+          });
+        }
+
         const unpaidBills = await computeAccruedUnpaidBills(tx, c.id, input.actualCheckoutDate);
         const debtSum = computeCheckoutDebtSum(unpaidBills, c.rentType);
         const runtimeParams: TenantCheckoutRuntimeParams = {
@@ -3930,6 +3944,7 @@ export class ContractService {
           energyDeductTotal: input.energyDeductTotal,
           settlementRefundLines: input.settlementRefundLines,
           settlementDeductLines: input.settlementDeductLines,
+          previewBillLineKeys: input.previewBillLineKeys,
           checkoutRemark: input.checkoutRemark,
         };
         const tenantV2Resolved = isTenantV2 ? await resolveTenantV2CheckoutSettlement(tx, c, runtimeParams) : null;
@@ -3943,17 +3958,6 @@ export class ContractService {
               unpaidBillDebtSum: debtSum,
               extraAdjustments: input.adjustments,
             });
-
-        await tx.contractTreaty.update({
-          where: { id: c.id, version: c.version },
-          data: { contractStatus: 'CHECKING_OUT', version: { increment: 1 } },
-        });
-        if (c.rentType === 'TENANT_RECEIVABLE' && c.roomId) {
-          await tx.room.updateMany({
-            where: { id: c.roomId, OR: [{ activeContractId: c.id }, { activeContractId: null }] },
-            data: { treatCheckOut: true, version: { increment: 1 } },
-          });
-        }
 
         const approvalNo = `SP-TF-${Date.now().toString().slice(-6)}-${randomUUID().slice(0, 3).toUpperCase()}`;
         const payloadSnapshot: Record<string, unknown> = {
@@ -4015,6 +4019,7 @@ export class ContractService {
         energyDeductTotal: input.energyDeductTotal,
         settlementRefundLines: input.settlementRefundLines,
         settlementDeductLines: input.settlementDeductLines,
+        previewBillLineKeys: input.previewBillLineKeys,
         checkoutRemark: input.checkoutRemark,
       });
     });

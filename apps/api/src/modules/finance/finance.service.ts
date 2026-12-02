@@ -44,6 +44,7 @@ import type { TenantContext } from '../../common/tenant.context';
 import { assertWorkStoreWritable, defaultWorkStoreId, workStoreWhere } from '../../common/work-context';
 import { TenantPrismaService } from '../../common/tenant-prisma.service';
 import { lockBillBalance, updateBillBalance } from './bill-balance';
+import { billItemAmountsAlreadyNet, billItemSettlementAmount, billPriceAdjustment, isTenantV2CheckoutBill } from './bill-item-balance';
 import { signedAllocationForBillItem } from './finance-allocation-display';
 import { buildCheckoutSettlementFlowRemark } from './finance-checkout-remark';
 import { isReceivedWithoutFlow } from './finance-receipt-display';
@@ -124,14 +125,14 @@ export interface SettleBillInput {
   version: number;
 }
 
-const contractAuditSelect = {
+export const contractAuditSelect = {
   lifecycleVersion: true, contractStatus: true, signStatus: true, rentType: true,
   isRenewed: true, signedAt: true, beforeAuditStatus: true, afterAuditStatus: true,
 } satisfies Prisma.ContractTreatySelect;
 
 const contractRentSubjects = ['rent', 'overdue_rent', 'landlord_rent'];
 
-function assertContractAllowsFinance(
+export function assertContractAllowsFinance(
   contract: Prisma.ContractTreatyGetPayload<{ select: typeof contractAuditSelect }> | null,
   subjectCodes: string[],
 ) {
@@ -379,8 +380,8 @@ export class FinanceService {
     const summaryReceived = redacted
       ? REDACTED_MONEY
       : toMoneyStr(
+          // 账单应收在抵券写回后已经是扣券净额，不能再减一次 couponMoney。
           toDecimal(incomeReceivable)
-            .minus(toDecimal(incomeCoupon))
             .minus(toDecimal(incomeEarnest))
             .minus(toDecimal(incomeFee))
             .plus(toDecimal(companyOwed)),
@@ -953,6 +954,7 @@ export class FinanceService {
     },
   } satisfies Prisma.FinanceFlowRecordInclude;
 
+  /** 账单明细里可作为分摊基数的金额字段；amount 可能已是扣券净额，也可能仍是未扣券原额。 */
   private async applySettleAllocationsInTx(
     tx: Prisma.TransactionClient,
     tenant: TenantContext,
@@ -967,6 +969,22 @@ export class FinanceService {
     const hasOffsetItems = orderedItems.some((item) => item.tradeDirection === offsetDirection);
     const currentDebt = toDecimal(bill.debtAmount);
     const isFullSettlement = payAmt.gte(currentDebt);
+    const amountsAlreadyNet = billItemAmountsAlreadyNet(bill);
+
+    if (bill.sourceType === 'CHECKOUT_SETTLEMENT' && bill.tradeDirection === 'RECEIVABLE') {
+      // 旧数据可能把应收退房明细方向写反；避免对方向错误或已失衡的单据继续核销。
+      const outstanding = orderedItems.reduce((net, item) => {
+        const amount = billItemSettlementAmount(item, amountsAlreadyNet).minus(item.realAmount);
+        return item.tradeDirection === bill.tradeDirection ? net.plus(amount) : net.minus(amount);
+      }, toDecimal(0));
+      if (!outstanding.eq(currentDebt)) {
+        throw new DomainHttpException(
+          HttpStatus.CONFLICT,
+          ERROR_CODES.STATE_TRANSITION_INVALID,
+          '退房结算明细的净欠款与账单不一致，无法核销',
+        );
+      }
+    }
 
     if (hasOffsetItems && isFullSettlement) {
       const primary = orderedItems.filter((item) => item.tradeDirection === bill.tradeDirection);
@@ -974,7 +992,7 @@ export class FinanceService {
       let primaryAlloc = toDecimal(0);
       let offsetAlloc = toDecimal(0);
       for (const item of primary) {
-        const outstanding = toDecimal(item.amount).minus(item.realAmount);
+        const outstanding = billItemSettlementAmount(item, amountsAlreadyNet).minus(item.realAmount);
         if (outstanding.lte(0)) continue;
         primaryAlloc = primaryAlloc.plus(outstanding);
         await tx.financeFlowAllocation.create({
@@ -988,11 +1006,11 @@ export class FinanceService {
         });
         await tx.financeBillItem.update({
           where: { id: item.id },
-          data: { realAmount: toMoneyStr(item.amount) },
+          data: { realAmount: toMoneyStr(billItemSettlementAmount(item, amountsAlreadyNet)) },
         });
       }
       for (const item of offset) {
-        const outstanding = toDecimal(item.amount).minus(item.realAmount);
+        const outstanding = billItemSettlementAmount(item, amountsAlreadyNet).minus(item.realAmount);
         if (outstanding.lte(0)) continue;
         offsetAlloc = offsetAlloc.plus(outstanding);
         await tx.financeFlowAllocation.create({
@@ -1006,7 +1024,7 @@ export class FinanceService {
         });
         await tx.financeBillItem.update({
           where: { id: item.id },
-          data: { realAmount: toMoneyStr(item.amount) },
+          data: { realAmount: toMoneyStr(billItemSettlementAmount(item, amountsAlreadyNet)) },
         });
       }
       const netAlloc = primaryAlloc.minus(offsetAlloc);
@@ -1024,7 +1042,7 @@ export class FinanceService {
     for (const item of orderedItems) {
       if (remaining.lte(0)) break;
       if (hasOffsetItems && item.tradeDirection !== bill.tradeDirection) continue;
-      const itemOutstanding = toDecimal(item.amount).minus(item.realAmount);
+      const itemOutstanding = billItemSettlementAmount(item, amountsAlreadyNet).minus(item.realAmount);
       if (itemOutstanding.lte(0)) continue;
       const alloc = remaining.gt(itemOutstanding) ? itemOutstanding : remaining;
       remaining = remaining.minus(alloc);
@@ -1464,10 +1482,7 @@ export class FinanceService {
 
     const checkoutRemark =
       bill.sourceType === 'CHECKOUT_SETTLEMENT'
-        ? buildCheckoutSettlementFlowRemark(
-            bill.tradeDirection as 'PAYABLE' | 'RECEIVABLE',
-            bill.items,
-          )
+        ? buildCheckoutSettlementFlowRemark(bill.items, isTenantV2CheckoutBill(bill) ? 'PAYABLE' : bill.tradeDirection)
         : null;
     // D20：线上收款按收款总额 × 商户钱包费率（种子 3‰）计「信息技术服务费（商户）」，
     // 四舍五入到分。账单「已收金额」记原额（payAmt），流水「实收付金额」记扣费后净额。
@@ -1635,13 +1650,10 @@ export class FinanceService {
     }
 
     let remaining = payAmt;
+    const amountsAlreadyNet = billItemAmountsAlreadyNet(bill);
     for (const item of bill.items) {
       if (remaining.lte(0)) break;
-      const itemAmount = toDecimal(item.amount)
-        .minus(item.couponMoney)
-        .minus(item.earnestMoney)
-        .minus(item.discountMoney)
-        .minus(item.rentFreeMoney);
+      const itemAmount = billItemSettlementAmount(item, amountsAlreadyNet);
       const itemDebt = itemAmount.minus(item.realAmount);
       if (itemDebt.lte(0)) continue;
       const alloc = remaining.gt(itemDebt) ? itemDebt : remaining;
@@ -1994,17 +2006,13 @@ export class FinanceService {
             ? 'PARTIAL'
             : bill.billStatus;
 
-      if (amountChanged && bill.items.length > 0) {
-        const delta = nextRecvDec.minus(oldRecv);
-        const firstItem = bill.items[0];
-        const nextItemAmt = toDecimal(firstItem.amount).plus(delta);
-        await tx.financeBillItem.update({
-          where: { id: firstItem.id },
-          data: {
-            amount: toMoneyStr(nextItemAmt.isNegative() ? '0.00' : nextItemAmt),
-            ...(input.remark ? { remark: input.remark } : {}),
-          },
-        });
+      const adjustment = amountChanged ? billPriceAdjustment(bill, nextRecvDec, input.remark) : null;
+      if (adjustment && 'error' in adjustment) {
+        throw new DomainHttpException(HttpStatus.CONFLICT, ERROR_CODES.STATE_TRANSITION_INVALID, adjustment.error);
+      }
+      if (adjustment) {
+        const { id, ...data } = adjustment;
+        await tx.financeBillItem.update({ where: { id }, data });
       }
 
       // 写回条件必须复核预读时的版本，不能只按账单 ID 更新：

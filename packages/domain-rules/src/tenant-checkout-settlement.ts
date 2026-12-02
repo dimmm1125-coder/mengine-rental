@@ -39,7 +39,7 @@ export interface TenantCheckoutSettlementInput {
   energyDeductTotal?: string;
   extraRefundLines?: Array<Pick<TenantCheckoutSettlementLine, 'feeName' | 'amount' | 'comment' | 'periodLabel'>>;
   extraDeductLines?: Array<Pick<TenantCheckoutSettlementLine, 'feeName' | 'amount' | 'comment' | 'periodLabel'>>;
-  /** 前端提交的最终行（覆盖默认计算） */
+  /** 前端提交的最终行；未传或传空数组时使用该侧默认行。 */
   refundLinesOverride?: Array<{
     key?: string;
     feeName: string;

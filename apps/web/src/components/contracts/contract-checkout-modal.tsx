@@ -1,8 +1,10 @@
 'use client';
 
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import { Check } from 'lucide-react';
+import { nonNegativeMoneySchema } from '@mengine/contracts';
+import { REDACTED_MONEY } from '@mengine/domain-rules/redacted-money';
 import { MwSelect } from '@/components/mw-select';
 import { apiRequest } from '@/lib/api';
 import { normalizeMoneyInput } from '@/lib/format';
@@ -43,13 +45,11 @@ interface CheckoutPreview {
   contractEnd?: string;
   propertyAddress?: string;
   canConfirmCheckout?: boolean;
+  previewBillLineKeys?: string;
   splitFeeNotice?: string;
   settlement?: {
     refundLines: SettlementLineRow[];
     deductLines: SettlementLineRow[];
-    refundTotal: string;
-    deductTotal: string;
-    settlementDisplayTotal: string;
     moneyVisible: boolean;
   };
   unpaidBills?: Array<{
@@ -95,15 +95,10 @@ export function ContractCheckoutModal({
   const [checkoutBank, setCheckoutBank] = useState({ accountName: '', bankName: '中国工商银行', accountNo: '' });
   const [refundCollapsed, setRefundCollapsed] = useState(false);
   const [deductCollapsed, setDeductCollapsed] = useState(false);
-  const [refundLines, setRefundLines] = useState<SettlementLineRow[]>([]);
-  const [deductLines, setDeductLines] = useState<SettlementLineRow[]>([]);
+  const customLineId = useRef(0);
   const [showSplitNotice, setShowSplitNotice] = useState(true);
   const [modalError, setModalError] = useState<string | null>(null);
   const wasOpen = useRef(false);
-  // 用户手工改过 / 删除 / 新增的结算行 key。服务端回写只更新这里没有的行，保留用户输入。
-  const userEditedLineKeysRef = useRef<Set<string>>(new Set());
-  // 上一次回写的 settlement 序列化值：只有服务端结果真正变化时才回写，避免无谓覆盖。
-  const lastAppliedSettlementRef = useRef<string | null>(null);
   // 生命周期版本锁存：同一合同内首次确定后不再随试算请求变化，避免 v2 / 旧版向导来回闪。
   const [latchedLifecycleVersion, setLatchedLifecycleVersion] = useState<{
     contractId: string;
@@ -128,16 +123,12 @@ export function ContractCheckoutModal({
     wasOpen.current = open;
   }, [contract]);
 
-  // 合同 id 变化（含关闭再打开）时重置版本锁存、结算行和「用户已编辑」标记，重新以服务端为准。
+  // 合同 id 变化（含关闭再打开）时重置版本锁存。
   useEffect(() => {
     const id = contract?.id ?? null;
     if (activeContractIdRef.current === id) return;
     activeContractIdRef.current = id;
     setLatchedLifecycleVersion(null);
-    userEditedLineKeysRef.current = new Set();
-    lastAppliedSettlementRef.current = null;
-    setRefundLines([]);
-    setDeductLines([]);
   }, [contract?.id]);
 
   // 输入框绑定即时 state（用户立即看到自己输入的值），只有请求参数用防抖后的值。
@@ -187,7 +178,7 @@ export function ContractCheckoutModal({
     );
   }, [contract, preview?.lifecycleVersion]);
 
-  const { data: v2PreviewData, isFetching: v2PreviewFetching } = useQuery({
+  const { data: v2PreviewData, isFetching: v2PreviewFetching, isPlaceholderData: v2PreviewPlaceholder } = useQuery({
     queryKey: [
       'checkout-preview-v2',
       contract?.id,
@@ -223,30 +214,38 @@ export function ContractCheckoutModal({
 
   const activePreview = isV2Tenant ? v2Preview ?? preview : preview;
 
-  useEffect(() => {
-    const settlement = activePreview?.settlement;
-    if (!settlement) return;
-    // 只有服务端 settlement 真正变化时才回写，避免每次渲染反复覆盖结算行。
-    const signature = JSON.stringify(settlement);
-    if (lastAppliedSettlementRef.current === signature) return;
-    lastAppliedSettlementRef.current = signature;
-    const editedKeys = userEditedLineKeysRef.current;
-    setRefundLines((rows) => mergeSettlementLines(rows, settlement.refundLines, editedKeys));
-    setDeductLines((rows) => mergeSettlementLines(rows, settlement.deductLines, editedKeys));
-  }, [activePreview?.settlement]);
-
-  const moneyVisible = activePreview?.settlement?.moneyVisible !== false;
-
-  const settlementDisplay = activePreview?.settlement?.settlementDisplayTotal ?? '0.00';
-  const totalLabel = useMemo(() => formatSettlementTotalLabel(settlementDisplay), [settlementDisplay]);
+  // 试算跟上最后一次输入后，才使用当前结果回显默认行或提交。
+  const settlementInputsPending =
+    debouncedCheckoutDate !== checkoutDate ||
+    debouncedPenaltyAmount !== penaltyAmount ||
+    debouncedPrepaidQty !== prepaidQty ||
+    debouncedPrepaidUnitPrice !== prepaidUnitPrice ||
+    v2PreviewFetching;
+  const settlementReady = Boolean(v2Preview?.settlement) && !v2PreviewPlaceholder && !settlementInputsPending;
+  const settlement = activePreview?.settlement;
+  const { lines: refundLines, edit: editRefund } = useSettlementLines(contract?.id, settlementReady, settlement?.refundLines);
+  const { lines: deductLines, edit: editDeduct } = useSettlementLines(contract?.id, settlementReady, settlement?.deductLines);
+  const moneyVisible = settlement?.moneyVisible !== false;
+  const refundCents = moneyVisible ? sumSettlementCents(refundLines) : null;
+  const deductCents = moneyVisible ? sumSettlementCents(deductLines) : null;
+  const totalCents = refundCents === null || deductCents === null ? null : deductCents - refundCents;
+  const totalLabel = formatSettlementTotalLabel(moneyVisible ? formatSettlementCents(totalCents) : REDACTED_MONEY);
 
   if (!contract) return null;
+
+  function addSettlementLine(side: SettlementLineRow['side'], feeName: string) {
+    const key = `custom-${side.toLowerCase()}-${++customLineId.current}`;
+    const edit = side === 'REFUND' ? editRefund : editDeduct;
+    edit(key, { key, feeName, side, amount: '0.00', periodLabel: null, comment: '' });
+  }
 
   const handleConfirmCheckout = async () => {
     setModalError(null);
     onBeforeSubmit?.();
     try {
-      const res = await apiRequest<{ contractStatus: string }>(`/api/v1/contracts/${contract.id}/checkout`, {
+      const keys = activePreview?.previewBillLineKeys;
+      const query = isV2Tenant && keys !== undefined ? `?${new URLSearchParams({ previewBillLineKeys: keys })}` : '';
+      const res = await apiRequest<{ contractStatus: string }>(`/api/v1/contracts/${contract.id}/checkout${query}`, {
         method: 'POST',
         withIdempotency: true,
         body: {
@@ -260,7 +259,7 @@ export function ContractCheckoutModal({
                   ? {
                       prepaidElectricity: {
                         quantity: normalizeMoneyInput(prepaidQty),
-                        unitPrice: normalizeMoneyInput(prepaidUnitPrice),
+                        unitPrice: normalizeMoneyInput(prepaidUnitPrice || '0.60'),
                       },
                     }
                   : {}),
@@ -384,15 +383,7 @@ export function ContractCheckoutModal({
   );
 
   function motionButtons() {
-    // 试算还没跟上用户最后一次输入时禁用「确定」，避免按旧试算结果提交；
-    // 提交请求体仍使用即时 state，保证提交的是用户最后输入的值。
-    const settlementInputsPending =
-      debouncedCheckoutDate !== checkoutDate ||
-      debouncedPenaltyAmount !== penaltyAmount ||
-      debouncedPrepaidQty !== prepaidQty ||
-      debouncedPrepaidUnitPrice !== prepaidUnitPrice ||
-      v2PreviewFetching;
-    const disabled = isV2Tenant && (activePreview?.canConfirmCheckout === false || settlementInputsPending);
+    const disabled = !settlementReady || activePreview?.canConfirmCheckout === false || totalCents === null;
     return (
       <div className="flex justify-end gap-2">
         <button type="button" onClick={onClose} className="mw-btn-secondary px-3.5 py-2 text-[13px]">
@@ -530,51 +521,25 @@ export function ContractCheckoutModal({
             side="REFUND"
             title="收 应退还租客"
             lines={refundLines}
-            total={activePreview?.settlement?.refundTotal ?? '0.00'}
+            total={formatSettlementCents(refundCents)}
             moneyVisible={moneyVisible}
             collapsed={refundCollapsed}
             onToggleCollapsed={() => setRefundCollapsed((v) => !v)}
-            onChangeLine={(key, patch) => {
-              userEditedLineKeysRef.current.add(key);
-              setRefundLines((rows) => rows.map((r) => (r.key === key ? { ...r, ...patch } : r)));
-            }}
-            onRemoveLine={(key) => {
-              userEditedLineKeysRef.current.add(key);
-              setRefundLines((rows) => rows.filter((r) => r.key !== key));
-            }}
-            onAddLine={() => {
-              const key = `custom-refund-${Date.now()}`;
-              userEditedLineKeysRef.current.add(key);
-              setRefundLines((rows) => [
-                ...rows,
-                { key, feeName: '其他退还', side: 'REFUND', amount: '0.00', periodLabel: null, comment: '' },
-              ]);
-            }}
+            onChangeLine={(line, patch) => editRefund(line.key, { ...line, ...patch })}
+            onRemoveLine={(key) => editRefund(key, null)}
+            onAddLine={() => addSettlementLine('REFUND', '其他退还')}
           />
           <SettlementLinesEditor
             side="DEDUCT"
             title="收 应扣除租客"
             lines={deductLines}
-            total={activePreview?.settlement?.deductTotal ?? '0.00'}
+            total={formatSettlementCents(deductCents)}
             moneyVisible={moneyVisible}
             collapsed={deductCollapsed}
             onToggleCollapsed={() => setDeductCollapsed((v) => !v)}
-            onChangeLine={(key, patch) => {
-              userEditedLineKeysRef.current.add(key);
-              setDeductLines((rows) => rows.map((r) => (r.key === key ? { ...r, ...patch } : r)));
-            }}
-            onRemoveLine={(key) => {
-              userEditedLineKeysRef.current.add(key);
-              setDeductLines((rows) => rows.filter((r) => r.key !== key));
-            }}
-            onAddLine={() => {
-              const key = `custom-deduct-${Date.now()}`;
-              userEditedLineKeysRef.current.add(key);
-              setDeductLines((rows) => [
-                ...rows,
-                { key, feeName: '其他扣款', side: 'DEDUCT', amount: '0.00', periodLabel: null, comment: '' },
-              ]);
-            }}
+            onChangeLine={(line, patch) => editDeduct(line.key, { ...line, ...patch })}
+            onRemoveLine={(key) => editDeduct(key, null)}
+            onAddLine={() => addSettlementLine('DEDUCT', '其他扣款')}
           />
           <div className="rounded-[8px] border border-dashed border-[#dce4ec] p-3 text-[11px] text-[#647189]">
             应扣能源费 / 交割信息 / 退房原因与评价：表单已展示；持久化列待接入，提交时不写入。
@@ -655,26 +620,56 @@ function motionlessP(text: string) {
   return <p className="text-[13px] text-[#647189]">{text}</p>;
 }
 
-/**
- * 服务端结算回写时保留用户输入（Issue #49）：
- * - 用户没改过的行直接用服务端最新值；
- * - 用户改过的行保留当前值；用户删掉的行不再被回填；
- * - 用户新增、服务端没有的行继续保留。
- */
-function mergeSettlementLines(
-  current: SettlementLineRow[],
-  serverLines: SettlementLineRow[],
-  userEditedKeys: Set<string>,
-): SettlementLineRow[] {
-  const currentByKey = new Map(current.map((line) => [line.key, line]));
-  const serverKeys = new Set(serverLines.map((line) => line.key));
-  const merged = serverLines.flatMap((line) => {
-    if (!userEditedKeys.has(line.key)) return [line];
-    const edited = currentByKey.get(line.key);
-    return edited ? [edited] : [];
-  });
-  for (const line of current) {
-    if (!serverKeys.has(line.key) && userEditedKeys.has(line.key)) merged.push(line);
+function useSettlementLines(
+  contractId: string | undefined,
+  settlementReady: boolean,
+  serverLines: SettlementLineRow[] = [],
+) {
+  const [draft, setDraft] = useState(() => ({
+    contractId, edits: new Map<string, SettlementLineRow | null>(),
+  }));
+
+  function edit(key: string, line: SettlementLineRow | null) {
+    setDraft((current) => ({ ...current, edits: new Map(current.edits).set(key, line) }));
   }
-  return merged;
+
+  if (draft.contractId !== contractId) {
+    setDraft({ contractId, edits: new Map() });
+    return { lines: serverLines, edit };
+  }
+
+  const serverKeys = new Set(serverLines.map((line) => line.key));
+  const lines = serverLines.flatMap((line) => {
+    const edited = draft.edits.get(line.key);
+    return edited === null ? [] : [edited ?? line];
+  });
+  for (const line of draft.edits.values()) {
+    if (line && !serverKeys.has(line.key)) lines.push(line);
+  }
+
+  // 提交空数组时服务端会使用默认行。只在该侧确实需要回显时，清除回显行的删除标记。
+  if (settlementReady && lines.length === 0 && serverLines.length > 0) {
+    const edits = new Map(draft.edits);
+    for (const line of serverLines) edits.delete(line.key);
+    setDraft({ contractId, edits });
+    return { lines: serverLines, edit };
+  }
+  return { lines, edit };
+}
+
+function sumSettlementCents(lines: SettlementLineRow[]): bigint | null {
+  let cents = 0n;
+  for (const line of lines) {
+    const amount = nonNegativeMoneySchema.safeParse(line.amount);
+    if (!amount.success) return null;
+    cents += BigInt(amount.data.replace('.', ''));
+  }
+  return cents;
+}
+
+function formatSettlementCents(cents: bigint | null): string {
+  if (cents === null) return '—';
+  const negative = cents < 0n;
+  const digits = (negative ? -cents : cents).toString().padStart(3, '0');
+  return `${negative ? '-' : ''}${digits.slice(0, -2)}.${digits.slice(-2)}`;
 }

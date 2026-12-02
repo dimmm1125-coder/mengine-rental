@@ -236,6 +236,11 @@ interface RoomRow {
   version: number;
 }
 
+interface CouponTargetBill {
+  id: string;
+  label: string;
+}
+
 interface DeliveryDraftItem {
   itemCode: string;
   itemName: string;
@@ -797,6 +802,9 @@ export function PropertyContent() {
     amount: '',
     reason: '',
   });
+  const [couponBillOptions, setCouponBillOptions] = useState<CouponTargetBill[]>([]);
+  const [couponBillId, setCouponBillId] = useState('');
+  const [couponBillsLoading, setCouponBillsLoading] = useState(false);
 
   const [editRoomTarget, setEditRoomTarget] = useState<RoomRow | null>(null);
   const [editRoomForm, setEditRoomForm] = useState({
@@ -1565,10 +1573,73 @@ export function PropertyContent() {
     setStatusNotice(notice);
   };
 
+  const loadCouponTargetBills = async (room: RoomRow) => {
+    setCouponBillsLoading(true);
+    setCouponBillOptions([]);
+    setCouponBillId('');
+    try {
+      const res = await apiRequest<{
+        tenantBills?: Array<{
+          id: string;
+          billCode?: string;
+          contractId?: string | null;
+          tradeDirection?: string;
+          billStatus?: string;
+          sourceType?: string;
+          billTerm?: string;
+          receivableAmount?: string;
+          realAmount?: string;
+          debtAmount?: string;
+          rentDebtAmount?: string;
+        }>;
+      }>(`/api/v1/rooms/${room.id}/profile`);
+      const bills = (res.data.tenantBills || []).flatMap((bill): CouponTargetBill[] => {
+        if (bill.tradeDirection !== 'RECEIVABLE') return [];
+        if (bill.billStatus === 'SETTLED' || bill.billStatus === 'CANCELLED') return [];
+        // 只抵当前租客当前合同的租金账单；合同押金、定金和旧租客欠款都不是默认可抵目标。
+        if (!room.activeContractId || bill.contractId !== room.activeContractId) return [];
+        if (bill.billTerm === '押金' || !(Number(bill.rentDebtAmount) > 0)) return [];
+        if (
+          bill.receivableAmount === '***' ||
+          bill.realAmount === '***' ||
+          bill.debtAmount === '***'
+        ) {
+          return [];
+        }
+        const debt = Number(bill.debtAmount ?? '0.00');
+        if (!(debt > 0)) return [];
+        return [{
+          id: bill.id,
+          label: `${bill.billTerm || bill.billCode || '租金账单'} · 待收 ¥${debt.toFixed(2)}`,
+        }];
+      });
+      setCouponBillOptions(bills);
+      if (bills.length === 1) setCouponBillId(bills[0].id);
+    } catch (err) {
+      setModalError((err as Error).message);
+    } finally {
+      setCouponBillsLoading(false);
+    }
+  };
+
   const handleGrantCoupon = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!couponModalRoom) return;
     setModalError(null);
+    if (couponForm.couponType === 'CASH') {
+      if (couponBillsLoading) {
+        setModalError('正在读取可抵扣账单，请稍候');
+        return;
+      }
+      if (!couponBillId) {
+        setModalError(
+          couponBillOptions.length === 0
+            ? '当前房间没有可抵扣的待收租金账单，不能发放现金直抵券'
+            : '请选择要抵扣的租金账单',
+        );
+        return;
+      }
+    }
     try {
       const res = await apiRequest<{ approvalId: string; approvalNo: string }>(`/api/v1/rooms/${couponModalRoom.id}/coupons`, {
         method: 'POST',
@@ -1579,6 +1650,7 @@ export function PropertyContent() {
           couponType: couponForm.couponType,
           amount: normalizeMoneyInput(couponForm.amount),
           reason: couponForm.reason.trim() || undefined,
+          ...(couponForm.couponType === 'CASH' && couponBillId ? { billId: couponBillId } : {}),
         },
       });
       setCouponModalRoom(null);
@@ -1819,9 +1891,12 @@ export function PropertyContent() {
       case 'cash_coupon':
         setCouponForm((prev) => ({ ...prev, couponType: 'CASH' }));
         setCouponModalRoom(targetRoom);
+        void loadCouponTargetBills(targetRoom);
         break;
       case 'first_month_coupon':
         setCouponForm((prev) => ({ ...prev, couponType: 'FIRST_MONTH' }));
+        setCouponBillOptions([]);
+        setCouponBillId('');
         setCouponModalRoom(targetRoom);
         break;
       case 'add_arrears':
@@ -4893,7 +4968,13 @@ export function PropertyContent() {
                   <MwSelect
                     size="md"
                     value={couponForm.couponType}
-                    onChange={(e) => setCouponForm({ ...couponForm, couponType: e.target.value as 'CASH' | 'FIRST_MONTH' })}
+                    onChange={(e) => {
+                      const nextType = e.target.value as 'CASH' | 'FIRST_MONTH';
+                      setCouponForm({ ...couponForm, couponType: nextType });
+                      if (nextType === 'CASH' && couponModalRoom && couponBillOptions.length === 0 && !couponBillsLoading) {
+                        void loadCouponTargetBills(couponModalRoom);
+                      }
+                    }}
                     className="mt-1 w-full"
                   >
                     <option value="CASH">现金券直抵账单</option>
@@ -4905,13 +4986,48 @@ export function PropertyContent() {
                   <input required value={couponForm.amount} onChange={(e) => setCouponForm({ ...couponForm, amount: e.target.value })} className="mt-1 h-[36px] w-full rounded-[8px] border border-[#dce4ec] px-2.5 font-mono text-[13px]" />
                 </div>
               </div>
+              {couponForm.couponType === 'CASH' && (
+                <div>
+                  <label className="text-[12px] font-medium text-[#526077]">抵扣账单</label>
+                  {couponBillsLoading ? (
+                    <p className="mt-1 rounded-[8px] border border-[#dce4ec] bg-[#f8fafc] px-2.5 py-2 text-[12px] text-[#647189]">
+                      正在读取可抵扣的待收租金账单…
+                    </p>
+                  ) : couponBillOptions.length === 0 ? (
+                    <p className="mt-1 rounded-[8px] border border-[#f3d9a8] bg-[#fef7ec] px-2.5 py-2 text-[12px] text-[#9a5b10]">
+                      当前房间没有可抵扣的待收租金账单
+                    </p>
+                  ) : (
+                    <MwSelect
+                      size="md"
+                      value={couponBillId}
+                      onChange={(e) => setCouponBillId(e.target.value)}
+                      className="mt-1 w-full"
+                    >
+                      {couponBillOptions.length > 1 && <option value="">请选择待收租金账单</option>}
+                      {couponBillOptions.map((bill) => (
+                        <option key={bill.id} value={bill.id}>{bill.label}</option>
+                      ))}
+                    </MwSelect>
+                  )}
+                </div>
+              )}
               <div>
                 <label className="text-[12px] font-medium text-[#526077]">发放原因</label>
                 <input value={couponForm.reason} onChange={(e) => setCouponForm({ ...couponForm, reason: e.target.value })} className="mt-1 h-[36px] w-full rounded-[8px] border border-[#dce4ec] px-2.5 text-[13px]" />
               </div>
               <div className="flex justify-end gap-2 pt-2">
                 <button type="button" onClick={() => setCouponModalRoom(null)} className="mw-btn-secondary px-3.5 py-2 text-[13px]">取消</button>
-                <button type="submit" className="mw-btn-primary px-4 py-2 text-[13px] font-medium">确认发放抵扣券</button>
+                <button
+                  type="submit"
+                  disabled={
+                    couponForm.couponType === 'CASH' &&
+                    (couponBillsLoading || couponBillOptions.length === 0 || !couponBillId)
+                  }
+                  className="mw-btn-primary px-4 py-2 text-[13px] font-medium disabled:cursor-not-allowed disabled:opacity-60"
+                >
+                  确认发放抵扣券
+                </button>
               </div>
             </form>
           </div>
