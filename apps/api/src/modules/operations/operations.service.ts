@@ -1,5 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { HttpStatus, Injectable } from '@nestjs/common';
+import commonCaseFolding from '@unicode/unicode-17.0.0/Case_Folding/C/symbols';
+import fullCaseFolding from '@unicode/unicode-17.0.0/Case_Folding/F/symbols';
 import { AUTH_CODES, ERROR_CODES, normalizeCoreField3BizMatrix, workOrderTradeDateSchema, type CoreBizType } from '@mengine/contracts';
 import { Prisma, type RepairWorkOrder } from '@mengine/database';
 import {
@@ -10,6 +12,7 @@ import {
   evaluateFieldPermissions,
   isMaskedPlaceholder,
   maskBankAccount,
+  maskPersonName,
   maskPhone,
   REDACTED_MONEY,
   redactAggregate,
@@ -60,6 +63,8 @@ import {
   isFinanceBillNameVisible,
   loadFinanceRedactionActor,
   redactFinanceBillName,
+  resolveTenantNameVisible,
+  roomTenantNameSelect,
 } from '../finance/finance-bill-redaction';
 import { deriveRoomVacantDays, loadRoomVacantSinceMap, loadVacancyLossVisibility } from '../property/vacant-days.helper';
 
@@ -71,6 +76,11 @@ function toShanghaiDateStr(d: Date): string {
 
 function parseShanghaiBoundary(dateStr: string, hhmm: string): Date {
   return new Date(`${dateStr}T${hhmm}:00+08:00`);
+}
+
+function foldCheckoutName(name: string): string {
+  // Unicode 默认完整折叠使用 C 和 F 映射；没有映射的码点保持原样。
+  return Array.from(name.trim(), (char) => fullCaseFolding.get(char) ?? commonCaseFolding.get(char) ?? char).join('');
 }
 
 export interface AttendanceRulePolicy {
@@ -2538,12 +2548,14 @@ export class OperationsService {
 
   async listCheckoutSubleaseRequests(tenant: TenantContext) {
     return this.prisma.withTenant(tenant.companyId, async (tx) => {
+      const actor = await loadFinanceRedactionActor(tx, tenant);
       const rows = await tx.checkoutSubleaseRequest.findMany({
         where: isUnrestrictedScope(tenant) ? {} : { room: buildPrimaryRoomOperationalScopeWhere(tenant) },
         include: {
           contract: { select: { contractNo: true, counterpartyNameSnapshot: true } },
           room: {
             select: {
+              ...roomTenantNameSelect,
               roomNumber: true,
               housing: { select: { doorNumber: true, community: { select: { communityName: true } } } },
             },
@@ -2551,22 +2563,29 @@ export class OperationsService {
         },
         orderBy: { createdAt: 'desc' },
       });
-      return rows.map((r) => ({
-        id: r.id,
-        contractId: r.contractId,
-        contractNo: r.contract.contractNo,
-        tenantName: r.contract.counterpartyNameSnapshot,
-        roomId: r.roomId,
-        roomLabel: `${r.room.housing.community.communityName} ${r.room.housing.doorNumber} · ${r.room.roomNumber}`,
-        requestType: r.requestType,
-        expectedDate: r.expectedDate.toISOString().slice(0, 10),
-        reason: r.reason,
-        refundAccountName: r.refundAccountName,
-        refundBankName: r.refundBankName,
-        refundAccountMasked: r.refundAccountMasked,
-        status: r.status,
-        createdAt: r.createdAt.toISOString(),
-      }));
+      return rows.map((r) => {
+        const name = r.contract.counterpartyNameSnapshot;
+        const hideName = name.trim() !== '' && !resolveTenantNameVisible(actor, tenant, r.room);
+        const tenantName = hideName ? maskPersonName(name) : name;
+        const hideRefundName = hideName && r.refundAccountName != null
+          && foldCheckoutName(r.refundAccountName) === foldCheckoutName(name);
+        return {
+          id: r.id,
+          contractId: r.contractId,
+          contractNo: r.contract.contractNo,
+          tenantName,
+          roomId: r.roomId,
+          roomLabel: `${r.room.housing.community.communityName} ${r.room.housing.doorNumber} · ${r.room.roomNumber}`,
+          requestType: r.requestType,
+          expectedDate: r.expectedDate.toISOString().slice(0, 10),
+          reason: r.reason,
+          refundAccountName: hideRefundName ? tenantName : r.refundAccountName,
+          refundBankName: r.refundBankName,
+          refundAccountMasked: r.refundAccountMasked,
+          status: r.status,
+          createdAt: r.createdAt.toISOString(),
+        };
+      });
     });
   }
 
