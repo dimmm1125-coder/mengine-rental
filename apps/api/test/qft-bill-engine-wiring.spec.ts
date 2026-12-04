@@ -39,6 +39,7 @@ describe('第4批 4.2b：全房通账单引擎接入登记租客、登记房东�
   const createdUserIds: string[] = [];
   const createdMemberIds: string[] = [];
   const couponApprovalIds: string[] = [];
+  const reversalIds: string[] = [];
 
   async function req(
     method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE',
@@ -251,7 +252,7 @@ describe('第4批 4.2b：全房通账单引擎接入登记租客、登记房东�
     return tenantPrisma.withTenant(DEMO_IDS.companyAlpha, async (tx) =>
       tx.financeBill.findMany({
         where: { contractId, deletedAt: null },
-        include: { items: true },
+        include: { items: true, invoiceRecords: { orderBy: { id: 'asc' } } },
         orderBy: [{ billPeriodStart: 'asc' }, { createdAt: 'asc' }],
       }),
     );
@@ -346,7 +347,7 @@ describe('第4批 4.2b：全房通账单引擎接入登记租客、登记房东�
           where: { allocations: { some: { billId: billIds }, every: { billId: billIds } } },
           select: { id: true },
         });
-        const flowIds = { in: flows.map(({ id }) => id) };
+        const flowIds = { in: [...flows.map(({ id }) => id), ...reversalIds] };
 
         // 审计日志是 append-only；只清理测试数据关联的 outbox 和审批。
         await tx.domainOutboxEvent.deleteMany({
@@ -366,6 +367,7 @@ describe('第4批 4.2b：全房通账单引擎接入登记租客、登记房东�
         });
         await tx.financeFlowAllocation.deleteMany({ where: { billId: billIds } });
         await tx.financeFlowRecord.deleteMany({ where: { id: flowIds } });
+        await tx.auditTodoAlert.deleteMany({ where: { entityType: 'FinanceBill', entityId: billIds } });
         await tx.invoiceRecord.deleteMany({ where: { billId: billIds } });
         // 账单明细和合同租金阶段由外键级联删除。
         await tx.financeBill.deleteMany({ where: { id: billIds } });
@@ -781,18 +783,60 @@ describe('第4批 4.2b：全房通账单引擎接入登记租客、登记房东�
     expect(parent.status).toBe(200);
     return {
       id, source, target,
-      submit: (token = adminToken, body: Record<string, unknown> = {}) => req('POST', `/api/v1/contracts/${id}/exchange`, {
-        token, body: { targetRoomId: target.roomId, exchangeDate: '2026-11-01', newRentPrice: '3600.00',
-          paymentMethodCode: 'monthly', newDepositMoney: '3000.00', version: parent.json.data.version, ...body },
-      }),
+      submit: async (token = adminToken, body: Record<string, unknown> = {}) => {
+        const startedAt = Date.now();
+        const response = await req('POST', `/api/v1/contracts/${id}/exchange`, {
+          token, body: { targetRoomId: target.roomId, exchangeDate: '2026-11-01', newRentPrice: '3600.00',
+            paymentMethodCode: 'monthly', newDepositMoney: '3000.00', version: parent.json.data.version, ...body },
+        });
+        return { ...response, startedAt, finishedAt: Date.now() };
+      },
     };
   }
 
   type ExchangeFixture = Awaited<ReturnType<typeof exchangeFixture>>;
+  async function collectRetainedBills(id: string, date: string) {
+    for (const b of await loadBills(id)) {
+      if (b.debtAmount.gt(0) && (b.billTerm === '押金' || dateOnly(b.billPeriodStart) < date)) {
+        await settleBill(b.id, toMoneyStr(b.debtAmount), b.version);
+      }
+    }
+  }
+
+  async function receipts(billId: string) {
+    return tenantPrisma.withTenant(DEMO_IDS.companyAlpha, tx => tx.financeFlowAllocation.findMany({
+      where: { billId }, include: { flow: true }, orderBy: { id: 'asc' },
+    }));
+  }
+
+  type LoadedBill = Awaited<ReturnType<typeof loadBills>>[number];
+  async function transferredBill(
+    original: LoadedBill,
+    actual: LoadedBill,
+    exchange: Awaited<ReturnType<ExchangeFixture['submit']>>,
+  ) {
+    const source = original.items.find(i => i.level2Code === 'deposit')!;
+    expect(source.currentRefundContractId).toBeNull();
+    const receiver: string = exchange.json.data.id;
+    await tenantPrisma.withTenant(DEMO_IDS.companyAlpha, tx => tx.financialAuditLog.findFirstOrThrow({
+      where: { entityId: receiver, actionCode: 'CONTRACT_ROOM_EXCHANGED' }, select: { id: true },
+    }));
+    // 审计在转权之后另行写入；用同进程请求的起止时间核实押金行本身的更新时间。
+    const updatedAt = actual.items.find(i => i.id === source.id)!.updatedAt;
+    expect(updatedAt.getTime()).toBeGreaterThan(source.updatedAt.getTime());
+    expect(updatedAt.getTime()).toBeGreaterThanOrEqual(exchange.startedAt);
+    expect(updatedAt.getTime()).toBeLessThanOrEqual(exchange.finishedAt);
+    return {
+      ...original,
+      items: original.items.map(i => i.id === source.id ? { ...i, currentRefundContractId: receiver, updatedAt } : i),
+    };
+  }
+
   async function exchangeSnapshot({ source, target }: ExchangeFixture) {
     const roomId = { in: [source.roomId, target.roomId] };
     return tenantPrisma.withTenant(DEMO_IDS.companyAlpha, async (tx) => ({
       flowCount: await tx.financeFlowRecord.count(),
+      approvalCount: await tx.approvalInstance.count(),
       rooms: await tx.room.findMany({ where: { id: roomId }, orderBy: { id: 'asc' },
         select: { id: true, leaseState: true, activeContractId: true, version: true } }),
       contracts: await tx.contractTreaty.findMany({ where: { roomId }, orderBy: { id: 'asc' },
@@ -814,11 +858,232 @@ describe('第4批 4.2b：全房通账单引擎接入登记租客、登记房东�
 
   const mixedDeposit = { otherDeposits: [{ costName: `${TEST_PREFIX}其他押金`, costMethod: 1, costMoney: '80.00' }] };
 
-  async function withPricePolicy(noUpdateMoney: boolean, run: () => Promise<void>) {
+  it.each(['未收', '仅收1200', '部分收后降至1200', '主押改价', '主押改回', '作废主押', '降押', '降到零', '以前账期欠租', '历史缺证', '标收无分摊', '原收冲后重收'] as const)(
+    '普通重签前核来源：%s 409 且合同、两房、单行、分摊与审批不变', async reason => {
+      const f = await exchangeFixture({ leaseStarttime: reason === '以前账期欠租' ? '2026-10-01' : '2026-11-01' });
+      let bill = (await loadBills(f.id)).find(b => b.billTerm === '押金')!;
+      if (reason === '作废主押' || reason === '主押改价' || reason === '主押改回') await withPricePolicy(false, async () => {
+        const remove = reason === '作废主押';
+        const res = await req(remove ? 'DELETE' : 'PATCH', `/api/v1/finance/bills/${bill.id}`, { token: adminToken,
+          body: { version: bill.version, ...(remove ? { reason: `${TEST_PREFIX}作废` } : { receivableAmount: '2900.00' }) } });
+        expect(res.status).toBe(200);
+        if (reason === '主押改回') {
+          const restored = await req('PATCH', `/api/v1/finance/bills/${bill.id}`, { token: adminToken,
+            body: { version: res.json.data.version, receivableAmount: '3000.00' } });
+          expect(restored.status).toBe(200);
+        }
+      }, reason === '作废主押' ? { directDeleteFinance: true } : {});
+      if (reason === '标收无分摊') {
+        await tenantPrisma.withTenant(DEMO_IDS.companyAlpha, async tx => {
+          await tx.financeBill.update({ where: { id: bill.id }, data: { realAmount: '3000', debtAmount: '0', billStatus: 'SETTLED' } });
+          await tx.financeBillItem.update({ where: { id: bill.items[0].id }, data: { realAmount: '3000' } });
+        });
+      } else if (!['未收', '作废主押'].includes(reason)) {
+        bill = (await loadBills(f.id)).find(b => b.id === bill.id)!;
+        await settleBill(bill.id, reason === '仅收1200' || reason === '部分收后降至1200' ? '1200.00' : toMoneyStr(bill.debtAmount), bill.version);
+      }
+      if (reason === '历史缺证') await tenantPrisma.withTenant(DEMO_IDS.companyAlpha, tx => tx.contractTreaty.update({
+        where: { id: f.id }, data: { contractNature: 'ROOM_EXCHANGE' },
+      }));
+      if (reason === '部分收后降至1200') await withPricePolicy(false, async () => {
+        const partial = (await loadBills(f.id)).find(b => b.id === bill.id)!;
+        expect((await req('PATCH', `/api/v1/finance/bills/${bill.id}`, { token: adminToken,
+          body: { version: partial.version, receivableAmount: '1200.00' } })).status).toBe(200);
+      });
+      if (reason === '原收冲后重收') {
+        const [a] = await receipts(bill.id);
+        const res = await req('POST', `/api/v1/finance/flows/${a.flowId}/reverse`, {
+          token: adminToken, headers: { 'idempotency-key': `321-${randomUUID()}` },
+          body: { version: a.flow.version, reverseReason: `${TEST_PREFIX}冲正` } });
+        expect(res.status).toBe(200);
+        reversalIds.push(res.json.data.id);
+        const reopened = (await loadBills(f.id)).find(b => b.id === bill.id)!;
+        await settleBill(bill.id, '3000.00', reopened.version);
+      }
+      const before = await exchangeSnapshot(f);
+      const refused = await f.submit(adminToken, { newDepositMoney: reason === '降押' ? '2000.00' : reason === '降到零' ? '0.00' : '3000.00' });
+      expect(refused.status).toBe(409);
+      expect(refused.json.error).toMatchObject({ code: 'CONFLICT', message: '押金无法承接，请转财务复核' });
+      expect(await exchangeSnapshot(f)).toEqual(before);
+      if (reason === '仅收1200') {
+        await collectRetainedBills(f.id, '2026-11-01');
+        const accepted = await f.submit();
+        expect(accepted.status).toBe(200);
+        expect((await previewDeposit(accepted.json.data.id)).depositHeld).toBe('3000.00');
+        const after = await exchangeSnapshot(f);
+        expect((await f.submit()).status).toBe(409);
+        expect(await exchangeSnapshot(f)).toEqual(after);
+      }
+    });
+
+  it('已有待处理退房时，未缴押金不覆盖原换房状态错误', async () => {
+    const f = await exchangeFixture();
+    await tenantPrisma.withTenant(DEMO_IDS.companyAlpha, tx => tx.contractTreaty.update({
+      where: { id: f.id }, data: { contractStatus: 'CHECKING_OUT' },
+    }));
+    const denied = await rejectWithoutWrites(f, 409);
+    expect(denied.json.error).toMatchObject({ code: 'STATE_TRANSITION_INVALID', message: '合同当前状态不允许办理换房' });
+  });
+
+  async function previewDeposit(id: string) {
+    const res = await req('GET', `/api/v1/contracts/${id}/checkout-preview?actualCheckoutDate=2026-12-31`, { token: adminToken });
+    expect(res.status, JSON.stringify(res.json.error)).toBe(200);
+    return res.json.data;
+  }
+
+  it('旧房快速支押金 1000：未付、部分付、已付、冲正均拒办且不改原账', async () => {
+    const f = await exchangeFixture();
+    await collectRetainedBills(f.id, '2026-11-01');
+    const subject = await tenantPrisma.withTenant(DEMO_IDS.companyAlpha, tx => tx.feeSubject.findFirstOrThrow({
+      where: { groupCode: '121', subjectCode: 'deposit' },
+    }));
+    const expense = await req('POST', `/api/v1/rooms/${f.source.roomId}/quick-accounting`, { token: adminToken, body: {
+      businessType: 'WHOLE', storeId: DEMO_IDS.storePudong, counterpartyType: 'TENANT', counterpartyName: `${TEST_PREFIX}退款`,
+      tradeDate: '2026-11-01', settled: false, rows: [{ direction: 'PAYABLE', feeSubjectId: subject.id,
+        receivableAmount: '1000.00', realAmount: '0.00' }], generateFlow: false,
+    } });
+    expect(expense.status).toBe(201);
+    const [id] = expense.json.data.billIds;
+    for (const [action, paid, debt] of [
+      ['查', '0.00', '1000.00'], ['400.00', '400.00', '600.00'], ['600.00', '1000.00', '0.00'], ['冲', '400.00', '600.00'],
+    ]) {
+      const get = () => tenantPrisma.withTenant(DEMO_IDS.companyAlpha, tx => tx.financeBill.findUniqueOrThrow({ where: { id } }));
+      if (action === '冲') {
+        const last = (await receipts(id)).find(a => a.allocatedAmount.eq(600))!;
+        const reverse = await req('POST', `/api/v1/finance/flows/${last.flowId}/reverse`, { token: adminToken,
+          headers: { 'idempotency-key': `321-${randomUUID()}` }, body: { reverseReason: `${TEST_PREFIX}冲回`, version: last.flow.version } });
+        expect(reverse.status).toBe(200);
+        reversalIds.push(reverse.json.data.id);
+      } else if (action !== '查') await settleBill(id, action, (await get()).version);
+      const b = await get();
+      expect([toMoneyStr(b.realAmount), toMoneyStr(b.debtAmount)]).toEqual([paid, debt]);
+      expect((await rejectWithoutWrites(f, 409)).json.error.message).toBe('押金无法承接，请转财务复核');
+    }
+  });
+
+  it('承接后：原收款禁冲，补差首单不可作废或调整押金，单、行、流水均不变', async () => {
+    const f = await exchangeFixture();
+    await collectRetainedBills(f.id, '2026-11-01');
+    const exchange = await f.submit(adminToken, { newDepositMoney: '3500.00' });
+    expect(exchange.status).toBe(200);
+    const bill = await periodBill(exchange.json.data.id, '2026-11-01');
+    const deposit = bill.items.find(i => i.level2Code === 'deposit')!;
+    // PR#330 调首个费用项。明确本夹具的开单顺序，使拟改行确实是补差押金。
+    await tenantPrisma.withTenant(DEMO_IDS.companyAlpha, tx => tx.financeBillItem.update({
+      where: { id: deposit.id }, data: { createdAt: new Date(bill.createdAt.getTime() - 1) },
+    }));
+    const before = await exchangeSnapshot(f);
+    const [a] = await receipts(before.bills.find(b => b.contractId === f.id && b.billTerm === '押金')!.id);
+    const reverse = await req('POST', `/api/v1/finance/flows/${a.flowId}/reverse`, { token: adminToken,
+      headers: { 'idempotency-key': `321-${randomUUID()}` }, body: { reverseReason: `${TEST_PREFIX}冲回`, version: a.flow.version } });
+    expect(reverse.status).toBe(409);
+    await withPricePolicy(false, async () => {
+      const url = `/api/v1/finance/bills/${bill.id}`;
+      expect((await req('PATCH', url, { token: adminToken, body: { version: bill.version,
+        receivableAmount: toMoneyStr(bill.receivableAmount.minus(100)) } })).status).toBe(409);
+      expect((await req('DELETE', url, { token: adminToken, body: { version: bill.version, reason: `${TEST_PREFIX}作废` } })).status).toBe(409);
+    }, { directDeleteFinance: true });
+    expect(await exchangeSnapshot(f)).toEqual(before);
+  });
+
+  it.each([
+    ['0.00', '200.00', '200.00', false], ['0.00', '200.00', '200.00', true],
+    ['3000.00', '3000.00', '0.00', false], ['3000.00', '3500.00', '500.00', false], ['3000.00', '3500.00', '500.00', true],
+  ] as const)('两跳 %s→%s：首单押差 %s，单改房租 %s，原流不动且仅末约领款', async (aDeposit, bDeposit, opened, editRent) => {
+    const a = await exchangeFixture({ depositMoney: aDeposit });
+    await collectRetainedBills(a.id, '2026-11-01');
+    const first = await a.submit(adminToken, { newDepositMoney: bDeposit, newRentPrice: bDeposit === '3500.00' && !editRent ? '0.00' : '3600.00',
+      ...(aDeposit === '0.00' ? { serviceFee: '50.00' } : {}) });
+    expect(first.status).toBe(200);
+    const b = first.json.data;
+    const room = await createRoom('321-第三间');
+    const next = () => req('POST', `/api/v1/contracts/${b.id}/exchange`, { token: adminToken, body: {
+      version: b.version, targetRoomId: room.roomId, exchangeDate: '2026-11-16',
+      newRentPrice: '0.00', paymentMethodCode: 'monthly', newDepositMoney: bDeposit,
+    } });
+    const bill = await periodBill(b.id, '2026-11-01');
+    // 先改价再转权（首次开押），以及先承接再改价（升押混单），均只动房租。
+    if (aDeposit === '0.00') {
+      expect([bill.receivableAmount, bill.debtAmount].map(toMoneyStr)).toEqual(['3850.00', '3850.00']);
+      expect(bill.items.map(i => [i.level2Code, toMoneyStr(i.amount)]).sort())
+        .toEqual([['deposit', '200.00'], ['rent', '3600.00'], ['tenant_service', '50.00']]);
+    }
+    if (editRent) await withPricePolicy(false, async () => {
+      await tenantPrisma.withTenant(DEMO_IDS.companyAlpha, tx => tx.financeBillItem.update({
+        where: { id: bill.items.find(i => i.level2Code === 'rent')!.id }, data: { createdAt: new Date(bill.createdAt.getTime() - 1) },
+      }));
+      const amount = toMoneyStr(bill.receivableAmount.minus(100));
+      const edit = await req('PATCH', `/api/v1/finance/bills/${bill.id}`, { token: adminToken,
+        body: { version: bill.version, receivableAmount: amount } });
+      expect(edit.status).toBe(200);
+      const changed = await periodBill(b.id, '2026-11-01');
+      expect(changed.items.filter(i => i.level2Code === 'deposit')).toEqual(bill.items.filter(i => i.level2Code === 'deposit'));
+      expect(toMoneyStr(changed.items.find(i => i.level2Code === 'rent')!.amount)).toBe('3500.00');
+    });
+    const added = bill.items.filter(i => i.level2Code === 'deposit');
+    if (aDeposit === bDeposit) expect(added).toEqual([]);
+    else {
+      expect(added.map(i => toMoneyStr(i.amount))).toEqual([opened]);
+      expect(added[0].currentRefundContractId).toBeNull();
+    }
+    if (bDeposit === '3500.00') {
+      await settleBill(bill.id, '200.00', (await periodBill(b.id, '2026-11-01')).version);
+      const partial = await periodBill(b.id, '2026-11-01');
+      expect(toMoneyStr(partial.items.find(i => i.id === added[0].id)!.realAmount)).toBe('200.00');
+      if (!editRent) expect(toMoneyStr(partial.debtAmount)).toBe('300.00');
+      const denied = await next();
+      expect(denied.status).toBe(409);
+      expect(denied.json.error.message).toBe('押金无法承接，请转财务复核');
+      expect(await periodBill(b.id, '2026-11-01')).toEqual(partial);
+    }
+    await collectRetainedBills(b.id, '2026-11-16');
+    const payments = await receipts(bill.id);
+    const second = await next();
+    expect(second.status, JSON.stringify(second.json.error)).toBe(200);
+    const c = second.json.data;
+    expect((await loadBills(c.id)).flatMap(row => row.items.filter(i => i.level2Code === 'deposit'))).toEqual([]);
+    const previews = await Promise.all([a.id, b.id, c.id].map(previewDeposit));
+    expect(previews.map(p => p.depositHeld)).toEqual(['0.00', '0.00', bDeposit]);
+    if (added.length) {
+      const log = await tenantPrisma.withTenant(DEMO_IDS.companyAlpha, tx => tx.financialAuditLog.findFirstOrThrow({
+        where: { entityId: b.id, actionCode: 'CONTRACT_ROOM_EXCHANGED' },
+      }));
+      expect(log.afterState).toMatchObject({ exchangeDeposit: { openedItemId: added[0].id } });
+    }
+    const checkout = await req('POST', `/api/v1/contracts/${c.id}/checkout?previewBillLineKeys=${previews[2].previewBillLineKeys}`,
+      { token: adminToken, body: { checkoutTypeCode: 'normal_expire', actualCheckoutDate: '2026-12-31', version: c.version } });
+    expect(checkout.status).toBe(200);
+    const confirmations = (await loadBills(c.id)).filter(row => row.sourceType === 'CHECKOUT_SETTLEMENT');
+    expect(confirmations.map(row => [row.tradeDirection, toMoneyStr(row.debtAmount)])).toEqual([['PAYABLE', bDeposit]]);
+    await settleBill(confirmations[0].id, bDeposit, confirmations[0].version);
+    expect((await receipts(confirmations[0].id)).map(a => toMoneyStr(a.flow.tradeAmount))).toEqual([bDeposit]);
+    expect((await previewDeposit(c.id)).depositHeld).toBe('0.00');
+    expect(await receipts(bill.id)).toEqual(payments);
+  });
+
+  it('承接合同续约和实际转租都不关约，不转移押金', async () => {
+    const f = await exchangeFixture();
+    await collectRetainedBills(f.id, '2026-11-01');
+    const b = await f.submit();
+    expect(b.status).toBe(200);
+    const { id, version } = b.json.data;
+    const before = await exchangeSnapshot(f);
+    for (const [action, body] of [
+      ['renew', { newContractEnd: '2027-12-31', newRentPrice: '3600.00', paymentMethodCode: 'monthly', version }],
+      ['sublease', { subleaseDate: '2026-11-16', newTenantName: `${TEST_PREFIX}新租客`, newTenantPhone: nextPhone(), version }],
+    ] as const) {
+      const result = await req('POST', `/api/v1/contracts/${id}/${action}`, { token: adminToken, body });
+      expect(result.status).toBe(409);
+      expect(await exchangeSnapshot(f)).toEqual(before);
+      expect((await previewDeposit(id)).depositHeld).toBe('3000.00');
+    }
+  });
+
+  async function withPricePolicy(noUpdateMoney: boolean, run: () => Promise<void>, deletePolicy: { directDeleteFinance?: true } = {}) {
     const companyId = DEMO_IDS.companyAlpha;
     const config = await tenantPrisma.withTenant(companyId, (tx) => tx.businessRuleConfig.create({
       data: { companyId, scopeType: 'COMPANY', scopeId: companyId, ruleDomain: 'FINANCE_POLICY',
-        ruleKey: `${TEST_PREFIX}-313-${randomUUID()}`, rulePayload: { noUpdateMoney } },
+        ruleKey: `${TEST_PREFIX}-313-${randomUUID()}`, rulePayload: { noUpdateMoney, ...deletePolicy } },
     }));
     try {
       await run();
@@ -832,6 +1097,7 @@ describe('第4批 4.2b：全房通账单引擎接入登记租客、登记房东�
     const roleCode = `${TEST_PREFIX}-313-${randomUUID().slice(0, 8)}`;
     const staff = await createStaff({ roleCode, roleName: `${TEST_PREFIX} 换房经办`, rentVisible: true, depositVisible: true, authCodes });
     const mixed = await exchangeFixture(mixedDeposit);
+    await collectRetainedBills(mixed.id, '2026-11-01');
     const original = await periodBill(mixed.id, '2026-11-01');
     expect([original.billStatus, toMoneyStr(original.receivableAmount), toMoneyStr(original.debtAmount)])
       .toEqual(['PENDING', '3080.00', '3080.00']);
@@ -843,6 +1109,7 @@ describe('第4批 4.2b：全房通账单引擎接入登记租客、登记房东�
     await withPricePolicy(false, async () => {
       await rejectWithoutWrites(mixed, 403, staff);
       const pure = await exchangeFixture();
+      await collectRetainedBills(pure.id, '2026-11-01');
       expect((await pure.submit(staff)).status).toBe(200);
       expect((await periodBill(pure.id, '2026-11-01')).billStatus).toBe('CANCELLED');
 
@@ -862,6 +1129,46 @@ describe('第4批 4.2b：全房通账单引擎接入登记租客、登记房东�
         tx.financeFlowAllocation.findMany({ where: { billId: original.id } }));
       expect(allocations.map((a) => [a.billItemId, toMoneyStr(a.allocatedAmount)])).toEqual([[deposit.id, '80.00']]);
       expect(toMoneyStr((await periodBill(mixed.id, '2026-11-01')).debtAmount)).toBe('0.00');
+    });
+  });
+
+  it('普通重签只承接独立单实收的主押金 3000，同日混单的其他押金 80 留原行核销', async () => {
+    const f = await exchangeFixture(mixedDeposit);
+    const main = (await loadBills(f.id)).find(b => b.billTerm === '押金')!;
+    await settleBill(main.id, '3000.00', main.version);
+    const paid = (await loadBills(f.id)).find(b => b.id === main.id)!;
+    const allocations = await receipts(main.id);
+    expect(paid.billStatus).toBe('SETTLED');
+    expect([paid.receivableAmount, paid.realAmount, paid.debtAmount].map(toMoneyStr)).toEqual(['3000.00', '3000.00', '0.00']);
+    expect(allocations.map(a => [a.billItemId, toMoneyStr(a.allocatedAmount)])).toEqual([[paid.items[0].id, '3000.00']]);
+
+    const mixed = await periodBill(f.id, '2026-11-01');
+    const rent = mixed.items.find(i => i.level2Code === 'rent')!;
+    const other = mixed.items.find(i => i.level2Code === 'deposit')!;
+    expect([rent.amount, other.amount, mixed.debtAmount].map(toMoneyStr)).toEqual(['3000.00', '80.00', '3080.00']);
+    const staff = await createStaff({ roleCode: `${TEST_PREFIX}-321-${randomUUID().slice(0, 8)}`, roleName: `${TEST_PREFIX} 改价经办`,
+      rentVisible: true, depositVisible: true,
+      authCodes: ['contract:treaty:view', 'contract:treaty:checkout', 'finance:bill:view', 'finance:bill:create'] });
+    await withPricePolicy(false, async () => {
+      const exchange = await f.submit(staff, { mode: 'RE_SIGN', newDepositMoney: '3000.00' });
+      expect(exchange.status, JSON.stringify(exchange.json.error)).toBe(200);
+      const childId = exchange.json.data.id;
+      expect((await previewDeposit(f.id)).depositHeld).toBe('0.00');
+      expect((await previewDeposit(childId)).depositHeld).toBe('3000.00');
+      expect((await loadBills(childId)).flatMap(b => b.items.filter(i => i.level2Code === 'deposit'))).toEqual([]);
+
+      const retained = await periodBill(f.id, '2026-11-01');
+      expect([retained.id, retained.billStatus, toMoneyStr(retained.receivableAmount), toMoneyStr(retained.debtAmount)])
+        .toEqual([mixed.id, 'PENDING', '80.00', '80.00']);
+      expect(retained.items.map(i => [i.id, toMoneyStr(i.amount), i.currentRefundContractId]).sort())
+        .toEqual([[rent.id, '0.00', null], [other.id, '80.00', null]].sort());
+      await settleBill(retained.id, '80.00', retained.version);
+      expect((await receipts(mixed.id)).map(a => [a.billItemId, toMoneyStr(a.allocatedAmount)])).toEqual([[other.id, '80.00']]);
+      expect(toMoneyStr((await periodBill(f.id, '2026-11-01')).debtAmount)).toBe('0.00');
+      expect((await previewDeposit(childId)).depositHeld).toBe('3000.00');
+      const mainAfter = (await loadBills(f.id)).find(b => b.id === main.id)!;
+      expect(mainAfter).toEqual(await transferredBill(paid, mainAfter, exchange));
+      expect(await receipts(main.id)).toEqual(allocations);
     });
   });
 
@@ -908,6 +1215,7 @@ describe('第4批 4.2b：全房通账单引擎接入登记租客、登记房东�
       .toEqual(amount === '900.00' ? ['PARTIAL', amount, '2100.00'] : ['SETTLED', amount, '0.00']);
     await rejectWithoutWrites(f, 409);
     if (period === '2026-12-01') {
+      await collectRetainedBills(f.id, '2026-11-16');
       const before = (await exchangeSnapshot(f)).bills.find((b) => b.id === bill.id);
       expect((await f.submit(adminToken, { exchangeDate: '2026-11-16' })).status).toBe(200);
       expect((await exchangeSnapshot(f)).bills.find((b) => b.id === bill.id)).toEqual(before);
@@ -920,6 +1228,7 @@ describe('第4批 4.2b：全房通账单引擎接入登记租客、登记房东�
     ['2026-12-01', ['3600.00']],
   ] as const)('边界 %s：期中、末日沿用现状，次期首日不重收', async (date, amounts) => {
     const f = await exchangeFixture();
+    await collectRetainedBills(f.id, date);
     const november = await periodBill(f.id, '2026-11-01');
     const res = await f.submit(adminToken, { exchangeDate: date });
     expect(res.status).toBe(200);
@@ -964,21 +1273,29 @@ describe('第4批 4.2b：全房通账单引擎接入登记租客、登记房东�
 
   it('未出旧单的分期首日仅出新租，不补造旧单', async () => {
     const f = await exchangeFixture({ leaseStarttime: '2026-10-01', generateAllStageBills: false });
+    await collectRetainedBills(f.id, '2026-11-01');
     const before = await loadBills(f.id);
+    const deposit = before.find(b => b.billTerm === '押金')!;
+    const paid = await receipts(deposit.id);
     expect((await loadStages(f.id)).slice(1).map((s) => s.generatedBillId)).toEqual([null, null]);
     const res = await f.submit();
     expect(res.status).toBe(200);
-    expect(await loadBills(f.id)).toEqual(before);
+    const after = await loadBills(f.id);
+    const transferred = await transferredBill(deposit, after.find(b => b.id === deposit.id)!, res);
+    expect(after).toEqual(before.map(b => b.id === deposit.id ? transferred : b));
+    expect(await receipts(deposit.id)).toEqual(paid);
     expect((await loadBills(res.json.data.id)).map((b) => toMoneyStr(b.receivableAmount))).toEqual(['3600.00', '3600.00']);
   });
 
   it.each([false, true])('逐单核汇总和租金，新首单有押差及服务费：%s', async (extras) => {
     const f = await exchangeFixture({ leaseStarttime: '2026-10-01' });
+    await collectRetainedBills(f.id, '2026-11-01');
     const starts = ['2026-11-01', '2026-12-01'];
     const old = await Promise.all(starts.map((day) => periodBill(f.id, day)));
     expect(dateOnly(old[0].tradeDate)).toBe('2026-10-17');
     const deposit = (await loadBills(f.id)).find((b) => b.billTerm === '押金')!;
     expect(toMoneyStr(deposit.receivableAmount)).toBe('3000.00');
+    const paid = await receipts(deposit.id);
     const summary = async (billCode: string, amount: string) => {
       const res = await req('GET', `/api/v1/finance/bills/balance-summary?keyword=${encodeURIComponent(billCode)}`, { token: adminToken });
       expect(res.status).toBe(200);
@@ -1004,7 +1321,9 @@ describe('第4批 4.2b：全房通账单引擎接入登记租客、登记房东�
         transactionAt: '2026-11-01T08:00:00Z', evidencePictureUrls: [], version: cancelled.version } });
     expect(denied.status).toBe(409);
     expect(denied.json.error).toMatchObject({ code: 'STATE_TRANSITION_INVALID', message: 'Cannot settle bill in status CANCELLED' });
-    expect((await loadBills(f.id)).find((b) => b.id === deposit.id)).toEqual(deposit);
+    const depositAfter = (await loadBills(f.id)).find(b => b.id === deposit.id)!;
+    expect(depositAfter).toEqual(await transferredBill(deposit, depositAfter, exchanged));
+    expect(await receipts(deposit.id)).toEqual(paid);
     const bothContracts = [...await loadBills(f.id), ...await loadBills(childId)];
     const rents = bothContracts.filter((b) => b.billStatus !== 'CANCELLED')
       .flatMap((b) => b.items.filter((i) => i.level1Code === '121' && i.level2Code === 'rent')
@@ -1067,7 +1386,7 @@ describe('第4批 4.2b：全房通账单引擎接入登记租客、登记房东�
   ])('换房 $mode 按 $expectedUnit 出账；转租不改价时沿用该单位', async ({ mode, priceUnit, expectedUnit, monthly }) => {
     const source = await createRoom('换房单位-原房');
     const target = await createRoom('换房单位-新房');
-    const parentId = await registerTenant(source, { priceUnit: 'PER_HALF_MONTH', leasePrice: '1000.00' });
+    const parentId = await registerTenant(source, { depositMoney: '0.00', priceUnit: 'PER_HALF_MONTH', leasePrice: '1000.00' });
     await signContract(parentId);
     const parent = await req('GET', `/api/v1/contracts/${parentId}`, { token: adminToken });
     expect(parent.status).toBe(200);
@@ -1077,7 +1396,7 @@ describe('第4批 4.2b：全房通账单引擎接入登记租客、登记房东�
         mode, targetRoomId: target.roomId, exchangeDate: '2026-11-01',
         newRentPrice: mode === 'RE_SIGN' ? '1000.00' : '1500.00',
         priceUnit,
-        paymentMethodCode: 'monthly', newDepositMoney: '3000.00', version: parent.json.data.version,
+        paymentMethodCode: 'monthly', newDepositMoney: '0.00', version: parent.json.data.version,
       },
     });
     expect(exchanged.status).toBe(200);
